@@ -119,22 +119,29 @@ fn refresh(tree: &mut UiTree, view: &NodeView) {
             child: view.clone(),
             child_position: position(Matrix4::identity()),
         },
-        &mut Context::new(&mut crate::ui_tree::window::WindowRegistry::default()),
+        FrameEnv::default(),
+        &mut Services::new(),
     );
 }
 
-fn warm(tree: &mut UiTree, child: UiId) -> Bounds {
-    let mut registry = crate::ui_tree::window::WindowRegistry::default();
-    let mut context = Context::new(&mut registry);
-    let (measured, _) = tree.measure_node(child, Constraints::default(), &mut context);
-    tree.layout_node(child, position(Matrix4::identity()), &mut context);
+fn warm(tree: &mut UiTree, child: NodeId) -> Bounds {
+    let mut services = Services::new();
+    let env = FrameEnv::default();
+    let measured = measure_test(tree, child, Constraints::default(), env, &mut services);
+    layout_node_test(
+        tree,
+        child,
+        position(Matrix4::identity()),
+        env,
+        &mut services,
+    );
     measured
 }
 
-fn assert_cached(tree: &UiTree, id: UiId, expected: bool) {
+fn assert_cached(tree: &UiTree, id: NodeId, expected: bool) {
     let node = tree.node_ref(id).unwrap();
-    assert_eq!(node.measure_cache.value().is_some(), expected);
-    assert_eq!(node.layout_cache.value().is_some(), expected);
+    assert_eq!(node.caches().has_measure(), expected);
+    assert_eq!(node.caches().has_layout(), expected);
 }
 
 #[test]
@@ -167,7 +174,7 @@ fn leaf_change_invalidates_all_ancestors_but_preserves_sibling_and_placement() {
     let branch = child_at(&tree, top, 0);
     let leaf = child_at(&tree, branch, 0);
     let sibling = child_at(&tree, top, 1);
-    let placement = tree.node_ref(leaf).unwrap().placement.unwrap();
+    let placement = tree.node_ref(leaf).unwrap().placement().unwrap();
     warm(&mut tree, root);
     view.children[0].children[0].width = 20.0;
     refresh(&mut tree, &view);
@@ -175,10 +182,10 @@ fn leaf_change_invalidates_all_ancestors_but_preserves_sibling_and_placement() {
         assert_cached(&tree, id, false);
     }
     assert_cached(&tree, sibling, true);
-    let retained = tree.node_ref(leaf).unwrap().placement.unwrap();
-    assert_eq!(retained.bounds, placement.bounds);
-    assert_eq!(retained.affine, placement.affine);
-    assert_eq!(retained.affine_inverse, placement.affine_inverse);
+    let retained = tree.node_ref(leaf).unwrap().placement().unwrap();
+    assert_eq!(retained.bounds(), placement.bounds());
+    assert_eq!(retained.affine(), placement.affine());
+    assert_eq!(retained.affine_inverse(), placement.affine_inverse());
     assert_eq!(warm(&mut tree, top).x, 25.0);
     let sibling_calls = view.children[1].calls.lock().unwrap();
     assert_eq!(sibling_calls.updates, 1); // A changed first child must not skip later children.
@@ -188,8 +195,10 @@ fn leaf_change_invalidates_all_ancestors_but_preserves_sibling_and_placement() {
 
 #[test]
 fn node_invalidation_keeps_drawing_local_and_stops_layout_at_the_window() {
-    use crate::ui_tree::window::{Window, WindowRegistry};
+    use crate::app::window_ui::WindowedUi;
+    use crate::window::Window;
     use matcha_window::headless_interface::HeadlessEventLoop;
+    use web_time::Instant;
 
     let view = ContainerView {
         child: Window::new(NodeView::new(
@@ -202,51 +211,49 @@ fn node_invalidation_keeps_drawing_local_and_stops_layout_at_the_window() {
         )),
         child_position: position(Matrix4::identity()),
     };
-    let mut tree = UiTree::new();
-    let mut registry = WindowRegistry::default();
+    let mut ui = WindowedUi::new();
     let event_loop = HeadlessEventLoop::new();
     let mut open = windows::headless_factory(&event_loop);
-    let mut ctx = Context::new(&mut registry);
-    tree.try_update(&view, &mut ctx.with_window_factory(&mut open))
-        .unwrap();
-    let outside = tree.root.unwrap();
-    let window = child_at(&tree, outside, 0);
-    let parent = child_at(&tree, window, 0);
-    let leaf = child_at(&tree, parent, 0);
-    let sibling = child_at(&tree, parent, 1);
-    let native = windows::native_id(&tree, window, &mut ctx);
+    let now = Instant::now();
+    let env = FrameEnv::default().with_frame_time(now);
+    ui.try_update(&view, now, true, &mut open).unwrap();
+    let outside = ui.tree().root.unwrap();
+    let window = child_at(ui.tree(), outside, 0);
+    let parent = child_at(ui.tree(), window, 0);
+    let leaf = child_at(ui.tree(), parent, 0);
+    let sibling = child_at(ui.tree(), parent, 1);
+    let native = windows::native_id(&ui, window);
 
     // The outer pass measures and places the Window. The native pass visits its content.
-    tree.measure_node(outside, Constraints::default(), &mut ctx);
-    tree.layout(bounds(), &mut ctx);
-    tree.render(&mut ctx).unwrap();
-    tree.measure_node(
-        parent,
-        Constraints::default(),
-        &mut ctx.unobserved().with_window(native),
-    );
-    tree.layout_window(native, &mut ctx);
-    tree.render_window(native, &mut ctx).unwrap().unwrap();
+    {
+        let (tree, services) = ui.tree_and_services_mut();
+        measure_test(tree, outside, Constraints::default(), env, services);
+        tree.layout(bounds(), env, services);
+        tree.render(env, services).unwrap();
+    }
+    ui.measure_window_node(native, parent, Constraints::default(), now);
+    ui.layout_window(native, now);
+    ui.render_window(native, now).unwrap().unwrap();
 
-    tree.invalidate_node(leaf, UpdateResult::RENDER);
+    ui.tree_mut().invalidate_node(leaf, UpdateResult::RENDER);
     for id in [outside, window, parent, leaf, sibling] {
-        assert_cached(&tree, id, true);
+        assert_cached(ui.tree(), id, true);
     }
-    let has_draw = |tree: &UiTree, id| tree.node_ref(id).unwrap().render_cache.get(&()).is_some();
-    assert!(!has_draw(&tree, leaf));
+    let has_draw = |ui: &WindowedUi, id| ui.tree().node_ref(id).unwrap().caches().has_render();
+    assert!(!has_draw(&ui, leaf));
     for id in [outside, parent, sibling] {
-        assert!(has_draw(&tree, id));
+        assert!(has_draw(&ui, id));
     }
 
-    tree.render_window(native, &mut ctx).unwrap().unwrap();
-    tree.invalidate_node(leaf, UpdateResult::LAYOUT);
+    ui.render_window(native, now).unwrap().unwrap();
+    ui.tree_mut().invalidate_node(leaf, UpdateResult::LAYOUT);
     for id in [leaf, parent, window] {
-        assert_cached(&tree, id, false);
+        assert_cached(ui.tree(), id, false);
     }
     for id in [outside, sibling] {
-        assert_cached(&tree, id, true);
+        assert_cached(ui.tree(), id, true);
     }
-    assert!(has_draw(&tree, leaf));
+    assert!(has_draw(&ui, leaf));
 }
 
 #[test]
@@ -264,10 +271,12 @@ fn parent_change_retains_descendant_caches_until_bounds_change() {
     assert_eq!(view.children[0].calls.lock().unwrap().layouts, 1);
     let mut larger = position(Matrix4::identity());
     larger.bounds.x = 20.0;
-    tree.layout_node(
+    layout_node_test(
+        &mut tree,
         parent,
         larger,
-        &mut Context::new(&mut crate::ui_tree::window::WindowRegistry::default()),
+        FrameEnv::default(),
+        &mut Services::new(),
     );
     assert_eq!(view.children[0].calls.lock().unwrap().layouts, 2);
     assert_eq!(view.children[0].calls.lock().unwrap().measures, 1);
@@ -283,21 +292,32 @@ fn adding_and_removing_children_invalidates_unchanged_parent() {
     assert_cached(&tree, parent, false);
     assert_eq!(warm(&mut tree, parent).x, 15.0);
     let removed = child_at(&tree, parent, 1);
-    assert!(tree.node_ref(removed).unwrap().placement.is_some());
+    assert!(tree.node_ref(removed).unwrap().placement().is_some());
     // Reconciliation keeps the omitted child until its default poll completes the exit.
-    let mut registry = crate::ui_tree::window::WindowRegistry::default();
-    let mut ctx = Context::new(&mut registry);
+    let mut services = Services::new();
+    let env = FrameEnv::default();
     view.children.pop();
     refresh(&mut tree, &view);
-    assert_eq!(tree.node_ref(removed).unwrap().phase, WidgetPhase::Exiting);
+    assert_eq!(
+        tree.node_ref(removed).unwrap().phase(),
+        WidgetPhase::Exiting
+    );
     assert_cached(&tree, parent, true);
-    assert!(tree.poll(&mut ctx).update.contains(UpdateResult::LAYOUT));
+    assert!(
+        tree.poll(env, &mut services)
+            .update
+            .contains(UpdateResult::LAYOUT)
+    );
     assert_cached(&tree, parent, false);
     assert!(tree.node_ref(removed).is_none());
     assert_eq!(warm(&mut tree, parent).x, 10.0);
     view.children.clear();
     refresh(&mut tree, &view);
-    assert!(tree.poll(&mut ctx).update.contains(UpdateResult::LAYOUT));
+    assert!(
+        tree.poll(env, &mut services)
+            .update
+            .contains(UpdateResult::LAYOUT)
+    );
     assert_cached(&tree, parent, false);
     assert_eq!(warm(&mut tree, parent).x, 0.0);
 }
@@ -336,9 +356,9 @@ fn reordering_keyed_children_repositions_them_without_relaying_out_children() {
     assert_eq!(
         tree.node_ref(previous[0])
             .unwrap()
-            .placement
+            .placement()
             .unwrap()
-            .affine,
+            .affine(),
         translation(5.0, 0.0, 0.0)
     );
     for child in &view.children {

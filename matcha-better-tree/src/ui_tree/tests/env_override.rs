@@ -1,18 +1,16 @@
 use matcha_window::event::window_event::WindowEvent;
 use matcha_window::headless_interface::HeadlessEventLoop;
+use web_time::Instant;
 
 use super::*;
-use crate::ui_tree::window::{Apply, Window, WindowConfig, WindowRegistry};
+use crate::app::window_ui::WindowedUi;
+use crate::window::{Apply, Window, WindowConfig};
 
 struct DpiFromViewport(ProbeView);
 struct DpiFromViewportWidget;
 
 impl View for DpiFromViewport {
     type ChildData = ();
-
-    fn label(&self) -> Option<&str> {
-        None
-    }
 
     fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
         ctx.child(&self.0);
@@ -49,8 +47,7 @@ impl Widget for DpiFromViewportWidget {
                 }
             };
             check_scales(ctx, [dpi, dpi, dpi * 2.0]);
-            let mut independent = Context::new(ctx.window_registry());
-            check_scales(&mut independent, [dpi * 3.0, dpi * 3.0, dpi * 4.0]);
+            check_scales(ctx, [dpi * 3.0, dpi * 3.0, dpi * 4.0]);
         });
     }
 
@@ -69,26 +66,21 @@ fn local_dpi_keys_child_geometry_inside_a_resized_window() {
         });
     let event_loop = HeadlessEventLoop::new();
     let mut open = windows::headless_factory(&event_loop);
-    let mut registry = WindowRegistry::default();
-    let mut root = Context::new(&mut registry);
-    let mut ctx = root.with_window_factory(&mut open);
-    let mut tree = UiTree::new();
-    tree.try_update(&view, &mut ctx).unwrap();
-    let id = ctx.window_registry().ids()[0];
-    assert!(tree.layout_window(id, &mut ctx));
-    let next_time = ctx.frame_time() + std::time::Duration::from_secs(1);
-    assert!(tree.layout_window(id, &mut ctx.reborrow().with_frame_time(next_time)));
-    ctx.window_registry()
-        .window(id)
-        .unwrap()
-        .request_inner_size(300, 80);
+    let mut ui = WindowedUi::new();
+    let now = Instant::now();
+    ui.try_update(&view, now, true, &mut open).unwrap();
+    let id = ui.window_ids()[0];
+    assert!(ui.layout_window(id, now));
+    let next_time = now + std::time::Duration::from_secs(1);
+    assert!(ui.layout_window(id, next_time));
+    ui.window(id).unwrap().request_inner_size(300, 80);
     let event = WindowEvent::Resized {
         inner_size: [300.0, 80.0],
         outer_size: [300.0, 80.0],
     };
-    assert!(tree.window_event(id, &event, &mut ctx).is_some());
-    assert!(tree.layout_window(id, &mut ctx));
-    tree.render_window(id, &mut ctx).unwrap();
+    assert!(ui.window_event(id, &event).is_some());
+    assert!(ui.layout_window(id, next_time));
+    ui.render_window(id, next_time).unwrap();
     let observed = observed.lock().unwrap();
     for phase in ["measure", "layout"] {
         let samples: Vec<_> = observed

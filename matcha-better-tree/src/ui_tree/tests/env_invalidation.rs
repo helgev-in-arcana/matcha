@@ -1,7 +1,9 @@
 use super::*;
-use crate::ui_tree::window::{Apply, Window, WindowConfig, WindowRegistry};
+use crate::app::window_ui::WindowedUi;
+use crate::window::{Apply, Window, WindowConfig};
 use matcha_window::event::window_event::WindowEvent;
 use matcha_window::headless_interface::HeadlessEventLoop;
+use web_time::Instant;
 
 const FIRST: Constraints = Constraints {
     x: [0.0, 1.0],
@@ -92,50 +94,54 @@ fn resize_refreshes_layout_using_an_earlier_measurement_including_a_cache_hit() 
             inner_size: Some(Apply::Init([100, 80].into())),
             ..WindowConfig::default()
         });
-        let mut registry = WindowRegistry::default();
+        let mut ui = WindowedUi::new();
         let event_loop = HeadlessEventLoop::new();
         let mut open = super::windows::headless_factory(&event_loop);
-        let mut root_ctx = Context::new(&mut registry);
-        let mut ctx = root_ctx.with_window_factory(&mut open);
-        let mut tree = UiTree::new();
-        tree.update(&window, &mut ctx);
-        let root = tree.root.unwrap();
-        let id = super::windows::native_id(&tree, root, &mut ctx);
-        let content = child_at(&tree, root, 0);
-        let parent = child_at(&tree, content, 0);
-        let leaf = child_at(&tree, parent, 0);
-        let _ = tree.poll_window(id, &mut ctx);
+        let now = Instant::now();
+        ui.try_update(&window, now, true, &mut open).unwrap();
+        let root = ui.tree().root.unwrap();
+        let id = super::windows::native_id(&ui, root);
+        let content = child_at(ui.tree(), root, 0);
+        let parent = child_at(ui.tree(), content, 0);
+        let leaf = child_at(ui.tree(), parent, 0);
+        let _ = ui.poll_window(id, now);
         if preheat_first {
-            tree.measure_node(leaf, FIRST, &mut ctx.unobserved().with_window(id));
+            ui.measure_window_node(id, leaf, FIRST, now);
         }
-        tree.layout_window(id, &mut ctx);
+        ui.layout_window(id, now);
         assert_eq!(*calls.lock().unwrap(), [FIRST, Constraints::default()]);
         assert_eq!(
-            tree.node_ref(leaf).unwrap().placement.unwrap().bounds.x,
+            ui.tree()
+                .node_ref(leaf)
+                .unwrap()
+                .placement()
+                .unwrap()
+                .bounds()
+                .x,
             100.0
         );
         assert_eq!(
-            tree.node_ref(leaf)
-                .unwrap()
-                .env_reads
-                .get(ReadPhase::Measure),
-            Some(EnvReads::empty())
+            ui.tree().node_ref(leaf).unwrap().caches().measure_deps(),
+            Some(EnvMask::empty())
         );
 
-        ctx.window_registry()
-            .window(id)
-            .unwrap()
-            .request_inner_size(160, 80);
+        ui.window(id).unwrap().request_inner_size(160, 80);
         let resize = WindowEvent::Resized {
             inner_size: [160.0, 80.0],
             outer_size: [160.0, 80.0],
         };
-        tree.window_event(id, &resize, &mut ctx);
-        let update = tree.poll_window(id, &mut ctx).unwrap().update;
+        ui.window_event(id, &resize);
+        let update = ui.poll_window(id, now).unwrap().update;
         assert!(update.contains(UpdateResult::LAYOUT));
-        tree.layout_window(id, &mut ctx);
+        ui.layout_window(id, now);
         assert_eq!(
-            tree.node_ref(leaf).unwrap().placement.unwrap().bounds.x,
+            ui.tree()
+                .node_ref(leaf)
+                .unwrap()
+                .placement()
+                .unwrap()
+                .bounds()
+                .x,
             160.0
         );
         assert_eq!(
@@ -244,43 +250,49 @@ fn resize_replays_placement_when_measure_and_layout_previously_overwrote_each_ot
             inner_size: Some(Apply::Init([100, 80].into())),
             ..WindowConfig::default()
         });
-        let mut registry = WindowRegistry::default();
+        let mut ui = WindowedUi::new();
         let event_loop = HeadlessEventLoop::new();
         let mut open = super::windows::headless_factory(&event_loop);
-        let mut root_ctx = Context::new(&mut registry);
-        let mut ctx = root_ctx.with_window_factory(&mut open);
-        let mut tree = UiTree::new();
-        tree.update(&window, &mut ctx);
-        let root = tree.root.unwrap();
-        let id = super::windows::native_id(&tree, root, &mut ctx);
-        let host = child_at(&tree, root, 0);
-        let mixed = child_at(&tree, host, 0);
-        let leaf = child_at(&tree, mixed, 0);
-        let _ = tree.poll_window(id, &mut ctx);
-        tree.layout_window(id, &mut ctx);
-        tree.render_window(id, &mut ctx).unwrap();
+        let now = Instant::now();
+        ui.try_update(&window, now, true, &mut open).unwrap();
+        let root = ui.tree().root.unwrap();
+        let id = super::windows::native_id(&ui, root);
+        let host = child_at(ui.tree(), root, 0);
+        let mixed = child_at(ui.tree(), host, 0);
+        let leaf = child_at(ui.tree(), mixed, 0);
+        let _ = ui.poll_window(id, now);
+        ui.layout_window(id, now);
+        ui.render_window(id, now).unwrap();
         assert_eq!(
-            tree.node_ref(leaf).unwrap().placement.unwrap().bounds.x,
+            ui.tree()
+                .node_ref(leaf)
+                .unwrap()
+                .placement()
+                .unwrap()
+                .bounds()
+                .x,
             before_resize
         );
 
-        ctx.window_registry()
-            .window(id)
-            .unwrap()
-            .request_inner_size(160, 80);
-        tree.window_event(
+        ui.window(id).unwrap().request_inner_size(160, 80);
+        ui.window_event(
             id,
             &WindowEvent::Resized {
                 inner_size: [160.0, 80.0],
                 outer_size: [160.0, 80.0],
             },
-            &mut ctx,
         );
-        let _ = tree.poll_window(id, &mut ctx);
-        tree.layout_window(id, &mut ctx);
-        tree.render_window(id, &mut ctx).unwrap();
+        let _ = ui.poll_window(id, now);
+        ui.layout_window(id, now);
+        ui.render_window(id, now).unwrap();
         assert_eq!(
-            tree.node_ref(leaf).unwrap().placement.unwrap().bounds.x,
+            ui.tree()
+                .node_ref(leaf)
+                .unwrap()
+                .placement()
+                .unwrap()
+                .bounds()
+                .x,
             after_resize
         );
     }

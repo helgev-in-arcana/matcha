@@ -1,6 +1,7 @@
 use super::*;
 use crate::metrics::Position;
-use crate::ui_tree::widget::{ControlFlow, Lifecycle, PollInfo, WidgetPhase};
+use crate::ui_tree::widget::{Lifecycle, NextPoll, PollInfo, WidgetPhase};
+use matcha_window::adapter::ControlFlow;
 use matcha_window::application::Application;
 use std::{marker::PhantomData, time::Duration};
 use web_time::Instant;
@@ -62,12 +63,12 @@ impl<V: View> Widget for BranchWidget<V> {
                 if ctx.frame_time() >= t {
                     return info.phase.default_lifecycle();
                 }
-                ControlFlow::WaitUntil(t)
+                NextPoll::WaitUntil(t)
             }
             WidgetPhase::Exiting if ctx.frame_time() >= self.exit_at => {
                 return info.phase.default_lifecycle();
             }
-            WidgetPhase::Exiting => ControlFlow::WaitUntil(self.exit_at),
+            WidgetPhase::Exiting => NextPoll::WaitUntil(self.exit_at),
             WidgetPhase::Active => return info.phase.default_lifecycle(),
         };
         Lifecycle::Keep {
@@ -184,7 +185,7 @@ fn presence_wakes_and_reflows_its_window_and_app_removes_undriven_hosts() {
     app.request.as_ref().unwrap().request();
     app.ui_command(&event_loop, ());
     assert!(
-        app.windows.ids().is_empty(),
+        app.ui.window_ids().is_empty(),
         "App only polls native window contents; an outside host cannot wait for an exit poll"
     );
 }
@@ -287,8 +288,8 @@ fn retiring_an_ordinary_branch_closes_its_nested_os_window_on_omission() {
     app.request.as_ref().unwrap().request();
     app.ui_command(&event_loop, ());
     app.about_to_wait(&event_loop);
-    assert!(app.windows.window(inner).is_none());
-    assert_eq!(app.windows.ids(), [outer]);
+    assert!(app.ui.window(inner).is_none());
+    assert_eq!(app.ui.window_ids(), [outer]);
     assert_eq!(event_loop.control_flow(), ControlFlow::WaitUntil(exit));
     app.render(outer);
     assert_eq!(

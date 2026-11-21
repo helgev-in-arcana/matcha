@@ -1,42 +1,41 @@
 use super::*;
-use crate::ui_tree::window::WindowRegistry;
-
-fn measure_child(tree: &mut UiTree, child: UiId, ctx: &mut Context) -> Bounds {
-    tree.measure_node(child, Constraints::default(), ctx).0
-}
+use crate::ui_tree::cache::Cache;
 
 #[test]
 fn layout_invalidation_recomputes_measurement_and_layout_but_keeps_drawing() {
     let observations = Arc::default();
     let (mut tree, _, child) = setup(ProbeView(Arc::clone(&observations)));
-    let mut registry = WindowRegistry::default();
-    let mut context = Context::new(&mut registry);
-    assert_eq!(measure_child(&mut tree, child, &mut context).x, 10.0);
-    tree.layout(bounds(), &mut context);
-    tree.render(&mut context).unwrap();
+    let mut services = Services::new();
+    let env = FrameEnv::default();
+    assert_eq!(
+        measure_test(&mut tree, child, Constraints::default(), env, &mut services).x,
+        10.0
+    );
+    tree.layout(bounds(), env, &mut services);
+    tree.render(env, &mut services).unwrap();
 
     tree.clear_caches(UpdateResult::LAYOUT);
-    let mut context = context.reborrow().with_dpi(2.0);
-    assert!(
-        tree.node_ref(child)
-            .unwrap()
-            .measure_cache
-            .value()
-            .is_none()
-    );
+    let env = env.with_dpi(2.0);
+    assert!(!tree.node_ref(child).unwrap().caches().has_measure());
     assert!(matches!(
-        tree.render(&mut context),
-        Err(UiError::LayoutRequired)
+        tree.render(env, &mut services),
+        Err(RenderError::LayoutRequired)
     ));
     // Recomputing measurement must not make layout valid again.
-    assert_eq!(measure_child(&mut tree, child, &mut context).x, 20.0);
+    assert_eq!(
+        measure_test(&mut tree, child, Constraints::default(), env, &mut services).x,
+        20.0
+    );
     assert!(matches!(
-        tree.render(&mut context),
-        Err(UiError::LayoutRequired)
+        tree.render(env, &mut services),
+        Err(RenderError::LayoutRequired)
     ));
-    tree.layout(bounds(), &mut context);
-    tree.render(&mut context).unwrap();
-    assert_eq!(measure_child(&mut tree, child, &mut context).x, 20.0);
+    tree.layout(bounds(), env, &mut services);
+    tree.render(env, &mut services).unwrap();
+    assert_eq!(
+        measure_test(&mut tree, child, Constraints::default(), env, &mut services).x,
+        20.0
+    );
     let observed = observations.lock().unwrap();
     assert_eq!(observed.measure_calls, 2);
     assert_eq!(observed.layout_calls, 2);
@@ -47,51 +46,41 @@ fn layout_invalidation_recomputes_measurement_and_layout_but_keeps_drawing() {
 fn clearing_selected_caches_preserves_other_results_and_placement() {
     let observations = Arc::default();
     let (mut tree, _, child) = setup(ProbeView(Arc::clone(&observations)));
-    let mut registry = WindowRegistry::default();
-    let mut context = Context::new(&mut registry);
-    measure_child(&mut tree, child, &mut context);
-    tree.layout(bounds(), &mut context);
-    tree.render(&mut context).unwrap();
-    let placement = tree.node_ref(child).unwrap().placement.unwrap();
+    let mut services = Services::new();
+    let env = FrameEnv::default();
+    measure_test(&mut tree, child, Constraints::default(), env, &mut services);
+    tree.layout(bounds(), env, &mut services);
+    tree.render(env, &mut services).unwrap();
+    let placement = tree.node_ref(child).unwrap().placement().unwrap();
 
     tree.clear_caches(UpdateResult::RENDER);
     assert!(
         tree.nodes
             .iter()
-            .all(|(_, node)| node.render_cache.get(&()).is_none())
+            .all(|(_, node)| !node.caches().has_render())
     );
-    assert!(
-        tree.node_ref(child)
-            .unwrap()
-            .measure_cache
-            .value()
-            .is_some()
-    );
+    assert!(tree.node_ref(child).unwrap().caches().has_measure());
     assert_eq!(
-        tree.node_ref(child).unwrap().placement.unwrap().affine,
-        placement.affine
+        tree.node_ref(child).unwrap().placement().unwrap().affine(),
+        placement.affine()
     );
-    tree.layout(bounds(), &mut context);
-    tree.render(&mut context).unwrap();
+    tree.layout(bounds(), env, &mut services);
+    tree.render(env, &mut services).unwrap();
     assert_eq!(observations.lock().unwrap().layout_calls, 1);
     assert_eq!(observations.lock().unwrap().render_calls, 2);
 
     tree.clear_caches(UpdateResult::LAYOUT);
-    assert!(tree.nodes.iter().all(
-        |(_, node)| node.measure_cache.value().is_none() && node.layout_cache.value().is_none()
-    ));
     assert!(
-        tree.node_ref(child)
-            .unwrap()
-            .render_cache
-            .get(&())
-            .is_some()
+        tree.nodes
+            .iter()
+            .all(|(_, node)| !node.caches().has_measure() && !node.caches().has_layout())
     );
+    assert!(tree.node_ref(child).unwrap().caches().has_render());
     tree.clear_caches(UpdateResult::RENDER);
     tree.clear_caches(UpdateResult::empty());
     assert!(matches!(
-        tree.render(&mut context),
-        Err(UiError::LayoutRequired)
+        tree.render(env, &mut services),
+        Err(RenderError::LayoutRequired)
     ));
 }
 

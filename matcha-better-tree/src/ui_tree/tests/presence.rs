@@ -1,8 +1,9 @@
 use std::time::Duration;
 
 use super::*;
-use crate::ui_tree::widget::{ControlFlow, Lifecycle, PollInfo, WidgetPhase};
-use crate::ui_tree::window::WindowRegistry;
+use crate::app::window_ui::WindowedUi;
+use crate::ui_tree::widget::{Lifecycle, NextPoll, PollInfo, WidgetPhase};
+use crate::window::Window;
 use web_time::Instant;
 
 const DELAY: Duration = Duration::from_millis(30);
@@ -26,7 +27,7 @@ struct Item {
     key: u64,
     enter_at: Option<Instant>,
     retain: bool,
-    wake: ControlFlow,
+    wake: NextPoll,
     trace: Arc<Mutex<Trace>>,
     children: Vec<(u16, Item)>,
 }
@@ -37,7 +38,7 @@ impl Item {
             key,
             enter_at: None,
             retain: false,
-            wake: ControlFlow::Wait,
+            wake: NextPoll::Wait,
             trace: Arc::default(),
             children: vec![],
         }
@@ -55,7 +56,7 @@ struct ItemWidget {
     enter_at: Option<Instant>,
     exit_at: Option<Instant>,
     retain: bool,
-    wake: ControlFlow,
+    wake: NextPoll,
 }
 
 impl View for Item {
@@ -63,9 +64,6 @@ impl View for Item {
 
     fn key(&self) -> Option<u64> {
         Some(self.key)
-    }
-    fn label(&self) -> Option<&str> {
-        None
     }
     fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_, Slot>) -> impl Widget<V = Self> {
         self.trace.lock().unwrap().builds += 1;
@@ -111,10 +109,10 @@ impl Widget for ItemWidget {
                 if deadline <= ctx.frame_time() {
                     return Lifecycle::Enter {
                         update: UpdateResult::empty(),
-                        next_poll: ControlFlow::Wait,
+                        next_poll: NextPoll::Wait,
                     };
                 }
-                ControlFlow::WaitUntil(deadline)
+                NextPoll::WaitUntil(deadline)
             }
             WidgetPhase::Active => self.wake,
             WidgetPhase::Exiting if self.retain => {
@@ -123,7 +121,7 @@ impl Widget for ItemWidget {
                 if deadline <= now {
                     return Lifecycle::FinishExit;
                 }
-                ControlFlow::WaitUntil(deadline)
+                NextPoll::WaitUntil(deadline)
             }
             phase => return phase.default_lifecycle(),
         };
@@ -165,8 +163,8 @@ impl Widget for ItemWidget {
 #[test]
 fn pending_subtree_enters_before_parent_poll_and_only_then_participates() {
     let now = Instant::now();
-    let mut registry = WindowRegistry::default();
-    let mut ctx = Context::new(&mut registry).with_frame_time(now);
+    let env = FrameEnv::default().with_frame_time(now);
+    let mut services = Services::new();
     let mut tree = UiTree::new();
     let mut root = Item::new(0);
     let mut child = Item::new(1);
@@ -175,16 +173,16 @@ fn pending_subtree_enters_before_parent_poll_and_only_then_participates() {
     let leaf = grandchild.trace.clone();
     child.children.push((0, grandchild));
     root.children.push((20, child));
-    tree.update(&root, &mut ctx);
+    tree.update(&root, env, &mut services);
     for elapsed in [Duration::ZERO, DELAY / 2] {
-        let mut early = ctx.reborrow().with_frame_time(now + elapsed);
+        let early = env.with_frame_time(now + elapsed);
         assert_eq!(
-            tree.poll(&mut early).next_poll,
-            ControlFlow::WaitUntil(now + DELAY)
+            tree.poll(early, &mut services).next_poll,
+            NextPoll::WaitUntil(now + DELAY)
         );
-        tree.layout(bounds(), &mut early);
-        tree.render(&mut early).unwrap();
-        let _ = tree.input(&mouse_event(25., 5.), &mut early);
+        tree.layout(bounds(), early, &mut services);
+        tree.render(early, &mut services).unwrap();
+        let _ = tree.input(&mouse_event(25., 5.), early, &mut services);
     }
     let leaf_trace = leaf.lock().unwrap();
     assert_eq!(
@@ -199,17 +197,17 @@ fn pending_subtree_enters_before_parent_poll_and_only_then_participates() {
     drop(leaf_trace);
     assert_eq!(root.trace.lock().unwrap().layouts, [vec![]]);
 
-    let mut due = ctx.reborrow().with_frame_time(now + DELAY);
-    let result = tree.poll(&mut due);
+    let due = env.with_frame_time(now + DELAY);
+    let result = tree.poll(due, &mut services);
     assert!(result.update.contains(UpdateResult::LAYOUT));
-    assert_eq!(result.next_poll, ControlFlow::Wait);
+    assert_eq!(result.next_poll, NextPoll::Wait);
     assert_eq!(
         root.trace.lock().unwrap().polls.last(),
         Some(&(WidgetPhase::Active, true))
     );
-    tree.layout(bounds(), &mut due);
-    tree.render(&mut due).unwrap();
-    let _ = tree.input(&mouse_event(25., 5.), &mut due);
+    tree.layout(bounds(), due, &mut services);
+    tree.render(due, &mut services).unwrap();
+    let _ = tree.input(&mouse_event(25., 5.), due, &mut services);
     let leaf_trace = leaf.lock().unwrap();
     assert_eq!(
         (leaf_trace.measures, leaf_trace.renders, leaf_trace.inputs),
@@ -217,7 +215,7 @@ fn pending_subtree_enters_before_parent_poll_and_only_then_participates() {
     );
     drop(leaf_trace);
     assert_eq!(root.trace.lock().unwrap().layouts, [vec![], vec![20]]);
-    assert_eq!(tree.poll(&mut due), PollSummary::default());
+    assert_eq!(tree.poll(due, &mut services), PollSummary::default());
     assert_eq!(
         root.trace.lock().unwrap().polls.last(),
         Some(&(WidgetPhase::Active, false))
@@ -227,45 +225,45 @@ fn pending_subtree_enters_before_parent_poll_and_only_then_participates() {
 #[test]
 fn retirement_keeps_slot_and_order_blocks_subtree_input_and_discards_subtree_wake() {
     let now = Instant::now();
-    let mut registry = WindowRegistry::default();
-    let mut ctx = Context::new(&mut registry).with_frame_time(now);
+    let env = FrameEnv::default().with_frame_time(now);
+    let mut services = Services::new();
     let mut root = Item::new(0);
     let mut b = Item::new(2);
     b.retain = true;
     let departing = b.trace.clone();
     let mut grandchild = Item::new(4);
-    grandchild.wake = ControlFlow::WaitUntil(now + DELAY * 3);
+    grandchild.wake = NextPoll::WaitUntil(now + DELAY * 3);
     let leaf = grandchild.trace.clone();
     b.children.push((0, grandchild));
     root.children
         .extend([(0, Item::new(1)), (20, b), (40, Item::new(3))]);
     let mut tree = UiTree::new();
-    tree.update(&root, &mut ctx);
-    let _ = tree.poll(&mut ctx);
-    tree.layout(bounds(), &mut ctx);
-    let _ = tree.input(&mouse_event(25., 5.), &mut ctx);
+    tree.update(&root, env, &mut services);
+    let _ = tree.poll(env, &mut services);
+    tree.layout(bounds(), env, &mut services);
+    let _ = tree.input(&mouse_event(25., 5.), env, &mut services);
     assert_eq!(leaf.lock().unwrap().inputs, 1);
 
     root.children.remove(1);
-    tree.update(&root, &mut ctx);
+    tree.update(&root, env, &mut services);
     assert_eq!(
-        tree.poll(&mut ctx).next_poll,
-        ControlFlow::WaitUntil(now + DELAY)
+        tree.poll(env, &mut services).next_poll,
+        NextPoll::WaitUntil(now + DELAY)
     );
-    let mut early = ctx.reborrow().with_frame_time(now + DELAY / 2);
-    tree.update(&root, &mut early);
+    let early = env.with_frame_time(now + DELAY / 2);
+    tree.update(&root, early, &mut services);
     assert_eq!(
-        tree.poll(&mut early).next_poll,
-        ControlFlow::WaitUntil(now + DELAY)
+        tree.poll(early, &mut services).next_poll,
+        NextPoll::WaitUntil(now + DELAY)
     );
     assert_eq!(
         root.trace.lock().unwrap().polls.last(),
         Some(&(WidgetPhase::Active, false))
     );
     let resized = Bounds { x: 80., ..bounds() };
-    tree.layout(resized, &mut early);
-    tree.render(&mut early).unwrap();
-    let _ = tree.input(&mouse_event(25., 5.), &mut early);
+    tree.layout(resized, early, &mut services);
+    tree.render(early, &mut services).unwrap();
+    let _ = tree.input(&mouse_event(25., 5.), early, &mut services);
     assert_eq!(
         root.trace.lock().unwrap().layouts.last(),
         Some(&vec![0, 20, 40])
@@ -273,11 +271,11 @@ fn retirement_keeps_slot_and_order_blocks_subtree_input_and_discards_subtree_wak
     assert_eq!(leaf.lock().unwrap().renders, 1);
     assert_eq!(leaf.lock().unwrap().inputs, 1);
 
-    let mut due = ctx.reborrow().with_frame_time(now + DELAY);
-    let result = tree.poll(&mut due);
+    let due = env.with_frame_time(now + DELAY);
+    let result = tree.poll(due, &mut services);
     assert_eq!(
         result.next_poll,
-        ControlFlow::Wait,
+        NextPoll::Wait,
         "the removed grandchild's deadline must not survive"
     );
     assert!(result.update.contains(UpdateResult::LAYOUT));
@@ -287,7 +285,7 @@ fn retirement_keeps_slot_and_order_blocks_subtree_input_and_discards_subtree_wak
         root.trace.lock().unwrap().polls.last(),
         Some(&(WidgetPhase::Active, true))
     );
-    tree.layout(resized, &mut due);
+    tree.layout(resized, due, &mut services);
     assert_eq!(
         root.trace.lock().unwrap().layouts.last(),
         Some(&vec![0, 40])
@@ -297,27 +295,30 @@ fn retirement_keeps_slot_and_order_blocks_subtree_input_and_discards_subtree_wak
 #[test]
 fn redeclaring_same_key_revives_original_widget_and_cancels_its_old_deadline() {
     let now = Instant::now();
-    let mut registry = WindowRegistry::default();
-    let mut ctx = Context::new(&mut registry).with_frame_time(now);
+    let env = FrameEnv::default().with_frame_time(now);
+    let mut services = Services::new();
     let mut tree = UiTree::new();
     let mut root = Item::new(0);
     let mut child = Item::new(1);
     child.retain = true;
     let item = child.trace.clone();
     root.children.push((1, child));
-    tree.update(&root, &mut ctx);
+    tree.update(&root, env, &mut services);
     let (_, child) = root.children.pop().unwrap();
-    tree.update(&root, &mut ctx);
+    tree.update(&root, env, &mut services);
     assert_eq!(
-        tree.poll(&mut ctx).next_poll,
-        ControlFlow::WaitUntil(now + DELAY)
+        tree.poll(env, &mut services).next_poll,
+        NextPoll::WaitUntil(now + DELAY)
     );
     root.children.push((20, child));
-    tree.update(&root, &mut ctx);
-    let mut past_exit = ctx.reborrow().with_frame_time(now + DELAY * 2);
-    assert_eq!(tree.poll(&mut past_exit).next_poll, ControlFlow::Wait);
-    tree.layout(bounds(), &mut past_exit);
-    let _ = tree.input(&mouse_event(25., 5.), &mut past_exit);
+    tree.update(&root, env, &mut services);
+    let past_exit = env.with_frame_time(now + DELAY * 2);
+    assert_eq!(
+        tree.poll(past_exit, &mut services).next_poll,
+        NextPoll::Wait
+    );
+    tree.layout(bounds(), past_exit, &mut services);
+    let _ = tree.input(&mouse_event(25., 5.), past_exit, &mut services);
     let item = item.lock().unwrap();
     assert_eq!((item.builds, item.drops, item.inputs), (1, 0, 1));
     assert_eq!(item.polls.last().unwrap().0, WidgetPhase::Active);
@@ -326,19 +327,19 @@ fn redeclaring_same_key_revives_original_widget_and_cancels_its_old_deadline() {
 
 #[test]
 fn redeclaration_before_first_exit_poll_keeps_the_keyed_instance() {
-    let mut registry = WindowRegistry::default();
-    let mut ctx = Context::new(&mut registry);
+    let mut services = Services::new();
+    let env = FrameEnv::default();
     let mut tree = UiTree::new();
     let mut root = Item::new(0);
     let item = Item::new(1);
     let trace = item.trace.clone();
     root.children.push((10, item));
-    tree.update(&root, &mut ctx);
+    tree.update(&root, env, &mut services);
     let (_, item) = root.children.pop().unwrap();
-    tree.update(&root, &mut ctx);
+    tree.update(&root, env, &mut services);
     root.children.push((20, item));
-    tree.update(&root, &mut ctx);
-    let _ = tree.poll(&mut ctx);
+    tree.update(&root, env, &mut services);
+    let _ = tree.poll(env, &mut services);
     let trace = trace.lock().unwrap();
     assert_eq!((trace.builds, trace.drops), (1, 0));
     assert_eq!(trace.polls, [(WidgetPhase::Active, false)]);
@@ -347,43 +348,43 @@ fn redeclaration_before_first_exit_poll_keeps_the_keyed_instance() {
 #[test]
 fn revival_then_second_omission_before_poll_restarts_the_exit_deadline() {
     let now = Instant::now();
-    let mut registry = WindowRegistry::default();
-    let mut ctx = Context::new(&mut registry).with_frame_time(now);
+    let env = FrameEnv::default().with_frame_time(now);
+    let mut services = Services::new();
     let mut tree = UiTree::new();
     let mut root = Item::new(0);
     let mut item = Item::new(1);
     item.retain = true;
     let trace = item.trace.clone();
     root.children.push((10, item));
-    tree.update(&root, &mut ctx);
+    tree.update(&root, env, &mut services);
     let (_, item) = root.children.pop().unwrap();
-    tree.update(&root, &mut ctx);
+    tree.update(&root, env, &mut services);
     assert_eq!(
-        tree.poll(&mut ctx).next_poll,
-        ControlFlow::WaitUntil(now + DELAY)
+        tree.poll(env, &mut services).next_poll,
+        NextPoll::WaitUntil(now + DELAY)
     );
 
     root.children.push((10, item));
-    tree.update(&root, &mut ctx);
+    tree.update(&root, env, &mut services);
     root.children.clear();
-    tree.update(&root, &mut ctx);
-    let mut second = ctx.reborrow().with_frame_time(now + DELAY);
+    tree.update(&root, env, &mut services);
+    let second = env.with_frame_time(now + DELAY);
     assert_eq!(
-        tree.poll(&mut second).next_poll,
-        ControlFlow::WaitUntil(now + DELAY * 2)
+        tree.poll(second, &mut services).next_poll,
+        NextPoll::WaitUntil(now + DELAY * 2)
     );
     assert_eq!(trace.lock().unwrap().drops, 0);
 
-    let mut due = ctx.reborrow().with_frame_time(now + DELAY * 2);
-    assert_eq!(tree.poll(&mut due).next_poll, ControlFlow::Wait);
+    let due = env.with_frame_time(now + DELAY * 2);
+    assert_eq!(tree.poll(due, &mut services).next_poll, NextPoll::Wait);
     assert_eq!(trace.lock().unwrap().drops, 1);
 }
 
 #[test]
 fn cancelling_pending_child_neither_requests_exit_nor_changes_active_children() {
     let now = Instant::now();
-    let mut registry = WindowRegistry::default();
-    let mut ctx = Context::new(&mut registry).with_frame_time(now);
+    let env = FrameEnv::default().with_frame_time(now);
+    let mut services = Services::new();
     let mut tree = UiTree::new();
     let mut root = Item::new(0);
     let mut child = Item::new(1);
@@ -391,14 +392,14 @@ fn cancelling_pending_child_neither_requests_exit_nor_changes_active_children() 
     child.retain = true;
     let item = child.trace.clone();
     root.children.push((0, child));
-    tree.update(&root, &mut ctx);
+    tree.update(&root, env, &mut services);
     assert_eq!(
-        tree.poll(&mut ctx).next_poll,
-        ControlFlow::WaitUntil(now + DELAY)
+        tree.poll(env, &mut services).next_poll,
+        NextPoll::WaitUntil(now + DELAY)
     );
     root.children.clear();
-    tree.update(&root, &mut ctx);
-    assert_eq!(tree.poll(&mut ctx), PollSummary::default());
+    tree.update(&root, env, &mut services);
+    assert_eq!(tree.poll(env, &mut services), PollSummary::default());
     assert_eq!(
         root.trace.lock().unwrap().polls.last(),
         Some(&(WidgetPhase::Active, false))
@@ -411,8 +412,8 @@ fn cancelling_pending_child_neither_requests_exit_nor_changes_active_children() 
 #[test]
 fn finishing_parent_discards_its_retained_descendants_and_their_wake() {
     let now = Instant::now();
-    let mut registry = WindowRegistry::default();
-    let mut ctx = Context::new(&mut registry).with_frame_time(now);
+    let env = FrameEnv::default().with_frame_time(now);
+    let mut services = Services::new();
     let mut tree = UiTree::new();
     let mut root = Item::new(0);
     let mut parent = Item::new(1);
@@ -421,18 +422,18 @@ fn finishing_parent_discards_its_retained_descendants_and_their_wake() {
     let trace = child.trace.clone();
     parent.children.push((0, child));
     root.children.push((0, parent));
-    tree.update(&root, &mut ctx);
+    tree.update(&root, env, &mut services);
 
     root.children[0].1.children.clear();
-    tree.update(&root, &mut ctx);
+    tree.update(&root, env, &mut services);
     assert_eq!(
-        tree.poll(&mut ctx).next_poll,
-        ControlFlow::WaitUntil(now + DELAY)
+        tree.poll(env, &mut services).next_poll,
+        NextPoll::WaitUntil(now + DELAY)
     );
     root.children.clear();
-    tree.update(&root, &mut ctx);
+    tree.update(&root, env, &mut services);
     assert_eq!(trace.lock().unwrap().drops, 0);
-    assert_eq!(tree.poll(&mut ctx).next_poll, ControlFlow::Wait);
+    assert_eq!(tree.poll(env, &mut services).next_poll, NextPoll::Wait);
     let trace = trace.lock().unwrap();
     assert_eq!(trace.drops, 1);
     assert_eq!(trace.polls, [(WidgetPhase::Exiting, false); 2]);
@@ -440,21 +441,21 @@ fn finishing_parent_discards_its_retained_descendants_and_their_wake() {
 
 #[test]
 fn reordering_siblings_keeps_the_retiring_link_before_its_old_successor() {
-    let mut registry = WindowRegistry::default();
-    let mut ctx = Context::new(&mut registry);
+    let mut services = Services::new();
+    let env = FrameEnv::default();
     let mut tree = UiTree::new();
     let mut root = Item::new(0);
     let mut middle = Item::new(2);
     middle.retain = true;
     root.children = vec![(10, Item::new(1)), (20, middle), (30, Item::new(3))];
-    tree.update(&root, &mut ctx);
-    let _ = tree.poll(&mut ctx);
+    tree.update(&root, env, &mut services);
+    let _ = tree.poll(env, &mut services);
 
     root.children.remove(1);
     root.children.swap(0, 1);
-    tree.update(&root, &mut ctx);
-    let _ = tree.poll(&mut ctx);
-    tree.layout(bounds(), &mut ctx);
+    tree.update(&root, env, &mut services);
+    let _ = tree.poll(env, &mut services);
+    tree.layout(bounds(), env, &mut services);
     {
         let trace = root.trace.lock().unwrap();
         assert_eq!(trace.polls.last(), Some(&(WidgetPhase::Active, true)));
@@ -463,9 +464,9 @@ fn reordering_siblings_keeps_the_retiring_link_before_its_old_successor() {
 
     // Changing just the surviving sibling's properties requires layout, not a membership notice.
     root.children[0].0 = 31;
-    tree.update(&root, &mut ctx);
-    let _ = tree.poll(&mut ctx);
-    tree.layout(bounds(), &mut ctx);
+    tree.update(&root, env, &mut services);
+    let _ = tree.poll(env, &mut services);
+    tree.layout(bounds(), env, &mut services);
     let trace = root.trace.lock().unwrap();
     assert_eq!(trace.polls.last(), Some(&(WidgetPhase::Active, false)));
     assert_eq!(trace.layouts.last(), Some(&vec![20, 31, 10]));
@@ -475,33 +476,35 @@ fn reordering_siblings_keeps_the_retiring_link_before_its_old_successor() {
 fn replacing_window_with_declaration_host_does_not_leave_reused_content_waiting_for_poll() {
     let event_loop = matcha_window::headless_interface::HeadlessEventLoop::new();
     let mut open = super::windows::headless_factory(&event_loop);
-    let mut windows = WindowRegistry::default();
-    let mut root_ctx = Context::new(&mut windows);
-    let mut ctx = root_ctx.for_window_declarations(&mut open);
-    let mut tree = UiTree::new();
+    let mut ui = WindowedUi::new();
+    let now = Instant::now();
     let mut item = Item::new(1);
-    item.enter_at = Some(ctx.frame_time() + DELAY);
-    tree.update(&crate::ui_tree::window::Window::new(item), &mut ctx);
-    let root = tree.root.unwrap();
-    let child = child_at(&tree, root, 0);
+    item.enter_at = Some(now + DELAY);
+    ui.try_update(&Window::new(item), now, false, &mut open)
+        .unwrap();
+    let root = ui.tree().root.unwrap();
+    let child = child_at(ui.tree(), root, 0);
     assert_eq!(
-        tree.node_ref(child).unwrap().phase,
+        ui.tree().node_ref(child).unwrap().phase(),
         WidgetPhase::PendingEnter
     );
 
     let mut host = Item::new(0);
     host.children.push((0, Item::new(1)));
-    tree.update(&host, &mut ctx);
-    assert!(ctx.window_registry().ids().is_empty());
-    assert_eq!(child_at(&tree, root, 0), child);
-    assert_eq!(tree.node_ref(child).unwrap().phase, WidgetPhase::Active);
+    ui.try_update(&host, now, false, &mut open).unwrap();
+    assert!(ui.window_ids().is_empty());
+    assert_eq!(child_at(ui.tree(), root, 0), child);
+    assert_eq!(
+        ui.tree().node_ref(child).unwrap().phase(),
+        WidgetPhase::Active
+    );
 }
 
 #[test]
 fn finishing_adjacent_exits_does_not_skip_the_next_sibling() {
     let now = Instant::now();
-    let mut registry = WindowRegistry::default();
-    let mut ctx = Context::new(&mut registry).with_frame_time(now);
+    let env = FrameEnv::default().with_frame_time(now);
+    let mut services = Services::new();
     let mut tree = UiTree::new();
     let mut root = Item::new(0);
     for key in 1..=3 {
@@ -510,21 +513,21 @@ fn finishing_adjacent_exits_does_not_skip_the_next_sibling() {
         root.children.push((key as u16, child));
     }
     let traces: Vec<_> = root.children.iter().map(|(_, i)| i.trace.clone()).collect();
-    tree.update(&root, &mut ctx);
+    tree.update(&root, env, &mut services);
     root.children.drain(..2);
-    tree.update(&root, &mut ctx);
+    tree.update(&root, env, &mut services);
     assert_eq!(
-        tree.poll(&mut ctx).next_poll,
-        ControlFlow::WaitUntil(now + DELAY)
+        tree.poll(env, &mut services).next_poll,
+        NextPoll::WaitUntil(now + DELAY)
     );
 
-    let mut due = ctx.reborrow().with_frame_time(now + DELAY);
-    assert_eq!(tree.poll(&mut due).next_poll, ControlFlow::Wait);
+    let due = env.with_frame_time(now + DELAY);
+    assert_eq!(tree.poll(due, &mut services).next_poll, NextPoll::Wait);
     for trace in &traces[..2] {
         let trace = trace.lock().unwrap();
         assert_eq!((trace.drops, trace.polls.len()), (1, 2));
     }
     assert_eq!(traces[2].lock().unwrap().polls.len(), 2);
-    tree.layout(bounds(), &mut due);
+    tree.layout(bounds(), due, &mut services);
     assert_eq!(root.trace.lock().unwrap().layouts.last(), Some(&vec![3]));
 }

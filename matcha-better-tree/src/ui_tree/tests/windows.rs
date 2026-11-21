@@ -1,12 +1,16 @@
 use std::collections::HashMap;
 
+use matcha_window::event::window_event::WindowEvent;
 use matcha_window::headless_interface::HeadlessEventLoop;
 use matcha_window::window::{
     CursorIcon, Size, Theme, Window as OsWindow, WindowConfig as NativeConfig, WindowError,
+    WindowId,
 };
+use web_time::Instant;
 
 use super::*;
-use crate::ui_tree::window::{Apply, Window, WindowConfig, WindowRegistry};
+use crate::app::window_ui::WindowedUi;
+use crate::window::{Apply, Window, WindowConfig};
 
 pub(super) fn headless_factory(
     event_loop: &HeadlessEventLoop,
@@ -31,55 +35,76 @@ fn config(title: &str, size: Option<Apply<Size>>) -> WindowConfig {
     }
 }
 
+fn update<V: View>(ui: &mut WindowedUi, event_loop: &HeadlessEventLoop, view: &V) {
+    let mut open = headless_factory(event_loop);
+    ui.try_update(view, Instant::now(), true, &mut open)
+        .unwrap();
+}
+
+pub(super) fn native_id(ui: &WindowedUi, node: NodeId) -> WindowId {
+    assert!(ui.tree().node_ref(node).unwrap().is_window());
+    ui.windows().window_for_node(node).unwrap().id()
+}
+
+fn measure_content(ui: &mut WindowedUi, window: NodeId, now: Instant) -> Bounds {
+    let child = ui
+        .tree()
+        .node_ref(window)
+        .unwrap()
+        .child_ids()
+        .next()
+        .unwrap();
+    let id = native_id(ui, window);
+    ui.measure_window_node(id, child, Constraints::default(), now)
+}
+
 #[test]
 fn window_content_is_reconciled_in_the_same_arena() {
-    let mut tree = UiTree::new();
-    let mut registry = WindowRegistry::default();
+    let event_loop = HeadlessEventLoop::new();
+    let mut ui = WindowedUi::new();
     update(
-        &mut tree,
-        &mut registry,
+        &mut ui,
+        &event_loop,
         &Window::new(probe()).with_label("main"),
     );
-    let root = tree.root.unwrap();
-    let child = child_at(&tree, root, 0);
-    assert_eq!(tree.nodes.iter().count(), 2);
-    assert_eq!(tree.node_ref(root).unwrap().label.as_deref(), Some("main"));
-    assert_eq!(tree.node_ref(child).unwrap().parent, Some(root));
+    let root = ui.tree().root.unwrap();
+    let child = child_at(ui.tree(), root, 0);
+    assert_eq!(ui.tree().nodes.iter().count(), 2);
+    assert_eq!(ui.tree().node_ref(root).unwrap().label(), Some("main"));
+    assert_eq!(ui.tree().node_ref(child).unwrap().parent(), Some(root));
 
-    let id = registry.ids()[0];
-    assert_eq!(registry.window(id).unwrap().id(), id);
-    assert_eq!(registry.node(id), Some(root));
+    let id = ui.window_ids()[0];
+    assert_eq!(ui.window(id).unwrap().id(), id);
+    assert_eq!(ui.windows().node(id), Some(root));
 
     let updated = Arc::new(Mutex::new(Observations::default()));
     update(
-        &mut tree,
-        &mut registry,
+        &mut ui,
+        &event_loop,
         &Window::new(ProbeView(updated.clone())).with_label("renamed"),
     );
-    assert_eq!(child_at(&tree, root, 0), child);
-    assert_eq!(registry.node(id), Some(root));
-    let mut ctx = Context::new(&mut registry);
-    assert!(tree.layout_window(id, &mut ctx));
-    let _ = tree.input_window(id, &mouse_event(5.0, 5.0), &mut ctx);
+    assert_eq!(child_at(ui.tree(), root, 0), child);
+    assert_eq!(ui.windows().node(id), Some(root));
+    let now = Instant::now();
+    assert!(ui.layout_window(id, now));
+    let _ = ui.input_window(id, &mouse_event(5.0, 5.0), now);
     assert_eq!(updated.lock().unwrap().events.len(), 1);
 }
 
 #[test]
 fn a_window_is_opened_during_build_and_uses_init_values_once() {
-    let mut registry = WindowRegistry::default();
     let event_loop = HeadlessEventLoop::new();
     let mut open = headless_factory(&event_loop);
-    let mut root_ctx = Context::new(&mut registry);
-    let mut ctx = root_ctx.with_window_factory(&mut open);
-    let mut tree = UiTree::new();
+    let mut ui = WindowedUi::new();
+    let now = Instant::now();
     let observed = Arc::new(Mutex::new(Observations::default()));
     let view = |title, size| {
         Window::new(ProbeView(observed.clone())).with_config(config(title, Some(Apply::Init(size))))
     };
-    tree.try_update(&view("first", [200, 100].into()), &mut ctx)
+    ui.try_update(&view("first", [200, 100].into()), now, true, &mut open)
         .unwrap();
     let [id]: [_; 1] = event_loop.created_window_ids().try_into().unwrap();
-    assert_eq!(ctx.window_registry().window(id).unwrap().title(), "first");
+    assert_eq!(ui.window(id).unwrap().title(), "first");
     assert!(
         observed
             .lock()
@@ -89,19 +114,19 @@ fn a_window_is_opened_during_build_and_uses_init_values_once() {
             .any(|(stage, _, viewport)| *stage == "build" && *viewport == [200.0, 100.0])
     );
 
-    tree.try_update(&view("latest", [400, 300].into()), &mut ctx)
+    ui.try_update(&view("latest", [400, 300].into()), now, true, &mut open)
         .unwrap();
     assert_eq!(event_loop.created_window_ids(), [id]);
-    let window = ctx.window_registry().window(id).unwrap();
+    let window = ui.window(id).unwrap();
     assert_eq!(window.title(), "latest");
     assert_eq!(window.inner_size(), [200, 100]);
 }
 
 #[test]
 fn retrying_a_failed_mount_uses_the_current_declaration_and_retains_live_windows() {
-    let mut registry = WindowRegistry::default();
     let event_loop = HeadlessEventLoop::new();
-    let mut tree = UiTree::new();
+    let mut ui = WindowedUi::new();
+    let now = Instant::now();
     let view = |inner_title| {
         Window::new(Window::new(probe()).with_config(config(inner_title, None)))
             .with_config(config("outer", None))
@@ -113,148 +138,134 @@ fn retrying_a_failed_mount_uses_the_current_declaration_and_retains_live_windows
         }
         headless_factory(&event_loop)(declaration)
     };
-    let result = tree.try_update(
-        &view("first"),
-        &mut Context::new(&mut registry).with_window_factory(&mut fail),
-    );
+    let result = ui.try_update(&view("first"), now, true, &mut fail);
     assert!(result.is_err());
     let [outer]: [_; 1] = event_loop.created_window_ids().try_into().unwrap();
-    assert_eq!(registry.ids(), [outer]);
-    assert_eq!(registry.node(outer), tree.root);
-    let inner_node = child_at(&tree, tree.root.unwrap(), 0);
-    assert!(tree.node_ref(inner_node).unwrap().body().is_window());
+    assert_eq!(ui.window_ids(), [outer]);
+    assert_eq!(ui.windows().node(outer), ui.tree().root);
+    let inner_node = child_at(ui.tree(), ui.tree().root.unwrap(), 0);
+    assert!(ui.tree().node_ref(inner_node).unwrap().is_window());
 
     let mut open = headless_factory(&event_loop);
-    tree.try_update(
-        &view("retry"),
-        &mut Context::new(&mut registry).with_window_factory(&mut open),
-    )
-    .unwrap();
+    ui.try_update(&view("retry"), now, true, &mut open).unwrap();
     let [first, inner]: [_; 2] = event_loop.created_window_ids().try_into().unwrap();
     assert_eq!(outer, first);
-    assert_eq!(registry.window(inner).unwrap().title(), "retry");
+    assert_eq!(ui.window(inner).unwrap().title(), "retry");
     assert_eq!(
-        registry.node(inner),
-        Some(child_at(&tree, tree.root.unwrap(), 0))
+        ui.windows().node(inner),
+        Some(child_at(ui.tree(), ui.tree().root.unwrap(), 0))
     );
 }
 
 #[test]
 fn init_preserves_native_changes_and_always_reapplies_unchanged_values() {
-    let mut tree = UiTree::new();
-    let mut registry = WindowRegistry::default();
+    let event_loop = HeadlessEventLoop::new();
+    let mut ui = WindowedUi::new();
     let view = |title, size| Window::new(probe()).with_config(config(title, size));
     update(
-        &mut tree,
-        &mut registry,
+        &mut ui,
+        &event_loop,
         &view("initial", Some(Apply::Init([200, 100].into()))),
     );
-    let id = registry.ids()[0];
-    registry.window(id).unwrap().request_inner_size(900, 800);
+    let id = ui.window_ids()[0];
+    ui.window(id).unwrap().request_inner_size(900, 800);
     update(
-        &mut tree,
-        &mut registry,
+        &mut ui,
+        &event_loop,
         &view("updated", Some(Apply::Init([400, 300].into()))),
     );
-    assert_eq!(registry.window(id).unwrap().inner_size(), [900, 800]);
-    assert_eq!(registry.window(id).unwrap().title(), "updated");
+    assert_eq!(ui.window(id).unwrap().inner_size(), [900, 800]);
+    assert_eq!(ui.window(id).unwrap().title(), "updated");
     let controlled = Some(Apply::Always(Size::Logical {
         width: 320.0,
         height: 240.0,
     }));
-    update(&mut tree, &mut registry, &view("updated", controlled));
-    assert_eq!(registry.window(id).unwrap().inner_size(), [320, 240]);
-    registry.window(id).unwrap().request_inner_size(900, 800);
-    update(&mut tree, &mut registry, &view("updated", controlled));
-    assert_eq!(registry.window(id).unwrap().inner_size(), [320, 240]);
-    registry.window(id).unwrap().request_inner_size(600, 500);
-    update(&mut tree, &mut registry, &view("unspecified", None));
-    assert_eq!(registry.window(id).unwrap().inner_size(), [600, 500]);
+    update(&mut ui, &event_loop, &view("updated", controlled));
+    assert_eq!(ui.window(id).unwrap().inner_size(), [320, 240]);
+    ui.window(id).unwrap().request_inner_size(900, 800);
+    update(&mut ui, &event_loop, &view("updated", controlled));
+    assert_eq!(ui.window(id).unwrap().inner_size(), [320, 240]);
+    ui.window(id).unwrap().request_inner_size(600, 500);
+    update(&mut ui, &event_loop, &view("unspecified", None));
+    assert_eq!(ui.window(id).unwrap().inner_size(), [600, 500]);
 }
 
 #[test]
 fn clearing_unregisters_windows_even_when_ids_are_retained() {
-    let mut tree = UiTree::new();
-    let mut registry = WindowRegistry::default();
-    update(&mut tree, &mut registry, &Window::new(probe()));
-    let id = registry.ids()[0];
-    clear(&mut tree, &mut registry);
-    clear(&mut tree, &mut registry);
-    assert!(registry.window(id).is_none());
-    assert!(registry.node(id).is_none());
-    assert!(registry.ids().is_empty());
+    let event_loop = HeadlessEventLoop::new();
+    let mut ui = WindowedUi::new();
+    update(&mut ui, &event_loop, &Window::new(probe()));
+    let id = ui.window_ids()[0];
+    ui.clear();
+    ui.clear();
+    assert!(ui.window(id).is_none());
+    assert!(ui.windows().node(id).is_none());
+    assert!(ui.window_ids().is_empty());
 }
 
 #[test]
-fn registry_owns_instances_independently_of_tree_and_id_lifetimes() {
-    let mut registry = WindowRegistry::default();
+fn dropping_ui_releases_windows_and_retained_ids_do_not_hold_resources() {
+    let event_loop = HeadlessEventLoop::new();
     let id = {
-        let mut tree = UiTree::new();
-        update(&mut tree, &mut registry, &Window::new(probe()));
-        registry.ids()[0]
+        let mut ui = WindowedUi::new();
+        update(&mut ui, &event_loop, &Window::new(probe()));
+        let id = ui.window_ids()[0];
+        assert!(ui.window(id).is_some());
+        id
     };
-    // The framework must clear with Context while running; registry destruction
-    // releases any remaining resources during application shutdown.
-    assert!(registry.window(id).is_some());
-    drop(registry);
-    // Keeping this Copy ID alive does not retain a window or a registry reference.
     let _retained_id = id;
 }
 
 #[test]
-fn ids_never_resolve_in_another_registry_or_after_replacement() {
-    let mut a = WindowRegistry::default();
-    let mut b = WindowRegistry::default();
-    let mut first = UiTree::new();
-    let mut second = UiTree::new();
-    update(&mut first, &mut a, &Window::new(probe()));
-    update(&mut second, &mut b, &Window::new(probe()));
-    let old = a.ids()[0];
-    let other = b.ids()[0];
+fn ids_never_resolve_in_another_ui_or_after_replacement() {
+    let event_loop = HeadlessEventLoop::new();
+    let mut first = WindowedUi::new();
+    let mut second = WindowedUi::new();
+    update(&mut first, &event_loop, &Window::new(probe()));
+    update(&mut second, &event_loop, &Window::new(probe()));
+    let old = first.window_ids()[0];
+    let other = second.window_ids()[0];
     assert_ne!(old, other);
-    assert!(!a.ids().contains(&other));
-    assert!(!b.ids().contains(&old));
-    clear(&mut first, &mut a);
-    update(&mut first, &mut a, &Window::new(probe()));
-    assert_ne!(a.ids()[0], old);
-    assert!(!a.ids().contains(&old));
+    assert!(!first.window_ids().contains(&other));
+    assert!(!second.window_ids().contains(&old));
+    first.clear();
+    update(&mut first, &event_loop, &Window::new(probe()));
+    assert_ne!(first.window_ids()[0], old);
+    assert!(!first.window_ids().contains(&old));
 }
 
 #[test]
 fn replacing_a_window_at_the_same_node_unregisters_only_the_old_id() {
-    let mut tree = UiTree::new();
-    let mut registry = WindowRegistry::default();
-    update(&mut tree, &mut registry, &Window::new(probe()));
-    let root = tree.root.unwrap();
-    let old = registry.ids()[0];
+    let event_loop = HeadlessEventLoop::new();
+    let mut ui = WindowedUi::new();
+    update(&mut ui, &event_loop, &Window::new(probe()));
+    let root = ui.tree().root.unwrap();
+    let old = ui.window_ids()[0];
     update(
-        &mut tree,
-        &mut registry,
+        &mut ui,
+        &event_loop,
         &Window::new(ContainerView {
             child: probe(),
             child_position: position(Matrix4::identity()),
         }),
     );
-    assert!(!registry.ids().contains(&old));
-    assert!(registry.node(old).is_none());
-    assert_eq!(registry.ids().len(), 1);
-    let new = registry.ids()[0];
+    assert!(!ui.window_ids().contains(&old));
+    assert!(ui.windows().node(old).is_none());
+    assert_eq!(ui.window_ids().len(), 1);
+    let new = ui.window_ids()[0];
     assert_ne!(old, new);
-    assert_eq!(tree.root, Some(root));
-    assert_eq!(registry.window(new).unwrap().id(), new);
-    assert_eq!(registry.node(new), Some(root));
-    update(&mut tree, &mut registry, &probe());
-    assert!(registry.ids().is_empty());
-    assert!(!tree.node_ref(root).unwrap().body().is_window());
+    assert_eq!(ui.tree().root, Some(root));
+    assert_eq!(ui.window(new).unwrap().id(), new);
+    assert_eq!(ui.windows().node(new), Some(root));
+    update(&mut ui, &event_loop, &probe());
+    assert!(ui.window_ids().is_empty());
+    assert!(!ui.tree().node_ref(root).unwrap().is_window());
 }
 
 struct WindowList(Vec<Window<ProbeView>>);
 struct WindowListWidget;
 impl View for WindowList {
     type ChildData = ();
-    fn label(&self) -> Option<&str> {
-        None
-    }
     fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
         for window in &self.0 {
             ctx.child(window);
@@ -284,8 +295,10 @@ impl Widget for WindowListWidget {
 
 #[test]
 fn keyed_windows_reorder_without_recreation_and_removal_invalidates_old_ids() {
-    let mut tree = UiTree::new();
-    let mut registry = WindowRegistry::default();
+    let mut ui = WindowedUi::new();
+    let event_loop = HeadlessEventLoop::new();
+    let mut open = headless_factory(&event_loop);
+    let now = Instant::now();
     let view = |keys: &[u64]| {
         WindowList(
             keys.iter()
@@ -297,142 +310,166 @@ fn keyed_windows_reorder_without_recreation_and_removal_invalidates_old_ids() {
                 .collect(),
         )
     };
-    let event_loop = HeadlessEventLoop::new();
-    let mut open = headless_factory(&event_loop);
-    let mut root_ctx = Context::new(&mut registry);
-    let mut ctx = root_ctx.with_window_factory(&mut open);
-    tree.try_update(&view(&[1, 2]), &mut ctx).unwrap();
-    let registry = ctx.window_registry();
-    let ids: HashMap<_, _> = registry
-        .ids()
+    ui.try_update(&view(&[1, 2]), now, true, &mut open).unwrap();
+    let ids: HashMap<_, _> = ui
+        .window_ids()
         .into_iter()
-        .map(|id| (registry.window(id).unwrap().title(), id))
+        .map(|id| (ui.window(id).unwrap().title(), id))
         .collect();
     let first = ids["1"];
     let second = ids["2"];
-    let first_location = registry.node(first).unwrap();
-    let second_location = registry.node(second).unwrap();
-    tree.try_update(&view(&[2, 1]), &mut ctx).unwrap();
+    let first_location = ui.windows().node(first).unwrap();
+    let second_location = ui.windows().node(second).unwrap();
+    ui.try_update(&view(&[2, 1]), now, true, &mut open).unwrap();
     assert_eq!(event_loop.created_window_ids().len(), 2);
-    let root = tree.node_ref(tree.root.unwrap()).unwrap();
+    let root = ui.tree().node_ref(ui.tree().root.unwrap()).unwrap();
     assert_eq!(
         root.child_ids().collect::<Vec<_>>(),
         [second_location, first_location]
     );
-    tree.try_update(&view(&[2, 3]), &mut ctx).unwrap();
+    ui.try_update(&view(&[2, 3]), now, true, &mut open).unwrap();
     assert_eq!(event_loop.created_window_ids().len(), 3);
-    let registry = ctx.window_registry();
-    assert!(registry.window(first).is_none());
-    assert_eq!(registry.node(second), Some(second_location));
-    assert_eq!(registry.ids().len(), 2);
+    assert!(ui.window(first).is_none());
+    assert_eq!(ui.windows().node(second), Some(second_location));
+    assert_eq!(ui.window_ids().len(), 2);
 }
 
 #[test]
 fn nested_windows_share_resources_but_isolate_context_scopes() {
-    let mut tree = UiTree::new();
-    let mut registry = WindowRegistry::default();
-    let event_loop = HeadlessEventLoop::new();
-    let mut open = headless_factory(&event_loop);
-    let mut root_ctx = Context::new(&mut registry);
-    let mut context = root_ctx.with_window_factory(&mut open);
-    let shared = context.insert_resource(String::from("application resource"));
-    tree.update(&Window::new(Window::new(probe())), &mut context);
-    let outer = tree.root.unwrap();
-    let inner = child_at(&tree, outer, 0);
-    let outer_id = native_id(&tree, outer, &mut context);
-    let inner_id = native_id(&tree, inner, &mut context);
-    {
-        let mut a = context.unobserved().with_window(outer_id);
-        assert!(Arc::ptr_eq(&a.resource::<String>().unwrap(), &shared));
-        a.set_cursor_icon(CursorIcon::Text);
-        a.set_ime_allowed(true);
-        {
-            let b = a.unobserved().with_window(inner_id);
-            assert!(Arc::ptr_eq(&b.resource::<String>().unwrap(), &shared));
-            assert!(!b.is_ime_allowed());
-        }
-        assert!(a.is_ime_allowed());
+    struct ServiceProbe {
+        expected: Arc<String>,
+        set_ime: bool,
+        reads: Arc<Mutex<Vec<String>>>,
     }
-    assert!(!context.is_ime_allowed());
-    assert!(context.unobserved().with_window(outer_id).is_ime_allowed());
-    tree.clear(&mut context);
-    assert!(context.window_registry().ids().is_empty());
+    impl View for ServiceProbe {
+        type ChildData = ();
+        fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
+            let resource = ctx.context().resource::<String>().unwrap();
+            assert!(Arc::ptr_eq(&resource, &self.expected));
+            self.reads.lock().unwrap().push((*resource).clone());
+            if self.set_ime {
+                ctx.context().set_cursor_icon(CursorIcon::Text);
+                ctx.context().set_ime_allowed(true);
+            }
+            ServiceWidget
+        }
+    }
+    struct ServiceWidget;
+    impl Widget for ServiceWidget {
+        type V = ServiceProbe;
+        fn update<'a>(&mut self, _: &'a Self::V, _: &mut DeclContext<'a, '_>) -> UpdateResult {
+            UpdateResult::empty()
+        }
+        fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputResult {
+            InputResult::default()
+        }
+        fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Bounds {
+            Bounds::default()
+        }
+        fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}
+        fn render(&self, _: Bounds, _: &mut Context) -> Draw {
+            Draw::default()
+        }
+    }
+
+    let mut ui = WindowedUi::new();
+    let event_loop = HeadlessEventLoop::new();
+    let shared = ui
+        .services_mut()
+        .insert_resource(String::from("application resource"));
+    let reads = Arc::new(Mutex::new(Vec::new()));
+    update(
+        &mut ui,
+        &event_loop,
+        &Window::new(ContainerView {
+            child: Window::new(ServiceProbe {
+                expected: Arc::clone(&shared),
+                set_ime: false,
+                reads: Arc::clone(&reads),
+            }),
+            child_position: position(Matrix4::identity()),
+        })
+        .with_config(WindowConfig::default()),
+    );
+    let outer = ui.tree().root.unwrap();
+    let outer_container = child_at(ui.tree(), outer, 0);
+    let inner = child_at(ui.tree(), outer_container, 0);
+    let outer_id = native_id(&ui, outer);
+    let inner_id = native_id(&ui, inner);
+
+    {
+        let outer_platform = ui.windows_mut().entry_mut(outer_id).unwrap().platform_mut();
+        outer_platform.set_cursor_icon(CursorIcon::Text);
+        outer_platform.set_ime_allowed(true);
+    }
+    assert!(
+        ui.windows()
+            .entry(outer_id)
+            .unwrap()
+            .platform()
+            .is_ime_allowed()
+    );
+    assert!(
+        !ui.windows()
+            .entry(inner_id)
+            .unwrap()
+            .platform()
+            .is_ime_allowed()
+    );
+    assert!(!ui.services().is_ime_allowed());
+    assert_eq!(*reads.lock().unwrap(), ["application resource"]);
+
+    ui.clear();
+    assert!(ui.window_ids().is_empty());
 }
+
 #[test]
 fn parent_passes_do_not_visit_window_content_even_with_existing_placement() {
     let observed = Arc::new(Mutex::new(Observations::default()));
-    let mut tree = UiTree::new();
-    let mut registry = WindowRegistry::default();
+    let event_loop = HeadlessEventLoop::new();
+    let mut ui = WindowedUi::new();
     update(
-        &mut tree,
-        &mut registry,
+        &mut ui,
+        &event_loop,
         &ContainerView {
             child: Window::new(ProbeView(observed.clone())),
             child_position: position(Matrix4::identity()),
         },
     );
-    let root = tree.root.unwrap();
-    let window = child_at(&tree, root, 0);
-    let child = child_at(&tree, window, 0);
-    let mut ctx = Context::new(&mut registry);
-    let native = native_id(&tree, window, &mut ctx);
-    let (measured, _) = tree.measure_node(window, Constraints::default(), &mut ctx);
-    assert_eq!(measured, Bounds::default());
-    tree.layout(bounds(), &mut ctx);
-    assert_eq!(observed.lock().unwrap().layout_calls, 0);
-    tree.render(&mut ctx).unwrap();
-    tree.layout_node(child, position(Matrix4::identity()), &mut ctx);
+    let root = ui.tree().root.unwrap();
+    let window = child_at(ui.tree(), root, 0);
+    let child = child_at(ui.tree(), window, 0);
+    let native = native_id(&ui, window);
+    let env = FrameEnv::default();
 
-    let assert_content_skipped = |tree: &mut UiTree, ctx: &mut Context| {
-        tree.render(ctx).unwrap();
-        let _ = tree.input(&mouse_event(5.0, 5.0), ctx);
+    {
+        let (tree, services) = ui.tree_and_services_mut();
+        let measured = measure_test(tree, window, Constraints::default(), env, services);
+        assert_eq!(measured, Bounds::default());
+        tree.layout(bounds(), env, services);
+        assert_eq!(observed.lock().unwrap().layout_calls, 0);
+        tree.render(env, services).unwrap();
+        layout_node_test(tree, child, position(Matrix4::identity()), env, services);
+    }
+
+    let assert_content_skipped = |ui: &mut WindowedUi| {
+        let (tree, services) = ui.tree_and_services_mut();
+        tree.render(env, services).unwrap();
+        let _ = tree.input(&mouse_event(5.0, 5.0), env, services);
         let observed = observed.lock().unwrap();
         assert!(observed.events.is_empty());
         assert_eq!(observed.render_calls, 0);
     };
-    assert_content_skipped(&mut tree, &mut ctx);
+    assert_content_skipped(&mut ui);
 
-    assert!(tree.window_destroyed(native, &mut ctx));
-    assert!(ctx.window_registry().window(native).is_none());
-    assert_eq!(child_at(&tree, window, 0), child);
-    assert_content_skipped(&mut tree, &mut ctx);
-}
-
-fn update<V: View>(tree: &mut UiTree, registry: &mut WindowRegistry, view: &V) {
-    let event_loop = HeadlessEventLoop::new();
-    let mut open = headless_factory(&event_loop);
-    tree.try_update(
-        view,
-        &mut Context::new(registry).with_window_factory(&mut open),
-    )
-    .unwrap();
-}
-
-fn clear(tree: &mut UiTree, registry: &mut WindowRegistry) {
-    tree.clear(&mut Context::new(registry));
-}
-
-pub(super) fn native_id(
-    tree: &UiTree,
-    node: UiId,
-    ctx: &mut Context,
-) -> matcha_window::window::WindowId {
-    assert!(tree.node_ref(node).unwrap().body().is_window());
-    ctx.window_registry().window_for_node(node).unwrap().id()
-}
-
-fn measure_content(tree: &mut UiTree, window: UiId, ctx: &mut Context) -> Bounds {
-    let node = tree.node_ref(window).unwrap();
-    let child = node.child_ids().next().unwrap();
-    let id = native_id(tree, window, ctx);
-    let mut scoped = ctx.unobserved().with_window(id);
-    tree.measure_node(child, Constraints::default(), &mut scoped)
-        .0
+    assert!(ui.window_destroyed(native));
+    assert!(ui.window(native).is_none());
+    assert_eq!(child_at(ui.tree(), window, 0), child);
+    assert_content_skipped(&mut ui);
 }
 
 #[test]
 fn native_events_refresh_only_the_target_window_and_selected_caches() {
-    use matcha_window::event::window_event::WindowEvent;
     let a = Arc::new(Mutex::new(Observations::default()));
     let b = Arc::new(Mutex::new(Observations::default()));
     let view = WindowList(vec![
@@ -443,94 +480,66 @@ fn native_events_refresh_only_the_target_window_and_selected_caches() {
             .with_key(2)
             .with_config(config("b", Some(Apply::Init([200, 160].into())))),
     ]);
-    let mut registry = WindowRegistry::default();
     let event_loop = HeadlessEventLoop::new();
     let mut open = headless_factory(&event_loop);
-    let mut root_ctx = Context::new(&mut registry).with_dpi(1.5);
-    let mut ctx = root_ctx.with_window_factory(&mut open);
-    let mut tree = UiTree::new();
-    tree.update(&view, &mut ctx);
-    let nodes = tree
-        .node_ref(tree.root.unwrap())
+    let now = Instant::now();
+    let mut ui = WindowedUi::new();
+    ui.try_update(&view, now, true, &mut open).unwrap();
+    let nodes = ui
+        .tree()
+        .node_ref(ui.tree().root.unwrap())
         .unwrap()
         .child_ids()
         .collect::<Vec<_>>();
-    let native_a = native_id(&tree, nodes[0], &mut ctx);
-    let native_b = native_id(&tree, nodes[1], &mut ctx);
+    let native_a = native_id(&ui, nodes[0]);
+    let native_b = native_id(&ui, nodes[1]);
     for native in [native_a, native_b] {
-        assert!(tree.layout_window(native, &mut ctx));
-        assert!(tree.render_window(native, &mut ctx).unwrap().is_some());
+        assert!(ui.layout_window(native, now));
+        assert!(ui.render_window(native, now).unwrap().is_some());
     }
-    let child_a = child_at(&tree, nodes[0], 0);
-    let child_b = child_at(&tree, nodes[1], 0);
+    let child_a = child_at(ui.tree(), nodes[0], 0);
+    let child_b = child_at(ui.tree(), nodes[1], 0);
     assert_eq!(
-        tree.window_event(
+        ui.window_event(
             native_a,
-            &WindowEvent::ScaleFactorChanged { scale_factor: 2.0 },
-            &mut ctx
+            &WindowEvent::ScaleFactorChanged { scale_factor: 2.0 }
         ),
         Some(UpdateResult::LAYOUT | UpdateResult::RENDER)
     );
     // The event requests a redraw. Its environment changes are applied by the next window pass.
     assert_eq!(
-        tree.poll_window(native_a, &mut ctx).unwrap().update,
+        ui.poll_window(native_a, now).unwrap().update,
         UpdateResult::LAYOUT | UpdateResult::RENDER
     );
-    assert!(
-        tree.node_ref(child_a)
-            .unwrap()
-            .layout_cache
-            .value()
-            .is_none()
-    );
-    assert!(
-        !tree
-            .node_ref(child_a)
-            .unwrap()
-            .render_cache
-            .get(&())
-            .is_some()
-    );
-    assert!(
-        tree.node_ref(child_b)
-            .unwrap()
-            .layout_cache
-            .value()
-            .is_some()
-    );
-    assert!(
-        tree.node_ref(child_b)
-            .unwrap()
-            .render_cache
-            .get(&())
-            .is_some()
-    );
-    tree.update(&view, &mut ctx);
+    assert!(!ui.tree().node_ref(child_a).unwrap().caches().has_layout());
+    assert!(!ui.tree().node_ref(child_a).unwrap().caches().has_render());
+    assert!(ui.tree().node_ref(child_b).unwrap().caches().has_layout());
+    assert!(ui.tree().node_ref(child_b).unwrap().caches().has_render());
+    ui.try_update(&view, now, true, &mut open).unwrap();
     assert!(matches!(
-        tree.render_window(native_a, &mut ctx),
-        Err(UiError::LayoutRequired)
+        ui.render_window(native_a, now),
+        Err(RenderError::LayoutRequired)
     ));
     for native in [native_a, native_b] {
-        tree.layout_window(native, &mut ctx);
-        tree.render_window(native, &mut ctx).unwrap();
+        ui.layout_window(native, now);
+        ui.render_window(native, now).unwrap();
     }
     assert_eq!(a.lock().unwrap().layout_calls, 2);
     assert_eq!(a.lock().unwrap().render_calls, 2);
     assert_eq!(b.lock().unwrap().layout_calls, 1);
     assert_eq!(b.lock().unwrap().render_calls, 1);
     assert_eq!(
-        tree.window_event(
+        ui.window_event(
             native_a,
-            &WindowEvent::ScaleFactorChanged { scale_factor: 2.0 },
-            &mut ctx
+            &WindowEvent::ScaleFactorChanged { scale_factor: 2.0 }
         ),
         Some(UpdateResult::LAYOUT | UpdateResult::RENDER)
     );
-    tree.layout_window(native_a, &mut ctx);
-    tree.render_window(native_a, &mut ctx).unwrap();
+    ui.layout_window(native_a, now);
+    ui.render_window(native_a, now).unwrap();
     assert_eq!(a.lock().unwrap().layout_calls, 3);
     assert_eq!(a.lock().unwrap().render_calls, 3);
-    let _ = tree.input_window(native_a, &mouse_event(5.0, 5.0), &mut ctx);
+    let _ = ui.input_window(native_a, &mouse_event(5.0, 5.0), now);
     let scopes = a.lock().unwrap().scopes.clone();
     for stage in ["update", "layout", "render", "input"] {
         assert_eq!(
@@ -543,50 +552,35 @@ fn native_events_refresh_only_the_target_window_and_selected_caches() {
             1.0 // Live DPI of the headless window.
         );
     }
-    assert_eq!(ctx.dpi(), 1.5);
     assert!(b.lock().unwrap().events.is_empty());
 
-    tree.window_event(native_a, &WindowEvent::Theme(Theme::Dark), &mut ctx);
-    assert!(
-        tree.node_ref(child_a)
-            .unwrap()
-            .layout_cache
-            .value()
-            .is_some()
-    );
-    assert!(
-        !tree
-            .node_ref(child_a)
-            .unwrap()
-            .render_cache
-            .get(&())
-            .is_some()
-    );
-    tree.render_window(native_a, &mut ctx).unwrap();
+    ui.window_event(native_a, &WindowEvent::Theme(Theme::Dark));
+    assert!(ui.tree().node_ref(child_a).unwrap().caches().has_layout());
+    assert!(!ui.tree().node_ref(child_a).unwrap().caches().has_render());
+    ui.render_window(native_a, now).unwrap();
     assert_eq!(a.lock().unwrap().layout_calls, 3);
     assert_eq!(a.lock().unwrap().render_calls, 4);
-    assert!(tree.invalidate_window_caches(native_a, UpdateResult::empty(), &mut ctx));
-    tree.render_window(native_a, &mut ctx).unwrap();
+    assert!(ui.invalidate_window_caches(native_a, UpdateResult::empty()));
+    ui.render_window(native_a, now).unwrap();
     assert_eq!(a.lock().unwrap().render_calls, 4);
     for _ in 0..2 {
-        assert!(tree.invalidate_window_caches(native_a, UpdateResult::RENDER, &mut ctx));
+        assert!(ui.invalidate_window_caches(native_a, UpdateResult::RENDER));
     }
-    tree.render_window(native_a, &mut ctx).unwrap();
-    tree.render_window(native_a, &mut ctx).unwrap();
+    ui.render_window(native_a, now).unwrap();
+    ui.render_window(native_a, now).unwrap();
     assert_eq!(a.lock().unwrap().render_calls, 5);
-    tree.clear(&mut ctx);
+    ui.clear();
     assert_eq!(
-        tree.window_event(native_a, &WindowEvent::CloseRequested, &mut ctx),
+        ui.window_event(native_a, &WindowEvent::CloseRequested),
         None
     );
-    assert!(!tree.invalidate_window_caches(native_a, UpdateResult::LAYOUT, &mut ctx));
-    assert!(!tree.layout_window(native_a, &mut ctx));
-    assert!(tree.render_window(native_a, &mut ctx).unwrap().is_none());
+    assert!(!ui.invalidate_window_caches(native_a, UpdateResult::LAYOUT));
+    assert!(!ui.layout_window(native_a, now));
+    assert!(ui.render_window(native_a, now).unwrap().is_none());
 }
 
 #[test]
 fn environment_changes_reach_descendants_behind_unchanged_bounds() {
-    use matcha_window::event::window_event::WindowEvent;
     let observed = Arc::new(Mutex::new(Observations::default()));
     let view = Window::new(ContainerView {
         child: ContainerView {
@@ -596,55 +590,46 @@ fn environment_changes_reach_descendants_behind_unchanged_bounds() {
         child_position: position(Matrix4::identity()),
     })
     .with_config(config("outer", Some(Apply::Init([100, 80].into()))));
-    let mut registry = WindowRegistry::default();
     let event_loop = HeadlessEventLoop::new();
     let mut open = headless_factory(&event_loop);
-    let mut root_ctx = Context::new(&mut registry);
-    let mut ctx = root_ctx.with_window_factory(&mut open);
-    let mut tree = UiTree::new();
-    tree.update(&view, &mut ctx);
-    let root = tree.root.unwrap();
-    let native = native_id(&tree, root, &mut ctx);
-    assert_eq!(measure_content(&mut tree, root, &mut ctx).x, 10.0);
-    tree.layout_window(native, &mut ctx);
-    tree.render_window(native, &mut ctx).unwrap();
+    let now = Instant::now();
+    let mut ui = WindowedUi::new();
+    ui.try_update(&view, now, true, &mut open).unwrap();
+    let root = ui.tree().root.unwrap();
+    let native = native_id(&ui, root);
+    assert_eq!(measure_content(&mut ui, root, now).x, 10.0);
+    ui.layout_window(native, now);
+    ui.render_window(native, now).unwrap();
 
-    tree.window_event(
+    ui.window_event(
         native,
         &WindowEvent::ScaleFactorChanged { scale_factor: 2.0 },
-        &mut ctx,
     );
     assert!(matches!(
-        tree.render_window(native, &mut ctx),
-        Err(UiError::LayoutRequired)
+        ui.render_window(native, now),
+        Err(RenderError::LayoutRequired)
     ));
-    assert_eq!(measure_content(&mut tree, root, &mut ctx).x, 10.0);
-    tree.layout_window(native, &mut ctx);
-    tree.render_window(native, &mut ctx).unwrap();
+    assert_eq!(measure_content(&mut ui, root, now).x, 10.0);
+    ui.layout_window(native, now);
+    ui.render_window(native, now).unwrap();
     let resize = WindowEvent::Resized {
         inner_size: [320.0, 240.0],
         outer_size: [320.0, 240.0],
     };
     // The backend can advance again before the UI processes its queued resize.
     for [w, h] in [[320, 240], [400, 300]] {
-        ctx.window_registry()
-            .window(native)
-            .unwrap()
-            .request_inner_size(w, h);
+        ui.window(native).unwrap().request_inner_size(w, h);
         assert_eq!(
-            tree.window_event(native, &resize, &mut ctx),
+            ui.window_event(native, &resize),
             Some(UpdateResult::LAYOUT | UpdateResult::RENDER)
         );
-        tree.layout_window(native, &mut ctx);
-        assert_eq!(measure_content(&mut tree, root, &mut ctx).x, 10.0);
-        tree.render_window(native, &mut ctx).unwrap();
+        ui.layout_window(native, now);
+        assert_eq!(measure_content(&mut ui, root, now).x, 10.0);
+        ui.render_window(native, now).unwrap();
     }
     // A later model update can also run before the next size notification.
-    ctx.window_registry()
-        .window(native)
-        .unwrap()
-        .request_inner_size(640, 480);
-    tree.update(&view, &mut ctx);
+    ui.window(native).unwrap().request_inner_size(640, 480);
+    ui.try_update(&view, now, true, &mut open).unwrap();
     let observations = observed.lock().unwrap();
     assert_eq!(observations.measure_calls, 4);
     assert_eq!(observations.layout_calls, 4);
@@ -668,58 +653,47 @@ fn environment_changes_reach_descendants_behind_unchanged_bounds() {
 
 #[test]
 fn outer_window_invalidation_preserves_nested_window_caches() {
-    use matcha_window::event::window_event::WindowEvent;
     let observed = Arc::new(Mutex::new(Observations::default()));
-    let mut registry = WindowRegistry::default();
     let event_loop = HeadlessEventLoop::new();
     let mut open = headless_factory(&event_loop);
-    let mut root_ctx = Context::new(&mut registry);
-    let mut ctx = root_ctx.with_window_factory(&mut open);
-    let mut tree = UiTree::new();
-    tree.update(
+    let now = Instant::now();
+    let mut ui = WindowedUi::new();
+    ui.try_update(
         &Window::new(ContainerView {
             child: Window::new(ProbeView(observed.clone())),
             child_position: position(Matrix4::identity()),
         }),
-        &mut ctx,
-    );
-    let outer = tree.root.unwrap();
-    let content = child_at(&tree, outer, 0);
-    let inner = child_at(&tree, content, 0);
-    let leaf = child_at(&tree, inner, 0);
-    let native_outer = native_id(&tree, outer, &mut ctx);
-    let native_inner = native_id(&tree, inner, &mut ctx);
+        now,
+        true,
+        &mut open,
+    )
+    .unwrap();
+    let outer = ui.tree().root.unwrap();
+    let content = child_at(ui.tree(), outer, 0);
+    let inner = child_at(ui.tree(), content, 0);
+    let leaf = child_at(ui.tree(), inner, 0);
+    let native_outer = native_id(&ui, outer);
+    let native_inner = native_id(&ui, inner);
     for native in [native_outer, native_inner] {
-        tree.layout_window(native, &mut ctx);
-        tree.render_window(native, &mut ctx).unwrap();
+        ui.layout_window(native, now);
+        ui.render_window(native, now).unwrap();
     }
-    tree.window_event(
+    ui.window_event(
         native_outer,
         &WindowEvent::ScaleFactorChanged { scale_factor: 2.0 },
-        &mut ctx,
     );
-    tree.invalidate_window_caches(
-        native_outer,
-        UpdateResult::LAYOUT | UpdateResult::RENDER,
-        &mut ctx,
-    );
-    assert!(
-        tree.node_ref(content)
-            .unwrap()
-            .layout_cache
-            .value()
-            .is_none()
-    );
-    assert!(tree.node_ref(inner).unwrap().layout_cache.value().is_some());
-    assert!(tree.node_ref(leaf).unwrap().layout_cache.value().is_some());
-    assert!(tree.node_ref(leaf).unwrap().render_cache.get(&()).is_some());
-    tree.layout_window(native_inner, &mut ctx);
-    tree.render_window(native_inner, &mut ctx).unwrap();
+    ui.invalidate_window_caches(native_outer, UpdateResult::LAYOUT | UpdateResult::RENDER);
+    assert!(!ui.tree().node_ref(content).unwrap().caches().has_layout());
+    assert!(ui.tree().node_ref(inner).unwrap().caches().has_layout());
+    assert!(ui.tree().node_ref(leaf).unwrap().caches().has_layout());
+    assert!(ui.tree().node_ref(leaf).unwrap().caches().has_render());
+    ui.layout_window(native_inner, now);
+    ui.render_window(native_inner, now).unwrap();
     assert_eq!(observed.lock().unwrap().layout_calls, 1);
     assert_eq!(observed.lock().unwrap().render_calls, 1);
 
     // Removing the outer window retains the inner native window and its environment.
-    tree.update(
+    ui.try_update(
         &ContainerView {
             child: ContainerView {
                 child: Window::new(ProbeView(observed.clone())),
@@ -727,77 +701,85 @@ fn outer_window_invalidation_preserves_nested_window_caches() {
             },
             child_position: position(Matrix4::identity()),
         },
-        &mut ctx,
-    );
-    assert_eq!(native_id(&tree, inner, &mut ctx), native_inner);
-    tree.layout_window(native_inner, &mut ctx);
-    tree.render_window(native_inner, &mut ctx).unwrap();
+        now,
+        true,
+        &mut open,
+    )
+    .unwrap();
+    assert_eq!(native_id(&ui, inner), native_inner);
+    ui.layout_window(native_inner, now);
+    ui.render_window(native_inner, now).unwrap();
     assert_eq!(observed.lock().unwrap().layout_calls, 1);
     assert_eq!(observed.lock().unwrap().render_calls, 1);
 }
 
 #[test]
 fn entering_and_leaving_a_window_invalidates_reused_descendants() {
-    use matcha_window::event::window_event::WindowEvent;
     let observed = Arc::new(Mutex::new(Observations::default()));
     let content = || ContainerView {
         child: ProbeView(observed.clone()),
         child_position: position(Matrix4::identity()),
     };
-    let mut registry = WindowRegistry::default();
     let event_loop = HeadlessEventLoop::new();
     let mut open = headless_factory(&event_loop);
-    let mut root_ctx = Context::new(&mut registry).with_dpi(2.0);
-    let mut ctx = root_ctx.with_window_factory(&mut open);
-    let mut tree = UiTree::new();
-    tree.update(&Window::new(content()), &mut ctx);
-    let root = tree.root.unwrap();
-    let child = child_at(&tree, root, 0);
-    let leaf = child_at(&tree, child, 0);
-    let old_native = native_id(&tree, root, &mut ctx);
-    assert_eq!(measure_content(&mut tree, root, &mut ctx).x, 10.0);
-    tree.layout_window(old_native, &mut ctx);
-    tree.render_window(old_native, &mut ctx).unwrap();
+    let now = Instant::now();
+    let env = FrameEnv::default().with_dpi(2.0).with_frame_time(now);
+    let mut ui = WindowedUi::new();
+    ui.try_update(&Window::new(content()), now, true, &mut open)
+        .unwrap();
+    let root = ui.tree().root.unwrap();
+    let child = child_at(ui.tree(), root, 0);
+    let leaf = child_at(ui.tree(), child, 0);
+    let old_native = native_id(&ui, root);
+    assert_eq!(measure_content(&mut ui, root, now).x, 10.0);
+    ui.layout_window(old_native, now);
+    ui.render_window(old_native, now).unwrap();
 
-    tree.update(
+    ui.try_update(
         &ContainerView {
             child: content(),
             child_position: position(Matrix4::identity()),
         },
-        &mut ctx,
-    );
-    assert_eq!(tree.root.unwrap(), root);
-    assert_eq!(child_at(&tree, root, 0), child);
+        now,
+        true,
+        &mut open,
+    )
+    .unwrap();
+    assert_eq!(ui.tree().root.unwrap(), root);
+    assert_eq!(child_at(ui.tree(), root, 0), child);
     for id in [child, leaf] {
-        let node = tree.node_ref(id).unwrap();
-        assert!(node.measure_cache.value().is_none());
-        assert!(node.layout_cache.value().is_none());
-        assert!(node.render_cache.get(&()).is_none());
+        let node = ui.tree().node_ref(id).unwrap();
+        assert!(!node.caches().has_measure());
+        assert!(!node.caches().has_layout());
+        assert!(!node.caches().has_render());
     }
     assert_eq!(
-        tree.window_event(old_native, &WindowEvent::CloseRequested, &mut ctx),
+        ui.window_event(old_native, &WindowEvent::CloseRequested),
         None
     );
-    assert_eq!(
-        tree.measure_node(child, Constraints::default(), &mut ctx)
-            .0
-            .x,
-        20.0
-    );
-    tree.layout(bounds(), &mut ctx);
-    tree.render(&mut ctx).unwrap();
+    {
+        let (tree, services) = ui.tree_and_services_mut();
+        assert_eq!(
+            measure_test(tree, child, Constraints::default(), env, services).x,
+            20.0
+        );
+        tree.layout(bounds(), env, services);
+        tree.render(env, services).unwrap();
+    }
     assert_eq!(observed.lock().unwrap().layout_calls, 2);
     assert_eq!(observed.lock().unwrap().render_calls, 2);
 
-    tree.update(&Window::new(content()), &mut ctx);
-    assert_eq!(child_at(&tree, root, 0), child);
-    assert!(tree.node_ref(leaf).unwrap().layout_cache.value().is_none());
-    assert!(tree.node_ref(leaf).unwrap().measure_cache.value().is_none());
-    assert!(!tree.node_ref(leaf).unwrap().render_cache.get(&()).is_some());
-    let new_native = native_id(&tree, root, &mut ctx);
+    ui.try_update(&Window::new(content()), now, true, &mut open)
+        .unwrap();
+    assert_eq!(child_at(ui.tree(), root, 0), child);
+    let leaf_node = ui.tree().node_ref(leaf).unwrap();
+    assert!(!leaf_node.caches().has_layout());
+    assert!(!leaf_node.caches().has_measure());
+    assert!(!leaf_node.caches().has_render());
+    let new_native = native_id(&ui, root);
     assert_ne!(old_native, new_native);
-    tree.layout_window(new_native, &mut ctx);
-    tree.render_window(new_native, &mut ctx).unwrap();
+    ui.layout_window(new_native, now);
+    ui.render_window(new_native, now).unwrap();
     assert_eq!(observed.lock().unwrap().layout_calls, 3);
     assert_eq!(observed.lock().unwrap().render_calls, 3);
 }

@@ -12,10 +12,10 @@ use matcha_window::headless_interface::{HeadlessEventLoop, HeadlessEventLoopProx
 use super::{Component, ComponentPod, EmitError, EventSender, TryEmitError};
 use crate::app::{App, Gpu, GpuDescriptor, Model, ModelContext};
 use crate::metrics::{Bounds, Constraints};
-use crate::ui_tree::context::Context;
-use crate::ui_tree::widget::{Draw, InputResult, UpdateResult, View, Widget};
-use crate::ui_tree::window::Window;
-use crate::ui_tree::{Children, DeclContext};
+use crate::ui_tree::widget::{
+    Children, Context, DeclContext, Draw, InputResult, UpdateResult, View, Widget,
+};
+use crate::window::Window;
 
 struct Empty;
 

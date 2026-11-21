@@ -5,13 +5,13 @@ use matcha_window::application::Application;
 use web_time::Instant;
 
 use super::*;
-use crate::ui_tree::widget::{Lifecycle, PollInfo, WidgetPhase};
+use crate::ui_tree::widget::{Lifecycle, NextPoll, PollInfo, WidgetPhase};
 
 struct State {
-    next_poll: ControlFlow,
+    next_poll: NextPoll,
     deadline_update: UpdateResult,
     update: UpdateResult,
-    input_request: Option<ControlFlow>,
+    input_request: Option<NextPoll>,
     polls: Vec<Instant>,
     layouts: Vec<Instant>,
     layouts_at_input: Vec<usize>,
@@ -19,7 +19,7 @@ struct State {
 }
 
 impl State {
-    fn new(next_poll: ControlFlow) -> Arc<Mutex<Self>> {
+    fn new(next_poll: NextPoll) -> Arc<Mutex<Self>> {
         Arc::new(Mutex::new(Self {
             next_poll,
             deadline_update: UpdateResult::RENDER,
@@ -64,8 +64,8 @@ impl Widget for Probe {
         let mut state = self.0.lock().unwrap();
         state.polls.push(now);
         let mut update = std::mem::take(&mut state.update);
-        if matches!(state.next_poll, ControlFlow::WaitUntil(deadline) if deadline <= now) {
-            state.next_poll = ControlFlow::Wait;
+        if matches!(state.next_poll, NextPoll::WaitUntil(deadline) if deadline <= now) {
+            state.next_poll = NextPoll::Wait;
             update |= state.deadline_update;
         }
         Lifecycle::Keep {
@@ -178,7 +178,7 @@ fn setup(states: &[Arc<Mutex<State>>]) -> (App<ProbeModel>, HeadlessEventLoop) {
 #[test]
 fn early_resize_and_redraw_keep_the_absolute_deadline() {
     let deadline = Instant::now() + Duration::from_secs(3_600);
-    let state = State::new(ControlFlow::WaitUntil(deadline));
+    let state = State::new(NextPoll::WaitUntil(deadline));
     let (mut app, event_loop) = setup(&[Arc::clone(&state)]);
     let window = event_loop.created_window_ids()[0];
     app.window_event(
@@ -206,8 +206,8 @@ fn deadlines_are_replaced_and_only_due_windows_are_polled() {
     let first_deadline = now + Duration::from_secs(3_600);
     let second_deadline = now + Duration::from_secs(7_200);
     let later = now + Duration::from_secs(10_800);
-    let first = State::new(ControlFlow::WaitUntil(first_deadline));
-    let second = State::new(ControlFlow::WaitUntil(second_deadline));
+    let first = State::new(NextPoll::WaitUntil(first_deadline));
+    let second = State::new(NextPoll::WaitUntil(second_deadline));
     let (mut app, event_loop) = setup(&[Arc::clone(&first), Arc::clone(&second)]);
     let windows = event_loop.created_window_ids();
     app.about_to_wait(&event_loop);
@@ -216,7 +216,7 @@ fn deadlines_are_replaced_and_only_due_windows_are_polled() {
         ControlFlow::WaitUntil(first_deadline)
     );
 
-    first.lock().unwrap().next_poll = ControlFlow::WaitUntil(later);
+    first.lock().unwrap().next_poll = NextPoll::WaitUntil(later);
     assert!(app.poll_window(windows[0], now).is_empty());
     app.about_to_wait(&event_loop);
     assert_eq!(
@@ -231,7 +231,7 @@ fn deadlines_are_replaced_and_only_due_windows_are_polled() {
     app.about_to_wait(&event_loop);
     assert_eq!(event_loop.control_flow(), ControlFlow::WaitUntil(later));
 
-    first.lock().unwrap().next_poll = ControlFlow::Wait;
+    first.lock().unwrap().next_poll = NextPoll::Wait;
     assert!(app.poll_window(windows[0], now).is_empty());
     app.about_to_wait(&event_loop);
     assert_eq!(event_loop.control_flow(), ControlFlow::Wait);
@@ -240,8 +240,8 @@ fn deadlines_are_replaced_and_only_due_windows_are_polled() {
 #[test]
 fn shared_deadline_only_requests_redraw_for_the_changed_window() {
     let deadline = Instant::now() + Duration::from_secs(3_600);
-    let changed = State::new(ControlFlow::WaitUntil(deadline));
-    let unchanged = State::new(ControlFlow::WaitUntil(deadline));
+    let changed = State::new(NextPoll::WaitUntil(deadline));
+    let unchanged = State::new(NextPoll::WaitUntil(deadline));
     unchanged.lock().unwrap().deadline_update = UpdateResult::empty();
     let (mut app, event_loop) = setup(&[changed.clone(), unchanged.clone()]);
     let windows: [_; 2] = event_loop.created_window_ids().try_into().unwrap();
@@ -275,7 +275,7 @@ fn shared_deadline_only_requests_redraw_for_the_changed_window() {
 
 #[test]
 fn event_loop_wake_callbacks_poll_without_a_render_callback() {
-    let state = State::new(ControlFlow::Poll);
+    let state = State::new(NextPoll::Poll);
     let (mut app, event_loop) = setup(&[Arc::clone(&state)]);
     app.about_to_wait(&event_loop);
     assert_eq!(event_loop.control_flow(), ControlFlow::Poll);
@@ -289,7 +289,7 @@ fn event_loop_wake_callbacks_poll_without_a_render_callback() {
 
 #[test]
 fn poll_invalidation_is_applied_before_layout_and_render_with_one_timestamp() {
-    let state = State::new(ControlFlow::Wait);
+    let state = State::new(NextPoll::Wait);
     let (mut app, event_loop) = setup(&[Arc::clone(&state)]);
     let window = event_loop.created_window_ids()[0];
     app.render(window);
@@ -304,7 +304,7 @@ fn poll_invalidation_is_applied_before_layout_and_render_with_one_timestamp() {
 
 #[test]
 fn input_uses_polled_layout_and_discovers_its_new_deadline() {
-    let state = State::new(ControlFlow::Wait);
+    let state = State::new(NextPoll::Wait);
     let (mut app, event_loop) = setup(&[Arc::clone(&state)]);
     let window = event_loop.created_window_ids()[0];
     app.render(window);
@@ -313,7 +313,7 @@ fn input_uses_polled_layout_and_discovers_its_new_deadline() {
         let mut state = state.lock().unwrap();
         assert_eq!(state.layouts.len(), 1);
         state.update = UpdateResult::LAYOUT;
-        state.input_request = Some(ControlFlow::WaitUntil(deadline));
+        state.input_request = Some(NextPoll::WaitUntil(deadline));
     }
     app.device_event(
         &event_loop,
@@ -340,13 +340,13 @@ fn input_uses_polled_layout_and_discovers_its_new_deadline() {
 #[test]
 fn suspension_and_window_removal_discard_requests_and_resume_rediscovers_them() {
     let deadline = Instant::now() + Duration::from_secs(3_600);
-    let state = State::new(ControlFlow::WaitUntil(deadline));
+    let state = State::new(NextPoll::WaitUntil(deadline));
     let (mut app, event_loop) = setup(&[Arc::clone(&state)]);
     app.destroy_surface(&event_loop);
     app.poll_ready(&event_loop, deadline);
     app.about_to_wait(&event_loop);
     assert_eq!(state.lock().unwrap().polls.len(), 1);
-    assert!(app.poll_requests.is_empty());
+    assert!(app.surfaces.is_schedule_empty());
     assert_eq!(event_loop.control_flow(), ControlFlow::Wait);
 
     app.create_surface(&event_loop);
@@ -357,7 +357,7 @@ fn suspension_and_window_removal_discard_requests_and_resume_rediscovers_them() 
     app.request.as_ref().unwrap().request();
     app.ui_command(&event_loop, ());
     app.about_to_wait(&event_loop);
-    assert!(app.windows.ids().is_empty());
-    assert!(app.poll_requests.is_empty());
+    assert!(app.ui.window_ids().is_empty());
+    assert!(app.surfaces.is_schedule_empty());
     assert_eq!(event_loop.control_flow(), ControlFlow::Wait);
 }

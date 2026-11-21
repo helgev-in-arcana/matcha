@@ -8,10 +8,10 @@ use matcha_window::headless_interface::{HeadlessEventLoop, HeadlessEventLoopProx
 
 use super::{App, Model, ModelContext, ViewUpdateHandle};
 use crate::metrics::{Bounds, Constraints};
-use crate::ui_tree::context::Context;
-use crate::ui_tree::widget::{Draw, InputResult, UpdateResult, View, Widget};
-use crate::ui_tree::window::{Apply, Window, WindowConfig};
-use crate::ui_tree::{Children, DeclContext};
+use crate::ui_tree::widget::{
+    Children, Context, DeclContext, Draw, InputResult, UpdateResult, View, Widget,
+};
+use crate::window::{Apply, Window, WindowConfig};
 
 mod polling;
 mod presence;
@@ -387,7 +387,7 @@ fn a_recreated_native_window_has_a_fresh_input_route_and_viewport() {
     let old = event_loop.created_window_ids()[0];
     adapter
         .app()
-        .windows
+        .ui
         .window(old)
         .unwrap()
         .request_inner_size(8, 8);
@@ -401,7 +401,7 @@ fn a_recreated_native_window_has_a_fresh_input_route_and_viewport() {
     );
     let config = adapter
         .app()
-        .windows
+        .ui
         .window(old)
         .unwrap()
         .surface()
