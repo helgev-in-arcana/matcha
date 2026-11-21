@@ -32,6 +32,9 @@ tokio = { workspace = true, features = ["rt-multi-thread"] }
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 wasm-bindgen-futures = { workspace = true }
 
+[build-dependencies]
+cfg_aliases = { workspace = true }
+
 [dev-dependencies]
 matcha-window = { path = "../matcha-window", default-features = false, features = ["headless"] }
 render-interface = { workspace = true, features = ["scene-builder"] }

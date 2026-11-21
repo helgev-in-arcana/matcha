@@ -1,9 +1,9 @@
 use std::future::Future;
 
-#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+#[cfg(not(web))]
 pub(super) struct Runtime(Option<tokio::runtime::Runtime>);
 
-#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+#[cfg(not(web))]
 impl Runtime {
     pub fn new() -> Self {
         Self(Some(
@@ -20,7 +20,7 @@ impl Runtime {
     }
 }
 
-#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+#[cfg(not(web))]
 impl Drop for Runtime {
     fn drop(&mut self) {
         // The app can be dropped inside its host's Tokio task, where blocking is disallowed.
@@ -30,10 +30,10 @@ impl Drop for Runtime {
     }
 }
 
-#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+#[cfg(web)]
 pub(super) struct Runtime;
 
-#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+#[cfg(web)]
 impl Runtime {
     pub fn new() -> Self {
         Self
@@ -46,7 +46,7 @@ impl Runtime {
 
 impl Runtime {
     pub fn with_context<R>(&self, callback: impl FnOnce() -> R) -> R {
-        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+        #[cfg(not(web))]
         let _guard = self.inner().enter();
         callback()
     }
