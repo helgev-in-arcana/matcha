@@ -12,45 +12,45 @@ impl<K, V> Default for Cache<K, V> {
 
 impl<K, V> Cache<K, V> {
     /// Publish a successfully computed value with the input that produced it.
-    pub(super) fn store(&mut self, key: K, value: V) {
+    pub fn store(&mut self, key: K, value: V) {
         self.entry = Some((key, value));
     }
 
-    pub(super) fn invalidate(&mut self) {
+    pub fn invalidate(&mut self) {
         self.entry = None;
     }
 
-    pub(super) fn invalidate_if(&mut self, predicate: impl FnOnce(&V) -> bool) -> bool {
+    pub fn invalidate_if(&mut self, predicate: impl FnOnce(&V) -> bool) -> bool {
         self.entry.take_if(|(_, value)| predicate(value)).is_some()
     }
 
-    pub(super) fn get_if(&self, matches: impl FnOnce(&K, &V) -> bool) -> Option<&V> {
+    pub fn get_if(&self, matches: impl FnOnce(&K, &V) -> bool) -> Option<&V> {
         let (key, value) = self.entry.as_ref()?;
         matches(key, value).then_some(value)
     }
 
-    pub(super) fn key(&self) -> Option<&K> {
+    pub fn key(&self) -> Option<&K> {
         self.entry.as_ref().map(|(key, _)| key)
     }
 
-    pub(super) fn value_mut(&mut self) -> Option<&mut V> {
+    pub fn value_mut(&mut self) -> Option<&mut V> {
         self.entry.as_mut().map(|(_, value)| value)
     }
 
     #[cfg(test)]
-    pub(super) fn value(&self) -> Option<&V> {
+    pub fn value(&self) -> Option<&V> {
         self.entry.as_ref().map(|(_, value)| value)
     }
 }
 
 impl<K: PartialEq, V> Cache<K, V> {
-    pub(super) fn get(&self, key: &K) -> Option<&V> {
+    pub fn get(&self, key: &K) -> Option<&V> {
         self.get_if(|stored_key, _| stored_key == key)
     }
 
     /// Reuse a matching entry unless refresh is requested. Failure preserves the previous
     /// key and value, which remain reusable only for their original input.
-    pub(super) fn get_or_try_insert_with<E>(
+    pub fn get_or_try_insert_with<E>(
         &mut self,
         key: K,
         refresh: bool,

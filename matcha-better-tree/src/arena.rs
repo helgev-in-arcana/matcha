@@ -27,7 +27,7 @@ pub(crate) struct Arena<T> {
 }
 
 impl<T> Arena<T> {
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             slots: Vec::new(),
             first_free: None,
@@ -36,7 +36,7 @@ impl<T> Arena<T> {
 
     /// Reserve an ID without exposing a value or making the slot available to other reserves.
     /// There is no automatic cancellation on early return or panic.
-    pub(crate) fn reserve(&mut self) -> Id {
+    pub fn reserve(&mut self) -> Id {
         if let Some(index) = self.first_free {
             let Slot::Free { next, generation } = self.slots[index] else {
                 unreachable!("free list must contain only free slots");
@@ -60,7 +60,7 @@ impl<T> Arena<T> {
     }
 
     /// Fill a current reservation. On a stale ID or wrong slot state, return the value unchanged.
-    pub(crate) fn insert_reserved(&mut self, id: Id, value: T) -> Result<(), T> {
+    pub fn insert_reserved(&mut self, id: Id, value: T) -> Result<(), T> {
         match self.slots.get_mut(id.index) {
             Some(slot @ Slot::Reserved { .. }) => {
                 let Slot::Reserved { generation } = slot else {
@@ -81,7 +81,7 @@ impl<T> Arena<T> {
 
     /// Release only a current reservation. Never removes an occupied value.
     #[cfg(test)]
-    pub(crate) fn cancel_reserved(&mut self, id: Id) -> bool {
+    pub fn cancel_reserved(&mut self, id: Id) -> bool {
         let Some(slot) = self.slots.get_mut(id.index) else {
             return false;
         };
@@ -96,14 +96,14 @@ impl<T> Arena<T> {
         true
     }
 
-    pub(crate) fn get(&self, id: Id) -> Option<&T> {
+    pub fn get(&self, id: Id) -> Option<&T> {
         match self.slots.get(id.index)? {
             Slot::Occupied { value, generation } if *generation == id.generation => Some(value),
             _ => None,
         }
     }
 
-    pub(crate) fn get_mut(&mut self, id: Id) -> Option<&mut T> {
+    pub fn get_mut(&mut self, id: Id) -> Option<&mut T> {
         match self.slots.get_mut(id.index)? {
             Slot::Occupied { value, generation } if *generation == id.generation => Some(value),
             _ => None,
@@ -111,7 +111,7 @@ impl<T> Arena<T> {
     }
 
     /// Remove only an occupied value. Reservations must be cancelled explicitly.
-    pub(crate) fn remove(&mut self, id: Id) -> Option<T> {
+    pub fn remove(&mut self, id: Id) -> Option<T> {
         let slot = self.slots.get_mut(id.index)?;
         if !matches!(slot, Slot::Occupied { generation, .. } if *generation == id.generation) {
             return None;
@@ -131,7 +131,7 @@ impl<T> Arena<T> {
     }
 
     /// Drop all values and cancel all reservations, preserving generations and storage capacity.
-    pub(crate) fn clear(&mut self) {
+    pub fn clear(&mut self) {
         let len = self.slots.len();
         for (index, slot) in self.slots.iter_mut().enumerate() {
             let generation = match slot {
@@ -149,7 +149,7 @@ impl<T> Arena<T> {
 
     /// Iterate live values in slot order, excluding free and reserved slots.
     #[cfg(test)]
-    pub(crate) fn iter(&self) -> impl Iterator<Item = (Id, &T)> {
+    pub fn iter(&self) -> impl Iterator<Item = (Id, &T)> {
         self.slots
             .iter()
             .enumerate()
@@ -166,7 +166,7 @@ impl<T> Arena<T> {
     }
 
     /// Mutably iterate live values, excluding free and reserved slots.
-    pub(crate) fn iter_mut(&mut self) -> impl Iterator<Item = (Id, &mut T)> {
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = (Id, &mut T)> {
         self.slots
             .iter_mut()
             .enumerate()
