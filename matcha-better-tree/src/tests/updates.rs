@@ -113,7 +113,7 @@ impl Widget for NodeWidget {
     }
 }
 
-fn refresh(tree: &mut UiTree, view: &NodeView) {
+fn refresh(tree: &mut Tree, view: &NodeView) {
     tree.update(
         &ContainerView {
             child: view.clone(),
@@ -124,7 +124,7 @@ fn refresh(tree: &mut UiTree, view: &NodeView) {
     );
 }
 
-fn warm(tree: &mut UiTree, child: NodeId) -> Bounds {
+fn warm(tree: &mut Tree, child: NodeId) -> Bounds {
     let mut services = Services::new();
     let env = FrameEnv::default();
     let measured = measure_test(tree, child, Constraints::default(), env, &mut services);
@@ -138,7 +138,7 @@ fn warm(tree: &mut UiTree, child: NodeId) -> Bounds {
     measured
 }
 
-fn assert_cached(tree: &UiTree, id: NodeId, expected: bool) {
+fn assert_cached(tree: &Tree, id: NodeId, expected: bool) {
     let node = tree.node_ref(id).unwrap();
     assert_eq!(node.caches().has_measure(), expected);
     assert_eq!(node.caches().has_layout(), expected);
@@ -217,7 +217,7 @@ fn node_invalidation_keeps_drawing_local_and_stops_layout_at_the_window() {
     let now = Instant::now();
     let env = FrameEnv::default().with_frame_time(now);
     ui.try_update(&view, now, true, &mut open).unwrap();
-    let outside = ui.tree().root.unwrap();
+    let outside = ui.tree().root().unwrap();
     let window = child_at(ui.tree(), outside, 0);
     let parent = child_at(ui.tree(), window, 0);
     let leaf = child_at(ui.tree(), parent, 0);
@@ -228,8 +228,8 @@ fn node_invalidation_keeps_drawing_local_and_stops_layout_at_the_window() {
     {
         let (tree, services) = ui.tree_and_services_mut();
         measure_test(tree, outside, Constraints::default(), env, services);
-        tree.layout(bounds(), env, services);
-        tree.render(env, services).unwrap();
+        layout::layout(tree, bounds(), env, services);
+        render::render(tree, env, services).unwrap();
     }
     ui.measure_window_node(native, parent, Constraints::default(), now);
     ui.layout_window(native, now);
@@ -304,7 +304,7 @@ fn adding_and_removing_children_invalidates_unchanged_parent() {
     );
     assert_cached(&tree, parent, true);
     assert!(
-        tree.poll(env, &mut services)
+        poll::poll(&mut tree, env, &mut services)
             .update
             .contains(UpdateResult::LAYOUT)
     );
@@ -314,7 +314,7 @@ fn adding_and_removing_children_invalidates_unchanged_parent() {
     view.children.clear();
     refresh(&mut tree, &view);
     assert!(
-        tree.poll(env, &mut services)
+        poll::poll(&mut tree, env, &mut services)
             .update
             .contains(UpdateResult::LAYOUT)
     );

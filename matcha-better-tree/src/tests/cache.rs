@@ -1,5 +1,5 @@
 use super::*;
-use crate::ui_tree::cache::Cache;
+use crate::cache::Cache;
 
 #[test]
 fn layout_invalidation_recomputes_measurement_and_layout_but_keeps_drawing() {
@@ -11,14 +11,14 @@ fn layout_invalidation_recomputes_measurement_and_layout_but_keeps_drawing() {
         measure_test(&mut tree, child, Constraints::default(), env, &mut services).x,
         10.0
     );
-    tree.layout(bounds(), env, &mut services);
-    tree.render(env, &mut services).unwrap();
+    layout::layout(&mut tree, bounds(), env, &mut services);
+    render::render(&mut tree, env, &mut services).unwrap();
 
     tree.clear_caches(UpdateResult::LAYOUT);
     let env = env.with_dpi(2.0);
     assert!(!tree.node_ref(child).unwrap().caches().has_measure());
     assert!(matches!(
-        tree.render(env, &mut services),
+        render::render(&mut tree, env, &mut services),
         Err(RenderError::LayoutRequired)
     ));
     // Recomputing measurement must not make layout valid again.
@@ -27,11 +27,11 @@ fn layout_invalidation_recomputes_measurement_and_layout_but_keeps_drawing() {
         20.0
     );
     assert!(matches!(
-        tree.render(env, &mut services),
+        render::render(&mut tree, env, &mut services),
         Err(RenderError::LayoutRequired)
     ));
-    tree.layout(bounds(), env, &mut services);
-    tree.render(env, &mut services).unwrap();
+    layout::layout(&mut tree, bounds(), env, &mut services);
+    render::render(&mut tree, env, &mut services).unwrap();
     assert_eq!(
         measure_test(&mut tree, child, Constraints::default(), env, &mut services).x,
         20.0
@@ -49,13 +49,13 @@ fn clearing_selected_caches_preserves_other_results_and_placement() {
     let mut services = Services::new();
     let env = FrameEnv::default();
     measure_test(&mut tree, child, Constraints::default(), env, &mut services);
-    tree.layout(bounds(), env, &mut services);
-    tree.render(env, &mut services).unwrap();
+    layout::layout(&mut tree, bounds(), env, &mut services);
+    render::render(&mut tree, env, &mut services).unwrap();
     let placement = tree.node_ref(child).unwrap().placement().unwrap();
 
     tree.clear_caches(UpdateResult::RENDER);
     assert!(
-        tree.nodes
+        tree.nodes()
             .iter()
             .all(|(_, node)| !node.caches().has_render())
     );
@@ -64,14 +64,14 @@ fn clearing_selected_caches_preserves_other_results_and_placement() {
         tree.node_ref(child).unwrap().placement().unwrap().affine(),
         placement.affine()
     );
-    tree.layout(bounds(), env, &mut services);
-    tree.render(env, &mut services).unwrap();
+    layout::layout(&mut tree, bounds(), env, &mut services);
+    render::render(&mut tree, env, &mut services).unwrap();
     assert_eq!(observations.lock().unwrap().layout_calls, 1);
     assert_eq!(observations.lock().unwrap().render_calls, 2);
 
     tree.clear_caches(UpdateResult::LAYOUT);
     assert!(
-        tree.nodes
+        tree.nodes()
             .iter()
             .all(|(_, node)| !node.caches().has_measure() && !node.caches().has_layout())
     );
@@ -79,7 +79,7 @@ fn clearing_selected_caches_preserves_other_results_and_placement() {
     tree.clear_caches(UpdateResult::RENDER);
     tree.clear_caches(UpdateResult::empty());
     assert!(matches!(
-        tree.render(env, &mut services),
+        render::render(&mut tree, env, &mut services),
         Err(RenderError::LayoutRequired)
     ));
 }

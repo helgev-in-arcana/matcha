@@ -5,7 +5,7 @@ use matcha_window::application::Application;
 use web_time::Instant;
 
 use super::*;
-use crate::ui_tree::widget::{Lifecycle, NextPoll, PollInfo, WidgetPhase};
+use crate::widget::{Lifecycle, NextPoll, PollInfo, WidgetPhase};
 
 struct State {
     next_poll: NextPoll,

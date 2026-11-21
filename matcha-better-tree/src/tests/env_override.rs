@@ -4,7 +4,8 @@ use web_time::Instant;
 
 use super::*;
 use crate::app::window_ui::WindowedUi;
-use crate::window::{Apply, Window, WindowConfig};
+use crate::window::Window;
+use crate::window::config::{Apply, WindowConfig};
 
 struct DpiFromViewport(ProbeView);
 struct DpiFromViewportWidget;

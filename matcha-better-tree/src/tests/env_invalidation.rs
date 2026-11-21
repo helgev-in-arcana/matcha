@@ -1,6 +1,7 @@
 use super::*;
 use crate::app::window_ui::WindowedUi;
-use crate::window::{Apply, Window, WindowConfig};
+use crate::window::Window;
+use crate::window::config::{Apply, WindowConfig};
 use matcha_window::event::window_event::WindowEvent;
 use matcha_window::headless_interface::HeadlessEventLoop;
 use web_time::Instant;
@@ -99,7 +100,7 @@ fn resize_refreshes_layout_using_an_earlier_measurement_including_a_cache_hit() 
         let mut open = super::windows::headless_factory(&event_loop);
         let now = Instant::now();
         ui.try_update(&window, now, true, &mut open).unwrap();
-        let root = ui.tree().root.unwrap();
+        let root = ui.tree().root().unwrap();
         let id = super::windows::native_id(&ui, root);
         let content = child_at(ui.tree(), root, 0);
         let parent = child_at(ui.tree(), content, 0);
@@ -255,7 +256,7 @@ fn resize_replays_placement_when_measure_and_layout_previously_overwrote_each_ot
         let mut open = super::windows::headless_factory(&event_loop);
         let now = Instant::now();
         ui.try_update(&window, now, true, &mut open).unwrap();
-        let root = ui.tree().root.unwrap();
+        let root = ui.tree().root().unwrap();
         let id = super::windows::native_id(&ui, root);
         let host = child_at(ui.tree(), root, 0);
         let mixed = child_at(ui.tree(), host, 0);

@@ -7,20 +7,28 @@ use matcha_window::event::device_event::{
 use nalgebra::{Matrix4, Vector3, Vector4};
 use smallvec::SmallVec;
 
-use super::context::Context;
-use super::layout::{Child, ChildGeometry, Children};
-use super::reconcile::DeclContext;
-use super::widget::*;
-use super::*;
-use crate::metrics::{Constraints, Point, Position};
+use crate::arena::Id as NodeId;
+use crate::context::Context;
+use crate::env::{EnvMask, FrameEnv};
+use crate::metrics::{Bounds, Constraints, Point, Position};
+use crate::pass::layout::ChildGeometry;
+use crate::pass::poll::PollSummary;
+use crate::pass::render::RenderError;
+use crate::pass::{input, layout, poll, render};
+use crate::services::Services;
+use crate::tree::Tree;
+use crate::tree::reconcile::DeclContext;
+use crate::widget::*;
 
 mod cache;
 mod child_properties;
 mod env_invalidation;
 mod env_override;
 mod env_reads;
-mod input;
-mod poll;
+#[path = "tests/input.rs"]
+mod input_tests;
+#[path = "tests/poll.rs"]
+mod poll_tests;
 mod presence;
 mod updates;
 mod windows;
@@ -190,7 +198,7 @@ fn quarter_turn() -> Matrix4<f32> {
     )
 }
 
-fn child_at(tree: &UiTree, parent: NodeId, index: usize) -> NodeId {
+fn child_at(tree: &Tree, parent: NodeId, index: usize) -> NodeId {
     tree.node_ref(parent)
         .unwrap()
         .child_ids()
@@ -205,26 +213,26 @@ fn with_ctx<R>(env: FrameEnv, services: &mut Services, f: impl FnOnce(&mut Conte
 }
 
 fn measure_test(
-    tree: &mut UiTree,
+    tree: &mut Tree,
     id: NodeId,
     constraints: Constraints,
     env: FrameEnv,
     services: &mut Services,
 ) -> Bounds {
     with_ctx(env, services, |ctx| {
-        tree.measure_node(id, constraints, ctx).0
+        layout::measure_node_for_test(tree, id, constraints, ctx)
     })
 }
 
 fn layout_node_test(
-    tree: &mut UiTree,
+    tree: &mut Tree,
     id: NodeId,
     pos: Position,
     env: FrameEnv,
     services: &mut Services,
 ) {
     with_ctx(env, services, |ctx| {
-        tree.layout_node(id, pos, ctx);
+        layout::layout_node_for_test(tree, id, pos, ctx);
     });
 }
 
@@ -234,8 +242,8 @@ macro_rules! child_access {
     };
 }
 
-fn setup<V: View>(child: V) -> (UiTree, NodeId, NodeId) {
-    let mut tree = UiTree::new();
+fn setup<V: View>(child: V) -> (Tree, NodeId, NodeId) {
+    let mut tree = Tree::new();
     let mut services = Services::new();
     tree.update(
         &ContainerView {
@@ -245,7 +253,7 @@ fn setup<V: View>(child: V) -> (UiTree, NodeId, NodeId) {
         FrameEnv::default(),
         &mut services,
     );
-    let root = tree.root.unwrap();
+    let root = tree.root().unwrap();
     // This fixture places the host only; each test controls when/how its child is laid out.
     tree.node_ref_mut(root)
         .unwrap()
@@ -348,7 +356,12 @@ fn hit_test_uses_updated_affine_and_bounds() {
         child_access!(&mut tree, child).layout(updated, ctx);
     });
     assert_eq!(observations.lock().unwrap().layout_calls, 1);
-    let _ = tree.input(&mouse_event(205.0, 5.0), FrameEnv::default(), &mut services);
+    let _ = input::input(
+        &mut tree,
+        &mouse_event(205.0, 5.0),
+        FrameEnv::default(),
+        &mut services,
+    );
     assert_eq!(
         observations.lock().unwrap().events[0].mouse_position(),
         Some([5.0, 5.0])
@@ -405,7 +418,12 @@ fn invalidating_layout_preserves_placement_and_recomputes_same_bounds() {
         )
     });
     assert_eq!(inside, Some(true));
-    let _ = tree.input(&mouse_event(105.0, 5.0), FrameEnv::default(), &mut services);
+    let _ = input::input(
+        &mut tree,
+        &mouse_event(105.0, 5.0),
+        FrameEnv::default(),
+        &mut services,
+    );
     assert_eq!(
         observations.lock().unwrap().events[0].mouse_position(),
         Some([5.0, 5.0])
@@ -431,7 +449,8 @@ fn moving_container_reuses_descendant_layout() {
     });
     assert_eq!(observations.lock().unwrap().layout_calls, 1);
     let hit_215 = with_ctx(FrameEnv::default(), &mut services, |ctx| {
-        tree.hit_test(
+        input::hit_test_for_test(
+            &tree,
             root,
             Point {
                 x: 215.0,
@@ -444,7 +463,8 @@ fn moving_container_reuses_descendant_layout() {
     });
     assert!(hit_215);
     let hit_115 = with_ctx(FrameEnv::default(), &mut services, |ctx| {
-        tree.hit_test(
+        input::hit_test_for_test(
+            &tree,
             root,
             Point {
                 x: 115.0,
@@ -456,7 +476,12 @@ fn moving_container_reuses_descendant_layout() {
         .is_some()
     });
     assert!(!hit_115);
-    let _ = tree.input(&mouse_event(215.0, 5.0), FrameEnv::default(), &mut services);
+    let _ = input::input(
+        &mut tree,
+        &mouse_event(215.0, 5.0),
+        FrameEnv::default(),
+        &mut services,
+    );
     assert_eq!(
         observations.lock().unwrap().events[0].mouse_position(),
         Some([5.0, 5.0])
@@ -525,7 +550,7 @@ fn child_and_tree_hit_tests_reject_unusable_local_coordinates() {
         with_ctx(FrameEnv::default(), &mut services, |ctx| {
             child_access!(&mut tree, child).layout(position(affine), ctx);
             assert_eq!(child_access!(&mut tree, child).is_inside(point, ctx), None);
-            assert_eq!(tree.hit_test(child, point, ctx), None);
+            assert_eq!(input::hit_test_for_test(&tree, child, point, ctx), None);
         });
     }
 }
@@ -546,7 +571,7 @@ fn unplaced_and_removed_children_do_not_receive_input() {
             child_access!(&mut tree, child).is_inside(point, ctx)
         });
         assert_eq!(inside, None);
-        let _ = tree.input(&event, FrameEnv::default(), &mut services);
+        let _ = input::input(&mut tree, &event, FrameEnv::default(), &mut services);
         with_ctx(FrameEnv::default(), &mut services, |ctx| {
             child_access!(&mut tree, child).layout(position(Matrix4::identity()), ctx);
         });
@@ -558,7 +583,7 @@ fn unplaced_and_removed_children_do_not_receive_input() {
         &mut services,
     );
     assert!(tree.node_ref(child).is_none());
-    let _ = tree.input(&event, FrameEnv::default(), &mut services);
+    let _ = input::input(&mut tree, &event, FrameEnv::default(), &mut services);
     assert!(observations.lock().unwrap().events.is_empty());
 }
 
@@ -580,7 +605,8 @@ fn nested_hit_test_applies_each_relative_transform_once() {
     });
     // Leaf-local (2, 3) -> container-local (14, 14) -> root-local (86, 64).
     let hit_inside = with_ctx(FrameEnv::default(), &mut services, |ctx| {
-        tree.hit_test(
+        input::hit_test_for_test(
+            &tree,
             root,
             Point {
                 x: 86.0,
@@ -594,7 +620,8 @@ fn nested_hit_test_applies_each_relative_transform_once() {
     assert!(hit_inside);
     // Leaf-local (12, 3) is outside the leaf's bounds.
     let hit_outside = with_ctx(FrameEnv::default(), &mut services, |ctx| {
-        tree.hit_test(
+        input::hit_test_for_test(
+            &tree,
             root,
             Point {
                 x: 86.0,
@@ -626,7 +653,7 @@ fn nested_input_preserves_raw_event_and_delivers_local_mouse_position() {
         );
     });
     let event = mouse_event(86.0, 64.0);
-    let _ = tree.input(&event, FrameEnv::default(), &mut services);
+    let _ = input::input(&mut tree, &event, FrameEnv::default(), &mut services);
     let observations = observations.lock().unwrap();
     assert_eq!(observations.events.len(), 1);
     let received = &observations.events[0];
@@ -648,7 +675,7 @@ fn non_pointer_input_waits_for_a_separate_delivery_route() {
     });
     let event = DeviceEvent::stateless(DeviceEventData::ModifiersChanged(Modifiers::default()));
     assert_eq!(
-        tree.input(&event, FrameEnv::default(), &mut services),
+        input::input(&mut tree, &event, FrameEnv::default(), &mut services),
         InputResult::default()
     );
     let observations = observations.lock().unwrap();

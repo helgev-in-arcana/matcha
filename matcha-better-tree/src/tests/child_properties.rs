@@ -237,16 +237,16 @@ fn property_comparison_controls_parent_layout_and_keeps_keyed_settings_with_thei
     let row_log = row.log.clone();
     // Even when its measured size changes, the row still receives width 100.
     let mut root = Row::<_, FixedWidth>::new(vec![("100", row)]);
-    let mut tree = UiTree::new();
+    let mut tree = Tree::new();
     let mut services = Services::new();
     let env = FrameEnv::default();
 
     tree.update(&root, env, &mut services);
-    tree.layout(bounds(), env, &mut services);
-    tree.render(env, &mut services).unwrap();
+    layout::layout(&mut tree, bounds(), env, &mut services);
+    render::render(&mut tree, env, &mut services).unwrap();
     tree.update(&root, env, &mut services);
-    tree.layout(bounds(), env, &mut services);
-    tree.render(env, &mut services).unwrap();
+    layout::layout(&mut tree, bounds(), env, &mut services);
+    render::render(&mut tree, env, &mut services).unwrap();
     assert_eq!(
         root.log.lock().unwrap().layouts.as_slice(),
         &[vec![(37.0, 100.0)]]
@@ -260,11 +260,11 @@ fn property_comparison_controls_parent_layout_and_keeps_keyed_settings_with_thei
     root.slots[0].1.slots[0].0 = "aaaa";
     tree.update(&root, env, &mut services);
     assert!(matches!(
-        tree.render(env, &mut services),
+        render::render(&mut tree, env, &mut services),
         Err(RenderError::LayoutRequired)
     ));
-    tree.layout(bounds(), env, &mut services);
-    tree.render(env, &mut services).unwrap();
+    layout::layout(&mut tree, bounds(), env, &mut services);
+    render::render(&mut tree, env, &mut services).unwrap();
     assert_eq!(root.log.lock().unwrap().layouts[1], vec![(39.0, 100.0)]);
     assert_eq!(row_log.lock().unwrap().measures, 2);
     assert_eq!(row_log.lock().unwrap().renders, 1);
@@ -282,8 +282,8 @@ fn property_comparison_controls_parent_layout_and_keeps_keyed_settings_with_thei
 
     root.slots[0].1.slots.swap(0, 1);
     tree.update(&root, env, &mut services);
-    tree.layout(bounds(), env, &mut services);
-    tree.render(env, &mut services).unwrap();
+    layout::layout(&mut tree, bounds(), env, &mut services);
+    render::render(&mut tree, env, &mut services).unwrap();
     assert_eq!(
         row_log.lock().unwrap().layouts[2],
         vec![(20.0, 25.0), (10.0, 14.0)]
@@ -304,14 +304,14 @@ fn replacing_parent_type_redeclares_the_properties_of_a_retained_child() {
     };
     let old = Row::<_, ExtraWidth>::new(vec![("xx", leaf())]);
     let new = Row::<_, FixedWidth>::new(vec![("51", leaf())]);
-    let mut tree = UiTree::new();
+    let mut tree = Tree::new();
     let mut services = Services::new();
     let env = FrameEnv::default();
 
     tree.update(&old, env, &mut services);
-    tree.layout(bounds(), env, &mut services);
+    layout::layout(&mut tree, bounds(), env, &mut services);
     tree.update(&new, env, &mut services);
-    tree.layout(bounds(), env, &mut services);
+    layout::layout(&mut tree, bounds(), env, &mut services);
     let log = log.lock().unwrap();
     assert_eq!(log.builds, 1);
     assert_eq!(log.layouts, vec![12.0, 51.0]);

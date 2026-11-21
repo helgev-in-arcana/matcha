@@ -133,26 +133,26 @@ fn tree() -> InputView {
     InputView::node(1, &log, vec![branch, sibling])
 }
 
-fn ready(view: &InputView) -> UiTree {
-    let mut tree = UiTree::new();
+fn ready(view: &InputView) -> Tree {
+    let mut tree = Tree::new();
     let mut services = Services::new();
     let env = FrameEnv::default();
     tree.update(view, env, &mut services);
-    let root = tree.root.unwrap();
+    let root = tree.root().unwrap();
     measure_test(&mut tree, root, Constraints::default(), env, &mut services);
-    tree.layout(bounds(), env, &mut services);
+    layout::layout(&mut tree, bounds(), env, &mut services);
     tree
 }
 
-fn find(tree: &UiTree, key: u64) -> NodeId {
-    tree.nodes
+fn find(tree: &Tree, key: u64) -> NodeId {
+    tree.nodes()
         .iter()
         .find_map(|(id, node)| node.has_key(key).then_some(id))
         .unwrap()
 }
 
-fn assert_invalidated(tree: &UiTree, changed_keys: &[u64]) {
-    for (_, node) in tree.nodes.iter() {
+fn assert_invalidated(tree: &Tree, changed_keys: &[u64]) {
+    for (_, node) in tree.nodes().iter() {
         let Some(key) = node.explicit_key() else {
             panic!("test widgets are keyed")
         };
@@ -183,7 +183,8 @@ fn order(view: &InputView) -> Vec<(u64, bool)> {
 fn preview_descends_and_normal_input_bubbles_on_one_path() {
     let view = tree();
     let mut tree = ready(&view);
-    let result = tree.input(
+    let result = input::input(
+        &mut tree,
         &mouse_event(5.0, 5.0),
         FrameEnv::default(),
         &mut Services::new(),
@@ -212,7 +213,8 @@ fn preview_stop_prevents_target_delivery_but_invalidates_ancestors() {
     };
     let mut tree = ready(&view);
     assert_eq!(
-        tree.input(
+        input::input(
+            &mut tree,
             &mouse_event(5.0, 5.0),
             FrameEnv::default(),
             &mut Services::new()
@@ -232,7 +234,12 @@ fn target_stop_does_not_stop_cache_invalidation_to_root() {
     };
     let mut tree = ready(&view);
     let mut services = Services::new();
-    let result = tree.input(&mouse_event(5.0, 5.0), FrameEnv::default(), &mut services);
+    let result = input::input(
+        &mut tree,
+        &mouse_event(5.0, 5.0),
+        FrameEnv::default(),
+        &mut services,
+    );
     assert_eq!(result, view.children[0].children[0].input);
     assert_eq!(
         order(&view),
@@ -261,7 +268,8 @@ fn changes_in_preview_survive_a_later_unchanged_stop() {
     view.preview.update = UpdateResult::LAYOUT;
     view.children[0].children[0].input.propagation = InputPropagation::Stop;
     let mut tree = ready(&view);
-    let result = tree.input(
+    let result = input::input(
+        &mut tree,
         &mouse_event(5.0, 5.0),
         FrameEnv::default(),
         &mut Services::new(),
@@ -282,7 +290,8 @@ fn unchanged_stop_preserves_all_caches() {
     view.children[0].input.propagation = InputPropagation::Stop;
     let mut tree = ready(&view);
     assert_eq!(
-        tree.input(
+        input::input(
+            &mut tree,
             &mouse_event(5.0, 5.0),
             FrameEnv::default(),
             &mut Services::new()
@@ -301,7 +310,8 @@ fn changed_continue_reaches_root_and_preserves_unvisited_sibling() {
     let mut view = tree();
     view.children[0].children[0].input.update = UpdateResult::LAYOUT;
     let mut tree = ready(&view);
-    let result = tree.input(
+    let result = input::input(
+        &mut tree,
         &mouse_event(5.0, 5.0),
         FrameEnv::default(),
         &mut Services::new(),
@@ -318,7 +328,8 @@ fn overflowing_child_is_targeted_and_each_phase_gets_local_coordinates() {
     view.children[0].placement.affine = translation(100.0, 0.0, 0.0);
     view.children[0].children[0].placement.affine = translation(20.0, 0.0, 0.0);
     let mut tree = ready(&view);
-    let _ = tree.input(
+    let _ = input::input(
+        &mut tree,
         &mouse_event(125.0, 5.0),
         FrameEnv::default(),
         &mut Services::new(),
@@ -359,7 +370,7 @@ fn overlapping_siblings_follow_declaration_order_even_after_slot_preserving_reor
     let mut services = Services::new();
     let env = FrameEnv::default();
     let original_front = find(&tree, 3);
-    let _ = tree.input(&mouse_event(5.0, 5.0), env, &mut services);
+    let _ = input::input(&mut tree, &mouse_event(5.0, 5.0), env, &mut services);
     // Continue bubbles to the parent, not through to the sibling behind it.
     assert_eq!(
         order(&view),
@@ -368,9 +379,9 @@ fn overlapping_siblings_follow_declaration_order_even_after_slot_preserving_reor
     view.log.lock().unwrap().clear();
     view.children.swap(0, 1);
     tree.update(&view, env, &mut services);
-    tree.layout(bounds(), env, &mut services);
+    layout::layout(&mut tree, bounds(), env, &mut services);
     assert_eq!(find(&tree, 3), original_front);
-    let _ = tree.input(&mouse_event(5.0, 5.0), env, &mut services);
+    let _ = input::input(&mut tree, &mouse_event(5.0, 5.0), env, &mut services);
     assert_eq!(
         order(&view),
         vec![(1, true), (2, true), (2, false), (1, false)]
@@ -390,7 +401,8 @@ fn singular_and_non_hitting_front_widgets_allow_searching_behind_them() {
         }
         let view = InputView::node(1, &log, vec![back, front]);
         let mut tree = ready(&view);
-        let _ = tree.input(
+        let _ = input::input(
+            &mut tree,
             &mouse_event(5.0, 5.0),
             FrameEnv::default(),
             &mut Services::new(),
@@ -405,22 +417,22 @@ fn singular_and_non_hitting_front_widgets_allow_searching_behind_them() {
 #[test]
 fn empty_unplaced_and_missed_trees_produce_no_callbacks() {
     let view = tree();
-    let mut tree = UiTree::new();
+    let mut tree = Tree::new();
     let mut services = Services::new();
     let env = FrameEnv::default();
     let event = mouse_event(500.0, 500.0);
     assert_eq!(
-        tree.input(&event, env, &mut services),
+        input::input(&mut tree, &event, env, &mut services),
         InputResult::default()
     );
     tree.update(&view, env, &mut services);
     assert_eq!(
-        tree.input(&event, env, &mut services),
+        input::input(&mut tree, &event, env, &mut services),
         InputResult::default()
     );
-    tree.layout(bounds(), env, &mut services);
+    layout::layout(&mut tree, bounds(), env, &mut services);
     assert_eq!(
-        tree.input(&event, env, &mut services),
+        input::input(&mut tree, &event, env, &mut services),
         InputResult::default()
     );
     assert!(view.log.lock().unwrap().is_empty());
@@ -437,9 +449,9 @@ fn preview_and_bubble_union_flags_without_cross_invalidating_drawing() {
     let mut tree = ready(&view);
     let mut services = Services::new();
     let env = FrameEnv::default();
-    tree.render(env, &mut services).unwrap();
+    render::render(&mut tree, env, &mut services).unwrap();
     assert_eq!(
-        tree.input(&mouse_event(5.0, 5.0), env, &mut services),
+        input::input(&mut tree, &mouse_event(5.0, 5.0), env, &mut services),
         InputResult {
             update: UpdateResult::LAYOUT | UpdateResult::RENDER,
             propagation: InputPropagation::Stop,

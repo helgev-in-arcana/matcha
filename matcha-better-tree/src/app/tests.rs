@@ -6,12 +6,14 @@ use matcha_window::event::device_event::{DeviceEvent, DeviceEventData, MouseInpu
 use matcha_window::event::window_event::WindowEvent;
 use matcha_window::headless_interface::{HeadlessEventLoop, HeadlessEventLoopProxy};
 
-use super::{App, Model, ModelContext, ViewUpdateHandle};
+use super::App;
+use super::model::{Model, ModelContext, ViewUpdateHandle};
+use crate::context::Context;
 use crate::metrics::{Bounds, Constraints};
-use crate::ui_tree::widget::{
-    Children, Context, DeclContext, Draw, InputResult, UpdateResult, View, Widget,
-};
-use crate::window::{Apply, Window, WindowConfig};
+use crate::tree::reconcile::DeclContext;
+use crate::widget::{Children, Draw, InputResult, UpdateResult, View, Widget};
+use crate::window::Window;
+use crate::window::config::{Apply, WindowConfig};
 
 mod polling;
 mod presence;

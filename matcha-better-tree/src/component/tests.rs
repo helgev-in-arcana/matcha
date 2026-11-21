@@ -9,12 +9,15 @@ use matcha_window::adapter::Adapter;
 use matcha_window::event::{device_event::DeviceEvent, window_event::WindowEvent};
 use matcha_window::headless_interface::{HeadlessEventLoop, HeadlessEventLoopProxy};
 
+use gpu_utils::gpu::{Gpu, GpuDescriptor};
+
 use super::{Component, ComponentPod, EmitError, EventSender, TryEmitError};
-use crate::app::{App, Gpu, GpuDescriptor, Model, ModelContext};
+use crate::app::App;
+use crate::app::model::{Model, ModelContext};
+use crate::context::Context;
 use crate::metrics::{Bounds, Constraints};
-use crate::ui_tree::widget::{
-    Children, Context, DeclContext, Draw, InputResult, UpdateResult, View, Widget,
-};
+use crate::tree::reconcile::DeclContext;
+use crate::widget::{Children, Draw, InputResult, UpdateResult, View, Widget};
 use crate::window::Window;
 
 struct Empty;

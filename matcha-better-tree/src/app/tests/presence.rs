@@ -1,6 +1,6 @@
 use super::*;
 use crate::metrics::Position;
-use crate::ui_tree::widget::{Lifecycle, NextPoll, PollInfo, WidgetPhase};
+use crate::widget::{Lifecycle, NextPoll, PollInfo, WidgetPhase};
 use matcha_window::adapter::ControlFlow;
 use matcha_window::application::Application;
 use std::{marker::PhantomData, time::Duration};
