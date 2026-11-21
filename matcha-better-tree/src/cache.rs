@@ -1,6 +1,6 @@
 //! A single cached result, independent of UI phases, propagation, and resource preparation.
 
-pub(super) struct Cache<K, V> {
+pub(crate) struct Cache<K, V> {
     entry: Option<(K, V)>,
 }
 

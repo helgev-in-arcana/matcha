@@ -59,7 +59,7 @@ impl FrameEnv {
 /// Geometry cache inputs that distinguish local widget overrides from the pass environment.
 /// Ordinary pass metrics are invalidated by the owner of the tree or native window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct GeometryEnvironment {
+pub(crate) struct GeometryEnvironment {
     overridden: EnvMask,
     dpi_bits: u64,
     viewport_bits: [u32; 2],

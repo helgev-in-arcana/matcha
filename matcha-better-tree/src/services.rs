@@ -127,7 +127,7 @@ impl SharedServices {
     }
 }
 
-/// Persistent application services passed into [`UiTree`](crate::UiTree) passes.
+/// Persistent application services passed into [`Tree`](crate::tree::Tree) passes.
 /// Reuse the same `Services` across frames to retain clipboard handles, shared resources,
 /// and standalone cursor/IME state.
 #[derive(Default)]

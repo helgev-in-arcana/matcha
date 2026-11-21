@@ -1,4 +1,4 @@
-//! Pairs the pure retained UiTree with OS windows and persistent application services.
+//! Pairs the retained Tree with OS windows and persistent application services.
 
 use matcha_window::event::{device_event::DeviceEvent, window_event::WindowEvent};
 use matcha_window::window::{Window as OsWindow, WindowError, WindowId};
@@ -6,15 +6,21 @@ use render_interface::Scene;
 use web_time::Instant;
 
 use super::window_manager::WindowManager;
+use crate::arena::Id as NodeId;
+use crate::env::{EnvMask, FrameEnv};
+use crate::pass::input::input_subtree;
+use crate::pass::layout::layout_subtree;
+use crate::pass::poll::{PollSummary, poll_subtree};
+use crate::pass::render::{RenderError, render_subtree};
 use crate::services::{PlatformState, Services, SharedServices};
-use crate::ui_tree::widget::{InputResult, UpdateResult, View};
-use crate::ui_tree::{EnvMask, FrameEnv, NodeId, PollSummary, ReconcileHost, RenderError, UiTree};
-use crate::window::WindowConfig;
-use crate::window::config::WindowSpec;
+use crate::tree::Tree;
+use crate::tree::reconcile::ReconcileHost;
+use crate::widget::{InputResult, UpdateResult, View};
+use crate::window::config::{WindowConfig, WindowSpec};
 
 #[derive(Default)]
 pub(crate) struct WindowedUi {
-    tree: UiTree,
+    tree: Tree,
     windows: WindowManager,
     services: Services,
 }
@@ -221,9 +227,14 @@ impl WindowedUi {
         let entry = self.windows.entry_mut(id)?;
         let content = self.tree.window_content(entry.node());
         let (env, changed, platform) = entry.prepare_pass(frame_time);
-        let mut summary =
-            self.tree
-                .poll_subtree(content, env, changed, platform, self.services.shared_mut());
+        let mut summary = poll_subtree(
+            &mut self.tree,
+            content,
+            env,
+            changed,
+            platform,
+            self.services.shared_mut(),
+        );
         if changed.contains(EnvMask::VIEWPORT_SIZE)
             && self.tree.is_subtree_resized(content, env.bounds())
         {
@@ -239,7 +250,8 @@ impl WindowedUi {
         else {
             return false;
         };
-        self.tree.layout_subtree(
+        layout_subtree(
+            &mut self.tree,
             content,
             env.bounds(),
             env,
@@ -263,9 +275,14 @@ impl WindowedUi {
         if self.tree.is_subtree_resized(content, env.bounds()) {
             return Err(RenderError::LayoutRequired);
         }
-        self.tree
-            .render_subtree(content, env, platform, self.services.shared_mut())
-            .map(Some)
+        render_subtree(
+            &mut self.tree,
+            content,
+            env,
+            platform,
+            self.services.shared_mut(),
+        )
+        .map(Some)
     }
 
     /// Dispatch input inside one native window; bubbling ends at its content root.
@@ -280,17 +297,23 @@ impl WindowedUi {
         else {
             return InputResult::default();
         };
-        self.tree
-            .input_subtree(content, event, env, platform, self.services.shared_mut())
+        input_subtree(
+            &mut self.tree,
+            content,
+            event,
+            env,
+            platform,
+            self.services.shared_mut(),
+        )
     }
 
     #[cfg(test)]
-    pub fn tree(&self) -> &UiTree {
+    pub fn tree(&self) -> &Tree {
         &self.tree
     }
 
     #[cfg(test)]
-    pub fn tree_mut(&mut self) -> &mut UiTree {
+    pub fn tree_mut(&mut self) -> &mut Tree {
         &mut self.tree
     }
 
@@ -315,7 +338,7 @@ impl WindowedUi {
     }
 
     #[cfg(test)]
-    pub fn tree_and_services_mut(&mut self) -> (&mut UiTree, &mut Services) {
+    pub fn tree_and_services_mut(&mut self) -> (&mut Tree, &mut Services) {
         (&mut self.tree, &mut self.services)
     }
 
@@ -330,14 +353,20 @@ impl WindowedUi {
         let entry = self.windows.entry_mut(id).expect("registered window");
         let env = entry.frame_env(frame_time);
         let platform = entry.platform_mut();
-        self.tree
-            .measure_subtree(node, constraints, env, platform, self.services.shared_mut())
+        crate::pass::layout::measure_subtree(
+            &mut self.tree,
+            node,
+            constraints,
+            env,
+            platform,
+            self.services.shared_mut(),
+        )
     }
 }
 
 fn prepare_window_pass<'a>(
     windows: &'a mut WindowManager,
-    tree: &mut UiTree,
+    tree: &mut Tree,
     id: WindowId,
     frame_time: Instant,
 ) -> Option<(NodeId, FrameEnv, &'a mut PlatformState)> {

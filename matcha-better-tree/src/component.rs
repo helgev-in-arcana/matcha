@@ -4,11 +4,12 @@
 
 use std::num::NonZeroUsize;
 
-pub use async_channel::TrySendError as TryEmitError;
 use async_channel::{Receiver, Sender};
 
-use crate::app::{Model, ModelContext, ViewUpdateHandle};
-use crate::ui_tree::widget::View;
+use crate::app::model::{Model, ModelContext, ViewUpdateHandle};
+use crate::widget::View;
+
+pub type TryEmitError<M> = async_channel::TrySendError<M>;
 
 /// A stateful part of the UI, driven when its parent evaluates its view.
 pub trait Component {
@@ -18,7 +19,8 @@ pub trait Component {
     /// of `events` to deliver a task's result to this component.
     ///
     /// ```
-    /// # use matcha_better_tree::{ModelContext, component::EventSender};
+    /// # use matcha_better_tree::app::model::ModelContext;
+    /// # use matcha_better_tree::component::EventSender;
     /// # async fn load_title() -> String { String::from("Matcha") }
     /// # fn init(ctx: &ModelContext<'_>, events: &EventSender<String>) {
     /// let events = events.clone();

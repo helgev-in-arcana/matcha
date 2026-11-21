@@ -1,41 +1,26 @@
-//! Pure arena-backed retained UI tree with reconciliation, layout, polling, input, and rendering.
+//! Retained arena-backed widget tree, subtree invalidation, and reconciliation.
 
-mod cache;
-mod context;
-mod env;
-mod input;
-mod layout;
-mod mount;
-mod node;
-mod poll;
-mod reconcile;
-mod render;
-pub mod widget;
+pub(crate) mod mount;
+pub(crate) mod node;
+pub mod reconcile;
 
-use crate::arena::Arena;
-use crate::metrics::Bounds;
-use mount::{AnyWidget, ChildLink};
+use mount::AnyWidget;
 use node::{InvalidatedCaches, UiNode};
-use widget::UpdateResult;
 
-pub(crate) use crate::arena::Id as NodeId;
-pub(crate) use env::EnvMask;
-pub(crate) use reconcile::ReconcileHost;
-
-pub use crate::services::Services;
-pub use env::FrameEnv;
-pub use poll::PollSummary;
-pub use render::RenderError;
+use crate::arena::{Arena, Id as NodeId};
+use crate::env::EnvMask;
+use crate::metrics::Bounds;
+use crate::widget::{ChildLink, UpdateResult};
 
 /// Owns a UI tree of retained widget nodes.
 /// Widget callbacks that panic can leave reconciliation incomplete; discard the tree
 /// after catching such a panic, as callbacks are not a transactional boundary.
-pub struct UiTree {
+pub struct Tree {
     nodes: Arena<UiNode>,
     root: Option<NodeId>,
 }
 
-impl UiTree {
+impl Tree {
     pub fn new() -> Self {
         Self {
             nodes: Arena::new(),
@@ -53,7 +38,15 @@ impl UiTree {
         }
     }
 
-    fn with_body<R>(&mut self, id: NodeId, f: impl FnOnce(&mut Self, &dyn AnyWidget) -> R) -> R {
+    pub(crate) fn root(&self) -> Option<NodeId> {
+        self.root
+    }
+
+    pub(crate) fn with_body<R>(
+        &mut self,
+        id: NodeId,
+        f: impl FnOnce(&mut Self, &dyn AnyWidget) -> R,
+    ) -> R {
         let body = self.node_ref_mut(id).expect("live node").take_body();
         let result = f(self, body.as_ref());
         self.node_ref_mut(id)
@@ -62,7 +55,7 @@ impl UiTree {
         result
     }
 
-    fn with_body_mut<R>(
+    pub(crate) fn with_body_mut<R>(
         &mut self,
         id: NodeId,
         f: impl FnOnce(&mut Self, &mut dyn AnyWidget) -> R,
@@ -75,9 +68,23 @@ impl UiTree {
         result
     }
 
+    /// Remove `id` and all of its descendants in child-before-parent order so an ancestor
+    /// cannot observe or re-use freed slots while removing windows.
+    pub(crate) fn remove_subtree(&mut self, id: NodeId, on_remove_window: &mut impl FnMut(NodeId)) {
+        let Some(node) = self.nodes.remove(id) else {
+            return;
+        };
+        for child in node.child_ids().rev() {
+            self.remove_subtree(child, on_remove_window);
+        }
+        if node.is_window() {
+            on_remove_window(id);
+        }
+    }
+
     /// Apply a mounted widget's update outside reconciliation. Drawing is local;
     /// measurement and layout propagate to the nearest window boundary or the root.
-    fn invalidate_node(&mut self, id: NodeId, mut flags: UpdateResult) {
+    pub(crate) fn invalidate_node(&mut self, id: NodeId, mut flags: UpdateResult) {
         let mut current = Some(id);
         while let Some(id) = current {
             let node = self.node_ref_mut(id).expect("live invalidation target");
@@ -158,21 +165,21 @@ impl UiTree {
         }
     }
 
-    fn node_ref(&self, id: NodeId) -> Option<&UiNode> {
+    pub(crate) fn node_ref(&self, id: NodeId) -> Option<&UiNode> {
         self.nodes.get(id)
     }
 
-    fn node_ref_mut(&mut self, id: NodeId) -> Option<&mut UiNode> {
+    pub(crate) fn node_ref_mut(&mut self, id: NodeId) -> Option<&mut UiNode> {
         self.nodes.get_mut(id)
     }
 
-    fn participates(&self, id: NodeId) -> bool {
+    pub(crate) fn participates(&self, id: NodeId) -> bool {
         self.node_ref(id)
             .expect("live child link")
             .is_participating()
     }
 
-    fn participating_ids<'a, P>(
+    pub(crate) fn participating_ids<'a, P>(
         &'a self,
         links: &'a [ChildLink<P>],
     ) -> impl Iterator<Item = NodeId> + 'a {
@@ -181,13 +188,15 @@ impl UiTree {
             .map(|link| link.node)
             .filter(|&id| self.participates(id))
     }
+
+    #[cfg(test)]
+    pub(crate) fn nodes(&self) -> &Arena<UiNode> {
+        &self.nodes
+    }
 }
 
-impl Default for UiTree {
+impl Default for Tree {
     fn default() -> Self {
         Self::new()
     }
 }
-
-#[cfg(test)]
-mod tests;

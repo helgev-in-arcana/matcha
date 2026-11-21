@@ -5,7 +5,7 @@ use matcha_window::clipboard::Clipboard;
 use matcha_window::window::CursorIcon;
 use web_time::Instant;
 
-use super::env::{EnvMask, FrameEnv, GeometryEnvironment};
+use crate::env::{EnvMask, FrameEnv, GeometryEnvironment};
 use crate::services::{PlatformState, SharedServices};
 
 /// Environment and service context supplied to widget callbacks.
@@ -38,7 +38,7 @@ impl<'a> Context<'a> {
     /// Environment reads remain attributed to the current callback across reborrows.
     /// The scoped context cannot escape the parent borrow.
     /// ```compile_fail
-    /// use matcha_better_tree::ui_tree::widget::Context;
+    /// use matcha_better_tree::context::Context;
     /// fn escape<'a>(parent: &mut Context<'a>) -> Context<'a> {
     ///     parent.reborrow()
     /// }
@@ -57,7 +57,7 @@ impl<'a> Context<'a> {
     /// Nested observations are isolated; ordinary reborrows retain the current recorder.
     /// The parent's recorder is never replaced, including when the callback unwinds.
     #[must_use]
-    pub(super) fn observe_env_reads<R>(
+    pub(crate) fn observe_env_reads<R>(
         &mut self,
         callback: impl FnOnce(&mut Context<'_>) -> R,
     ) -> (R, EnvMask) {
@@ -71,7 +71,7 @@ impl<'a> Context<'a> {
     }
 
     /// Tree bookkeeping and unobserved callbacks must not add reads to their caller's record.
-    pub(super) fn unobserved(&mut self) -> Context<'_> {
+    pub(crate) fn unobserved(&mut self) -> Context<'_> {
         let mut context = self.reborrow();
         context.env_reads = None;
         context
@@ -83,7 +83,7 @@ impl<'a> Context<'a> {
         }
     }
 
-    pub(super) fn geometry_environment(&self) -> GeometryEnvironment {
+    pub(crate) fn geometry_environment(&self) -> GeometryEnvironment {
         GeometryEnvironment::from_env(self.env, self.overrides)
     }
 

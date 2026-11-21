@@ -4,16 +4,15 @@ use std::any::TypeId;
 
 use nalgebra::{Matrix4, Vector4};
 
-use super::NodeId;
-use super::cache::Cache;
-use super::env::{EnvMask, GeometryEnvironment};
 use super::mount::AnyWidget;
-use super::render::RenderError;
-use super::widget::{Draw, PollInfo, UpdateResult, WidgetPhase};
+use crate::arena::Id as NodeId;
+use crate::cache::Cache;
+use crate::env::{EnvMask, GeometryEnvironment};
 use crate::metrics::{Bounds, Constraints, Point, Position};
+use crate::widget::{Draw, PollInfo, UpdateResult, WidgetPhase};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum NodeKind {
+pub enum NodeKind {
     Widget,
     Window,
 }
@@ -27,13 +26,13 @@ pub(super) enum NodeKind {
 ///
 /// The two variants never collide, so keyed and unkeyed siblings are matched independently.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) enum UiKey {
+pub enum UiKey {
     Key(u64),
     Type(TypeId),
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct Placement {
+pub struct Placement {
     bounds: Bounds,
     // Child-local -> parent-local.
     affine: Matrix4<f32>,
@@ -83,7 +82,7 @@ impl Placement {
 
 bitflags::bitflags! {
     #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-    pub(super) struct InvalidatedCaches: u8 {
+    pub struct InvalidatedCaches: u8 {
         const MEASURE = 1 << 0;
         const LAYOUT = 1 << 1;
         const RENDER = 1 << 2;
@@ -103,7 +102,7 @@ impl InvalidatedCaches {
 }
 
 #[derive(Default)]
-pub(super) struct NodeCaches {
+pub struct NodeCaches {
     measure: Cache<(Constraints, GeometryEnvironment), (Bounds, EnvMask)>,
     layout: Cache<(Bounds, GeometryEnvironment), EnvMask>,
     render: Cache<(), (Draw, EnvMask)>,
@@ -167,11 +166,11 @@ impl NodeCaches {
             .is_some_and(|(laid_out_bounds, _)| *laid_out_bounds == bounds)
     }
 
-    pub fn cached_or_render(
+    pub fn cached_or_render<E>(
         &mut self,
         refresh: bool,
-        render: impl FnOnce() -> Result<(Draw, EnvMask), RenderError>,
-    ) -> Result<&Draw, RenderError> {
+        render: impl FnOnce() -> Result<(Draw, EnvMask), E>,
+    ) -> Result<&Draw, E> {
         self.render
             .get_or_try_insert_with((), refresh, render)
             .map(|(draw, _)| draw)
@@ -253,7 +252,7 @@ impl NodeCaches {
     }
 }
 
-pub(super) struct UiNode {
+pub struct UiNode {
     // identity
     label: Option<String>,
     key: UiKey,
@@ -435,12 +434,12 @@ impl UiNode {
         self.body = Some(body);
     }
 
-    pub fn cached_or_render(
+    pub fn cached_or_render<E>(
         &mut self,
         bounds: Bounds,
         refresh: bool,
-        render: impl FnOnce(&dyn AnyWidget, Bounds) -> Result<(Draw, EnvMask), RenderError>,
-    ) -> Result<&Draw, RenderError> {
+        render: impl FnOnce(&dyn AnyWidget, Bounds) -> Result<(Draw, EnvMask), E>,
+    ) -> Result<&Draw, E> {
         let body = self.body.as_deref().expect("live node has a mounted body");
         self.caches
             .cached_or_render(refresh, || render(body, bounds))

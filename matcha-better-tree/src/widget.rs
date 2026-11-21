@@ -5,13 +5,130 @@ use nalgebra::Matrix4;
 use smallvec::SmallVec;
 use web_time::Instant;
 
-use crate::metrics::{Bounds, Constraints, Point};
-
-pub use super::context::Context;
-pub use super::layout::{Child, Children};
-pub use super::reconcile::DeclContext;
+use crate::arena::Id as NodeId;
+use crate::context::Context;
+use crate::metrics::{Bounds, Constraints, Point, Position};
+use crate::tree::Tree;
+use crate::tree::reconcile::DeclContext;
 
 const COLOR_SMALLVEC: usize = 2;
+
+#[derive(PartialEq)]
+pub(crate) struct ChildLink<P> {
+    pub node: NodeId,
+    pub data: P,
+}
+
+/// Abstracts the layout pass operations available through [`Child`] without coupling
+/// widget contracts or the retained tree to a concrete layout pass module.
+pub(crate) trait ChildLayout: 'static {
+    fn measure(
+        &mut self,
+        tree: &mut Tree,
+        id: NodeId,
+        constraints: Constraints,
+        ctx: &mut Context,
+    ) -> Bounds;
+    fn layout(&mut self, tree: &mut Tree, id: NodeId, position: Position, ctx: &mut Context);
+    fn is_inside(
+        &mut self,
+        tree: &mut Tree,
+        id: NodeId,
+        point: Point,
+        ctx: &mut Context,
+    ) -> Option<bool>;
+}
+
+/// Participating children in layout order. A retiring child keeps its last declared data;
+/// a child awaiting entry is not part of this collection.
+pub struct Children<'a, P = ()> {
+    links: &'a [ChildLink<P>],
+    tree: &'a mut Tree,
+    layout: &'a mut dyn ChildLayout,
+}
+
+impl<'a, P> Children<'a, P> {
+    pub(crate) fn new(
+        links: &'a [ChildLink<P>],
+        tree: &'a mut Tree,
+        layout: &'a mut dyn ChildLayout,
+    ) -> Self {
+        Self {
+            links,
+            tree,
+            layout,
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.tree.participating_ids(self.links).count()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.tree.participating_ids(self.links).next().is_none()
+    }
+
+    /// The order is stable across multiple passes within a widget callback. A child handle
+    /// can only be used during its visit.
+    ///
+    /// ```compile_fail,E0521
+    /// use matcha_better_tree::widget::{Child, Children};
+    ///
+    /// fn save_child<'a>(mut children: Children<'a>) -> Option<Child<'a>> {
+    ///     let mut saved = None;
+    ///     children.for_each(|_, child| saved = Some(child));
+    ///     saved
+    /// }
+    /// ```
+    pub fn for_each(&mut self, mut visit: impl for<'child> FnMut(&'child P, Child<'child>)) {
+        for link in self.links {
+            if !self.tree.participates(link.node) {
+                continue;
+            }
+            visit(
+                &link.data,
+                Child {
+                    tree: self.tree,
+                    id: link.node,
+                    layout: self.layout,
+                },
+            );
+        }
+    }
+}
+
+/// A child's operations for the duration of a visit through [`Children::for_each`].
+pub struct Child<'a> {
+    tree: &'a mut Tree,
+    id: NodeId,
+    layout: &'a mut dyn ChildLayout,
+}
+
+impl Child<'_> {
+    pub fn measure(&mut self, constraints: Constraints, ctx: &mut Context) -> Bounds {
+        self.layout.measure(self.tree, self.id, constraints, ctx)
+    }
+
+    /// Place the child using bounds in its own coordinates and an affine mapping to its parent.
+    pub fn layout(&mut self, position: Position, ctx: &mut Context) {
+        self.layout.layout(self.tree, self.id, position, ctx);
+    }
+
+    /// Test the child's own shape in parent-local coordinates. Returns `None` when
+    /// the child has no placement or the point cannot be mapped into its coordinates.
+    pub fn is_inside(&mut self, point: Point, ctx: &mut Context) -> Option<bool> {
+        self.layout.is_inside(self.tree, self.id, point, ctx)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new_for_test<'a>(
+        tree: &'a mut Tree,
+        id: NodeId,
+        layout: &'a mut dyn ChildLayout,
+    ) -> Child<'a> {
+        Child { tree, id, layout }
+    }
+}
 
 pub trait View: Any {
     /// Properties this parent associates with each child. Equal values must be

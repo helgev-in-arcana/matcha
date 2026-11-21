@@ -6,8 +6,9 @@ use std::sync::Arc;
 use matcha_window::window::{Window as OsWindow, WindowId};
 use web_time::Instant;
 
+use crate::arena::Id as NodeId;
+use crate::env::{EnvMask, FrameEnv};
 use crate::services::PlatformState;
-use crate::ui_tree::{EnvMask, FrameEnv, NodeId};
 use crate::window::config::CloseHandler;
 
 pub(crate) struct WindowEntry {

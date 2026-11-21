@@ -4,13 +4,14 @@ use std::collections::HashMap;
 
 use web_time::Instant;
 
-use super::context::Context;
-use super::env::FrameEnv;
-use super::mount::{AnyView, ChildLink};
+use super::Tree;
+use super::mount::{AnyView, AnyWidget};
 use super::node::UiKey;
-use super::widget::{UpdateResult, View, WidgetPhase};
-use super::{NodeId, Services, UiTree};
-use crate::services::{PlatformState, SharedServices};
+use crate::arena::Id as NodeId;
+use crate::context::Context;
+use crate::env::FrameEnv;
+use crate::services::{PlatformState, Services, SharedServices};
+use crate::widget::{ChildLink, UpdateResult, View, WidgetPhase};
 use crate::window::config::WindowSpec;
 
 /// Host hooks supplied during reconciliation to handle window scopes and services.
@@ -31,7 +32,7 @@ pub(crate) trait ReconcileHost {
     fn remove_window(&mut self, node: NodeId);
 }
 
-pub(super) struct ReconcileCtx<'a> {
+pub(crate) struct ReconcileCtx<'a> {
     host: &'a mut dyn ReconcileHost,
     env: FrameEnv,
     can_poll: bool,
@@ -79,7 +80,7 @@ impl ReconcileHost for StandaloneHost<'_> {
     }
 
     fn enter_window(&mut self, _: NodeId, _: WindowSpec<'_>, _: Instant) -> Option<FrameEnv> {
-        log::error!("Opening declared window: standalone UiTree requires an App host");
+        log::error!("Opening declared window: standalone Tree requires an App host");
         None
     }
 
@@ -113,7 +114,7 @@ pub(super) struct Declaration<'a, P> {
     window: Option<WindowSpec<'a>>,
 }
 
-pub(super) struct Candidate {
+pub(crate) struct Candidate {
     pub key: UiKey,
     pub node: NodeId,
     pub index: usize,
@@ -171,7 +172,7 @@ impl<'a, P> Declaration<'a, P> {
     /// the parent's layout, even though every retained child receives its declaration updates.
     pub fn finish(
         mut self,
-        tree: &mut UiTree,
+        tree: &mut Tree,
         rec: &mut ReconcileCtx<'_>,
         links: &mut Vec<ChildLink<P>>,
     ) -> bool
@@ -206,7 +207,7 @@ impl<'a, P> Declaration<'a, P> {
 
     fn reconcile_children(
         self,
-        tree: &mut UiTree,
+        tree: &mut Tree,
         rec: &mut ReconcileCtx<'_>,
         links: &mut Vec<ChildLink<P>>,
         can_exit: bool,
@@ -220,7 +221,7 @@ impl<'a, P> Declaration<'a, P> {
         for old in self.old_children {
             let node = tree.node_ref_mut(old.node).expect("live omitted child");
             if !can_exit || node.is_window() || !node.is_participating() {
-                tree.remove_reverse_scan_order(old.node, &mut |id| rec.host.remove_window(id));
+                tree.remove_subtree(old.node, &mut |id| rec.host.remove_window(id));
                 continue;
             }
             retained_exits = true;
@@ -267,7 +268,7 @@ impl<'a, P> Declaration<'a, P> {
 
     // Anchor each run of retirees before its nearest surviving old successor, or at the
     // end if none remains. Declared siblings always follow their new declaration order.
-    fn merge_exiting(tree: &UiTree, links: &mut Vec<ChildLink<P>>, declared: Vec<ChildLink<P>>) {
+    fn merge_exiting(tree: &Tree, links: &mut Vec<ChildLink<P>>, declared: Vec<ChildLink<P>>) {
         let mut before = HashMap::new();
         let mut run = Vec::new();
         for old in links.drain(..) {
@@ -295,7 +296,7 @@ impl<'a, 'env, P> DeclContext<'a, 'env, P> {
     }
 
     /// Build this widget in `PendingEnter`: it can poll but takes no part in layout, drawing,
-    /// or input until it returns [`Lifecycle::Enter`](super::widget::Lifecycle::Enter).
+    /// or input until it returns [`Lifecycle::Enter`](crate::widget::Lifecycle::Enter).
     /// Has no effect in `Widget::update`.
     pub fn start_inactive(&mut self) {
         if self.declaration.can_poll
@@ -340,10 +341,10 @@ impl<'a> DeclContext<'a, '_> {
     }
 }
 
-impl UiTree {
+impl Tree {
     /// Reconcile a standalone UI tree against `view`.
-    /// Standalone trees cannot open native windows; use [`crate::App`] for windowed apps.
-    /// Call [`Self::poll`] before the next layout, render, or input pass to resolve widget entry and exit.
+    /// Standalone trees cannot open native windows; use [`crate::app::App`] for windowed apps.
+    /// Call [`crate::pass::poll::poll`] before the next layout, render, or input pass to resolve widget entry and exit.
     pub fn update<V: View>(&mut self, view: &V, env: FrameEnv, services: &mut Services) {
         let mut host = StandaloneHost { services };
         self.reconcile_with(view, env, true, &mut host);
@@ -368,14 +369,14 @@ impl UiTree {
     /// Remove all nodes from the tree.
     pub fn clear(&mut self) {
         if let Some(root) = self.root.take() {
-            self.remove_reverse_scan_order(root, &mut |_| {});
+            self.remove_subtree(root, &mut |_| {});
         }
         self.nodes.clear();
     }
 
     pub(crate) fn clear_with(&mut self, host: &mut dyn ReconcileHost) {
         if let Some(root) = self.root.take() {
-            self.remove_reverse_scan_order(root, &mut |id| host.remove_window(id));
+            self.remove_subtree(root, &mut |id| host.remove_window(id));
         }
         self.nodes.clear();
     }
@@ -396,7 +397,7 @@ impl UiTree {
         id
     }
 
-    pub(super) fn child_candidates(&self, widget: &dyn super::mount::AnyWidget) -> Vec<Candidate> {
+    pub(super) fn child_candidates(&self, widget: &dyn AnyWidget) -> Vec<Candidate> {
         // Matching normally consumes siblings in declaration order. Keep the next
         // candidate at the end so claiming an unchanged child takes constant time.
         widget
@@ -447,9 +448,7 @@ impl UiTree {
             // A replaced retiree itself is never revived by reusing one of its descendants.
             old_children.retain(|child| {
                 if was_exiting || child.exiting {
-                    self.remove_reverse_scan_order(child.node, &mut |id| {
-                        rec.host.remove_window(id)
-                    });
+                    self.remove_subtree(child.node, &mut |id| rec.host.remove_window(id));
                     false
                 } else {
                     true
@@ -478,7 +477,7 @@ impl UiTree {
         self.with_body_mut(id, |tree, body| {
             body.retain_children(&mut |child| {
                 if tree.node_ref(child).expect("live child").is_window() {
-                    tree.remove_reverse_scan_order(child, &mut |id| host.remove_window(id));
+                    tree.remove_subtree(child, &mut |id| host.remove_window(id));
                     child_removed = true;
                     false
                 } else {
@@ -496,21 +495,5 @@ impl UiTree {
             return node.is_participating();
         }
         false
-    }
-
-    pub(super) fn remove_reverse_scan_order(
-        &mut self,
-        id: NodeId,
-        on_remove_window: &mut impl FnMut(NodeId),
-    ) {
-        let Some(node) = self.nodes.remove(id) else {
-            return;
-        };
-        for child in node.child_ids().rev() {
-            self.remove_reverse_scan_order(child, on_remove_window);
-        }
-        if node.is_window() {
-            on_remove_window(id);
-        }
     }
 }

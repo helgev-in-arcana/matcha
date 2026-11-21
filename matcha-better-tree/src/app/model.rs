@@ -7,7 +7,7 @@ use matcha_window::adapter::EventLoopProxy;
 use matcha_window::application::Application;
 
 use super::runtime::Runtime;
-use crate::ui_tree::widget::View;
+use crate::widget::View;
 
 #[cfg(web)]
 pub(super) use std::rc::{Rc as Shared, Weak};

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use render_interface::{MaskSource, MeshId, MeshSource, ResourcePool, TextureId, TextureSource};
 
 use super::RenderError;
-use crate::ui_tree::widget::Draw;
+use crate::widget::Draw;
 
 // Reuse aliases inside one Draw (e.g. a color and mask sharing a mesh). Equal template IDs
 // must describe equal content; ResourcePool checks descriptor/output-layout consistency.
@@ -60,7 +60,7 @@ fn fresh_mask(source: &MaskSource) -> MaskSource {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui_tree::widget::{Color, Mask};
+    use crate::widget::{Color, Mask};
     use nalgebra::Matrix4;
     use render_interface::{MeshDescriptor, PrepareOutputLayout, TextureDescriptor};
 

@@ -4,33 +4,28 @@ use std::any::{Any, TypeId};
 
 use matcha_window::event::device_event::DeviceEvent;
 
-use super::context::Context;
-use super::layout::{ChildGeometry, Children};
+use super::Tree;
 use super::node::{NodeKind, UiKey, UiNode};
 use super::reconcile::{Candidate, Declaration, ReconcileCtx};
-use super::widget::{
-    Draw, InputResult, Lifecycle, PollInfo, UpdateResult, View, Widget, WidgetPhase,
-};
-use super::{NodeId, UiTree};
+use crate::arena::Id as NodeId;
+use crate::context::Context;
 use crate::metrics::{Bounds, Constraints, Point};
+use crate::widget::{
+    ChildLayout, ChildLink, Children, Draw, InputResult, Lifecycle, PollInfo, UpdateResult, View,
+    Widget, WidgetPhase,
+};
 
-#[derive(PartialEq)]
-pub(super) struct ChildLink<P> {
-    pub node: NodeId,
-    pub data: P,
-}
-
-pub(super) struct Mounted<W: Widget> {
+struct Mounted<W: Widget> {
     widget: W,
     children: Vec<ChildLink<<W::V as View>::ChildData>>,
 }
 
-pub(super) trait AnyView: Any {
+pub trait AnyView: Any {
     fn label(&self) -> Option<&str>;
     fn ui_key(&self) -> UiKey;
     fn build_node(
         &self,
-        tree: &mut UiTree,
+        tree: &mut Tree,
         parent: Option<NodeId>,
         id: NodeId,
         old_children: Vec<Candidate>,
@@ -52,7 +47,7 @@ impl<V: View> AnyView for V {
 
     fn build_node(
         &self,
-        tree: &mut UiTree,
+        tree: &mut Tree,
         parent: Option<NodeId>,
         id: NodeId,
         old_children: Vec<Candidate>,
@@ -89,14 +84,14 @@ impl<V: View> AnyView for V {
     }
 }
 
-pub(super) trait AnyWidget: utils::MaybeSendSync {
+pub trait AnyWidget: utils::MaybeSendSync {
     fn child_count(&self) -> usize;
     fn child_id(&self, index: usize) -> NodeId;
     fn retain_children(&mut self, keep: &mut dyn FnMut(NodeId) -> bool);
     fn try_update(
         &mut self,
         view: &dyn AnyView,
-        tree: &mut UiTree,
+        tree: &mut Tree,
         id: NodeId,
         rec: &mut ReconcileCtx<'_>,
     ) -> Option<UpdateResult>;
@@ -112,10 +107,17 @@ pub(super) trait AnyWidget: utils::MaybeSendSync {
     fn measure(
         &self,
         constraints: Constraints,
-        tree: &mut UiTree,
+        tree: &mut Tree,
+        layout: &mut dyn ChildLayout,
         ctx: &mut Context,
-    ) -> (Bounds, ChildGeometry);
-    fn layout(&self, bounds: Bounds, tree: &mut UiTree, ctx: &mut Context) -> ChildGeometry;
+    ) -> Bounds;
+    fn layout(
+        &self,
+        bounds: Bounds,
+        tree: &mut Tree,
+        layout: &mut dyn ChildLayout,
+        ctx: &mut Context,
+    );
     fn uses_backdrop(&self) -> bool;
     fn render(&self, bounds: Bounds, ctx: &mut Context) -> Draw;
 }
@@ -142,7 +144,7 @@ impl<W: Widget> AnyWidget for Mounted<W> {
     fn try_update(
         &mut self,
         view: &dyn AnyView,
-        tree: &mut UiTree,
+        tree: &mut Tree,
         id: NodeId,
         rec: &mut ReconcileCtx<'_>,
     ) -> Option<UpdateResult> {
@@ -185,26 +187,26 @@ impl<W: Widget> AnyWidget for Mounted<W> {
     fn measure(
         &self,
         constraints: Constraints,
-        tree: &mut UiTree,
+        tree: &mut Tree,
+        layout: &mut dyn ChildLayout,
         ctx: &mut Context,
-    ) -> (Bounds, ChildGeometry) {
-        let mut geometry = ChildGeometry::default();
-        let bounds = self.widget.measure(
+    ) -> Bounds {
+        self.widget.measure(
             constraints,
-            Children::new(&self.children, tree, &mut geometry),
+            Children::new(&self.children, tree, layout),
             ctx,
-        );
-        (bounds, geometry)
+        )
     }
 
-    fn layout(&self, bounds: Bounds, tree: &mut UiTree, ctx: &mut Context) -> ChildGeometry {
-        let mut geometry = ChildGeometry::default();
-        self.widget.layout(
-            bounds,
-            Children::new(&self.children, tree, &mut geometry),
-            ctx,
-        );
-        geometry
+    fn layout(
+        &self,
+        bounds: Bounds,
+        tree: &mut Tree,
+        layout: &mut dyn ChildLayout,
+        ctx: &mut Context,
+    ) {
+        self.widget
+            .layout(bounds, Children::new(&self.children, tree, layout), ctx);
     }
 
     fn render(&self, bounds: Bounds, ctx: &mut Context) -> Draw {

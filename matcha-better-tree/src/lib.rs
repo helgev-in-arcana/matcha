@@ -1,13 +1,17 @@
-//! Retained UI tree with reconciliation, layout, input, and renderer-independent scenes.
-//! [`App`] drives the root model and its windows through the matcha-window event loop.
+//! Retained UI tree, independent UI passes, and matcha-window application host.
+
 pub mod app;
 mod arena;
+mod cache;
 pub mod component;
+pub mod context;
+pub mod env;
 pub mod metrics;
-mod services;
-pub mod ui_tree;
+pub mod pass;
+pub mod services;
+pub mod tree;
+pub mod widget;
 pub mod window;
 
-pub use app::{App, Model, ModelContext, ViewUpdateHandle};
-pub use render_interface;
-pub use ui_tree::UiTree;
+#[cfg(test)]
+mod tests;

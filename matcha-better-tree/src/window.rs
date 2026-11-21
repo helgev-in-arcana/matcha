@@ -5,14 +5,13 @@ use std::sync::Arc;
 
 use matcha_window::event::device_event::DeviceEvent;
 
+use crate::context::Context;
 use crate::metrics::{Bounds, Constraints, Point};
-use crate::ui_tree::widget::{
-    Children, Context, DeclContext, Draw, InputResult, UpdateResult, View, Widget,
-};
+use crate::tree::reconcile::DeclContext;
+use crate::widget::{Children, Draw, InputResult, UpdateResult, View, Widget};
 
-pub(crate) mod config;
-pub use config::{Apply, WindowConfig};
-use config::{CloseHandler, WindowSpec};
+pub mod config;
+use config::{CloseHandler, WindowConfig, WindowSpec};
 
 /// Declares an independent native window, with content in the same UI tree.
 pub struct Window<V: View> {

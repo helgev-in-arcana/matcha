@@ -1,24 +1,23 @@
 //! A matcha-window application driving one model and its declared native windows.
 
+use gpu_utils::gpu::Gpu;
 use matcha_window::adapter::{EventLoop, EventLoopProxy};
 use matcha_window::application::Application;
 use matcha_window::event::{device_event::DeviceEvent, window_event::WindowEvent};
 use matcha_window::window::{Window as OsWindow, WindowId};
 use web_time::Instant;
 
-use crate::ui_tree::widget::UpdateResult;
-use crate::window::WindowConfig;
-pub use gpu_utils::gpu::{Gpu, GpuDescriptor};
+use crate::widget::UpdateResult;
+use crate::window::config::WindowConfig;
 
-mod model;
+pub mod model;
 mod presentation;
 mod runtime;
 mod schedule;
 pub(crate) mod window_manager;
 pub(crate) mod window_ui;
 
-pub use model::{Model, ModelContext, ViewUpdateHandle};
-use model::{Shared, ViewRequest};
+use model::{Model, ModelContext, Shared, ViewRequest};
 use presentation::Presentation;
 use runtime::Runtime;
 use schedule::SurfaceState;
@@ -40,7 +39,8 @@ impl<M: Model + utils::MaybeSendSync + 'static> App<M> {
     ///
     /// Starting the native winit backend:
     /// ```no_run
-    /// # use matcha_better_tree::app::{App, Gpu, GpuDescriptor, Model};
+    /// # use gpu_utils::gpu::{Gpu, GpuDescriptor};
+    /// # use matcha_better_tree::app::{App, model::Model};
     /// # use matcha_window::adapter::Adapter;
     /// # #[cfg(all(feature = "winit", not(all(target_arch = "wasm32", target_os = "unknown"))))]
     /// # async fn start<M: Model + utils::MaybeSendSync + 'static>(model: M) -> Result<(), Box<dyn std::error::Error>> {

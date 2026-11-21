@@ -61,7 +61,7 @@ impl Presentation {
 
         let view = window.surface().create_render_view(&frame.texture);
         let region = TextureRegion::whole(&view, window.render_format())?;
-        // UiTree's window viewport and widget coordinates are in physical pixels.
+        // Tree's window viewport and widget coordinates are in physical pixels.
         let logical_size = region.size().map(|pixels| pixels as f32);
         self.renderer.render(
             scene,

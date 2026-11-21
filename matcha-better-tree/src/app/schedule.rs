@@ -6,7 +6,7 @@ use matcha_window::adapter::ControlFlow;
 use matcha_window::window::WindowId;
 use web_time::Instant;
 
-use crate::ui_tree::widget::NextPoll;
+use crate::widget::NextPoll;
 
 #[derive(Default)]
 pub(super) struct PollSchedule {
