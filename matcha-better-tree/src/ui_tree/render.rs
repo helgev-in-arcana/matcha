@@ -1,9 +1,24 @@
 //! Widget-local draw caching and lowering to the renderer's absolute Scene contract.
+
+use nalgebra::Matrix4;
 use render_interface::{Object, Phase, PixelMask, PixelMaskIndex, Scene};
 
-use super::*;
+use super::context::Context;
+use super::env::FrameEnv;
+use super::{NodeId, Services, UiTree};
+use crate::services::{PlatformState, SharedServices};
 
 mod resources;
+
+#[derive(Debug, thiserror::Error)]
+pub enum RenderError {
+    #[error("layout must be up to date before rendering")]
+    LayoutRequired,
+    #[error(transparent)]
+    Resource(#[from] render_interface::DuplicateResource),
+    #[error("mask index capacity exceeded")]
+    MaskIndexOverflow,
+}
 
 impl UiTree {
     /// Build a complete Scene for PlainRenderer (or another render-interface implementation).
@@ -11,34 +26,38 @@ impl UiTree {
     /// Pure draw definitions/IDs are reused; Backdrop subtrees are refreshed every call.
     /// Rebuild the Scene when its external background or target mapping changes: replaying a
     /// previously returned Scene keeps its immutable IDs, including those of snapshot readers.
-    pub fn render(&mut self, ctx: &mut Context) -> Result<Scene, UiError> {
-        match self.root {
-            Some(root) => self.render_from(root, ctx),
-            None => Ok(Scene::default()),
-        }
+    pub fn render(&mut self, env: FrameEnv, services: &mut Services) -> Result<Scene, RenderError> {
+        let Some(root) = self.root else {
+            return Ok(Scene::default());
+        };
+        let (platform, shared) = services.parts_mut();
+        self.render_subtree(root, env, platform, shared)
     }
 
-    pub(super) fn render_from(&mut self, root: UiId, ctx: &mut Context) -> Result<Scene, UiError> {
+    pub(crate) fn render_subtree(
+        &mut self,
+        root: NodeId,
+        env: FrameEnv,
+        platform: &mut PlatformState,
+        services: &mut SharedServices,
+    ) -> Result<Scene, RenderError> {
         self.check_render_layout(root)?;
         let mut scene = Scene::default();
         scene.phases.push(Phase::default());
-        self.render_node(root, Matrix4::identity(), None, false, ctx, &mut scene)?;
+        let mut ctx = Context::new(env, platform, services);
+        self.render_node(root, Matrix4::identity(), None, false, &mut ctx, &mut scene)?;
         Ok(scene)
     }
 
-    fn check_render_layout(&self, id: UiId) -> Result<(), UiError> {
+    fn check_render_layout(&self, id: NodeId) -> Result<(), RenderError> {
         let node = self.node_ref(id).expect("live render tree");
-        if node.body().is_window() || node.phase == WidgetPhase::PendingEnter {
+        if node.is_window() || !node.is_participating() {
             return Ok(());
         }
         // A layout entry is published for the last placement, including any local
         // environment supplied by its parent. Rendering uses that completed placement.
-        let laid_out_bounds = node.layout_cache.key().map(|(bounds, _)| bounds);
-        if node
-            .placement
-            .is_none_or(|p| laid_out_bounds != Some(&p.bounds))
-        {
-            return Err(UiError::LayoutRequired);
+        if !node.has_current_layout() {
+            return Err(RenderError::LayoutRequired);
         }
         for child in node.child_ids() {
             self.check_render_layout(child)?;
@@ -46,34 +65,27 @@ impl UiTree {
         Ok(())
     }
 
-    pub(super) fn render_node(
+    fn render_node(
         &mut self,
-        id: UiId,
+        id: NodeId,
         parent_transform: Matrix4<f32>,
         parent_mask: Option<PixelMaskIndex>,
         inherited_backdrop: bool,
         ctx: &mut Context,
         scene: &mut Scene,
-    ) -> Result<(), UiError> {
+    ) -> Result<(), RenderError> {
         let node = self.node_ref_mut(id).expect("live render tree");
-        if node.phase == WidgetPhase::PendingEnter {
+        if !node.is_participating() || node.is_window() {
             return Ok(());
         }
+        let placement = node.placement().expect("layout validated before rendering");
+        let backdrop = inherited_backdrop || node.body().uses_backdrop();
+        let world = parent_transform * placement.affine();
+        let child_count = node.child_count();
+
         let mut scoped = ctx.unobserved();
-        let ctx = &mut scoped;
-        let NodeBody::Widget(widget) = node.body.as_ref().expect("widget restored after layout")
-        else {
-            return Ok(());
-        };
-        let placement = node.placement.expect("layout validated before rendering");
-        let backdrop = inherited_backdrop || widget.uses_backdrop();
-        let world = parent_transform * placement.affine;
-        let child_count = node.child_ids().len();
-        let env_reads = &mut node.env_reads;
-        let (draw, _) = node.render_cache.get_or_try_insert_with((), backdrop, || {
-            let (draw, reads) = ctx.observe_env_reads(|ctx| widget.render(placement.bounds, ctx));
-            // Record the callback even if resource preparation rejects its Draw afterwards.
-            env_reads.record(ReadPhase::Render, reads);
+        let draw = node.cached_or_render(placement.bounds(), backdrop, |widget, bounds| {
+            let (draw, reads) = scoped.observe_env_reads(|ctx| widget.render(bounds, ctx));
             resources::manage(draw).map(|draw| (draw, reads))
         })?;
 
@@ -91,7 +103,8 @@ impl UiTree {
             let mesh = scene.resources.share_mesh(&mask.mesh)?;
             let texture = scene.resources.share_mask(&mask.mask)?;
             let index = PixelMaskIndex(
-                u32::try_from(scene.pixel_masks.len()).map_err(|_| UiError::MaskIndexOverflow)?,
+                u32::try_from(scene.pixel_masks.len())
+                    .map_err(|_| RenderError::MaskIndexOverflow)?,
             );
             scene.pixel_masks.push(PixelMask {
                 mesh,
@@ -122,12 +135,7 @@ impl UiTree {
         // Render callbacks cannot change topology. Copy one ID after each short borrow
         // instead of allocating a snapshot of the children for every rendered node.
         for index in 0..child_count {
-            let child = self
-                .node_ref(id)
-                .expect("live render tree")
-                .child_ids()
-                .nth(index)
-                .expect("child exists throughout render");
+            let child = self.node_ref(id).expect("live render tree").child_id(index);
             self.render_node(child, world, mask, backdrop, ctx, scene)?;
         }
         Ok(())

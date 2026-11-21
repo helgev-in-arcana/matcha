@@ -4,11 +4,12 @@ use std::collections::HashMap;
 
 use render_interface::{MaskSource, MeshId, MeshSource, ResourcePool, TextureId, TextureSource};
 
-use crate::ui_tree::widget::{Draw, UiError};
+use super::RenderError;
+use crate::ui_tree::widget::Draw;
 
 // Reuse aliases inside one Draw (e.g. a color and mask sharing a mesh). Equal template IDs
 // must describe equal content; ResourcePool checks descriptor/output-layout consistency.
-pub(super) fn manage(mut draw: Draw) -> Result<Draw, UiError> {
+pub(super) fn manage(mut draw: Draw) -> Result<Draw, RenderError> {
     let mut templates = ResourcePool::default();
     let mut meshes = HashMap::<MeshId, MeshSource>::new();
     let mut textures = HashMap::<TextureId, TextureSource>::new();
@@ -132,6 +133,6 @@ mod tests {
             .into(),
             mask: None,
         };
-        assert!(matches!(manage(draw), Err(UiError::Resource(_))));
+        assert!(matches!(manage(draw), Err(RenderError::Resource(_))));
     }
 }

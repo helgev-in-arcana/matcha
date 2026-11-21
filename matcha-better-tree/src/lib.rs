@@ -4,7 +4,9 @@ pub mod app;
 mod arena;
 pub mod component;
 pub mod metrics;
+mod services;
 pub mod ui_tree;
+pub mod window;
 
 pub use app::{App, Model, ModelContext, ViewUpdateHandle};
 pub use render_interface;

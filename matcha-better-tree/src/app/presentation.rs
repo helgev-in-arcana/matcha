@@ -1,10 +1,9 @@
-//! Synchronous presentation of a window's retained Scene on the application's GPU.
-use gpu_utils::gpu::Gpu;
-use matcha_window::window::{Window, WindowConfig, WindowError, WindowId};
-use plain_renderer::{PlainRenderer, PlainTarget};
-use render_interface::TextureRegion;
+//! Synchronous presentation of a rendered Scene onto an OS window's GPU surface.
 
-use crate::ui_tree::{UiTree, context::Context};
+use gpu_utils::gpu::Gpu;
+use matcha_window::window::{Window, WindowConfig, WindowError};
+use plain_renderer::{PlainRenderer, PlainTarget};
+use render_interface::{Scene, TextureRegion};
 
 pub(super) struct Presentation {
     instance: wgpu::Instance,
@@ -19,7 +18,7 @@ impl Presentation {
         let renderer = PlainRenderer::new(&device, &queue);
         let surface_config = WindowConfig::default().surface_config;
         // Web uses matcha-window's canvas format and its corresponding sRGB render view.
-        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+        #[cfg(not(web))]
         let surface_config = wgpu::SurfaceConfiguration {
             format: gpu.preferred_surface_format(),
             ..surface_config
@@ -48,20 +47,11 @@ impl Presentation {
         window.surface().reconfigure(&self.device);
     }
 
-    pub fn render(
+    pub fn present(
         &mut self,
-        id: WindowId,
-        tree: &mut UiTree,
-        ctx: &mut Context<'_>,
+        window: &Window,
+        scene: &Scene,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        tree.layout_window(id, ctx);
-        let Some(scene) = tree.render_window(id, ctx)? else {
-            return Ok(());
-        };
-
-        let Some(window) = ctx.window_registry().window(id) else {
-            return Ok(());
-        };
         if window.inner_size().contains(&0) {
             return Ok(());
         }
@@ -74,7 +64,7 @@ impl Presentation {
         // UiTree's window viewport and widget coordinates are in physical pixels.
         let logical_size = region.size().map(|pixels| pixels as f32);
         self.renderer.render(
-            &scene,
+            scene,
             PlainTarget {
                 region,
                 logical_size,

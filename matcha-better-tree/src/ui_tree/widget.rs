@@ -1,14 +1,15 @@
 use std::any::Any;
 
-pub use matcha_window::adapter::ControlFlow;
 use matcha_window::event::device_event::DeviceEvent;
 use nalgebra::Matrix4;
 use smallvec::SmallVec;
+use web_time::Instant;
 
 use crate::metrics::{Bounds, Constraints, Point};
-use crate::ui_tree::Children;
-use crate::ui_tree::context::Context;
-pub use crate::ui_tree::{DeclContext, MountKind};
+
+pub use super::context::Context;
+pub use super::layout::{Child, Children};
+pub use super::reconcile::DeclContext;
 
 const COLOR_SMALLVEC: usize = 2;
 
@@ -17,25 +18,21 @@ pub trait View: Any {
     /// interchangeable for measurement and layout. Use `()` for ordinary children.
     type ChildData: PartialEq + utils::MaybeSendSync + 'static;
 
-    fn label(&self) -> Option<&str>;
+    fn label(&self) -> Option<&str> {
+        None
+    }
+
     /// Explicit identity among siblings. `None` matches by type and order of appearance.
     fn key(&self) -> Option<u64> {
         None
     }
+
     fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_, Self::ChildData>)
     -> impl Widget<V = Self>;
 }
 
 pub trait Widget: Any + utils::MaybeSendSync {
     type V: View;
-
-    /// Used by the framework when it mounts this widget with its child links.
-    fn mount_kind() -> MountKind<Self>
-    where
-        Self: Sized,
-    {
-        MountKind::widget()
-    }
 
     /// Update this widget and declare every child, even when returning empty flags.
     /// Report LAYOUT for changes affecting measurement/child layout, RENDER for changes to
@@ -100,7 +97,7 @@ pub trait Widget: Any + utils::MaybeSendSync {
     ) -> Bounds;
 
     /// Lay out this widget's children using its assigned local bounds.
-    /// Any child placements passed to [`Child::layout`](super::Child::layout) are relative to this widget.
+    /// Any child placements passed to [`Child::layout`] are relative to this widget.
     /// Child measurements and layouts contribute their dependencies to this layout's cache.
     /// Re-running layout alone does not invalidate this widget's drawing. Updates affecting
     /// both child layout and this widget's appearance must also request RENDER.
@@ -139,6 +136,36 @@ bitflags::bitflags! {
     }
 }
 
+/// When a widget next wants to be polled.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum NextPoll {
+    #[default]
+    Wait,
+    Poll,
+    WaitUntil(Instant),
+}
+
+impl NextPoll {
+    /// Combine independent wake requests. `Poll` takes precedence over waiting,
+    /// `Wait` leaves the other request unchanged, and deadlines use the earlier time.
+    #[must_use]
+    pub fn merge(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Poll, _) | (_, Self::Poll) => Self::Poll,
+            (Self::Wait, next) | (next, Self::Wait) => next,
+            (Self::WaitUntil(a), Self::WaitUntil(b)) => Self::WaitUntil(a.min(b)),
+        }
+    }
+
+    pub fn is_due(self, now: Instant) -> bool {
+        match self {
+            Self::Wait => false,
+            Self::Poll => true,
+            Self::WaitUntil(deadline) => deadline <= now,
+        }
+    }
+}
+
 /// This widget's participation in its parent's layout. An inactive ancestor can still
 /// hide an active descendant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,12 +179,22 @@ pub enum WidgetPhase {
 }
 
 impl WidgetPhase {
+    /// Whether this widget participates in parent layout and rendering.
+    pub fn is_participating(self) -> bool {
+        !matches!(self, Self::PendingEnter)
+    }
+
+    /// Whether this widget accepts pointer hit-testing.
+    pub fn accepts_input(self) -> bool {
+        matches!(self, Self::Active)
+    }
+
     /// Enter or finish exiting on this poll; while active, request no work.
     pub fn default_lifecycle(self) -> Lifecycle {
         match self {
             Self::PendingEnter => Lifecycle::Enter {
                 update: UpdateResult::empty(),
-                next_poll: ControlFlow::Wait,
+                next_poll: NextPoll::Wait,
             },
             Self::Active => Lifecycle::default(),
             Self::Exiting => Lifecycle::FinishExit,
@@ -180,16 +217,16 @@ pub struct PollInfo {
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[must_use]
 pub enum Lifecycle {
-    /// Keep the current phase. In particular, `ControlFlow::Wait` does not remove a widget.
+    /// Keep the current phase. In particular, `NextPoll::Wait` does not remove a widget.
     Keep {
         update: UpdateResult,
-        next_poll: ControlFlow,
+        next_poll: NextPoll,
     },
     /// Join the active children. The tree handles relayout. In any other phase
     /// this behaves like `Keep` with the same work.
     Enter {
         update: UpdateResult,
-        next_poll: ControlFlow,
+        next_poll: NextPoll,
     },
     /// Release this subtree, including its wake requests. In any phase other than
     /// `Exiting`, this has no effect.
@@ -200,7 +237,7 @@ impl Default for Lifecycle {
     fn default() -> Self {
         Self::Keep {
             update: UpdateResult::empty(),
-            next_poll: ControlFlow::Wait,
+            next_poll: NextPoll::Wait,
         }
     }
 }
@@ -254,14 +291,4 @@ pub struct Mask {
     pub mask: render_interface::MaskSource,
     /// Mask-local -> widget-local. Parent masks contribute coverage, not another transform.
     pub transform: Matrix4<f32>,
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum UiError {
-    #[error("layout must be up to date before rendering")]
-    LayoutRequired,
-    #[error(transparent)]
-    Resource(#[from] render_interface::DuplicateResource),
-    #[error("mask index capacity exceeded")]
-    MaskIndexOverflow,
 }

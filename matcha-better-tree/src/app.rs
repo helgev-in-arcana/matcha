@@ -1,134 +1,36 @@
 //! A matcha-window application driving one model and its declared native windows.
-use std::collections::HashMap;
-use std::future::Future;
-use std::sync::atomic::{AtomicBool, Ordering};
 
-use matcha_window::adapter::{ControlFlow, EventLoop, EventLoopProxy};
+use matcha_window::adapter::{EventLoop, EventLoopProxy};
 use matcha_window::application::Application;
 use matcha_window::event::{device_event::DeviceEvent, window_event::WindowEvent};
 use matcha_window::window::{Window as OsWindow, WindowId};
 use web_time::Instant;
 
-use crate::ui_tree::context::{Context, Services};
-use crate::ui_tree::{
-    UiTree,
-    widget::{UpdateResult, View},
-    window::{WindowConfig, WindowRegistry},
-};
+use crate::ui_tree::widget::UpdateResult;
+use crate::window::WindowConfig;
 pub use gpu_utils::gpu::{Gpu, GpuDescriptor};
 
+mod model;
 mod presentation;
 mod runtime;
+mod schedule;
+pub(crate) mod window_manager;
+pub(crate) mod window_ui;
+
+pub use model::{Model, ModelContext, ViewUpdateHandle};
+use model::{Shared, ViewRequest};
 use presentation::Presentation;
 use runtime::Runtime;
-
-#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-use std::rc::{Rc as Shared, Weak};
-#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-use std::sync::{Arc as Shared, Weak};
-
-#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-type Wake = dyn Fn() + Send + Sync;
-#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-type Wake = dyn Fn();
-
-/// Produces a view on the UI thread. A parent can drive a child model by calling
-/// its `view` with the same context wherever the child's output is needed.
-/// The app delivers lifecycle callbacks synchronously to its root model.
-pub trait Model {
-    /// Called when the event loop initializes, with a live view update handle.
-    /// Each [`Component`](crate::component::Component) has its own initialization
-    /// callback on its pod's first view evaluation.
-    fn init(&mut self, _ctx: &ModelContext<'_>) {}
-
-    /// Called when the application resumes, before the host creates surfaces.
-    fn resumed(&mut self, _ctx: &ModelContext<'_>) {}
-
-    /// Called when the application is suspended.
-    fn suspended(&mut self, _ctx: &ModelContext<'_>) {}
-
-    /// Called before the app clears its widget tree. View update requests have
-    /// already been disabled, and the app does not wait for spawned tasks.
-    fn exiting(&mut self, _ctx: &ModelContext<'_>) {}
-
-    /// Apply any pending model input and return the current UI declaration.
-    fn view(&mut self, ctx: &ModelContext<'_>) -> impl View;
-}
-
-/// App services available during model callbacks.
-///
-/// On native targets the app enters its Tokio runtime for lifecycle callbacks
-/// and [`Model::view`], including synchronous calls to children. It restores
-/// the caller's runtime context when each callback returns.
-pub struct ModelContext<'a> {
-    runtime: &'a Runtime,
-    view_update_handle: ViewUpdateHandle,
-}
-
-impl<'a> ModelContext<'a> {
-    fn new(runtime: &'a Runtime, request: Option<&Shared<ViewRequest>>) -> Self {
-        Self {
-            runtime,
-            view_update_handle: ViewUpdateHandle {
-                request: request.map(Shared::downgrade).unwrap_or_default(),
-            },
-        }
-    }
-
-    /// Spawn a detached task on the app's Tokio runtime (native) or the browser's
-    /// microtask queue (Web). Native futures must be `Send`. Dropping the app
-    /// shuts down its native runtime. Browser tasks may outlive the app.
-    pub fn spawn(&self, future: impl Future<Output = ()> + utils::MaybeSend + 'static) {
-        self.runtime.spawn(future);
-    }
-
-    /// Borrow the handle for requesting a root view evaluation.
-    /// Clone it to keep it in a widget callback or task.
-    pub fn view_update_handle(&self) -> &ViewUpdateHandle {
-        &self.view_update_handle
-    }
-}
-
-struct ViewRequest {
-    pending: AtomicBool,
-    wake: Box<Wake>,
-}
-
-impl ViewRequest {
-    fn request(&self) {
-        if !self.pending.swap(true, Ordering::AcqRel) {
-            (self.wake)();
-        }
-    }
-}
-
-/// A handle for scheduling a root view evaluation with [`request`](Self::request).
-#[derive(Clone)]
-pub struct ViewUpdateHandle {
-    request: Weak<ViewRequest>,
-}
-
-impl ViewUpdateHandle {
-    /// Coalesces requests until the host consumes them. The weak handle allows
-    /// a task holding it to outlive the app.
-    pub fn request(&self) {
-        if let Some(request) = self.request.upgrade() {
-            request.request();
-        }
-    }
-}
+use schedule::SurfaceState;
+use window_ui::WindowedUi;
 
 /// Owns the model, its retained widgets and window resources for a window event loop.
 pub struct App<M> {
     model: M,
-    tree: UiTree,
-    windows: WindowRegistry,
-    services: Services,
+    ui: WindowedUi,
     request: Option<Shared<ViewRequest>>,
     presentation: Presentation,
-    surfaces_allowed: bool,
-    // Each full window traversal replaces its request. No widget identities are retained here.
-    poll_requests: HashMap<WindowId, ControlFlow>,
+    surfaces: SurfaceState,
     runtime: Runtime,
 }
 
@@ -153,13 +55,10 @@ impl<M: Model + utils::MaybeSendSync + 'static> App<M> {
     pub fn new(model: M, gpu: Gpu) -> Self {
         Self {
             model,
-            tree: UiTree::new(),
-            windows: WindowRegistry::default(),
-            services: Services::default(),
+            ui: WindowedUi::new(),
             request: None,
             presentation: Presentation::new(gpu),
-            surfaces_allowed: false,
-            poll_requests: HashMap::new(),
+            surfaces: SurfaceState::Suspended,
             runtime: Runtime::new(),
         }
     }
@@ -175,72 +74,57 @@ impl<M: Model + utils::MaybeSendSync + 'static> App<M> {
             return false;
         };
         // Consume before evaluating: a request from the view schedules another iteration.
-        if !request.pending.swap(false, Ordering::AcqRel) && !resuming {
+        if !request.take_pending() && !resuming {
             return false;
         }
         let ctx = ModelContext::new(&self.runtime, Some(request));
         let view = self.runtime.with_context(|| self.model.view(&ctx));
+        let now = Instant::now();
+        let surface_config = self.presentation.surface_config().clone();
         let mut open = |declaration: &WindowConfig| {
             let config = declaration
                 .clone()
-                .into_inner_config(self.presentation.surface_config().clone());
+                .into_inner_config(surface_config.clone());
             OsWindow::new(&config, event_loop)
         };
-        let mut root = Context::with_services(&mut self.windows, &mut self.services);
-        if let Err(error) = self
-            .tree
-            .try_update(&view, &mut root.for_window_declarations(&mut open))
-        {
+        if let Err(error) = self.ui.try_update(&view, now, false, &mut open) {
             log::error!("Mounting window: {error}");
         }
-        self.poll_requests
-            .retain(|id, _| self.windows.window(*id).is_some());
+        if let Some(schedule) = self.surfaces.schedule_mut() {
+            schedule.retain_live(|id| self.ui.window(id).is_some());
+        }
         // A declaration can start an animation even if the OS has not delivered a redraw yet.
         // Re-evaluating every live window also discards requests from replaced widgets.
-        let now = Instant::now();
-        for id in self.windows.ids() {
+        for id in self.ui.window_ids() {
             let _ = self.poll_window(id, now);
         }
         true
     }
 
     fn poll_window(&mut self, id: WindowId, now: Instant) -> UpdateResult {
-        let mut ctx =
-            Context::with_services(&mut self.windows, &mut self.services).with_frame_time(now);
-        let Some(result) = self.tree.poll_window(id, &mut ctx) else {
-            self.poll_requests.remove(&id);
+        let Some(result) = self.ui.poll_window(id, now) else {
+            if let Some(schedule) = self.surfaces.schedule_mut() {
+                schedule.remove(id);
+            }
             return UpdateResult::empty();
         };
-        if result.next_poll == ControlFlow::Wait {
-            self.poll_requests.remove(&id);
-        } else {
-            self.poll_requests.insert(id, result.next_poll);
+        if let Some(schedule) = self.surfaces.schedule_mut() {
+            schedule.record(id, result.next_poll);
         }
-        self.windows.sync_to_window(id);
+        self.ui.sync_window_platform(id);
         result.update
     }
 
     fn poll_ready(&mut self, event_loop: &impl EventLoop, now: Instant) {
-        if !self.surfaces_allowed {
+        let Some(schedule) = self.surfaces.schedule_mut() else {
             return;
-        }
+        };
         // Consume at most one full traversal per window in this callback. Requests returned
         // during it, including already-due times, belong to the next event-loop iteration.
-        let ready: Vec<_> = self
-            .poll_requests
-            .iter()
-            .filter_map(|(&id, &request)| {
-                let ready = match request {
-                    ControlFlow::Poll => true,
-                    ControlFlow::WaitUntil(deadline) => deadline <= now,
-                    ControlFlow::Wait => false,
-                };
-                ready.then_some(id)
-            })
-            .collect();
+        let ready = schedule.ready_windows(now);
         for id in ready {
             if !self.poll_window(id, now).is_empty()
-                && let Some(window) = self.windows.window(id)
+                && let Some(window) = self.ui.window(id)
             {
                 window.request_redraw();
             }
@@ -249,19 +133,11 @@ impl<M: Model + utils::MaybeSendSync + 'static> App<M> {
     }
 
     fn set_poll_control_flow(&self, event_loop: &impl EventLoop) {
-        let flow = if self.surfaces_allowed {
-            self.poll_requests
-                .values()
-                .copied()
-                .fold(ControlFlow::Wait, ControlFlow::merge)
-        } else {
-            ControlFlow::Wait
-        };
-        event_loop.set_control_flow(flow);
+        event_loop.set_control_flow(self.surfaces.control_flow());
     }
 
     fn attach_surfaces(&mut self) {
-        for (window, platform) in self.windows.live_windows_mut() {
+        for (window, platform) in self.ui.live_windows_mut() {
             if let Err(error) = self.presentation.attach(window) {
                 log::error!("Attaching surface for {:?}: {error}", window.id());
             }
@@ -274,10 +150,7 @@ impl<M: Model + utils::MaybeSendSync + 'static> Application for App<M> {
     type Command = ();
 
     fn init(&mut self, proxy: Box<dyn EventLoopProxy<Self>>, _: &impl EventLoop) {
-        self.request = Some(Shared::new(ViewRequest {
-            pending: AtomicBool::new(false),
-            wake: Box::new(move || proxy.send_command(())),
-        }));
+        self.request = Some(ViewRequest::new(proxy));
         self.with_model_context(M::init);
     }
 
@@ -286,18 +159,16 @@ impl<M: Model + utils::MaybeSendSync + 'static> Application for App<M> {
     }
 
     fn create_surface(&mut self, event_loop: &impl EventLoop) {
-        let resuming = !self.surfaces_allowed;
-        self.surfaces_allowed = true;
+        let resuming = self.surfaces.activate();
         // On resume the OS can accept mounts again, including ones that failed on an earlier pass.
         self.update_view(event_loop, resuming);
         self.attach_surfaces();
     }
 
     fn destroy_surface(&mut self, event_loop: &impl EventLoop) {
-        self.surfaces_allowed = false;
-        self.poll_requests.clear();
+        self.surfaces.suspend();
         self.set_poll_control_flow(event_loop);
-        for (window, _) in self.windows.live_windows_mut() {
+        for (window, _) in self.ui.live_windows_mut() {
             window.destroy_surface();
         }
     }
@@ -308,51 +179,49 @@ impl<M: Model + utils::MaybeSendSync + 'static> Application for App<M> {
 
     fn exiting(&mut self, event_loop: &impl EventLoop) {
         self.request = None;
-        self.surfaces_allowed = false;
-        self.poll_requests.clear();
+        self.surfaces.suspend();
         self.set_poll_control_flow(event_loop);
         self.with_model_context(M::exiting);
-        self.tree.clear(&mut Context::with_services(
-            &mut self.windows,
-            &mut self.services,
-        ));
+        self.ui.clear();
     }
 
     fn render(&mut self, id: WindowId) {
-        if !self.surfaces_allowed {
+        if !self.surfaces.is_active() {
             return;
         }
         let now = Instant::now();
         let _ = self.poll_window(id, now);
-        let mut ctx =
-            Context::with_services(&mut self.windows, &mut self.services).with_frame_time(now);
-        if let Err(error) = self.presentation.render(id, &mut self.tree, &mut ctx) {
-            log::error!("Rendering window {id:?}: {error}");
+        self.ui.layout_window(id, now);
+        match self.ui.render_window(id, now) {
+            Ok(Some(scene)) => {
+                if let Some(window) = self.ui.window(id)
+                    && let Err(error) = self.presentation.present(window, &scene)
+                {
+                    log::error!("Rendering window {id:?}: {error}");
+                }
+            }
+            Ok(None) => {}
+            Err(error) => log::error!("Rendering window {id:?}: {error}"),
         }
-        self.windows.sync_to_window(id);
+        self.ui.sync_window_platform(id);
     }
 
     fn window_event(&mut self, _: &impl EventLoop, id: WindowId, event: WindowEvent) {
         if matches!(
             event,
             WindowEvent::Resized { .. } | WindowEvent::ScaleFactorChanged { .. }
-        ) && let Some(window) = self.windows.window(id)
+        ) && let Some(window) = self.ui.window(id)
         {
             self.presentation.reconfigure_surface(window);
         }
-        self.tree.window_event(
-            id,
-            &event,
-            &mut Context::with_services(&mut self.windows, &mut self.services),
-        );
+        self.ui.window_event(id, &event);
     }
 
     fn window_destroyed(&mut self, event_loop: &impl EventLoop, id: WindowId) {
-        self.poll_requests.remove(&id);
-        let was_declared = self.tree.window_destroyed(
-            id,
-            &mut Context::with_services(&mut self.windows, &mut self.services),
-        );
+        if let Some(schedule) = self.surfaces.schedule_mut() {
+            schedule.remove(id);
+        }
+        let was_declared = self.ui.window_destroyed(id);
         // Re-read the model before reopening an externally destroyed window:
         // it may already have received a message asking to remove the declaration.
         if was_declared
@@ -365,29 +234,27 @@ impl<M: Model + utils::MaybeSendSync + 'static> Application for App<M> {
     }
 
     fn device_event(&mut self, _: &impl EventLoop, id: WindowId, event: DeviceEvent) {
-        if !self.surfaces_allowed {
+        if !self.surfaces.is_active() {
             return;
         }
         let now = Instant::now();
         let polled_update = self.poll_window(id, now);
-        let mut ctx =
-            Context::with_services(&mut self.windows, &mut self.services).with_frame_time(now);
         // The hit path depends on the latest reconciliation and native viewport.
-        self.tree.layout_window(id, &mut ctx);
-        let result = self.tree.input_window(id, &event, &mut ctx);
+        self.ui.layout_window(id, now);
+        let result = self.ui.input_window(id, &event, now);
         // Input may start a delayed animation before it changes any layout or drawing.
         let update = polled_update | result.update | self.poll_window(id, now);
         if !update.is_empty()
-            && let Some(window) = self.windows.window(id)
+            && let Some(window) = self.ui.window(id)
         {
             window.request_redraw();
         }
-        self.windows.sync_to_window(id);
+        self.ui.sync_window_platform(id);
     }
 
     fn ui_command(&mut self, event_loop: &impl EventLoop, (): ()) {
         // During suspension the pending request is consumed by the next create_surface.
-        if self.surfaces_allowed && self.update_view(event_loop, false) {
+        if self.surfaces.is_active() && self.update_view(event_loop, false) {
             self.attach_surfaces();
         }
     }
