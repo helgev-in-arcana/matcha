@@ -3,14 +3,12 @@
 //! explicit frame times, so the example needs neither a window nor a timer.
 use std::time::Duration;
 
-use matcha_better_tree::UiTree;
 use matcha_better_tree::metrics::{Bounds, Constraints, Position};
-use matcha_better_tree::ui_tree::context::Context;
 use matcha_better_tree::ui_tree::widget::{
-    ControlFlow, Draw, InputResult, Lifecycle, PollInfo, UpdateResult, View, Widget, WidgetPhase,
+    Children, Context, DeclContext, Draw, InputResult, Lifecycle, NextPoll, PollInfo, UpdateResult,
+    View, Widget, WidgetPhase,
 };
-use matcha_better_tree::ui_tree::window::WindowRegistry;
-use matcha_better_tree::ui_tree::{Children, DeclContext};
+use matcha_better_tree::ui_tree::{FrameEnv, Services, UiTree};
 use matcha_window::event::device_event::DeviceEvent;
 use web_time::Instant;
 
@@ -60,7 +58,7 @@ impl Widget for NoticeWidget {
         };
         if now < deadline {
             Lifecycle::Keep {
-                next_poll: ControlFlow::WaitUntil(deadline),
+                next_poll: NextPoll::WaitUntil(deadline),
                 update: UpdateResult::empty(),
             }
         } else {
@@ -142,22 +140,22 @@ impl Widget for PageWidget {
 
 fn main() {
     let start = Instant::now();
-    let mut windows = WindowRegistry::default();
+    let mut services = Services::new();
     let mut tree = UiTree::new();
     let mut frame = |millis, declaration: Option<Page>| {
         println!("{millis} ms");
-        let mut ctx =
-            Context::new(&mut windows).with_frame_time(start + Duration::from_millis(millis));
+        let env = FrameEnv::default().with_frame_time(start + Duration::from_millis(millis));
         if let Some(page) = declaration {
-            tree.update(&page, &mut ctx);
+            tree.update(&page, env, &mut services);
         }
-        let next = tree.poll(&mut ctx).next_poll;
+        let next = tree.poll(env, &mut services).next_poll;
         match next {
-            ControlFlow::WaitUntil(t) => println!("  next wake: {} ms", (t - start).as_millis()),
+            NextPoll::WaitUntil(t) => println!("  next wake: {} ms", (t - start).as_millis()),
             other => println!("  next wake: {other:?}"),
         }
-        tree.layout(Bounds::default(), &mut ctx);
-        tree.render(&mut ctx).unwrap();
+        tree.layout(Bounds::default(), env, &mut services);
+        tree.render(env, &mut services)
+            .expect("example layout completes before rendering");
     };
 
     frame(0, Some(Page(Some(Notice))));

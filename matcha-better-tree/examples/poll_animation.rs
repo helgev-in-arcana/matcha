@@ -4,13 +4,11 @@
 use std::time::Duration;
 
 use matcha_better_tree::metrics::{Bounds, Constraints};
-use matcha_better_tree::ui_tree::context::Context;
 use matcha_better_tree::ui_tree::widget::{
-    Color, ControlFlow, Draw, InputResult, Lifecycle, PollInfo, UpdateResult, View, Widget,
-    WidgetPhase,
+    Children, Color, Context, DeclContext, Draw, InputResult, Lifecycle, NextPoll, PollInfo,
+    UpdateResult, View, Widget, WidgetPhase,
 };
-use matcha_better_tree::ui_tree::window::{Apply, Window, WindowConfig};
-use matcha_better_tree::ui_tree::{Children, DeclContext};
+use matcha_better_tree::window::{Apply, Window, WindowConfig};
 use matcha_better_tree::{Model, ModelContext};
 use matcha_window::event::device_event::DeviceEvent;
 use nalgebra::{Matrix4, Vector3};
@@ -78,9 +76,9 @@ impl Widget for Square {
         // The start time anchors every deadline, even if a resize polls us early
         // or a delayed wake skips several frames.
         let next_poll = if frame < LAST_FRAME {
-            ControlFlow::WaitUntil(self.start + FRAME * (frame + 1))
+            NextPoll::WaitUntil(self.start + FRAME * (frame + 1))
         } else {
-            ControlFlow::Wait
+            NextPoll::Wait
         };
         Lifecycle::Keep { update, next_poll }
     }
@@ -121,7 +119,7 @@ impl Widget for Square {
     }
 }
 
-#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+#[cfg(not(web))]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     use matcha_better_tree::App;
     use matcha_better_tree::app::{Gpu, GpuDescriptor};
@@ -132,7 +130,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+#[cfg(web)]
 fn main() {
     eprintln!("Run this native winit example on a desktop.");
 }
