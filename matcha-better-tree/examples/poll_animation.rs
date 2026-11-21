@@ -3,13 +3,16 @@
 //! Resize the window while it moves to trigger extra polls between deadlines.
 use std::time::Duration;
 
+use matcha_better_tree::app::model::{Model, ModelContext};
+use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints};
-use matcha_better_tree::ui_tree::widget::{
-    Children, Color, Context, DeclContext, Draw, InputResult, Lifecycle, NextPoll, PollInfo,
-    UpdateResult, View, Widget, WidgetPhase,
+use matcha_better_tree::tree::reconcile::DeclContext;
+use matcha_better_tree::widget::{
+    Children, Color, Draw, InputResult, Lifecycle, NextPoll, PollInfo, UpdateResult, View, Widget,
+    WidgetPhase,
 };
-use matcha_better_tree::window::{Apply, Window, WindowConfig};
-use matcha_better_tree::{Model, ModelContext};
+use matcha_better_tree::window::Window;
+use matcha_better_tree::window::config::{Apply, WindowConfig};
 use matcha_window::event::device_event::DeviceEvent;
 use nalgebra::{Matrix4, Vector3};
 use render_interface::{TextureDescriptor, TextureSource, unit_quad, upload_texture};
@@ -121,8 +124,8 @@ impl Widget for Square {
 
 #[cfg(not(web))]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    use matcha_better_tree::App;
-    use matcha_better_tree::app::{Gpu, GpuDescriptor};
+    use gpu_utils::gpu::{Gpu, GpuDescriptor};
+    use matcha_better_tree::app::App;
     use matcha_window::adapter::Adapter;
 
     let gpu = futures::executor::block_on(Gpu::new(GpuDescriptor::standard()))?;
