@@ -95,27 +95,6 @@ impl ReconcileHost for WindowedReconcile<'_> {
     }
 }
 
-struct ClearHost<'a> {
-    windows: &'a mut WindowManager,
-    services: &'a mut Services,
-}
-
-impl ReconcileHost for ClearHost<'_> {
-    fn context_parts(&mut self) -> (&mut PlatformState, &mut SharedServices) {
-        self.services.parts_mut()
-    }
-
-    fn enter_window(&mut self, _: NodeId, _: WindowSpec<'_>, _: Instant) -> Option<FrameEnv> {
-        unreachable!("clear never enters window scopes")
-    }
-
-    fn leave_window(&mut self) {}
-
-    fn remove_window(&mut self, node: NodeId) {
-        self.windows.remove_node(node);
-    }
-}
-
 impl WindowedUi {
     pub fn new() -> Self {
         Self::default()
@@ -142,11 +121,7 @@ impl WindowedUi {
     }
 
     pub fn clear(&mut self) {
-        let mut host = ClearHost {
-            windows: &mut self.windows,
-            services: &mut self.services,
-        };
-        self.tree.clear_with(&mut host);
+        self.tree.clear_with(|id| self.windows.remove_node(id));
     }
 
     pub fn window_ids(&self) -> Vec<WindowId> {

@@ -366,21 +366,6 @@ impl Tree {
         }
     }
 
-    /// Remove all nodes from the tree.
-    pub fn clear(&mut self) {
-        if let Some(root) = self.root.take() {
-            self.remove_subtree(root, &mut |_| {});
-        }
-        self.nodes.clear();
-    }
-
-    pub(crate) fn clear_with(&mut self, host: &mut dyn ReconcileHost) {
-        if let Some(root) = self.root.take() {
-            self.remove_subtree(root, &mut |id| host.remove_window(id));
-        }
-        self.nodes.clear();
-    }
-
     fn build_new(
         &mut self,
         parent: Option<NodeId>,

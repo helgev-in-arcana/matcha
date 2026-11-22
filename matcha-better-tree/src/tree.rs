@@ -82,6 +82,18 @@ impl Tree {
         }
     }
 
+    /// Remove all nodes from the tree.
+    pub fn clear(&mut self) {
+        self.clear_with(|_| {});
+    }
+
+    pub(crate) fn clear_with(&mut self, mut on_remove_window: impl FnMut(NodeId)) {
+        if let Some(root) = self.root.take() {
+            self.remove_subtree(root, &mut on_remove_window);
+        }
+        self.nodes.clear();
+    }
+
     /// Apply a mounted widget's update outside reconciliation. Drawing is local;
     /// measurement and layout propagate to the nearest window boundary or the root.
     pub(crate) fn invalidate_node(&mut self, id: NodeId, mut flags: UpdateResult) {
