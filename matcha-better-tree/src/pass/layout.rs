@@ -78,7 +78,7 @@ pub(crate) fn layout_subtree(
     platform: &mut PlatformState,
     services: &mut SharedServices,
 ) {
-    let mut ctx = Context::new(env, platform, services);
+    let mut ctx = Context::new(env, Some(platform), services);
     layout_node(
         tree,
         root,
@@ -99,7 +99,7 @@ pub(crate) fn measure_subtree(
     platform: &mut PlatformState,
     services: &mut SharedServices,
 ) -> Bounds {
-    let mut ctx = Context::new(env, platform, services);
+    let mut ctx = Context::new(env, Some(platform), services);
     measure_node(tree, id, constraints, &mut ctx).0
 }
 

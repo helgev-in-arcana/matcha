@@ -11,18 +11,23 @@ use crate::services::{PlatformState, SharedServices};
 /// Environment and service context supplied to widget callbacks.
 ///
 /// Environment getters take exclusive access to record the current callback's reads.
+///
+/// In an [`App`](crate::app::App), cursor and IME settings belong to the enclosing window.
+/// Widgets outside all windows read [`CursorIcon::Default`], disabled IME, and no IME cursor
+/// area. Writes to these settings have no effect there. Standalone trees keep the settings
+/// in the host's [`Services`](crate::services::Services).
 pub struct Context<'a> {
     env: FrameEnv,
     overrides: EnvMask,
     env_reads: Option<&'a mut EnvMask>,
-    platform: &'a mut PlatformState,
+    platform: Option<&'a mut PlatformState>,
     services: &'a mut SharedServices,
 }
 
 impl<'a> Context<'a> {
     pub(crate) fn new(
         env: FrameEnv,
-        platform: &'a mut PlatformState,
+        platform: Option<&'a mut PlatformState>,
         services: &'a mut SharedServices,
     ) -> Self {
         Self {
@@ -48,7 +53,7 @@ impl<'a> Context<'a> {
             env: self.env,
             overrides: self.overrides,
             env_reads: self.env_reads.as_deref_mut(),
-            platform: self.platform,
+            platform: self.platform.as_deref_mut(),
             services: self.services,
         }
     }
@@ -131,29 +136,41 @@ impl Context<'_> {
     // --- Cursor ---
 
     pub fn set_cursor_icon(&mut self, icon: CursorIcon) {
-        self.platform.set_cursor_icon(icon);
+        if let Some(platform) = self.platform.as_deref_mut() {
+            platform.set_cursor_icon(icon);
+        }
     }
 
     pub fn cursor_icon(&self) -> CursorIcon {
-        self.platform.cursor_icon()
+        self.platform
+            .as_deref()
+            .map_or(CursorIcon::Default, PlatformState::cursor_icon)
     }
 
     // --- IME ---
 
     pub fn set_ime_allowed(&mut self, allowed: bool) {
-        self.platform.set_ime_allowed(allowed);
+        if let Some(platform) = self.platform.as_deref_mut() {
+            platform.set_ime_allowed(allowed);
+        }
     }
 
     pub fn is_ime_allowed(&self) -> bool {
-        self.platform.is_ime_allowed()
+        self.platform
+            .as_deref()
+            .is_some_and(PlatformState::is_ime_allowed)
     }
 
     pub fn set_ime_cursor_area(&mut self, position: [f32; 2], size: [f32; 2]) {
-        self.platform.set_ime_cursor_area(position, size);
+        if let Some(platform) = self.platform.as_deref_mut() {
+            platform.set_ime_cursor_area(position, size);
+        }
     }
 
     pub fn ime_cursor_area(&self) -> Option<([f32; 2], [f32; 2])> {
-        self.platform.ime_cursor_area()
+        self.platform
+            .as_deref()
+            .and_then(PlatformState::ime_cursor_area)
     }
 
     // --- Clipboard ---
@@ -197,7 +214,7 @@ mod tests {
             .with_viewport_size([80.0, 60.0])
             .with_frame_time(time);
         let (platform, shared) = services.parts_mut();
-        let mut root = Context::new(env, platform, shared);
+        let mut root = Context::new(env, Some(platform), shared);
         let inherited = root.geometry_environment();
 
         let ((), reads) = root.observe_env_reads(|ctx| {
@@ -231,7 +248,7 @@ mod tests {
         {
             let env = FrameEnv::default().with_dpi(1.5);
             let (platform, shared) = services.parts_mut();
-            let mut parent = Context::new(env, platform, shared);
+            let mut parent = Context::new(env, Some(platform), shared);
             {
                 let mut child = parent.reborrow().with_dpi(2.0);
                 assert_eq!(Arc::strong_count(&original), 2);
@@ -264,7 +281,7 @@ mod tests {
         let area = ([10.0, 20.0], [30.0, 40.0]);
         {
             let (platform, shared) = services.parts_mut();
-            let mut ctx = Context::new(FrameEnv::default(), platform, shared);
+            let mut ctx = Context::new(FrameEnv::default(), Some(platform), shared);
             ctx.set_cursor_icon(CursorIcon::Text);
             ctx.set_ime_allowed(true);
             ctx.set_ime_cursor_area(area.0, area.1);
@@ -279,7 +296,7 @@ mod tests {
         assert_eq!(services.platform().pushed_ime_cursor_area(), Some(area));
         {
             let (platform, shared) = services.parts_mut();
-            let ctx = Context::new(FrameEnv::default(), platform, shared);
+            let ctx = Context::new(FrameEnv::default(), Some(platform), shared);
             assert!(ctx.is_ime_allowed());
             assert_eq!(ctx.ime_cursor_area(), Some(area));
         }

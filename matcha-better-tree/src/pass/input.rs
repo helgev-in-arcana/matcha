@@ -40,7 +40,7 @@ pub(crate) fn input_subtree(
     let Some([x, y]) = event.mouse_position() else {
         return InputResult::default();
     };
-    let mut ctx = Context::new(env, platform, services);
+    let mut ctx = Context::new(env, Some(platform), services);
     let Some(target) = hit_test(tree, root, Point { x, y, z: 0.0 }, &mut ctx) else {
         return InputResult::default();
     };

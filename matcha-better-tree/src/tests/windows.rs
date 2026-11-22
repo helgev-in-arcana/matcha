@@ -335,6 +335,94 @@ fn keyed_windows_reorder_without_recreation_and_removal_invalidates_old_ids() {
 }
 
 #[test]
+fn cursor_and_ime_writes_require_a_window_scope() {
+    struct PlatformProbe {
+        inspect: fn(&mut Context),
+        windows: Vec<Window<PlatformProbe>>,
+    }
+
+    impl PlatformProbe {
+        fn declare<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) {
+            (self.inspect)(ctx.context());
+            for window in &self.windows {
+                ctx.child(window);
+            }
+        }
+    }
+
+    impl View for PlatformProbe {
+        type ChildData = ();
+
+        fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
+            self.declare(ctx);
+            PlatformWidget
+        }
+    }
+
+    struct PlatformWidget;
+    impl Widget for PlatformWidget {
+        type V = PlatformProbe;
+
+        fn update<'a>(&mut self, view: &'a Self::V, ctx: &mut DeclContext<'a, '_>) -> UpdateResult {
+            view.declare(ctx);
+            UpdateResult::empty()
+        }
+        fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputResult {
+            InputResult::default()
+        }
+        fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Bounds {
+            Bounds::default()
+        }
+        fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}
+        fn render(&self, _: Bounds, _: &mut Context) -> Draw {
+            Draw::default()
+        }
+    }
+
+    fn assert_defaults(ctx: &mut Context) {
+        assert_eq!(ctx.cursor_icon(), CursorIcon::Default);
+        assert!(!ctx.is_ime_allowed());
+        assert_eq!(ctx.ime_cursor_area(), None);
+    }
+
+    let window = |inspect| {
+        Window::new(PlatformProbe {
+            inspect,
+            windows: vec![],
+        })
+    };
+    let mut root = PlatformProbe {
+        inspect: |ctx| {
+            assert_defaults(ctx);
+            ctx.set_cursor_icon(CursorIcon::Pointer);
+            ctx.set_ime_allowed(true);
+            ctx.set_ime_cursor_area([1.0, 2.0], [3.0, 4.0]);
+            assert_defaults(ctx);
+        },
+        windows: vec![window(|ctx| {
+            assert_defaults(ctx);
+            ctx.set_cursor_icon(CursorIcon::Text);
+            ctx.set_ime_allowed(true);
+            ctx.set_ime_cursor_area([10.0, 20.0], [30.0, 40.0]);
+        })],
+    };
+    let event_loop = HeadlessEventLoop::new();
+    let mut ui = WindowedUi::new();
+    update(&mut ui, &event_loop, &root);
+    root.windows[0] = window(|ctx| {
+        assert_eq!(ctx.cursor_icon(), CursorIcon::Text);
+        assert!(ctx.is_ime_allowed());
+        assert_eq!(ctx.ime_cursor_area(), Some(([10.0, 20.0], [30.0, 40.0])));
+    });
+    update(&mut ui, &event_loop, &root);
+    assert_eq!(event_loop.created_window_ids().len(), 1);
+    root.windows.push(window(assert_defaults));
+    update(&mut ui, &event_loop, &root);
+    update(&mut ui, &event_loop, &root);
+    assert_eq!(event_loop.created_window_ids().len(), 2);
+}
+
+#[test]
 fn nested_windows_share_resources_but_isolate_context_scopes() {
     struct ServiceProbe {
         expected: Arc<String>,

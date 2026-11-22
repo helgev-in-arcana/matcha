@@ -129,7 +129,7 @@ fn getters_share_the_callback_recorder_across_reborrows_and_isolate_nested_scope
         .with_viewport_size([120.0, 80.0])
         .with_frame_time(time);
     let (platform, shared) = services.parts_mut();
-    let mut parent = Context::new(env, platform, shared);
+    let mut parent = Context::new(env, Some(platform), shared);
     let (dpi, reads) = parent.observe_env_reads(|ctx| ctx.dpi());
     assert_eq!(dpi, 2.0);
     assert_eq!(reads, EnvMask::DPI);
@@ -169,7 +169,7 @@ fn observation_keeps_parent_state_after_unwind_and_returns_reads_with_error_resu
 
     let mut services = Services::new();
     let (platform, shared) = services.parts_mut();
-    let mut context = Context::new(FrameEnv::default(), platform, shared);
+    let mut context = Context::new(FrameEnv::default(), Some(platform), shared);
     let ((), reads) = context.observe_env_reads(|parent| {
         let _ = parent.dpi();
         let failure = catch_unwind(AssertUnwindSafe(|| {

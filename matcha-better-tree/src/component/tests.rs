@@ -313,6 +313,8 @@ impl Component for Tabs {
 
 #[test]
 fn hidden_child_retains_messages_and_a_removed_child_stops_waking_the_app() {
+    use crate::component::TryEmitError::{Closed, Full};
+
     let (left, left_probe) = tab();
     let (right, right_probe) = tab();
     let (initialized, control) = mpsc::channel();
@@ -362,7 +364,7 @@ fn hidden_child_retains_messages_and_a_removed_child_stops_waking_the_app() {
     ));
     assert!(matches!(
         left.try_emit(Edit::Append(6)),
-        Err(TryEmitError::Full(Edit::Append(6)))
+        Err(Full(Edit::Append(6)))
     ));
     let mut pool = LocalPool::new();
     let result = start_waiting_send(&mut pool, &left, Edit::Append(3));
@@ -382,7 +384,7 @@ fn hidden_child_retains_messages_and_a_removed_child_stops_waking_the_app() {
     ));
     assert!(matches!(
         left.try_emit(Edit::Append(4)),
-        Err(TryEmitError::Closed(Edit::Append(4)))
+        Err(Closed(Edit::Append(4)))
     ));
     assert!(host.proxy.drain_commands().is_empty());
 }

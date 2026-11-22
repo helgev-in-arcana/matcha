@@ -9,6 +9,7 @@ use crate::widget::{Lifecycle, NextPoll, PollInfo, WidgetPhase};
 
 struct State {
     next_poll: NextPoll,
+    expire_timer_during_build: bool,
     deadline_update: UpdateResult,
     update: UpdateResult,
     input_request: Option<NextPoll>,
@@ -22,6 +23,7 @@ impl State {
     fn new(next_poll: NextPoll) -> Arc<Mutex<Self>> {
         Arc::new(Mutex::new(Self {
             next_poll,
+            expire_timer_during_build: false,
             deadline_update: UpdateResult::RENDER,
             update: UpdateResult::empty(),
             input_request: None,
@@ -43,7 +45,16 @@ impl View for Probe {
         None
     }
 
-    fn build<'a>(&'a self, _: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
+    fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
+        let mut state = self.0.lock().unwrap();
+        if state.expire_timer_during_build {
+            let deadline = ctx.context().frame_time() + Duration::from_nanos(1);
+            state.next_poll = NextPoll::WaitUntil(deadline);
+            // Ensure the deadline has elapsed even on a coarse monotonic clock.
+            while Instant::now() < deadline {
+                std::hint::spin_loop();
+            }
+        }
         self.clone()
     }
 }
@@ -173,6 +184,22 @@ fn setup(states: &[Arc<Mutex<State>>]) -> (App<ProbeModel>, HeadlessEventLoop) {
     app.init(Box::new(HeadlessEventLoopProxy::new()), &event_loop);
     app.create_surface(&event_loop);
     (app, event_loop)
+}
+
+#[test]
+fn first_poll_shares_a_fresh_time_and_handles_deadlines_elapsed_during_build() {
+    let first = State::new(NextPoll::Wait);
+    let second = State::new(NextPoll::Wait);
+    second.lock().unwrap().expire_timer_during_build = true;
+    let (mut app, event_loop) = setup(&[first.clone(), second.clone()]);
+    app.about_to_wait(&event_loop);
+
+    let first = first.lock().unwrap();
+    let second = second.lock().unwrap();
+    assert_eq!(first.polls.len(), 1);
+    assert_eq!(second.polls, first.polls);
+    assert_eq!(second.next_poll, NextPoll::Wait);
+    assert_eq!(event_loop.control_flow(), ControlFlow::Wait);
 }
 
 #[test]

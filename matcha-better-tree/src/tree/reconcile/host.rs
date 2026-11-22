@@ -3,13 +3,14 @@
 use web_time::Instant;
 
 use crate::arena::Id as NodeId;
+use crate::context::Context;
 use crate::env::FrameEnv;
-use crate::services::{PlatformState, Services, SharedServices};
+use crate::services::Services;
 use crate::window::config::WindowSpec;
 
 /// Host hooks supplied during reconciliation to handle window scopes and services.
 pub(crate) trait ReconcileHost {
-    fn context_parts(&mut self) -> (&mut PlatformState, &mut SharedServices);
+    fn widget_context(&mut self, env: FrameEnv) -> Context<'_>;
 
     /// Enter a window declaration's scope, returning its child environment when live.
     /// When returning `None`, `leave_window` will not be called for this node.
@@ -44,8 +45,8 @@ impl<'a> ReconcileCtx<'a> {
         self.host
     }
 
-    pub fn env(&self) -> FrameEnv {
-        self.env
+    pub fn widget_context(&mut self) -> Context<'_> {
+        self.host.widget_context(self.env)
     }
 
     pub fn can_poll(&self) -> bool {
@@ -87,8 +88,9 @@ pub(super) struct StandaloneHost<'a> {
 }
 
 impl ReconcileHost for StandaloneHost<'_> {
-    fn context_parts(&mut self) -> (&mut PlatformState, &mut SharedServices) {
-        self.services.parts_mut()
+    fn widget_context(&mut self, env: FrameEnv) -> Context<'_> {
+        let (platform, shared) = self.services.parts_mut();
+        Context::new(env, Some(platform), shared)
     }
 
     fn enter_window(&mut self, _: NodeId, _: WindowSpec<'_>, _: Instant) -> Option<FrameEnv> {

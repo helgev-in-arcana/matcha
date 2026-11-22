@@ -7,6 +7,7 @@ use web_time::Instant;
 
 use super::window_manager::WindowManager;
 use crate::arena::Id as NodeId;
+use crate::context::Context;
 use crate::env::{EnvMask, FrameEnv};
 use crate::pass::input::input_subtree;
 use crate::pass::layout::layout_subtree;
@@ -28,25 +29,20 @@ pub(crate) struct WindowedUi {
 struct WindowedReconcile<'a> {
     windows: &'a mut WindowManager,
     shared: &'a mut SharedServices,
-    fallback_platform: PlatformState,
     scope_stack: Vec<WindowId>,
     open_window: &'a mut dyn FnMut(&WindowConfig) -> Result<OsWindow, WindowError>,
     first_error: Option<WindowError>,
 }
 
 impl ReconcileHost for WindowedReconcile<'_> {
-    fn context_parts(&mut self) -> (&mut PlatformState, &mut SharedServices) {
-        match self.scope_stack.last().copied() {
-            Some(id) => {
-                let platform = self
-                    .windows
-                    .entry_mut(id)
-                    .expect("active window scope must be registered")
-                    .platform_mut();
-                (platform, self.shared)
-            }
-            None => (&mut self.fallback_platform, self.shared),
-        }
+    fn widget_context(&mut self, env: FrameEnv) -> Context<'_> {
+        let platform = self.scope_stack.last().map(|&id| {
+            self.windows
+                .entry_mut(id)
+                .expect("active window scope must be registered")
+                .platform_mut()
+        });
+        Context::new(env, platform, self.shared)
     }
 
     fn enter_window(
@@ -110,7 +106,6 @@ impl WindowedUi {
         let mut host = WindowedReconcile {
             windows: &mut self.windows,
             shared: &mut self.shared,
-            fallback_platform: PlatformState::default(),
             scope_stack: Vec::new(),
             open_window,
             first_error: None,

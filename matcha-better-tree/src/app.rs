@@ -79,7 +79,6 @@ impl<M: Model + utils::MaybeSendSync + 'static> App<M> {
         }
         let ctx = ModelContext::new(&self.runtime, Some(request));
         let view = self.runtime.with_context(|| self.model.view(&ctx));
-        let now = Instant::now();
         let surface_config = self.presentation.surface_config().clone();
         let mut open = |declaration: &WindowConfig| {
             let config = declaration
@@ -87,7 +86,7 @@ impl<M: Model + utils::MaybeSendSync + 'static> App<M> {
                 .into_inner_config(surface_config.clone());
             OsWindow::new(&config, event_loop)
         };
-        if let Err(error) = self.ui.try_update(&view, now, &mut open) {
+        if let Err(error) = self.ui.try_update(&view, Instant::now(), &mut open) {
             log::error!("Mounting window: {error}");
         }
         if let Some(schedule) = self.surfaces.schedule_mut() {
@@ -95,8 +94,9 @@ impl<M: Model + utils::MaybeSendSync + 'static> App<M> {
         }
         // A declaration can start an animation even if the OS has not delivered a redraw yet.
         // Re-evaluating every live window also discards requests from replaced widgets.
+        let poll_time = Instant::now();
         for id in self.ui.window_ids() {
-            let _ = self.poll_window(id, now);
+            let _ = self.poll_window(id, poll_time);
         }
         true
     }

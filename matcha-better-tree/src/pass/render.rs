@@ -48,7 +48,7 @@ pub(crate) fn render_subtree(
     check_render_layout(tree, root)?;
     let mut scene = Scene::default();
     scene.phases.push(Phase::default());
-    let mut ctx = Context::new(env, platform, services);
+    let mut ctx = Context::new(env, Some(platform), services);
     render_node(
         tree,
         root,

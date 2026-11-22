@@ -9,7 +9,7 @@ use async_channel::{Receiver, Sender};
 use crate::app::model::{Model, ModelContext, ViewUpdateHandle};
 use crate::widget::View;
 
-pub type TryEmitError<M> = async_channel::TrySendError<M>;
+pub use async_channel::TrySendError as TryEmitError;
 
 /// A stateful part of the UI, driven when its parent evaluates its view.
 pub trait Component {

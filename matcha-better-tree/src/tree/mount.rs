@@ -59,9 +59,7 @@ impl<V: View> AnyView for V {
         let mut declaration =
             Declaration::new(id, old_children, Some(WidgetPhase::Active), rec.can_poll());
         let widget = {
-            let env = rec.env();
-            let (platform, services) = rec.host().context_parts();
-            let mut ctx = Context::new(env, platform, services);
+            let mut ctx = rec.widget_context();
             self.build(&mut declaration.context(&mut ctx))
         };
         let phase = declaration
@@ -153,9 +151,7 @@ impl<W: Widget> AnyWidget for Mounted<W> {
         let old_children = tree.child_candidates(self);
         let mut declaration = Declaration::new(id, old_children, None, rec.can_poll());
         let mut result = {
-            let env = rec.env();
-            let (platform, services) = rec.host().context_parts();
-            let mut ctx = Context::new(env, platform, services);
+            let mut ctx = rec.widget_context();
             self.widget.update(view, &mut declaration.context(&mut ctx))
         };
         if declaration.finish(tree, rec, &mut self.children) {

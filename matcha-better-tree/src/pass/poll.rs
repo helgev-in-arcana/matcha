@@ -35,7 +35,7 @@ pub(crate) fn poll_subtree(
     platform: &mut PlatformState,
     services: &mut SharedServices,
 ) -> PollSummary {
-    let mut ctx = Context::new(env, platform, services);
+    let mut ctx = Context::new(env, Some(platform), services);
     // The tree root (or a window's single content root) is always declared.
     let (lifecycle, env_update) = poll_node(tree, root, &mut ctx, changed);
     let mut result = match lifecycle {
