@@ -284,7 +284,7 @@ fn native_poll_uses_window_scope_and_skips_nested_windows() {
     let now = Instant::now();
     let env = FrameEnv::default().with_dpi(3.0).with_frame_time(now);
     let mut ui = WindowedUi::new();
-    ui.try_update(&view, now, true, &mut open).unwrap();
+    ui.try_update(&view, now, &mut open).unwrap();
     let outside = ui.tree().root().unwrap();
     let outer = child_at(ui.tree(), outside, 0);
     let outer_content = child_at(ui.tree(), outer, 0);

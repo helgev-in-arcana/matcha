@@ -38,8 +38,7 @@ fn config(title: &str, size: Option<Apply<Size>>) -> WindowConfig {
 
 fn update<V: View>(ui: &mut WindowedUi, event_loop: &HeadlessEventLoop, view: &V) {
     let mut open = headless_factory(event_loop);
-    ui.try_update(view, Instant::now(), true, &mut open)
-        .unwrap();
+    ui.try_update(view, Instant::now(), &mut open).unwrap();
 }
 
 pub(super) fn native_id(ui: &WindowedUi, node: NodeId) -> WindowId {
@@ -102,7 +101,7 @@ fn a_window_is_opened_during_build_and_uses_init_values_once() {
     let view = |title, size| {
         Window::new(ProbeView(observed.clone())).with_config(config(title, Some(Apply::Init(size))))
     };
-    ui.try_update(&view("first", [200, 100].into()), now, true, &mut open)
+    ui.try_update(&view("first", [200, 100].into()), now, &mut open)
         .unwrap();
     let [id]: [_; 1] = event_loop.created_window_ids().try_into().unwrap();
     assert_eq!(ui.window(id).unwrap().title(), "first");
@@ -115,7 +114,7 @@ fn a_window_is_opened_during_build_and_uses_init_values_once() {
             .any(|(stage, _, viewport)| *stage == "build" && *viewport == [200.0, 100.0])
     );
 
-    ui.try_update(&view("latest", [400, 300].into()), now, true, &mut open)
+    ui.try_update(&view("latest", [400, 300].into()), now, &mut open)
         .unwrap();
     assert_eq!(event_loop.created_window_ids(), [id]);
     let window = ui.window(id).unwrap();
@@ -139,7 +138,7 @@ fn retrying_a_failed_mount_uses_the_current_declaration_and_retains_live_windows
         }
         headless_factory(&event_loop)(declaration)
     };
-    let result = ui.try_update(&view("first"), now, true, &mut fail);
+    let result = ui.try_update(&view("first"), now, &mut fail);
     assert!(result.is_err());
     let [outer]: [_; 1] = event_loop.created_window_ids().try_into().unwrap();
     assert_eq!(ui.window_ids(), [outer]);
@@ -148,7 +147,7 @@ fn retrying_a_failed_mount_uses_the_current_declaration_and_retains_live_windows
     assert!(ui.tree().node_ref(inner_node).unwrap().is_window());
 
     let mut open = headless_factory(&event_loop);
-    ui.try_update(&view("retry"), now, true, &mut open).unwrap();
+    ui.try_update(&view("retry"), now, &mut open).unwrap();
     let [first, inner]: [_; 2] = event_loop.created_window_ids().try_into().unwrap();
     assert_eq!(outer, first);
     assert_eq!(ui.window(inner).unwrap().title(), "retry");
@@ -311,7 +310,7 @@ fn keyed_windows_reorder_without_recreation_and_removal_invalidates_old_ids() {
                 .collect(),
         )
     };
-    ui.try_update(&view(&[1, 2]), now, true, &mut open).unwrap();
+    ui.try_update(&view(&[1, 2]), now, &mut open).unwrap();
     let ids: HashMap<_, _> = ui
         .window_ids()
         .into_iter()
@@ -321,14 +320,14 @@ fn keyed_windows_reorder_without_recreation_and_removal_invalidates_old_ids() {
     let second = ids["2"];
     let first_location = ui.windows().node(first).unwrap();
     let second_location = ui.windows().node(second).unwrap();
-    ui.try_update(&view(&[2, 1]), now, true, &mut open).unwrap();
+    ui.try_update(&view(&[2, 1]), now, &mut open).unwrap();
     assert_eq!(event_loop.created_window_ids().len(), 2);
     let root = ui.tree().node_ref(ui.tree().root().unwrap()).unwrap();
     assert_eq!(
         root.child_ids().collect::<Vec<_>>(),
         [second_location, first_location]
     );
-    ui.try_update(&view(&[2, 3]), now, true, &mut open).unwrap();
+    ui.try_update(&view(&[2, 3]), now, &mut open).unwrap();
     assert_eq!(event_loop.created_window_ids().len(), 3);
     assert!(ui.window(first).is_none());
     assert_eq!(ui.windows().node(second), Some(second_location));
@@ -450,7 +449,13 @@ fn parent_passes_do_not_visit_window_content_even_with_existing_placement() {
         layout::layout(tree, bounds(), env, &mut services);
         assert_eq!(observed.lock().unwrap().layout_calls, 0);
         render::render(tree, env, &mut services).unwrap();
-        layout_node_test(tree, child, position(Matrix4::identity()), env, &mut services);
+        layout_node_test(
+            tree,
+            child,
+            position(Matrix4::identity()),
+            env,
+            &mut services,
+        );
     }
 
     let assert_content_skipped = |ui: &mut WindowedUi| {
@@ -486,7 +491,7 @@ fn native_events_refresh_only_the_target_window_and_selected_caches() {
     let mut open = headless_factory(&event_loop);
     let now = Instant::now();
     let mut ui = WindowedUi::new();
-    ui.try_update(&view, now, true, &mut open).unwrap();
+    ui.try_update(&view, now, &mut open).unwrap();
     let nodes = ui
         .tree()
         .node_ref(ui.tree().root().unwrap())
@@ -517,7 +522,7 @@ fn native_events_refresh_only_the_target_window_and_selected_caches() {
     assert!(!ui.tree().node_ref(child_a).unwrap().caches().has_render());
     assert!(ui.tree().node_ref(child_b).unwrap().caches().has_layout());
     assert!(ui.tree().node_ref(child_b).unwrap().caches().has_render());
-    ui.try_update(&view, now, true, &mut open).unwrap();
+    ui.try_update(&view, now, &mut open).unwrap();
     assert!(matches!(
         ui.render_window(native_a, now),
         Err(RenderError::LayoutRequired)
@@ -596,7 +601,7 @@ fn environment_changes_reach_descendants_behind_unchanged_bounds() {
     let mut open = headless_factory(&event_loop);
     let now = Instant::now();
     let mut ui = WindowedUi::new();
-    ui.try_update(&view, now, true, &mut open).unwrap();
+    ui.try_update(&view, now, &mut open).unwrap();
     let root = ui.tree().root().unwrap();
     let native = native_id(&ui, root);
     assert_eq!(measure_content(&mut ui, root, now).x, 10.0);
@@ -631,7 +636,7 @@ fn environment_changes_reach_descendants_behind_unchanged_bounds() {
     }
     // A later model update can also run before the next size notification.
     ui.window(native).unwrap().request_inner_size(640, 480);
-    ui.try_update(&view, now, true, &mut open).unwrap();
+    ui.try_update(&view, now, &mut open).unwrap();
     let observations = observed.lock().unwrap();
     assert_eq!(observations.measure_calls, 4);
     assert_eq!(observations.layout_calls, 4);
@@ -666,7 +671,6 @@ fn outer_window_invalidation_preserves_nested_window_caches() {
             child_position: position(Matrix4::identity()),
         }),
         now,
-        true,
         &mut open,
     )
     .unwrap();
@@ -704,7 +708,6 @@ fn outer_window_invalidation_preserves_nested_window_caches() {
             child_position: position(Matrix4::identity()),
         },
         now,
-        true,
         &mut open,
     )
     .unwrap();
@@ -727,7 +730,7 @@ fn entering_and_leaving_a_window_invalidates_reused_descendants() {
     let now = Instant::now();
     let env = FrameEnv::default().with_dpi(2.0).with_frame_time(now);
     let mut ui = WindowedUi::new();
-    ui.try_update(&Window::new(content()), now, true, &mut open)
+    ui.try_update(&Window::new(content()), now, &mut open)
         .unwrap();
     let root = ui.tree().root().unwrap();
     let child = child_at(ui.tree(), root, 0);
@@ -743,7 +746,6 @@ fn entering_and_leaving_a_window_invalidates_reused_descendants() {
             child_position: position(Matrix4::identity()),
         },
         now,
-        true,
         &mut open,
     )
     .unwrap();
@@ -772,7 +774,7 @@ fn entering_and_leaving_a_window_invalidates_reused_descendants() {
     assert_eq!(observed.lock().unwrap().layout_calls, 2);
     assert_eq!(observed.lock().unwrap().render_calls, 2);
 
-    ui.try_update(&Window::new(content()), now, true, &mut open)
+    ui.try_update(&Window::new(content()), now, &mut open)
         .unwrap();
     assert_eq!(child_at(ui.tree(), root, 0), child);
     let leaf_node = ui.tree().node_ref(leaf).unwrap();

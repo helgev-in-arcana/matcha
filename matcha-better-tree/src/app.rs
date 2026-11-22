@@ -87,7 +87,7 @@ impl<M: Model + utils::MaybeSendSync + 'static> App<M> {
                 .into_inner_config(surface_config.clone());
             OsWindow::new(&config, event_loop)
         };
-        if let Err(error) = self.ui.try_update(&view, now, false, &mut open) {
+        if let Err(error) = self.ui.try_update(&view, now, &mut open) {
             log::error!("Mounting window: {error}");
         }
         if let Some(schedule) = self.surfaces.schedule_mut() {

@@ -331,7 +331,7 @@ pub struct PollInfo {
 
 /// This widget's requested action. Only the cache and timing requests are aggregated;
 /// entry and exit apply to this node alone.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[must_use]
 pub enum Lifecycle {
     /// Keep the current phase. In particular, `NextPoll::Wait` does not remove a widget.

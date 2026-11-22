@@ -216,7 +216,7 @@ fn node_invalidation_keeps_drawing_local_and_stops_layout_at_the_window() {
     let mut open = windows::headless_factory(&event_loop);
     let now = Instant::now();
     let env = FrameEnv::default().with_frame_time(now);
-    ui.try_update(&view, now, true, &mut open).unwrap();
+    ui.try_update(&view, now, &mut open).unwrap();
     let outside = ui.tree().root().unwrap();
     let window = child_at(ui.tree(), outside, 0);
     let parent = child_at(ui.tree(), window, 0);

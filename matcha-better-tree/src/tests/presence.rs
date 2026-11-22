@@ -492,8 +492,7 @@ fn replacing_window_with_declaration_host_does_not_leave_reused_content_waiting_
     let now = Instant::now();
     let mut item = Item::new(1);
     item.enter_at = Some(now + DELAY);
-    ui.try_update(&Window::new(item), now, false, &mut open)
-        .unwrap();
+    ui.try_update(&Window::new(item), now, &mut open).unwrap();
     let root = ui.tree().root().unwrap();
     let child = child_at(ui.tree(), root, 0);
     assert_eq!(
@@ -503,7 +502,7 @@ fn replacing_window_with_declaration_host_does_not_leave_reused_content_waiting_
 
     let mut host = Item::new(0);
     host.children.push((0, Item::new(1)));
-    ui.try_update(&host, now, false, &mut open).unwrap();
+    ui.try_update(&host, now, &mut open).unwrap();
     assert!(ui.window_ids().is_empty());
     assert_eq!(child_at(ui.tree(), root, 0), child);
     assert_eq!(

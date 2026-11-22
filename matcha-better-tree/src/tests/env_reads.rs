@@ -372,8 +372,8 @@ fn window_setup_and_tree_bookkeeping_do_not_add_widget_reads() {
         child: Window::new(ReadView::new(1, [EnvMask::DPI; 3], vec![])),
         child_position: position(Matrix4::identity()),
     });
-    ui.try_update(&view, now, true, &mut open).unwrap();
-    ui.try_update(&view, now, true, &mut open).unwrap();
+    ui.try_update(&view, now, &mut open).unwrap();
+    ui.try_update(&view, now, &mut open).unwrap();
     let outer = ui.tree().root().unwrap();
     let container = child_at(ui.tree(), outer, 0);
     let inner = child_at(ui.tree(), container, 0);
@@ -407,7 +407,7 @@ fn window_poll_invalidates_only_the_results_that_used_the_notified_metric() {
     let mut open = super::windows::headless_factory(&event_loop);
     let now = Instant::now();
     let mut ui = WindowedUi::new();
-    ui.try_update(&window, now, true, &mut open).unwrap();
+    ui.try_update(&window, now, &mut open).unwrap();
     let id = ui.window_ids()[0];
     let parent = find(ui.tree(), 1);
     ui.measure_window_node(id, parent, Constraints::default(), now);
@@ -472,7 +472,6 @@ fn direct_window_render_requires_layout_at_the_live_viewport_even_without_reader
     ui.try_update(
         &Window::new(ReadView::new(1, [EnvMask::empty(); 3], vec![])),
         now,
-        true,
         &mut open,
     )
     .unwrap();

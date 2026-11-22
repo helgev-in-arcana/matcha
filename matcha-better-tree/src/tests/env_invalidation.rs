@@ -99,7 +99,7 @@ fn resize_refreshes_layout_using_an_earlier_measurement_including_a_cache_hit() 
         let event_loop = HeadlessEventLoop::new();
         let mut open = super::windows::headless_factory(&event_loop);
         let now = Instant::now();
-        ui.try_update(&window, now, true, &mut open).unwrap();
+        ui.try_update(&window, now, &mut open).unwrap();
         let root = ui.tree().root().unwrap();
         let id = super::windows::native_id(&ui, root);
         let content = child_at(ui.tree(), root, 0);
@@ -255,7 +255,7 @@ fn resize_replays_placement_when_measure_and_layout_previously_overwrote_each_ot
         let event_loop = HeadlessEventLoop::new();
         let mut open = super::windows::headless_factory(&event_loop);
         let now = Instant::now();
-        ui.try_update(&window, now, true, &mut open).unwrap();
+        ui.try_update(&window, now, &mut open).unwrap();
         let root = ui.tree().root().unwrap();
         let id = super::windows::native_id(&ui, root);
         let host = child_at(ui.tree(), root, 0);

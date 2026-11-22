@@ -85,7 +85,7 @@ impl Default for WindowConfig {
 }
 
 impl WindowConfig {
-    pub fn into_inner_config(
+    pub(crate) fn into_inner_config(
         self,
         surface_config: wgpu::SurfaceConfiguration,
     ) -> matcha_window::window::WindowConfig {

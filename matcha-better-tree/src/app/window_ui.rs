@@ -105,7 +105,6 @@ impl WindowedUi {
         &mut self,
         view: &V,
         frame_time: Instant,
-        can_poll_root: bool,
         open_window: &mut dyn FnMut(&WindowConfig) -> Result<OsWindow, WindowError>,
     ) -> Result<(), WindowError> {
         let mut host = WindowedReconcile {
@@ -117,8 +116,7 @@ impl WindowedUi {
             first_error: None,
         };
         let env = FrameEnv::default().with_frame_time(frame_time);
-        self.tree
-            .reconcile_with(view, env, can_poll_root, &mut host);
+        self.tree.reconcile_with(view, env, false, &mut host);
         host.first_error.map_or(Ok(()), Err)
     }
 
@@ -252,14 +250,7 @@ impl WindowedUi {
         if self.tree.is_subtree_resized(content, env.bounds()) {
             return Err(RenderError::LayoutRequired);
         }
-        render_subtree(
-            &mut self.tree,
-            content,
-            env,
-            platform,
-            &mut self.shared,
-        )
-        .map(Some)
+        render_subtree(&mut self.tree, content, env, platform, &mut self.shared).map(Some)
     }
 
     /// Dispatch input inside one native window; bubbling ends at its content root.

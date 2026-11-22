@@ -69,7 +69,7 @@ fn local_dpi_keys_child_geometry_inside_a_resized_window() {
     let mut open = windows::headless_factory(&event_loop);
     let mut ui = WindowedUi::new();
     let now = Instant::now();
-    ui.try_update(&view, now, true, &mut open).unwrap();
+    ui.try_update(&view, now, &mut open).unwrap();
     let id = ui.window_ids()[0];
     assert!(ui.layout_window(id, now));
     let next_time = now + std::time::Duration::from_secs(1);

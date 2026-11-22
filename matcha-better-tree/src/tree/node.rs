@@ -7,7 +7,7 @@ use nalgebra::{Matrix4, Vector4};
 use super::caches::{InvalidatedCaches, NodeCaches};
 use super::mount::AnyWidget;
 use crate::arena::Id as NodeId;
-use crate::env::{EnvMask, GeometryEnvironment};
+use crate::env::EnvMask;
 use crate::metrics::{Bounds, Point, Position};
 use crate::widget::{Draw, PollInfo, UpdateResult, WidgetPhase};
 
