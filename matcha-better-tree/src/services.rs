@@ -9,81 +9,98 @@ use matcha_window::clipboard::Clipboard;
 use matcha_window::window::{CursorIcon, Window};
 
 #[derive(Default)]
+struct Synced<T> {
+    current: T,
+    pushed: T,
+}
+
+impl<T: Copy + PartialEq> Synced<T> {
+    fn get(&self) -> T {
+        self.current
+    }
+
+    fn set(&mut self, value: T) {
+        self.current = value;
+    }
+
+    fn take_change(&mut self) -> Option<T> {
+        (self.current != self.pushed).then(|| {
+            self.pushed = self.current;
+            self.current
+        })
+    }
+
+    #[cfg(test)]
+    fn pushed(&self) -> T {
+        self.pushed
+    }
+}
+
+#[derive(Default)]
 pub(crate) struct PlatformState {
-    cursor_icon: CursorIcon,
-    pushed_cursor_icon: CursorIcon,
-
-    ime_allowed: bool,
-    pushed_ime_allowed: bool,
-
-    ime_cursor_area: Option<([f32; 2], [f32; 2])>,
-    pushed_ime_cursor_area: Option<([f32; 2], [f32; 2])>,
+    cursor_icon: Synced<CursorIcon>,
+    ime_allowed: Synced<bool>,
+    ime_cursor_area: Synced<Option<([f32; 2], [f32; 2])>>,
 }
 
 impl PlatformState {
     pub fn cursor_icon(&self) -> CursorIcon {
-        self.cursor_icon
+        self.cursor_icon.get()
     }
 
     pub fn set_cursor_icon(&mut self, icon: CursorIcon) {
-        self.cursor_icon = icon;
+        self.cursor_icon.set(icon);
     }
 
     pub fn is_ime_allowed(&self) -> bool {
-        self.ime_allowed
+        self.ime_allowed.get()
     }
 
     pub fn set_ime_allowed(&mut self, allowed: bool) {
-        self.ime_allowed = allowed;
+        self.ime_allowed.set(allowed);
     }
 
     pub fn ime_cursor_area(&self) -> Option<([f32; 2], [f32; 2])> {
-        self.ime_cursor_area
+        self.ime_cursor_area.get()
     }
 
     pub fn set_ime_cursor_area(&mut self, position: [f32; 2], size: [f32; 2]) {
-        self.ime_cursor_area = Some((position, size));
+        self.ime_cursor_area.set(Some((position, size)));
     }
 
     /// Apply pending platform changes and remember which values were issued.
     pub fn sync_to_window(&mut self, window: &Window) {
-        if self.cursor_icon != self.pushed_cursor_icon {
-            window.set_cursor_icon(self.cursor_icon);
-            self.pushed_cursor_icon = self.cursor_icon;
+        if let Some(icon) = self.cursor_icon.take_change() {
+            window.set_cursor_icon(icon);
         }
 
-        let allowed_changed = self.ime_allowed != self.pushed_ime_allowed;
-        let area_changed = self.ime_cursor_area != self.pushed_ime_cursor_area;
-
+        let allowed_changed = self.ime_allowed.take_change().is_some();
         if allowed_changed {
-            window.set_ime_allowed(self.ime_allowed);
-            self.pushed_ime_allowed = self.ime_allowed;
+            window.set_ime_allowed(self.ime_allowed.get());
         }
 
-        if self.ime_allowed
+        let area_changed = self.ime_cursor_area.take_change().is_some();
+        if self.ime_allowed.get()
             && (allowed_changed || area_changed)
-            && let Some((pos, size)) = self.ime_cursor_area
+            && let Some((pos, size)) = self.ime_cursor_area.get()
         {
             window.set_ime_cursor_area(pos, size);
-            self.pushed_ime_cursor_area = self.ime_cursor_area;
-        } else if !self.ime_allowed && area_changed {
-            self.pushed_ime_cursor_area = self.ime_cursor_area;
         }
     }
 
     #[cfg(test)]
     pub fn pushed_cursor_icon(&self) -> CursorIcon {
-        self.pushed_cursor_icon
+        self.cursor_icon.pushed()
     }
 
     #[cfg(test)]
     pub fn pushed_ime_allowed(&self) -> bool {
-        self.pushed_ime_allowed
+        self.ime_allowed.pushed()
     }
 
     #[cfg(test)]
     pub fn pushed_ime_cursor_area(&self) -> Option<([f32; 2], [f32; 2])> {
-        self.pushed_ime_cursor_area
+        self.ime_cursor_area.pushed()
     }
 }
 
@@ -179,10 +196,6 @@ impl Services {
 
     pub(crate) fn parts_mut(&mut self) -> (&mut PlatformState, &mut SharedServices) {
         (&mut self.platform, &mut self.shared)
-    }
-
-    pub(crate) fn shared_mut(&mut self) -> &mut SharedServices {
-        &mut self.shared
     }
 
     #[cfg(test)]

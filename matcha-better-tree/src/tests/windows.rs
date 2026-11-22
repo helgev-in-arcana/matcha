@@ -376,7 +376,7 @@ fn nested_windows_share_resources_but_isolate_context_scopes() {
     let mut ui = WindowedUi::new();
     let event_loop = HeadlessEventLoop::new();
     let shared = ui
-        .services_mut()
+        .shared_services_mut()
         .insert_resource(String::from("application resource"));
     let reads = Arc::new(Mutex::new(Vec::new()));
     update(
@@ -417,7 +417,6 @@ fn nested_windows_share_resources_but_isolate_context_scopes() {
             .platform()
             .is_ime_allowed()
     );
-    assert!(!ui.services().is_ime_allowed());
     assert_eq!(*reads.lock().unwrap(), ["application resource"]);
 
     ui.clear();
@@ -444,19 +443,21 @@ fn parent_passes_do_not_visit_window_content_even_with_existing_placement() {
     let env = FrameEnv::default();
 
     {
-        let (tree, services) = ui.tree_and_services_mut();
-        let measured = measure_test(tree, window, Constraints::default(), env, services);
+        let mut services = Services::new();
+        let tree = ui.tree_mut();
+        let measured = measure_test(tree, window, Constraints::default(), env, &mut services);
         assert_eq!(measured, Bounds::default());
-        layout::layout(tree, bounds(), env, services);
+        layout::layout(tree, bounds(), env, &mut services);
         assert_eq!(observed.lock().unwrap().layout_calls, 0);
-        render::render(tree, env, services).unwrap();
-        layout_node_test(tree, child, position(Matrix4::identity()), env, services);
+        render::render(tree, env, &mut services).unwrap();
+        layout_node_test(tree, child, position(Matrix4::identity()), env, &mut services);
     }
 
     let assert_content_skipped = |ui: &mut WindowedUi| {
-        let (tree, services) = ui.tree_and_services_mut();
-        render::render(tree, env, services).unwrap();
-        let _ = input::input(tree, &mouse_event(5.0, 5.0), env, services);
+        let mut services = Services::new();
+        let tree = ui.tree_mut();
+        render::render(tree, env, &mut services).unwrap();
+        let _ = input::input(tree, &mouse_event(5.0, 5.0), env, &mut services);
         let observed = observed.lock().unwrap();
         assert!(observed.events.is_empty());
         assert_eq!(observed.render_calls, 0);
@@ -759,13 +760,14 @@ fn entering_and_leaving_a_window_invalidates_reused_descendants() {
         None
     );
     {
-        let (tree, services) = ui.tree_and_services_mut();
+        let mut services = Services::new();
+        let tree = ui.tree_mut();
         assert_eq!(
-            measure_test(tree, child, Constraints::default(), env, services).x,
+            measure_test(tree, child, Constraints::default(), env, &mut services).x,
             20.0
         );
-        layout::layout(tree, bounds(), env, services);
-        render::render(tree, env, services).unwrap();
+        layout::layout(tree, bounds(), env, &mut services);
+        render::render(tree, env, &mut services).unwrap();
     }
     assert_eq!(observed.lock().unwrap().layout_calls, 2);
     assert_eq!(observed.lock().unwrap().render_calls, 2);

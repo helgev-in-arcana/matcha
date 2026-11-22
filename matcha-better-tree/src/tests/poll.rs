@@ -293,16 +293,18 @@ fn native_poll_uses_window_scope_and_skips_nested_windows() {
     let inner_id = windows::native_id(&ui, inner);
 
     {
-        let (tree, services) = ui.tree_and_services_mut();
-        measure_test(tree, outside, Constraints::default(), env, services);
-        layout::layout(tree, bounds(), env, services);
+        let mut services = Services::new();
+        let tree = ui.tree_mut();
+        measure_test(tree, outside, Constraints::default(), env, &mut services);
+        layout::layout(tree, bounds(), env, &mut services);
     }
     ui.measure_window_node(outer_id, outer_content, Constraints::default(), now);
     ui.layout_window(outer_id, now);
     ui.layout_window(inner_id, now);
     {
-        let (tree, services) = ui.tree_and_services_mut();
-        assert_eq!(poll::poll(tree, env, services), PollSummary::default());
+        let mut services = Services::new();
+        let tree = ui.tree_mut();
+        assert_eq!(poll::poll(tree, env, &mut services), PollSummary::default());
     }
     assert_eq!(ui.poll_window(outer_id, now), Some(PollSummary::default()));
     assert!(order.lock().unwrap().is_empty());
@@ -320,6 +322,7 @@ fn native_poll_uses_window_scope_and_skips_nested_windows() {
     }
     ui.clear();
     assert_eq!(ui.poll_window(inner_id, now), None);
-    let (tree, services) = ui.tree_and_services_mut();
-    assert_eq!(poll::poll(tree, env, services), PollSummary::default());
+    let mut services = Services::new();
+    let tree = ui.tree_mut();
+    assert_eq!(poll::poll(tree, env, &mut services), PollSummary::default());
 }

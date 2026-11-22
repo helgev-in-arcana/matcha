@@ -12,7 +12,7 @@ use crate::pass::input::input_subtree;
 use crate::pass::layout::layout_subtree;
 use crate::pass::poll::{PollSummary, poll_subtree};
 use crate::pass::render::{RenderError, render_subtree};
-use crate::services::{PlatformState, Services, SharedServices};
+use crate::services::{PlatformState, SharedServices};
 use crate::tree::Tree;
 use crate::tree::reconcile::ReconcileHost;
 use crate::widget::{InputResult, UpdateResult, View};
@@ -22,12 +22,13 @@ use crate::window::config::{WindowConfig, WindowSpec};
 pub(crate) struct WindowedUi {
     tree: Tree,
     windows: WindowManager,
-    services: Services,
+    shared: SharedServices,
 }
 
 struct WindowedReconcile<'a> {
     windows: &'a mut WindowManager,
-    services: &'a mut Services,
+    shared: &'a mut SharedServices,
+    fallback_platform: PlatformState,
     scope_stack: Vec<WindowId>,
     open_window: &'a mut dyn FnMut(&WindowConfig) -> Result<OsWindow, WindowError>,
     first_error: Option<WindowError>,
@@ -42,9 +43,9 @@ impl ReconcileHost for WindowedReconcile<'_> {
                     .entry_mut(id)
                     .expect("active window scope must be registered")
                     .platform_mut();
-                (platform, self.services.shared_mut())
+                (platform, self.shared)
             }
-            None => self.services.parts_mut(),
+            None => (&mut self.fallback_platform, self.shared),
         }
     }
 
@@ -109,7 +110,8 @@ impl WindowedUi {
     ) -> Result<(), WindowError> {
         let mut host = WindowedReconcile {
             windows: &mut self.windows,
-            services: &mut self.services,
+            shared: &mut self.shared,
+            fallback_platform: PlatformState::default(),
             scope_stack: Vec::new(),
             open_window,
             first_error: None,
@@ -208,7 +210,7 @@ impl WindowedUi {
             env,
             changed,
             platform,
-            self.services.shared_mut(),
+            &mut self.shared,
         );
         if changed.contains(EnvMask::VIEWPORT_SIZE)
             && self.tree.is_subtree_resized(content, env.bounds())
@@ -231,7 +233,7 @@ impl WindowedUi {
             env.bounds(),
             env,
             platform,
-            self.services.shared_mut(),
+            &mut self.shared,
         );
         true
     }
@@ -255,7 +257,7 @@ impl WindowedUi {
             content,
             env,
             platform,
-            self.services.shared_mut(),
+            &mut self.shared,
         )
         .map(Some)
     }
@@ -278,7 +280,7 @@ impl WindowedUi {
             event,
             env,
             platform,
-            self.services.shared_mut(),
+            &mut self.shared,
         )
     }
 
@@ -303,18 +305,8 @@ impl WindowedUi {
     }
 
     #[cfg(test)]
-    pub fn services(&self) -> &Services {
-        &self.services
-    }
-
-    #[cfg(test)]
-    pub fn services_mut(&mut self) -> &mut Services {
-        &mut self.services
-    }
-
-    #[cfg(test)]
-    pub fn tree_and_services_mut(&mut self) -> (&mut Tree, &mut Services) {
-        (&mut self.tree, &mut self.services)
+    pub fn shared_services_mut(&mut self) -> &mut SharedServices {
+        &mut self.shared
     }
 
     #[cfg(test)]
@@ -334,7 +326,7 @@ impl WindowedUi {
             constraints,
             env,
             platform,
-            self.services.shared_mut(),
+            &mut self.shared,
         )
     }
 }

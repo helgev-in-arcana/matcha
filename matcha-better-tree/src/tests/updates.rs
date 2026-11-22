@@ -226,10 +226,11 @@ fn node_invalidation_keeps_drawing_local_and_stops_layout_at_the_window() {
 
     // The outer pass measures and places the Window. The native pass visits its content.
     {
-        let (tree, services) = ui.tree_and_services_mut();
-        measure_test(tree, outside, Constraints::default(), env, services);
-        layout::layout(tree, bounds(), env, services);
-        render::render(tree, env, services).unwrap();
+        let mut services = Services::new();
+        let tree = ui.tree_mut();
+        measure_test(tree, outside, Constraints::default(), env, &mut services);
+        layout::layout(tree, bounds(), env, &mut services);
+        render::render(tree, env, &mut services).unwrap();
     }
     ui.measure_window_node(native, parent, Constraints::default(), now);
     ui.layout_window(native, now);
