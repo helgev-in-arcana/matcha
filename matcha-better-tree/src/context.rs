@@ -39,7 +39,8 @@ impl<'a> Context<'a> {
         }
     }
 
-    /// Reborrow services for one node. Metrics are scoped; platform and resource changes persist.
+    /// Reborrow services for one node. Metrics are scoped; resource changes persist, and
+    /// cursor/IME changes persist when this context has a window or standalone platform scope.
     /// Environment reads remain attributed to the current callback across reborrows.
     /// The scoped context cannot escape the parent borrow.
     /// ```compile_fail
