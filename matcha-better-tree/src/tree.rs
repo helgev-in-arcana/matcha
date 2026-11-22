@@ -1,11 +1,13 @@
 //! Retained arena-backed widget tree, subtree invalidation, and reconciliation.
 
+pub(crate) mod caches;
 pub(crate) mod mount;
 pub(crate) mod node;
 pub mod reconcile;
 
+use caches::InvalidatedCaches;
 use mount::AnyWidget;
-use node::{InvalidatedCaches, UiNode};
+use node::UiNode;
 
 use crate::arena::{Arena, Id as NodeId};
 use crate::env::EnvMask;

@@ -1,8 +1,8 @@
 //! View-to-widget reconciliation, sibling matching, and child lifecycle transitions.
 
-use std::collections::HashMap;
+pub(crate) mod host;
 
-use web_time::Instant;
+use std::collections::HashMap;
 
 use super::Tree;
 use super::mount::{AnyView, AnyWidget};
@@ -10,84 +10,10 @@ use super::node::UiKey;
 use crate::arena::Id as NodeId;
 use crate::context::Context;
 use crate::env::FrameEnv;
-use crate::services::{PlatformState, Services, SharedServices};
+use crate::services::Services;
 use crate::widget::{ChildLink, UpdateResult, View, WidgetPhase};
 use crate::window::config::WindowSpec;
-
-/// Host hooks supplied during reconciliation to handle window scopes and services.
-pub(crate) trait ReconcileHost {
-    fn context_parts(&mut self) -> (&mut PlatformState, &mut SharedServices);
-
-    /// Enter a window declaration's scope, returning its child environment when live.
-    /// When returning `None`, `leave_window` will not be called for this node.
-    fn enter_window(
-        &mut self,
-        node: NodeId,
-        spec: WindowSpec<'_>,
-        frame_time: Instant,
-    ) -> Option<FrameEnv>;
-
-    fn leave_window(&mut self);
-
-    fn remove_window(&mut self, node: NodeId);
-}
-
-pub(crate) struct ReconcileCtx<'a> {
-    host: &'a mut dyn ReconcileHost,
-    env: FrameEnv,
-    can_poll: bool,
-}
-
-impl<'a> ReconcileCtx<'a> {
-    pub fn new(host: &'a mut dyn ReconcileHost, env: FrameEnv, can_poll: bool) -> Self {
-        Self {
-            host,
-            env,
-            can_poll,
-        }
-    }
-
-    pub fn host(&mut self) -> &mut dyn ReconcileHost {
-        self.host
-    }
-
-    pub fn env(&self) -> FrameEnv {
-        self.env
-    }
-
-    pub fn can_poll(&self) -> bool {
-        self.can_poll
-    }
-}
-
-struct WindowScopeGuard<'a> {
-    host: &'a mut dyn ReconcileHost,
-}
-
-impl Drop for WindowScopeGuard<'_> {
-    fn drop(&mut self) {
-        self.host.leave_window();
-    }
-}
-
-struct StandaloneHost<'a> {
-    services: &'a mut Services,
-}
-
-impl ReconcileHost for StandaloneHost<'_> {
-    fn context_parts(&mut self) -> (&mut PlatformState, &mut SharedServices) {
-        self.services.parts_mut()
-    }
-
-    fn enter_window(&mut self, _: NodeId, _: WindowSpec<'_>, _: Instant) -> Option<FrameEnv> {
-        log::error!("Opening declared window: standalone Tree requires an App host");
-        None
-    }
-
-    fn leave_window(&mut self) {}
-
-    fn remove_window(&mut self, _: NodeId) {}
-}
+use host::{ReconcileCtx, ReconcileHost, StandaloneHost};
 
 // Matching contract (optimisation contract: violating it never corrupts the tree, it only makes
 // state follow the wrong view):
@@ -95,13 +21,6 @@ impl ReconcileHost for StandaloneHost<'_> {
 //   `DeclContext::child_with`; in release the first remaining old child with that key wins.
 // - Unkeyed siblings of the same type are matched by order of appearance. Reordering them moves
 //   their state with the position, not with the view; give them explicit keys to reorder.
-
-/// Declared views live for `'a`, independently of the callback's service borrow (`'env`).
-/// Only declaration data survives the callback; its observed Context cannot escape.
-pub struct DeclContext<'a, 'env, P = ()> {
-    declaration: &'env mut Declaration<'a, P>,
-    context: Context<'env>,
-}
 
 /// Context-free reconciliation data, retained after the observed callback returns.
 pub(super) struct Declaration<'a, P> {
@@ -180,17 +99,8 @@ impl<'a, P> Declaration<'a, P> {
         P: PartialEq,
     {
         if let Some(spec) = self.window {
-            if let Some(window_env) = rec
-                .host
-                .enter_window(self.current, spec, rec.env.frame_time)
-            {
-                let guard = WindowScopeGuard { host: rec.host };
-                let mut child_rec = ReconcileCtx {
-                    host: guard.host,
-                    env: window_env,
-                    can_poll: true,
-                };
-                return self.reconcile_children(tree, &mut child_rec, links, false);
+            if let Some(mut scope) = rec.enter_window(self.current, spec) {
+                return self.reconcile_children(tree, &mut scope.context(), links, false);
             }
             for queued in self.queued.drain(..) {
                 if let Some(old) = queued.existing {
@@ -201,7 +111,7 @@ impl<'a, P> Declaration<'a, P> {
         }
         // Only a surviving parent's ordinary child links can be kept until poll.
         // A replaced parent loses its typed links.
-        let can_exit = self.initial_phase.is_none() && rec.can_poll;
+        let can_exit = self.initial_phase.is_none() && rec.can_poll();
         self.reconcile_children(tree, rec, links, can_exit)
     }
 
@@ -221,12 +131,12 @@ impl<'a, P> Declaration<'a, P> {
         for old in self.old_children {
             let node = tree.node_ref_mut(old.node).expect("live omitted child");
             if !can_exit || node.is_window() || !node.is_participating() {
-                tree.remove_subtree(old.node, &mut |id| rec.host.remove_window(id));
+                tree.remove_subtree(old.node, &mut |id| rec.host().remove_window(id));
                 continue;
             }
             retained_exits = true;
             if node.mark_exiting() {
-                layout_changed |= tree.remove_nested_windows(old.node, rec.host);
+                layout_changed |= tree.remove_nested_windows(old.node, rec.host());
             }
         }
 
@@ -288,6 +198,13 @@ impl<'a, P> Declaration<'a, P> {
         }
         links.append(&mut run);
     }
+}
+
+/// Declared views live for `'a`, independently of the callback's service borrow (`'env`).
+/// Only declaration data survives the callback; its observed Context cannot escape.
+pub struct DeclContext<'a, 'env, P = ()> {
+    declaration: &'env mut Declaration<'a, P>,
+    context: Context<'env>,
 }
 
 impl<'a, 'env, P> DeclContext<'a, 'env, P> {
@@ -425,7 +342,7 @@ impl Tree {
             }
         } else {
             if was_window {
-                rec.host.remove_window(id);
+                rec.host().remove_window(id);
             }
             // A replacement takes over child identities and declares its own typed properties.
             let mut old_children = self.child_candidates(body.as_ref());
@@ -433,7 +350,7 @@ impl Tree {
             // A replaced retiree itself is never revived by reusing one of its descendants.
             old_children.retain(|child| {
                 if was_exiting || child.exiting {
-                    self.remove_subtree(child.node, &mut |id| rec.host.remove_window(id));
+                    self.remove_subtree(child.node, &mut |id| rec.host().remove_window(id));
                     false
                 } else {
                     true

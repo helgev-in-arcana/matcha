@@ -5,7 +5,7 @@ use crate::context::Context;
 use crate::env::{EnvMask, FrameEnv};
 use crate::services::{PlatformState, Services, SharedServices};
 use crate::tree::Tree;
-use crate::tree::node::InvalidatedCaches;
+use crate::tree::caches::InvalidatedCaches;
 use crate::widget::{Lifecycle, NextPoll, UpdateResult};
 
 /// Cache invalidation and wake requests remaining after a full tree or Window poll.

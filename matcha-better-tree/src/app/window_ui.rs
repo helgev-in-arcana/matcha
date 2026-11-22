@@ -14,7 +14,7 @@ use crate::pass::poll::{PollSummary, poll_subtree};
 use crate::pass::render::{RenderError, render_subtree};
 use crate::services::{PlatformState, SharedServices};
 use crate::tree::Tree;
-use crate::tree::reconcile::ReconcileHost;
+use crate::tree::reconcile::host::ReconcileHost;
 use crate::widget::{InputResult, UpdateResult, View};
 use crate::window::config::{WindowConfig, WindowSpec};
 
