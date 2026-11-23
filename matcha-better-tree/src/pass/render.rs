@@ -8,6 +8,7 @@ use crate::context::Context;
 use crate::env::FrameEnv;
 use crate::services::{PlatformState, Services, SharedServices};
 use crate::tree::Tree;
+use crate::widget::Mask;
 
 mod resources;
 
@@ -111,23 +112,15 @@ fn render_node(
     {
         scene.phases.push(Phase::default());
     }
-    let mask = if let Some(mask) = &draw.mask {
-        let mesh = scene.resources.share_mesh(&mask.mesh)?;
-        let texture = scene.resources.share_mask(&mask.mask)?;
-        let index = PixelMaskIndex(
-            u32::try_from(scene.pixel_masks.len()).map_err(|_| RenderError::MaskIndexOverflow)?,
-        );
-        scene.pixel_masks.push(PixelMask {
-            mesh,
-            texture,
-            transform: world * mask.transform,
-            parent: parent_mask,
-        });
-        Some(index)
-    } else {
-        parent_mask
+    let subtree_mask = match &draw.mask {
+        Some(mask) => Some(push_pixel_mask(scene, world, mask, parent_mask)?),
+        None => parent_mask,
     };
     for color in &draw.color {
+        let color_mask = match &color.mask {
+            Some(mask) => Some(push_pixel_mask(scene, world, mask, subtree_mask)?),
+            None => subtree_mask,
+        };
         let mesh = scene.resources.share_mesh(&color.mesh)?;
         let texture = scene.resources.share_texture(&color.texture)?;
         scene
@@ -139,7 +132,7 @@ fn render_node(
                 mesh,
                 texture,
                 transform: world * color.transform,
-                mask,
+                mask: color_mask,
                 opacity: color.opacity,
             });
     }
@@ -150,7 +143,27 @@ fn render_node(
             .node_ref(id)
             .expect("live render tree")
             .child_id_at_z_order_index(index);
-        render_node(tree, child, world, mask, backdrop, ctx, scene)?;
+        render_node(tree, child, world, subtree_mask, backdrop, ctx, scene)?;
     }
     Ok(())
+}
+
+fn push_pixel_mask(
+    scene: &mut Scene,
+    world: Matrix4<f32>,
+    mask: &Mask,
+    parent: Option<PixelMaskIndex>,
+) -> Result<PixelMaskIndex, RenderError> {
+    let mesh = scene.resources.share_mesh(&mask.mesh)?;
+    let texture = scene.resources.share_mask(&mask.mask)?;
+    let index = PixelMaskIndex(
+        u32::try_from(scene.pixel_masks.len()).map_err(|_| RenderError::MaskIndexOverflow)?,
+    );
+    scene.pixel_masks.push(PixelMask {
+        mesh,
+        texture,
+        transform: world * mask.transform,
+        parent,
+    });
+    Ok(index)
 }

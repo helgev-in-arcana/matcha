@@ -114,6 +114,7 @@ impl Widget for Square {
             transform: Matrix4::new_translation(&Vector3::new(x, y, 0.0))
                 * Matrix4::new_nonuniform_scaling(&Vector3::new(side, side, 1.0)),
             opacity: 1.0,
+            mask: None,
         };
         Draw {
             color: smallvec::smallvec![square],

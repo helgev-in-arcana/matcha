@@ -439,6 +439,9 @@ pub struct Color {
     /// Object-local -> widget-local; ancestors' placement is composed during Scene assembly.
     pub transform: Matrix4<f32>,
     pub opacity: f32,
+    /// Coverage applied only to this Color, composed under any enclosing [`Draw::mask`].
+    /// `mask.transform` is mask-local -> widget-local, matching [`Draw::mask`].
+    pub mask: Option<Mask>,
 }
 
 #[derive(Clone)]

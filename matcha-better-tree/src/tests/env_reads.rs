@@ -502,6 +502,7 @@ fn failed_resource_preparation_retains_previous_render_cache_and_dependencies() 
         texture,
         transform: Matrix4::identity(),
         opacity: 1.0,
+        mask: None,
     });
     let mut services = Services::new();
     let env = FrameEnv::default();

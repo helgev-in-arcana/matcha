@@ -30,6 +30,8 @@ mod input_tests;
 #[path = "tests/poll.rs"]
 mod poll_tests;
 mod presence;
+#[path = "tests/render.rs"]
+mod render_tests;
 mod updates;
 mod windows;
 

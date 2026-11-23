@@ -131,5 +131,6 @@ fn quad(texture: TextureSource, offset: [f32; 2], size: [f32; 2]) -> Color {
         transform: Matrix4::new_translation(&Vector3::new(offset[0], offset[1], 0.0))
             * Matrix4::new_nonuniform_scaling(&Vector3::new(size[0], size[1], 1.0)),
         opacity: 1.0,
+        mask: None,
     }
 }
