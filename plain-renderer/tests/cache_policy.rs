@@ -99,7 +99,7 @@ fn rect(x: f32, y: f32, w: f32, h: f32) -> Matrix4<f32> {
 fn texture(size: [u32; 2], rgba: [u8; 4], calls: &Arc<AtomicUsize>) -> TextureSource {
     let calls = calls.clone();
     TextureSource::new(
-        TextureDescriptor::new(size, wgpu::TextureFormat::Rgba8Unorm),
+        TextureDescriptor::fixed(size, wgpu::TextureFormat::Rgba8Unorm),
         move |mut ctx| {
             calls.fetch_add(1, Ordering::SeqCst);
             upload_texture(
@@ -355,7 +355,7 @@ fn varying_size_churn_bounds_retained_scratch_and_abort_clears_outstanding_outpu
     let attempts = Arc::new(AtomicUsize::new(0));
     let attempts_callback = attempts.clone();
     let failing = TextureSource::new(
-        TextureDescriptor::new([37, 29], wgpu::TextureFormat::Rgba8Unorm),
+        TextureDescriptor::fixed([37, 29], wgpu::TextureFormat::Rgba8Unorm),
         move |mut ctx| {
             upload_texture(
                 &mut ctx.gpu,

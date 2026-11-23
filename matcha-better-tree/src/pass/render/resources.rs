@@ -69,11 +69,11 @@ mod tests {
         let mesh = MeshSource::new(MeshDescriptor::triangles(3, 0), |_| Ok(()))
             .with_output_layout(PrepareOutputLayout::AnyRegion);
         let texture = TextureSource::new(
-            TextureDescriptor::new([1, 1], wgpu::TextureFormat::Rgba8Unorm),
+            TextureDescriptor::fixed([1, 1], wgpu::TextureFormat::Rgba8Unorm),
             |_| Ok(()),
         );
         let mask = MaskSource::new(
-            TextureDescriptor::new([1, 1], wgpu::TextureFormat::R8Unorm),
+            TextureDescriptor::fixed([1, 1], wgpu::TextureFormat::R8Unorm),
             |_| Ok(()),
         );
         let draw = Draw {
@@ -110,7 +110,7 @@ mod tests {
     fn conflicting_template_descriptors_are_reported_before_remapping() {
         let mesh = MeshSource::new(MeshDescriptor::triangles(3, 0), |_| Ok(()));
         let texture = TextureSource::new(
-            TextureDescriptor::new([1, 1], wgpu::TextureFormat::Rgba8Unorm),
+            TextureDescriptor::fixed([1, 1], wgpu::TextureFormat::Rgba8Unorm),
             |_| Ok(()),
         );
         let conflicting =

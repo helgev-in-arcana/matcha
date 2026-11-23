@@ -47,7 +47,7 @@ impl ChildLayout for ChildGeometry {
         ctx: &mut Context,
     ) -> Option<bool> {
         // Placement can reflect an earlier layout, even if no child callback runs here.
-        self.dependencies |= EnvMask::DPI | EnvMask::VIEWPORT_SIZE;
+        self.dependencies |= EnvMask::VIEWPORT_SIZE;
         let node = tree.node_ref(id).expect("live child");
         if node.is_exiting() {
             return Some(false);

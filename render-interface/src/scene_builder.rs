@@ -370,14 +370,14 @@ mod tests {
 
     fn texture() -> TextureSource {
         TextureSource::new(
-            TextureDescriptor::new([1, 1], wgpu::TextureFormat::Rgba8Unorm),
+            TextureDescriptor::fixed([1, 1], wgpu::TextureFormat::Rgba8Unorm),
             |_| panic!("CPU assembly must not invoke texture preparation"),
         )
     }
 
     fn coverage() -> MaskSource {
         MaskSource::new(
-            MaskDescriptor::new([1, 1], wgpu::TextureFormat::R8Unorm),
+            MaskDescriptor::fixed([1, 1], wgpu::TextureFormat::R8Unorm),
             |_| panic!("CPU assembly must not invoke mask preparation"),
         )
     }
@@ -553,7 +553,7 @@ mod tests {
         let original = texture();
         let conflicting = TextureSource::with_id(
             original.id(),
-            TextureDescriptor::new([2, 1], wgpu::TextureFormat::Rgba8Unorm),
+            TextureDescriptor::fixed([2, 1], wgpu::TextureFormat::Rgba8Unorm),
             |_| panic!("assembly does not prepare conflicting definitions"),
         );
         let mut frame = Frame::default();

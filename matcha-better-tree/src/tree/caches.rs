@@ -57,7 +57,7 @@ impl NodeCaches {
         if placed_children {
             // Measurement wrote descendant placement. After a metric change the parent can
             // replay layout and measurement in a different order, or omit either call.
-            let metrics = EnvMask::DPI | EnvMask::VIEWPORT_SIZE;
+            let metrics = EnvMask::VIEWPORT_SIZE;
             dependencies |= metrics;
             if let Some(layout_dependencies) = self.layout.value_mut() {
                 *layout_dependencies |= metrics;

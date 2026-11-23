@@ -101,7 +101,7 @@ fn fractional_outputs_preserve_pixel_scale_and_natural_images_use_their_actual_r
             .expect("image definition")
             .descriptor()
             .size,
-        [3, 2]
+        render_interface::TextureExtent::Fixed([3, 2])
     );
     let small = h.render(&mut renderer, &frame);
     close(pixel(&small, 1, 1), [255, 0, 0, 255]);
@@ -129,7 +129,7 @@ fn fractional_outputs_preserve_pixel_scale_and_natural_images_use_their_actual_r
             .expect("clipped definition")
             .descriptor()
             .size,
-        [2, 8]
+        render_interface::TextureExtent::Fixed([2, 8])
     );
     let image = h.render(&mut renderer, &frame);
     close(pixel(&image, 5, 3), [0; 4]);

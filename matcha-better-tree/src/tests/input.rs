@@ -401,7 +401,7 @@ fn z_index_orders_whole_subtrees_for_paint_and_hit_without_affecting_layout() {
     let log = Arc::default();
     let mesh = MeshSource::new(MeshDescriptor::triangles(3, 0), |_| Ok(()));
     let texture = TextureSource::new(
-        TextureDescriptor::new([1, 1], wgpu::TextureFormat::Rgba8Unorm),
+        TextureDescriptor::fixed([1, 1], wgpu::TextureFormat::Rgba8Unorm),
         |_| Ok(()),
     );
     let node = |key: u64, z_index, children| {

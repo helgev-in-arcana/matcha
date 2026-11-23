@@ -105,7 +105,7 @@ pub struct GuiRenderer {
 }
 impl GuiRenderer {
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
-        let mut desc = MaskDescriptor::new([1, 1], wgpu::TextureFormat::R8Unorm);
+        let mut desc = MaskDescriptor::fixed([1, 1], wgpu::TextureFormat::R8Unorm);
         desc.usages = wgpu::TextureUsages::RENDER_ATTACHMENT;
         let clip = MaskSource::new(desc, |mut c| {
             let _pass = c.target.region.begin_render_pass(

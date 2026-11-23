@@ -108,7 +108,7 @@ impl Widget for Square {
         let square = Color {
             mesh: unit_quad(),
             texture: TextureSource::new(
-                TextureDescriptor::new([1, 1], wgpu::TextureFormat::Rgba8UnormSrgb),
+                TextureDescriptor::fixed([1, 1], wgpu::TextureFormat::Rgba8UnormSrgb),
                 |mut ctx| upload_texture(&mut ctx.gpu, &ctx.target, &[95, 215, 130, 255]),
             ),
             transform: Matrix4::new_translation(&Vector3::new(x, y, 0.0))

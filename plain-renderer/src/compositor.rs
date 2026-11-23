@@ -175,7 +175,7 @@ impl Compositor {
             vertex_lease: None,
             index_lease: None,
         };
-        let white = make_image(device, TextureDescriptor::new([1, 1], COVERAGE));
+        let white = make_image(device, TextureDescriptor::fixed([1, 1], COVERAGE));
         queue.write_texture(
             white.texture.as_image_copy(),
             &[255],

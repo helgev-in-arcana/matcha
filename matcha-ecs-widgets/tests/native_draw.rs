@@ -163,7 +163,10 @@ fn image_writers_resolve_each_fit_mode_and_reuse_decoded_sources() {
                 .resources
                 .texture(object.texture)
                 .expect("image source");
-            assert_eq!(source.descriptor().size, size);
+            assert_eq!(
+                source.descriptor().size,
+                render_interface::TextureExtent::Fixed(size)
+            );
             assert_eq!(object.transform[(0, 0)], size[0] as f32);
             assert_eq!(object.transform[(1, 1)], size[1] as f32);
             assert_eq!(object.transform[(0, 3)], origin[0]);

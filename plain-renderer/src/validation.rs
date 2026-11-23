@@ -128,10 +128,10 @@ fn validate_scene(
     };
     let check_image = |d: &TextureDescriptor| -> Result<(), PlainError> {
         validate_texture_usages(d.usages)?;
-        if d.size
-            .iter()
-            .any(|v| *v == 0 || *v > limits.max_texture_dimension_2d)
-        {
+        let Some(size) = crate::resources::resolved_texture_size(d.size) else {
+            return Err(invalid("texture size is invalid or zero"));
+        };
+        if size.iter().any(|v| *v > limits.max_texture_dimension_2d) {
             return Err(invalid("texture size exceeds device limits or is zero"));
         }
         if !matches!(

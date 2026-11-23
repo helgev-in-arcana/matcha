@@ -102,7 +102,7 @@ impl Buffer {
                 *old != ids || *old_size != size || *old_layout != output_layout
             })
         {
-            let mut desc = TextureDescriptor::new(size, wgpu::TextureFormat::Rgba16Float);
+            let mut desc = TextureDescriptor::fixed(size, wgpu::TextureFormat::Rgba16Float);
             desc.usages = wgpu::TextureUsages::RENDER_ATTACHMENT;
             let texture = TextureSource::new(desc, move |mut context| {
                 crate::paint::clear(&mut context, [0.; 4])?;

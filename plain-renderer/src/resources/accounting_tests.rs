@@ -53,14 +53,14 @@ impl Fixture {
         let texture = scene
             .resources
             .insert_texture(TextureSource::new(
-                TextureDescriptor::new([2, 2], wgpu::TextureFormat::Rgba8Unorm),
+                TextureDescriptor::fixed([2, 2], wgpu::TextureFormat::Rgba8Unorm),
                 |mut ctx| upload_texture(&mut ctx.gpu, &ctx.target, &[255; 16]),
             ))
             .expect("fresh texture");
         let mask = scene
             .resources
             .insert_mask(MaskSource::new(
-                TextureDescriptor::new([2, 2], wgpu::TextureFormat::R8Unorm),
+                TextureDescriptor::fixed([2, 2], wgpu::TextureFormat::R8Unorm),
                 |mut ctx| upload_texture(&mut ctx.gpu, &ctx.target, &[255; 4]),
             ))
             .expect("fresh mask");
@@ -87,11 +87,13 @@ impl Fixture {
     fn prepare(&self, store: &mut ResourceStore, device: &wgpu::Device) -> wgpu::CommandEncoder {
         let image = make_image(
             device,
-            TextureDescriptor::new([1, 1], wgpu::TextureFormat::Rgba8Unorm),
+            TextureDescriptor::fixed([1, 1], wgpu::TextureFormat::Rgba8Unorm),
         );
-        let snapshot = RenderSnapshot {
-            color: TextureRegion::whole(&image.view, image.desc.format).expect("whole snapshot"),
-        };
+        let snapshot = RenderSnapshot::new(
+            TextureRegion::whole(&image.view, image.desc.format).expect("whole snapshot"),
+            [1.0, 1.0],
+        )
+        .expect("snapshot");
         let mut encoder = device.create_command_encoder(&Default::default());
         store
             .prepare_mesh(&self.scene, self.mesh, &mut encoder, snapshot)
@@ -234,17 +236,15 @@ fn direct_callback_errors_and_unwinds_return_unpublished_reservations() {
     store.begin().expect("begin failed texture frame");
     let snapshot_image = make_image(
         &device,
-        TextureDescriptor::new([1, 1], wgpu::TextureFormat::Rgba8Unorm),
+        TextureDescriptor::fixed([1, 1], wgpu::TextureFormat::Rgba8Unorm),
     );
-    let snapshot = RenderSnapshot {
-        color: snapshot_image.target().region,
-    };
+    let snapshot = RenderSnapshot::new(snapshot_image.target().region, [1.0, 1.0]).expect("snapshot");
     let mut scene = Scene::default();
     let image = scene
         .resources
         .insert_texture(
             TextureSource::new(
-                TextureDescriptor::new([4, 4], wgpu::TextureFormat::Rgba8Unorm),
+                TextureDescriptor::fixed([4, 4], wgpu::TextureFormat::Rgba8Unorm),
                 |_ctx| Err("intentional direct preparation error".into()),
             )
             .with_output_layout(PrepareOutputLayout::AnyRegion),

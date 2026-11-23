@@ -12,7 +12,7 @@ mod sources;
 const WIDTH: u32 = 8;
 
 fn float_color(scene: &mut Scene, rgba: [f64; 4]) -> TextureId {
-    let mut desc = TextureDescriptor::new([1, 1], wgpu::TextureFormat::Rgba16Float);
+    let mut desc = TextureDescriptor::fixed([1, 1], wgpu::TextureFormat::Rgba16Float);
     desc.usages = wgpu::TextureUsages::RENDER_ATTACHMENT;
     scene
         .resources

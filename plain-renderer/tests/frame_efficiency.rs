@@ -123,14 +123,14 @@ fn scene(depth: u32, objects: usize) -> Scene {
     let color = scene
         .resources
         .insert_texture(TextureSource::new(
-            TextureDescriptor::new([1, 1], wgpu::TextureFormat::Rgba8Unorm),
+            TextureDescriptor::fixed([1, 1], wgpu::TextureFormat::Rgba8Unorm),
             |mut ctx| upload_texture(&mut ctx.gpu, &ctx.target, &RGBA),
         ))
         .expect("solid color");
     let mask = scene
         .resources
         .insert_mask(MaskSource::new(
-            MaskDescriptor::new([1, 1], wgpu::TextureFormat::R8Unorm),
+            MaskDescriptor::fixed([1, 1], wgpu::TextureFormat::R8Unorm),
             |mut ctx| upload_texture(&mut ctx.gpu, &ctx.target, &[255]),
         ))
         .expect("full coverage");
@@ -277,7 +277,7 @@ fn workspace_and_bind_groups_recover_after_resize_cache_replacement_and_prepare_
     let texture = scene
         .resources
         .insert_texture(TextureSource::new(
-            TextureDescriptor::new([1, 1], wgpu::TextureFormat::Rgba8Unorm),
+            TextureDescriptor::fixed([1, 1], wgpu::TextureFormat::Rgba8Unorm),
             move |mut ctx| {
                 if counter.fetch_add(1, Ordering::SeqCst) == 0 {
                     return Err("abort after taking the reusable frame workspace".into());

@@ -12,9 +12,11 @@
 //! A caller owns and may reuse a complete [`Scene`]. A renderer borrows it only
 //! during `render`; CPU callbacks finish before that call returns, GPU work need
 //! not. Resource pools store Source values. IDs identify immutable logical
-//! content, never GPU placement, revisions or drawing order.
+//! content, never GPU placement, physical resolution choices for
+//! [`TextureExtent::Scalable`] sources, revisions or drawing order.
 //! A changed animation/background input requires a new ID. Regeneration with an
-//! existing ID must reproduce its content, regardless of cache eviction.
+//! existing ID must reproduce logically identical content, regardless of cache
+//! eviction or renderer-chosen resolution.
 //! Each Source holds its immutable generator in an `Arc<Prepare>`. Source::clone
 //! shares that allocation between provider caches and submitted resource pools.
 //! Explicit pool composition deduplicates IDs; direct duplicate insertions remain

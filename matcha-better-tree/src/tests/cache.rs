@@ -1,12 +1,58 @@
 use super::*;
 use crate::cache::Cache;
 
+struct ViewportWidthView(Arc<Mutex<Observations>>);
+struct ViewportWidthWidget(Arc<Mutex<Observations>>);
+
+impl View for ViewportWidthView {
+    type ChildData = ();
+
+    fn build<'a>(&'a self, _: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
+        ViewportWidthWidget(Arc::clone(&self.0))
+    }
+}
+
+impl Widget for ViewportWidthWidget {
+    type V = ViewportWidthView;
+
+    fn update<'a>(&mut self, view: &'a Self::V, _: &mut DeclContext<'a, '_>) -> UpdateResult {
+        self.0 = Arc::clone(&view.0);
+        UpdateResult::empty()
+    }
+
+    fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputResult {
+        InputResult::default()
+    }
+
+    fn measure(&self, _: Constraints, _: Children<'_>, ctx: &mut Context) -> Bounds {
+        record_scope(&self.0, "measure", ctx);
+        self.0.lock().unwrap().measure_calls += 1;
+        Bounds {
+            x: ctx.viewport_size()[0],
+            ..bounds()
+        }
+    }
+
+    fn layout(&self, bounds: Bounds, _: Children<'_>, ctx: &mut Context) {
+        record_scope(&self.0, "layout", ctx);
+        let mut observations = self.0.lock().unwrap();
+        observations.layout_calls += 1;
+        observations.layout_bounds.push(bounds);
+    }
+
+    fn render(&self, _: Bounds, ctx: &mut Context) -> Draw {
+        record_scope(&self.0, "render", ctx);
+        self.0.lock().unwrap().render_calls += 1;
+        Draw::default()
+    }
+}
+
 #[test]
 fn layout_invalidation_recomputes_measurement_and_layout_but_keeps_drawing() {
     let observations = Arc::default();
-    let (mut tree, _, child) = setup(ProbeView(Arc::clone(&observations)));
+    let (mut tree, _, child) = setup(ViewportWidthView(Arc::clone(&observations)));
     let mut services = Services::new();
-    let env = FrameEnv::default();
+    let env = FrameEnv::default().with_viewport_size([10.0, 20.0]);
     assert_eq!(
         measure_test(&mut tree, child, Constraints::default(), env, &mut services).x,
         10.0
@@ -15,7 +61,7 @@ fn layout_invalidation_recomputes_measurement_and_layout_but_keeps_drawing() {
     render::render(&mut tree, env, &mut services).unwrap();
 
     tree.clear_caches(UpdateResult::LAYOUT);
-    let env = env.with_dpi(2.0);
+    let env = env.with_viewport_size([20.0, 20.0]);
     assert!(!tree.node_ref(child).unwrap().caches().has_measure());
     assert!(matches!(
         render::render(&mut tree, env, &mut services),

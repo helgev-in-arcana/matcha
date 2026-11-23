@@ -11,7 +11,7 @@ use nalgebra::{Matrix4, Vector3};
 
 use crate::Sides;
 
-/// Insets the child by the given physical pixels. The padding itself is transparent to input.
+/// Insets the child by the given logical pixels. The padding itself is transparent to input.
 pub struct Padding<V> {
     child: V,
     sides: Sides,

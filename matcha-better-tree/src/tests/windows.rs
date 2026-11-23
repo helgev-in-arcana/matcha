@@ -111,7 +111,7 @@ fn a_window_is_opened_during_build_and_uses_init_values_once() {
             .unwrap()
             .scopes
             .iter()
-            .any(|(stage, _, viewport)| *stage == "build" && *viewport == [200.0, 100.0])
+            .any(|(stage, viewport)| *stage == "build" && *viewport == [200.0, 100.0])
     );
 
     ui.try_update(&view("latest", [400, 300].into()), now, &mut open)
@@ -599,6 +599,21 @@ fn native_events_refresh_only_the_target_window_and_selected_caches() {
             native_a,
             &WindowEvent::ScaleFactorChanged { scale_factor: 2.0 }
         ),
+        Some(UpdateResult::empty())
+    );
+    assert!(
+        ui.poll_window(native_a, now).unwrap().update.is_empty(),
+        "ScaleFactorChanged without a logical viewport change must keep tree caches"
+    );
+    assert!(ui.tree().node_ref(child_a).unwrap().caches().has_layout());
+    assert!(ui.tree().node_ref(child_a).unwrap().caches().has_render());
+
+    let same_resize = WindowEvent::Resized {
+        inner_size: [100.0, 80.0],
+        outer_size: [100.0, 80.0],
+    };
+    assert_eq!(
+        ui.window_event(native_a, &same_resize),
         Some(UpdateResult::LAYOUT | UpdateResult::RENDER)
     );
     // The event requests a redraw. Its environment changes are applied by the next window pass.
@@ -624,10 +639,7 @@ fn native_events_refresh_only_the_target_window_and_selected_caches() {
     assert_eq!(b.lock().unwrap().layout_calls, 1);
     assert_eq!(b.lock().unwrap().render_calls, 1);
     assert_eq!(
-        ui.window_event(
-            native_a,
-            &WindowEvent::ScaleFactorChanged { scale_factor: 2.0 }
-        ),
+        ui.window_event(native_a, &same_resize),
         Some(UpdateResult::LAYOUT | UpdateResult::RENDER)
     );
     ui.layout_window(native_a, now);
@@ -644,7 +656,7 @@ fn native_events_refresh_only_the_target_window_and_selected_caches() {
                 .find(|entry| entry.0 == stage)
                 .unwrap()
                 .1,
-            1.0 // Live DPI of the headless window.
+            [100.0, 80.0]
         );
     }
     assert!(b.lock().unwrap().events.is_empty());
@@ -698,7 +710,10 @@ fn environment_changes_reach_descendants_behind_unchanged_bounds() {
 
     ui.window_event(
         native,
-        &WindowEvent::ScaleFactorChanged { scale_factor: 2.0 },
+        &WindowEvent::Resized {
+            inner_size: [100.0, 80.0],
+            outer_size: [100.0, 80.0],
+        },
     );
     assert!(matches!(
         ui.render_window(native, now),
@@ -742,7 +757,7 @@ fn environment_changes_reach_descendants_behind_unchanged_bounds() {
             .rev()
             .find(|scope| scope.0 == stage)
             .unwrap();
-        assert_eq!((scope.1, scope.2), (1.0, expected_size));
+        assert_eq!(scope.1, expected_size);
     }
 }
 
@@ -774,7 +789,10 @@ fn outer_window_invalidation_preserves_nested_window_caches() {
     }
     ui.window_event(
         native_outer,
-        &WindowEvent::ScaleFactorChanged { scale_factor: 2.0 },
+        &WindowEvent::Resized {
+            inner_size: [800.0, 600.0],
+            outer_size: [800.0, 600.0],
+        },
     );
     ui.invalidate_window_caches(native_outer, UpdateResult::LAYOUT | UpdateResult::RENDER);
     assert!(!ui.tree().node_ref(content).unwrap().caches().has_layout());
@@ -816,7 +834,7 @@ fn entering_and_leaving_a_window_invalidates_reused_descendants() {
     let event_loop = HeadlessEventLoop::new();
     let mut open = headless_factory(&event_loop);
     let now = Instant::now();
-    let env = FrameEnv::default().with_dpi(2.0).with_frame_time(now);
+    let env = FrameEnv::default().with_frame_time(now);
     let mut ui = WindowedUi::new();
     ui.try_update(&Window::new(content()), now, &mut open)
         .unwrap();
@@ -854,7 +872,7 @@ fn entering_and_leaving_a_window_invalidates_reused_descendants() {
         let tree = ui.tree_mut();
         assert_eq!(
             measure_test(tree, child, Constraints::default(), env, &mut services).x,
-            20.0
+            10.0
         );
         layout::layout(tree, bounds(), env, &mut services);
         render::render(tree, env, &mut services).unwrap();

@@ -63,7 +63,7 @@ fn fit_uses_assigned_bounds_and_reuses_unchanged_content() {
             .texture(object.texture)
             .expect("image texture")
             .descriptor();
-        assert_eq!(descriptor.size, size);
+        assert_eq!(descriptor.size, render_interface::TextureExtent::Fixed(size));
         assert_eq!(descriptor.format, wgpu::TextureFormat::Rgba8UnormSrgb);
         assert_eq!([object.transform[(0, 3)], object.transform[(1, 3)]], origin);
         assert_eq!(object.transform[(0, 0)], size[0] as f32);
@@ -84,6 +84,6 @@ fn fit_uses_assigned_bounds_and_reuses_unchanged_content() {
             .expect("replacement")
             .descriptor()
             .size,
-        [1, 2]
+        render_interface::TextureExtent::Fixed([1, 2])
     );
 }

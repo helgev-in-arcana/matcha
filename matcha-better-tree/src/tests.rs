@@ -40,7 +40,7 @@ struct Observations {
     layout_calls: usize,
     layout_bounds: Vec<Bounds>,
     render_calls: usize,
-    scopes: Vec<(&'static str, f64, [f32; 2])>,
+    scopes: Vec<(&'static str, [f32; 2])>,
 }
 
 fn record_scope(observations: &Arc<Mutex<Observations>>, stage: &'static str, ctx: &mut Context) {
@@ -48,7 +48,7 @@ fn record_scope(observations: &Arc<Mutex<Observations>>, stage: &'static str, ct
         .lock()
         .unwrap()
         .scopes
-        .push((stage, ctx.dpi(), ctx.viewport_size()));
+        .push((stage, ctx.viewport_size()));
 }
 
 struct ProbeView(Arc<Mutex<Observations>>);
@@ -86,10 +86,7 @@ impl Widget for ProbeWidget {
     fn measure(&self, _: Constraints, _: Children<'_>, ctx: &mut Context) -> Bounds {
         record_scope(&self.0, "measure", ctx);
         self.0.lock().unwrap().measure_calls += 1;
-        Bounds {
-            x: bounds().x * ctx.scale_factor(),
-            ..bounds()
-        }
+        bounds()
     }
 
     fn layout(&self, bounds: Bounds, _: Children<'_>, ctx: &mut Context) {

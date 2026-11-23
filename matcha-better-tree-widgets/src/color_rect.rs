@@ -11,7 +11,7 @@ use render_interface::{
 
 use crate::{Sides, fixed_bounds, quad};
 
-/// A non-interactive solid rectangle. Requested dimensions and border widths are in physical
+/// A non-interactive solid rectangle. Requested dimensions and border widths are in logical
 /// pixels. The fill covers its allocated box and the border is drawn over the fill.
 pub struct ColorRect {
     key: Option<u64>,
@@ -139,7 +139,7 @@ impl Widget for RectWidget {
 }
 
 fn solid([red, green, blue, alpha]: [f32; 4]) -> TextureSource {
-    let mut desc = TextureDescriptor::new([1, 1], wgpu::TextureFormat::Rgba8UnormSrgb);
+    let mut desc = TextureDescriptor::fixed([1, 1], wgpu::TextureFormat::Rgba8UnormSrgb);
     desc.usages = wgpu::TextureUsages::RENDER_ATTACHMENT;
     // The sRGB attachment encodes the RGB components after this linear premultiplication.
     let alpha = alpha.clamp(0.0, 1.0);

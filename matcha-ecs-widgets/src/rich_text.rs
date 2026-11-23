@@ -646,7 +646,7 @@ fn rasterize_bitmap(
     }
 
     let region = MaskSource::new(
-        MaskDescriptor::new(
+        MaskDescriptor::fixed(
             [image.placement.width, image.placement.height],
             wgpu::TextureFormat::R8Unorm,
         ),
@@ -1486,7 +1486,7 @@ mod tests {
     fn synthetic_glyph() -> GlyphDefinition {
         Some((
             MaskSource::new(
-                MaskDescriptor::new([1, 1], wgpu::TextureFormat::R8Unorm),
+                MaskDescriptor::fixed([1, 1], wgpu::TextureFormat::R8Unorm),
                 |_| panic!("CPU cache tests never prepare GPU content"),
             ),
             [1., 1.],

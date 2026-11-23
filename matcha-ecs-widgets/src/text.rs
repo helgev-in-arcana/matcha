@@ -182,7 +182,7 @@ impl FontCtx {
         }
 
         let region = MaskSource::new(
-            MaskDescriptor::new(
+            MaskDescriptor::fixed(
                 [metrics.width as u32, metrics.height as u32],
                 wgpu::TextureFormat::R8Unorm,
             ),

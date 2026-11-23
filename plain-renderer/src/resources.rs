@@ -139,6 +139,23 @@ pub(crate) struct Mesh {
     pub(crate) vertex_lease: Option<BufferLease>,
     pub(crate) index_lease: Option<BufferLease>,
 }
+pub(crate) fn resolved_texture_size(extent: TextureExtent) -> Option<[u32; 2]> {
+    match extent {
+        TextureExtent::Fixed([w, h]) => (w > 0 && h > 0).then_some([w, h]),
+        TextureExtent::Scalable([w, h]) => {
+            if !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0 {
+                return None;
+            }
+            let pw = f64::from(w).ceil();
+            let ph = f64::from(h).ceil();
+            if pw > f64::from(u32::MAX) || ph > f64::from(u32::MAX) {
+                return None;
+            }
+            Some([(pw as u32).max(1), (ph as u32).max(1)])
+        }
+    }
+}
+
 pub(crate) struct Image {
     pub(crate) desc: TextureDescriptor,
     pub(crate) texture: wgpu::Texture,
@@ -147,6 +164,10 @@ pub(crate) struct Image {
     pub(crate) texture_lease: Option<TextureLease>,
 }
 impl Image {
+    pub(crate) fn physical_size(&self) -> [u32; 2] {
+        resolved_texture_size(self.desc.size)
+            .expect("validated image descriptor has nonzero physical size")
+    }
     pub(crate) fn target(&self) -> TextureTarget<'_> {
         let origin = self
             .texture_lease
@@ -154,13 +175,19 @@ impl Image {
             .map_or([0, 0], |lease| lease.origin);
         TextureTarget {
             desc: &self.desc,
-            region: TextureRegion::new(&self.view, self.desc.format, origin, self.desc.size)
-                .expect("resident and logical images own a validated colour region"),
+            region: TextureRegion::new(
+                &self.view,
+                self.desc.format,
+                origin,
+                self.physical_size(),
+            )
+            .expect("resident and logical images own a validated colour region"),
         }
     }
     pub(crate) fn bytes(&self) -> u64 {
-        u64::from(self.desc.size[0])
-            * u64::from(self.desc.size[1])
+        let [w, h] = self.physical_size();
+        u64::from(w)
+            * u64::from(h)
             * match self.desc.format {
                 wgpu::TextureFormat::R8Unorm => 1,
                 wgpu::TextureFormat::Rgba16Float => 8,
@@ -176,9 +203,11 @@ pub(crate) fn extent([width, height]: [u32; 2]) -> wgpu::Extent3d {
     }
 }
 pub(crate) fn make_image(device: &wgpu::Device, desc: TextureDescriptor) -> Image {
+    let size = resolved_texture_size(desc.size)
+        .expect("validated image descriptor has nonzero physical size");
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("plain renderer image"),
-        size: extent(desc.size),
+        size: extent(size),
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
@@ -490,12 +519,13 @@ impl ResourceStore {
         desc: TextureDescriptor,
         usages: wgpu::TextureUsages,
     ) -> Result<(), PlainError> {
+        let size = resolved_texture_size(desc.size)
+            .ok_or_else(|| PlainError::Invalid("texture size is invalid or zero".into()))?;
         let lease = if usages.is_empty() {
-            self.placement
-                .texture(&self.device, desc.format, desc.size)?
+            self.placement.texture(&self.device, desc.format, size)?
         } else {
             self.placement
-                .texture_with_usage(&self.device, desc.format, desc.size, usages)?
+                .texture_with_usage(&self.device, desc.format, size, usages)?
         };
         self.pending_images.push(Image {
             desc,
@@ -582,7 +612,7 @@ impl ResourceStore {
         encoder.copy_texture_to_texture(
             image.texture.as_image_copy(),
             destination,
-            extent(image.desc.size),
+            extent(image.physical_size()),
         );
         self.stats.preparation_texture_copies += 1;
         let resident = self

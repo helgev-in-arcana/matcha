@@ -105,7 +105,7 @@ impl RelocationPlan {
             )
             .collect();
         ordered_images.sort_unstable_by_key(|(id, image)| {
-            let [width, height] = image.desc.size;
+            let [width, height] = image.physical_size();
             (Reverse(u64::from(width) * u64::from(height)), id.order())
         });
         for (id, old_image) in ordered_images {
@@ -165,13 +165,14 @@ fn copy_image(
     source: &Image,
     encoder: &mut wgpu::CommandEncoder,
 ) -> Result<Image, PlainError> {
+    let source_size = source.physical_size();
     let image = match mode {
         PlacementMode::Dedicated => make_image(device, source.desc),
         PlacementMode::Atlas => {
             let lease = placement.texture_with_usage(
                 device,
                 source.desc.format,
-                source.desc.size,
+                source_size,
                 source.texture.usage(),
             )?;
             Image {
@@ -199,7 +200,7 @@ fn copy_image(
             z: 0,
         };
     }
-    encoder.copy_texture_to_texture(from, to, extent(source.desc.size));
+    encoder.copy_texture_to_texture(from, to, extent(source_size));
     Ok(image)
 }
 

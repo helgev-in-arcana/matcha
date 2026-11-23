@@ -183,7 +183,7 @@ mod tests {
         scene
             .resources
             .insert_texture(TextureSource::new(
-                TextureDescriptor::new([1, 1], wgpu::TextureFormat::Rgba8Unorm),
+                TextureDescriptor::fixed([1, 1], wgpu::TextureFormat::Rgba8Unorm),
                 |_| panic!("planning must never invoke resource preparation"),
             ))
             .expect("fresh unused definition");

@@ -36,11 +36,28 @@ impl<T: Copy + PartialEq> Synced<T> {
     }
 }
 
+use super::app::window_manager::{normalize_scale_factor, window_scale_factor};
+
+pub(crate) fn scale_ime_cursor_area(
+    position: [f32; 2],
+    size: [f32; 2],
+    scale_factor: f64,
+) -> ([f32; 2], [f32; 2]) {
+    let scale = normalize_scale_factor(scale_factor) as f32;
+    (
+        [position[0] * scale, position[1] * scale],
+        [size[0] * scale, size[1] * scale],
+    )
+}
+
 #[derive(Default)]
 pub(crate) struct PlatformState {
     cursor_icon: Synced<CursorIcon>,
     ime_allowed: Synced<bool>,
-    ime_cursor_area: Synced<Option<([f32; 2], [f32; 2])>>,
+    // Logical IME cursor area authored by widgets.
+    ime_cursor_area: Option<([f32; 2], [f32; 2])>,
+    // Last physical IME cursor area pushed to the OS window (to re-push when DPI changes).
+    pushed_ime_cursor_area: Option<([f32; 2], [f32; 2])>,
 }
 
 impl PlatformState {
@@ -61,11 +78,28 @@ impl PlatformState {
     }
 
     pub fn ime_cursor_area(&self) -> Option<([f32; 2], [f32; 2])> {
-        self.ime_cursor_area.get()
+        self.ime_cursor_area
     }
 
     pub fn set_ime_cursor_area(&mut self, position: [f32; 2], size: [f32; 2]) {
-        self.ime_cursor_area.set(Some((position, size)));
+        self.ime_cursor_area = Some((position, size));
+    }
+
+    pub(crate) fn take_ime_cursor_area_push(
+        &mut self,
+        allowed_changed: bool,
+        scale_factor: f64,
+    ) -> Option<([f32; 2], [f32; 2])> {
+        if !self.ime_allowed.get() {
+            return None;
+        }
+        let (pos, size) = self.ime_cursor_area?;
+        let physical = scale_ime_cursor_area(pos, size, scale_factor);
+        if !allowed_changed && self.pushed_ime_cursor_area == Some(physical) {
+            return None;
+        }
+        self.pushed_ime_cursor_area = Some(physical);
+        Some(physical)
     }
 
     /// Apply pending platform changes and remember which values were issued.
@@ -79,10 +113,8 @@ impl PlatformState {
             window.set_ime_allowed(self.ime_allowed.get());
         }
 
-        let area_changed = self.ime_cursor_area.take_change().is_some();
-        if self.ime_allowed.get()
-            && (allowed_changed || area_changed)
-            && let Some((pos, size)) = self.ime_cursor_area.get()
+        if let Some((pos, size)) =
+            self.take_ime_cursor_area_push(allowed_changed, window_scale_factor(window))
         {
             window.set_ime_cursor_area(pos, size);
         }
@@ -100,7 +132,7 @@ impl PlatformState {
 
     #[cfg(test)]
     pub fn pushed_ime_cursor_area(&self) -> Option<([f32; 2], [f32; 2])> {
-        self.ime_cursor_area.pushed()
+        self.pushed_ime_cursor_area
     }
 }
 
@@ -201,5 +233,48 @@ impl Services {
     #[cfg(test)]
     pub(crate) fn platform(&self) -> &PlatformState {
         &self.platform
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ime_cursor_area_stays_logical_and_repushes_physical_coords_when_dpi_changes() {
+        let mut platform = PlatformState::default();
+        platform.set_ime_cursor_area([10.0, 20.0], [30.0, 40.0]);
+        assert_eq!(platform.ime_cursor_area(), Some(([10.0, 20.0], [30.0, 40.0])));
+        // Disabled IME does not emit updates.
+        assert_eq!(platform.take_ime_cursor_area_push(false, 1.0), None);
+
+        platform.set_ime_allowed(true);
+        assert_eq!(
+            platform.take_ime_cursor_area_push(true, 1.0),
+            Some(([10.0, 20.0], [30.0, 40.0]))
+        );
+        assert_eq!(
+            platform.pushed_ime_cursor_area(),
+            Some(([10.0, 20.0], [30.0, 40.0]))
+        );
+        // Same scale and area: no duplicate push.
+        assert_eq!(platform.take_ime_cursor_area_push(false, 1.0), None);
+
+        // Scale factor changes without the widget re-setting IME coordinates: re-pushes physical coords.
+        assert_eq!(
+            platform.take_ime_cursor_area_push(false, 2.0),
+            Some(([20.0, 40.0], [60.0, 80.0]))
+        );
+        assert_eq!(
+            platform.pushed_ime_cursor_area(),
+            Some(([20.0, 40.0], [60.0, 80.0]))
+        );
+        // Stored logical value remains unscaled.
+        assert_eq!(platform.ime_cursor_area(), Some(([10.0, 20.0], [30.0, 40.0])));
+        // Non-finite scale falls back to 1.0 and detects the mismatch.
+        assert_eq!(
+            platform.take_ime_cursor_area_push(false, f64::NAN),
+            Some(([10.0, 20.0], [30.0, 40.0]))
+        );
     }
 }

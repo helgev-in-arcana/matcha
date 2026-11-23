@@ -38,7 +38,7 @@ pub(crate) fn attachment(
     make_image(
         device,
         TextureDescriptor {
-            size,
+            size: TextureExtent::Fixed(size),
             format,
             usages: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         },
@@ -210,9 +210,8 @@ fn record_operations(
         // Therefore queue/encoder order freezes the accumulated image for
         // those reads; no full-image snapshot copy is necessary. Source
         // output textures are separate from this input and cannot mutate it.
-        let snapshot = RenderSnapshot {
-            color: color_region,
-        };
+        let snapshot = RenderSnapshot::new(color_region, target.logical_size)
+            .map_err(|e| PlainError::Invalid(e.to_string()))?;
         // Prepare all resources before drawing any object of this phase.
         for id in &preparation.meshes {
             resources.prepare_mesh(scene, *id, &mut frame.encoder, snapshot)?;

@@ -99,12 +99,6 @@ impl<'a> Context<'a> {
         self
     }
 
-    pub fn with_dpi(mut self, dpi: f64) -> Self {
-        self.env.dpi = dpi;
-        self.overrides.insert(EnvMask::DPI);
-        self
-    }
-
     pub fn with_frame_time(mut self, frame_time: Instant) -> Self {
         self.env.frame_time = frame_time;
         self.overrides.insert(EnvMask::FRAME_TIME);
@@ -118,15 +112,6 @@ impl Context<'_> {
     pub fn viewport_size(&mut self) -> [f32; 2] {
         self.record_env_read(EnvMask::VIEWPORT_SIZE);
         self.env.viewport_size
-    }
-
-    pub fn dpi(&mut self) -> f64 {
-        self.record_env_read(EnvMask::DPI);
-        self.env.dpi
-    }
-
-    pub fn scale_factor(&mut self) -> f32 {
-        self.dpi() as f32
     }
 
     pub fn frame_time(&mut self) -> Instant {
@@ -211,7 +196,6 @@ mod tests {
         let mut services = Services::new();
         let time = Instant::now();
         let env = FrameEnv::default()
-            .with_dpi(1.5)
             .with_viewport_size([80.0, 60.0])
             .with_frame_time(time);
         let (platform, shared) = services.parts_mut();
@@ -219,24 +203,25 @@ mod tests {
         let inherited = root.geometry_environment();
 
         let ((), reads) = root.observe_env_reads(|ctx| {
-            let mut child = ctx.reborrow().with_dpi(1.5);
-            let dpi = child.geometry_environment();
-            assert!(dpi.matches(&inherited, EnvMask::all()));
-            assert_eq!(child.unobserved().geometry_environment(), dpi);
-            assert_ne!(child.reborrow().with_dpi(2.0).geometry_environment(), dpi);
-            let viewport = child
-                .reborrow()
-                .with_viewport_size([80.0, 60.0])
-                .geometry_environment();
-            assert_ne!(viewport, dpi);
+            let mut child = ctx.reborrow().with_viewport_size([80.0, 60.0]);
+            let viewport = child.geometry_environment();
+            assert!(viewport.matches(&inherited, EnvMask::all()));
+            assert_eq!(child.unobserved().geometry_environment(), viewport);
+            assert_ne!(
+                child
+                    .reborrow()
+                    .with_viewport_size([120.0, 60.0])
+                    .geometry_environment(),
+                viewport
+            );
             assert_ne!(
                 child
                     .reborrow()
                     .with_frame_time(time)
                     .geometry_environment(),
-                dpi
+                viewport
             );
-            assert_eq!(child.geometry_environment(), dpi);
+            assert_eq!(child.geometry_environment(), viewport);
         });
         assert!(reads.is_empty());
         assert_eq!(root.geometry_environment(), inherited);
@@ -247,11 +232,11 @@ mod tests {
         let mut services = Services::new();
         let original = services.insert_resource(String::from("original"));
         {
-            let env = FrameEnv::default().with_dpi(1.5);
+            let env = FrameEnv::default().with_viewport_size([80.0, 60.0]);
             let (platform, shared) = services.parts_mut();
             let mut parent = Context::new(env, Some(platform), shared);
             {
-                let mut child = parent.reborrow().with_dpi(2.0);
+                let mut child = parent.reborrow().with_viewport_size([120.0, 90.0]);
                 assert_eq!(Arc::strong_count(&original), 2);
                 assert!(Arc::ptr_eq(&child.resource::<String>().unwrap(), &original));
                 child.insert_resource(String::from("replacement"));
@@ -264,7 +249,7 @@ mod tests {
                 ));
                 nested.set_ime_allowed(true);
             }
-            assert_eq!(parent.dpi(), 1.5);
+            assert_eq!(parent.viewport_size(), [80.0, 60.0]);
             assert_eq!(parent.cursor_icon(), CursorIcon::Text);
             assert!(parent.is_ime_allowed());
         }

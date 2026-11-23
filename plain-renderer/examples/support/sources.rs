@@ -40,13 +40,108 @@ pub fn unit_quad() -> MeshSource {
 }
 pub fn rgba(size: [u32; 2], bytes: Vec<u8>) -> TextureSource {
     TextureSource::new(
-        TextureDescriptor::new(size, wgpu::TextureFormat::Rgba8UnormSrgb),
+        TextureDescriptor::fixed(size, wgpu::TextureFormat::Rgba8UnormSrgb),
         move |mut c| upload_texture(&mut c.gpu, &c.target, &bytes),
     )
 }
 pub fn coverage(size: [u32; 2], bytes: Vec<u8>) -> MaskSource {
     MaskSource::new(
-        MaskDescriptor::new(size, wgpu::TextureFormat::R8Unorm),
+        MaskDescriptor::fixed(size, wgpu::TextureFormat::R8Unorm),
         move |mut c| upload_texture(&mut c.gpu, &c.target, &bytes),
     )
+}
+
+#[allow(dead_code)]
+pub fn copy_snapshot(gpu: &mut GpuPrepareContext<'_>, target: &TextureTarget<'_>) -> PrepareResult {
+    let [sx, sy, bx, by] = gpu.snapshot.uv_scale_bias();
+    let [cx0, cy0, cx1, cy1] = gpu.snapshot.uv_clamp();
+    let source = format!(
+        r#"
+@group(0) @binding(0) var snap: texture_2d<f32>;
+@group(0) @binding(1) var samp: sampler;
+struct VsOut {{
+    @builtin(position) pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+}}
+@vertex fn vs(@builtin(vertex_index) i: u32) -> VsOut {{
+    let p = array<vec2<f32>, 3>(vec2(-1.0, -1.0), vec2(3.0, -1.0), vec2(-1.0, 3.0));
+    let pos = p[i];
+    let uv = vec2(pos.x * 0.5 + 0.5, 0.5 - pos.y * 0.5);
+    return VsOut(vec4(pos, 0.0, 1.0), uv);
+}}
+@fragment fn fs(in: VsOut) -> @location(0) vec4<f32> {{
+    let phys = clamp(
+        in.uv * vec2<f32>({sx:?}, {sy:?}) + vec2<f32>({bx:?}, {by:?}),
+        vec2<f32>({cx0:?}, {cy0:?}),
+        vec2<f32>({cx1:?}, {cy1:?}),
+    );
+    return textureSample(snap, samp, phys);
+}}
+"#
+    );
+    let shader = gpu
+        .device
+        .create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("copy snapshot"),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
+    let pipeline = gpu
+        .device
+        .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("copy snapshot"),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: target.region.view_format(),
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+    let sampler = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
+        label: Some("copy snapshot"),
+        mag_filter: wgpu::FilterMode::Nearest,
+        min_filter: wgpu::FilterMode::Nearest,
+        ..Default::default()
+    });
+    let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("copy snapshot"),
+        layout: &pipeline.get_bind_group_layout(0),
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(gpu.snapshot.view()),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::Sampler(&sampler),
+            },
+        ],
+    });
+    let mut pass = target.region.begin_render_pass(
+        gpu,
+        RegionRenderPassDescriptor {
+            load: wgpu::LoadOp::Load,
+            store: wgpu::StoreOp::Store,
+            ..Default::default()
+        },
+    )?;
+    pass.set_pipeline(&pipeline);
+    pass.set_bind_group(0, &group, &[]);
+    pass.draw(0..3, 0..1);
+    Ok(())
 }

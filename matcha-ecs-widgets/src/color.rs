@@ -41,7 +41,7 @@ pub(crate) fn premultiplied_srgb_bytes(color: [f32; 4]) -> [u8; 4] {
 /// atlas placement is exposed to the widget.
 pub(crate) fn solid_source(ctx: &RenderCtx, color: [f32; 4], what: &str) -> Option<TextureSource> {
     let _ = (ctx, what);
-    let mut desc = TextureDescriptor::new([1, 1], wgpu::TextureFormat::Rgba8UnormSrgb);
+    let mut desc = TextureDescriptor::fixed([1, 1], wgpu::TextureFormat::Rgba8UnormSrgb);
     desc.usages = wgpu::TextureUsages::RENDER_ATTACHMENT;
     let a = color[3].clamp(0., 1.);
     Some(

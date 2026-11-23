@@ -48,7 +48,7 @@ fn color(scene: &mut Scene, rgba: [u8; 4]) -> TextureId {
     scene
         .resources
         .insert_texture(TextureSource::new(
-            TextureDescriptor::new([1, 1], wgpu::TextureFormat::Rgba8Unorm),
+            TextureDescriptor::fixed([1, 1], wgpu::TextureFormat::Rgba8Unorm),
             move |mut c| upload_texture(&mut c.gpu, &c.target, &rgba),
         ))
         .expect("fresh ID")
@@ -57,7 +57,7 @@ fn coverage(scene: &mut Scene, value: u8) -> MaskId {
     scene
         .resources
         .insert_mask(MaskSource::new(
-            TextureDescriptor::new([1, 1], wgpu::TextureFormat::R8Unorm),
+            TextureDescriptor::fixed([1, 1], wgpu::TextureFormat::R8Unorm),
             move |mut c| upload_texture(&mut c.gpu, &c.target, &[value]),
         ))
         .expect("fresh ID")
@@ -261,27 +261,19 @@ fn real_gpu_scene_contract() {
     // CPU generator counts, pool-only definitions, phase snapshot and first-use.
     let calls = Arc::new(AtomicUsize::new(0));
     let count = calls.clone();
+    let mut copy_desc = TextureDescriptor::fixed([64, 64], wgpu::TextureFormat::Rgba16Float);
+    copy_desc.usages = wgpu::TextureUsages::RENDER_ATTACHMENT;
     let copy = scene
         .resources
-        .insert_texture(TextureSource::new(
-            TextureDescriptor::new([64, 64], wgpu::TextureFormat::Rgba16Float),
-            move |c| {
-                count.fetch_add(1, Ordering::SeqCst);
-                c.gpu.snapshot.color.copy_to(
-                    c.gpu.encoder,
-                    &c.target.region,
-                    [0, 0],
-                    [0, 0],
-                    c.target.desc.size,
-                )?;
-                Ok(())
-            },
-        ))
+        .insert_texture(TextureSource::new(copy_desc, move |mut c| {
+            count.fetch_add(1, Ordering::SeqCst);
+            sources::copy_snapshot(&mut c.gpu, &c.target)
+        }))
         .expect("fresh snapshot copy");
     let unused = scene
         .resources
         .insert_texture(TextureSource::new(
-            TextureDescriptor::new([1, 1], wgpu::TextureFormat::Rgba8Unorm),
+            TextureDescriptor::fixed([1, 1], wgpu::TextureFormat::Rgba8Unorm),
             |_| panic!("unused pool entry must never generate"),
         ))
         .expect("fresh unused source");
@@ -344,7 +336,7 @@ fn real_gpu_scene_contract() {
     let fail = failing
         .resources
         .insert_texture(TextureSource::new(
-            TextureDescriptor::new([1, 1], wgpu::TextureFormat::Rgba8Unorm),
+            TextureDescriptor::fixed([1, 1], wgpu::TextureFormat::Rgba8Unorm),
             move |mut c| {
                 if a.fetch_add(1, Ordering::SeqCst) == 0 {
                     return Err("intentional callback failure".into());
@@ -560,7 +552,7 @@ fn real_gpu_scene_contract() {
         .resources
         .insert_mesh(sources::unit_quad())
         .expect("quad");
-    let mut desc = TextureDescriptor::new([4, 4], wgpu::TextureFormat::Rgba8Unorm);
+    let mut desc = TextureDescriptor::fixed([4, 4], wgpu::TextureFormat::Rgba8Unorm);
     desc.usages = wgpu::TextureUsages::RENDER_ATTACHMENT;
     let generated = initial_scene
         .resources
@@ -674,7 +666,7 @@ fn atlas_pages_relocation_reuse_and_regeneration_preserve_content_ids() {
         let texture = scene
             .resources
             .insert_texture(TextureSource::new(
-                TextureDescriptor::new(size, wgpu::TextureFormat::Rgba8Unorm),
+                TextureDescriptor::fixed(size, wgpu::TextureFormat::Rgba8Unorm),
                 move |mut c| {
                     count.fetch_add(1, Ordering::SeqCst);
                     let mut bytes = Vec::new();
@@ -700,28 +692,20 @@ fn atlas_pages_relocation_reuse_and_regeneration_preserve_content_ids() {
     scene
         .resources
         .insert_texture(TextureSource::new(
-            TextureDescriptor::new([8, 8], wgpu::TextureFormat::Rgba8Unorm),
+            TextureDescriptor::fixed([8, 8], wgpu::TextureFormat::Rgba8Unorm),
             |_| panic!("pool-only source must remain lazy"),
         ))
         .expect("unused candidate");
     let snapshot_calls = Arc::new(AtomicUsize::new(0));
     let calls = snapshot_calls.clone();
+    let mut copy_desc = TextureDescriptor::fixed([64, 64], wgpu::TextureFormat::Rgba16Float);
+    copy_desc.usages = wgpu::TextureUsages::RENDER_ATTACHMENT;
     let copy = scene
         .resources
-        .insert_texture(TextureSource::new(
-            TextureDescriptor::new([64, 64], wgpu::TextureFormat::Rgba16Float),
-            move |c| {
-                calls.fetch_add(1, Ordering::SeqCst);
-                c.gpu.snapshot.color.copy_to(
-                    c.gpu.encoder,
-                    &c.target.region,
-                    [0, 0],
-                    [0, 0],
-                    c.target.desc.size,
-                )?;
-                Ok(())
-            },
-        ))
+        .insert_texture(TextureSource::new(copy_desc, move |mut c| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            sources::copy_snapshot(&mut c.gpu, &c.target)
+        }))
         .expect("snapshot source");
     let quad = scene.phases[0].objects[0].mesh;
     scene.phases.push(Phase {
@@ -779,7 +763,7 @@ fn atlas_pages_relocation_reuse_and_regeneration_preserve_content_ids() {
         let texture = scene
             .resources
             .insert_texture(TextureSource::new(
-                TextureDescriptor::new([4, 3], wgpu::TextureFormat::Rgba8Unorm),
+                TextureDescriptor::fixed([4, 3], wgpu::TextureFormat::Rgba8Unorm),
                 move |mut c| upload_texture(&mut c.gpu, &c.target, &rgba.repeat(12)),
             ))
             .expect("fresh refill");
@@ -826,19 +810,11 @@ fn diagnostic_snapshot_content_identity_must_be_updated_by_the_caller() {
     let red = color(&mut scene, [255, 0, 0, 255]);
     let blue = color(&mut scene, [0, 0, 255, 255]);
     let copy = || {
-        TextureSource::new(
-            TextureDescriptor::new([64, 64], wgpu::TextureFormat::Rgba16Float),
-            |c| {
-                c.gpu.snapshot.color.copy_to(
-                    c.gpu.encoder,
-                    &c.target.region,
-                    [0, 0],
-                    [0, 0],
-                    c.target.desc.size,
-                )?;
-                Ok(())
-            },
-        )
+        let mut copy_desc = TextureDescriptor::fixed([64, 64], wgpu::TextureFormat::Rgba16Float);
+        copy_desc.usages = wgpu::TextureUsages::RENDER_ATTACHMENT;
+        TextureSource::new(copy_desc, |mut c| {
+            sources::copy_snapshot(&mut c.gpu, &c.target)
+        })
     };
     let texture = scene
         .resources
@@ -948,12 +924,12 @@ fn diagnostic_gpu_validation_is_distinct_from_prepare_result() {
     let texture = scene
         .resources
         .insert_texture(TextureSource::new(
-            TextureDescriptor::new([64, 64], wgpu::TextureFormat::Rgba8Unorm),
+            TextureDescriptor::fixed([64, 64], wgpu::TextureFormat::Rgba8Unorm),
             |c| {
                 // Invalid format conversion via Copy (RGBA16Float -> RGBA8Unorm).
                 // A valid conversion must use Render/Compute, not this copy command.
                 c.gpu.encoder.copy_texture_to_texture(
-                    c.gpu.snapshot.color.texture().as_image_copy(),
+                    c.gpu.snapshot.view().texture().as_image_copy(),
                     c.target.region.texture().as_image_copy(),
                     c.target.region.texture().size(),
                 );
@@ -1169,7 +1145,7 @@ fn diagnostic_pixel_art_needs_extra_geometry_with_the_fixed_linear_sampler() {
     let texture = scene
         .resources
         .insert_texture(TextureSource::new(
-            TextureDescriptor::new([2, 1], wgpu::TextureFormat::Rgba8Unorm),
+            TextureDescriptor::fixed([2, 1], wgpu::TextureFormat::Rgba8Unorm),
             |mut c| upload_texture(&mut c.gpu, &c.target, &[255, 0, 0, 255, 0, 0, 255, 255]),
         ))
         .expect("two texels");

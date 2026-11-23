@@ -118,7 +118,7 @@ fn provider_unwind_rolls_back_all_modes_and_resource_kinds_then_resumes_original
                 let green_calls = Arc::new(AtomicUsize::new(0));
                 let count = green_calls.clone();
                 let green = TextureSource::new(
-                    TextureDescriptor::new([1, 1], wgpu::TextureFormat::Rgba8Unorm),
+                    TextureDescriptor::fixed([1, 1], wgpu::TextureFormat::Rgba8Unorm),
                     move |mut context| {
                         count.fetch_add(1, Ordering::SeqCst);
                         upload_texture(&mut context.gpu, &context.target, &[0, 255, 0, 255])
@@ -139,7 +139,7 @@ fn provider_unwind_rolls_back_all_modes_and_resource_kinds_then_resumes_original
                 let red_calls = Arc::new(AtomicUsize::new(0));
                 let count = red_calls.clone();
                 let red = TextureSource::new(
-                    TextureDescriptor::new([1, 1], wgpu::TextureFormat::Rgba8Unorm),
+                    TextureDescriptor::fixed([1, 1], wgpu::TextureFormat::Rgba8Unorm),
                     move |mut context| {
                         count.fetch_add(1, Ordering::SeqCst);
                         upload_texture(&mut context.gpu, &context.target, &[255, 0, 0, 255])
@@ -194,7 +194,7 @@ fn provider_unwind_rolls_back_all_modes_and_resource_kinds_then_resumes_original
                             .resources
                             .insert_mask(
                                 MaskSource::new(
-                                    TextureDescriptor::new([1, 1], wgpu::TextureFormat::R8Unorm),
+                                    TextureDescriptor::fixed([1, 1], wgpu::TextureFormat::R8Unorm),
                                     move |mut context| {
                                         if trigger.swap(false, Ordering::SeqCst) {
                                             panic_any(ProviderPanic(kind));

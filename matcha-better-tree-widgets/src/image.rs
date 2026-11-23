@@ -58,7 +58,7 @@ impl ObjectFit {
     }
 }
 
-/// A decorative image with a preferred size in physical pixels. Reuse the same
+/// A decorative image with a preferred size in logical pixels. Reuse the same
 /// byte allocation across declarations to retain the decoded image.
 pub struct Image {
     bytes: Arc<[u8]>,
@@ -171,7 +171,7 @@ impl Widget for ImageWidget {
         let mut bytes = fitted.into_raw();
         premultiply_srgb(&mut bytes);
         let texture = TextureSource::new(
-            TextureDescriptor::new([w, h], wgpu::TextureFormat::Rgba8UnormSrgb),
+            TextureDescriptor::fixed([w, h], wgpu::TextureFormat::Rgba8UnormSrgb),
             move |mut ctx| upload_texture(&mut ctx.gpu, &ctx.target, &bytes),
         )
         .with_output_layout(PrepareOutputLayout::AnyRegion);

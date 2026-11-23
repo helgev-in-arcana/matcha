@@ -62,7 +62,7 @@ struct ProbeView {
 
 fn source(color: u8, preparations: Arc<AtomicUsize>) -> TextureSource {
     TextureSource::new(
-        TextureDescriptor::new([1, 1], wgpu::TextureFormat::Rgba8Unorm),
+        TextureDescriptor::fixed([1, 1], wgpu::TextureFormat::Rgba8Unorm),
         move |mut ctx| {
             preparations.fetch_add(1, Ordering::Relaxed);
             upload_texture(&mut ctx.gpu, &ctx.target, &[color, 0, 0, 255])

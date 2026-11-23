@@ -7,9 +7,6 @@ use crate::window::Window;
 fn read(flags: EnvMask, ctx: &mut Context) {
     // Helpers may freely reborrow the callback's context without losing attribution.
     let mut nested = ctx.reborrow();
-    if flags.contains(EnvMask::DPI) {
-        let _ = nested.scale_factor();
-    }
     if flags.contains(EnvMask::VIEWPORT_SIZE) {
         let _ = nested.viewport_size();
     }
@@ -125,16 +122,15 @@ fn getters_share_the_callback_recorder_across_reborrows_and_isolate_nested_scope
     let mut services = Services::new();
     let time = Instant::now();
     let env = FrameEnv::default()
-        .with_dpi(2.0)
         .with_viewport_size([120.0, 80.0])
         .with_frame_time(time);
     let (platform, shared) = services.parts_mut();
     let mut parent = Context::new(env, Some(platform), shared);
-    let (dpi, reads) = parent.observe_env_reads(|ctx| ctx.dpi());
-    assert_eq!(dpi, 2.0);
-    assert_eq!(reads, EnvMask::DPI);
+    let (viewport, reads) = parent.observe_env_reads(|ctx| ctx.viewport_size());
+    assert_eq!(viewport, [120.0, 80.0]);
+    assert_eq!(reads, EnvMask::VIEWPORT_SIZE);
     let (child_reads, reads) = parent.observe_env_reads(|ctx| {
-        assert_eq!(ctx.scale_factor(), 2.0);
+        assert_eq!(ctx.viewport_size(), [120.0, 80.0]);
         let (frame_time, child_reads) = ctx.observe_env_reads(|child| {
             let frame_time = child.reborrow().frame_time();
             read(EnvMask::all(), &mut child.unobserved());
@@ -142,10 +138,10 @@ fn getters_share_the_callback_recorder_across_reborrows_and_isolate_nested_scope
         });
         assert_eq!(frame_time, time);
         // Reading through the parent again resumes its exclusive recorder borrow.
-        assert_eq!(ctx.reborrow().viewport_size(), [120.0, 80.0]);
+        assert_eq!(ctx.reborrow().frame_time(), time);
         child_reads
     });
-    assert_eq!(reads, EnvMask::DPI | EnvMask::VIEWPORT_SIZE);
+    assert_eq!(reads, EnvMask::VIEWPORT_SIZE | EnvMask::FRAME_TIME);
     assert_eq!(child_reads, EnvMask::FRAME_TIME);
     let (resource, reads) = parent.observe_env_reads(|ctx| {
         ctx.insert_resource(42_u32);
@@ -171,7 +167,6 @@ fn observation_keeps_parent_state_after_unwind_and_returns_reads_with_error_resu
     let (platform, shared) = services.parts_mut();
     let mut context = Context::new(FrameEnv::default(), Some(platform), shared);
     let ((), reads) = context.observe_env_reads(|parent| {
-        let _ = parent.dpi();
         let failure = catch_unwind(AssertUnwindSafe(|| {
             let _ = parent.observe_env_reads(|child| {
                 let _ = child.frame_time();
@@ -182,7 +177,7 @@ fn observation_keeps_parent_state_after_unwind_and_returns_reads_with_error_resu
         assert!(failure.is_err());
         let _ = parent.reborrow().viewport_size();
     });
-    assert_eq!(reads, EnvMask::DPI | EnvMask::VIEWPORT_SIZE);
+    assert_eq!(reads, EnvMask::VIEWPORT_SIZE);
     // Observation isolates the recorder, not service side effects or the rest of the UI tree.
     assert_eq!(*context.resource::<u32>().unwrap(), 17);
     let (result, reads) = context.observe_env_reads(|ctx| {
@@ -200,11 +195,11 @@ fn caches_record_direct_reads_and_propagate_child_geometry_dependencies() {
     use EnvMask as E;
     let view = ReadView::new(
         1,
-        [E::FRAME_TIME, E::DPI | E::FRAME_TIME, E::FRAME_TIME],
+        [E::FRAME_TIME, E::empty(), E::FRAME_TIME],
         vec![
             ReadView::new(
                 2,
-                [E::DPI, E::VIEWPORT_SIZE, E::DPI],
+                [E::empty(), E::VIEWPORT_SIZE, E::FRAME_TIME],
                 vec![ReadView::new(
                     3,
                     [E::VIEWPORT_SIZE, E::FRAME_TIME, E::VIEWPORT_SIZE],
@@ -241,12 +236,12 @@ fn caches_record_direct_reads_and_propagate_child_geometry_dependencies() {
     assert_eq!(caches(3).layout_deps(), Some(E::FRAME_TIME));
     assert_eq!(caches(3).render_deps(), Some(E::VIEWPORT_SIZE));
 
-    assert_eq!(caches(2).measure_deps(), Some(E::DPI | E::VIEWPORT_SIZE));
+    assert_eq!(caches(2).measure_deps(), Some(E::VIEWPORT_SIZE));
     assert_eq!(
         caches(2).layout_deps(),
         Some(E::VIEWPORT_SIZE | E::FRAME_TIME)
     );
-    assert_eq!(caches(2).render_deps(), Some(E::DPI));
+    assert_eq!(caches(2).render_deps(), Some(E::FRAME_TIME));
 
     assert_eq!(caches(1).measure_deps(), Some(E::all()));
     assert_eq!(caches(1).layout_deps(), Some(E::all()));
@@ -306,10 +301,10 @@ fn child_shape_queries_contribute_to_the_callers_cached_result() {
     };
     // The query can depend on the child's previous placement even when it has none yet.
     assert_eq!(query(&mut tree, &mut services, &mut geometry), None);
-    assert_eq!(geometry.dependencies, EnvMask::DPI | EnvMask::VIEWPORT_SIZE);
+    assert_eq!(geometry.dependencies, EnvMask::VIEWPORT_SIZE);
     layout::layout(&mut tree, bounds(), env, &mut services);
     assert_eq!(query(&mut tree, &mut services, &mut geometry), Some(true));
-    // ReadWidget::is_inside also reads frame_time; all three affect the caller's result.
+    // ReadWidget::is_inside also reads frame_time; both affect the caller's result.
     assert_eq!(geometry.dependencies, EnvMask::all());
 }
 
@@ -317,7 +312,7 @@ fn child_shape_queries_contribute_to_the_callers_cached_result() {
 fn reordering_keeps_node_caches_and_replacement_starts_fresh() {
     let mut view = ReadView::new(
         1,
-        [EnvMask::DPI; 3],
+        [EnvMask::VIEWPORT_SIZE; 3],
         vec![
             ReadView::new(2, [EnvMask::VIEWPORT_SIZE; 3], vec![]),
             ReadView::new(3, [EnvMask::FRAME_TIME; 3], vec![]),
@@ -369,7 +364,7 @@ fn window_setup_and_tree_bookkeeping_do_not_add_widget_reads() {
     let now = Instant::now();
     let mut ui = WindowedUi::new();
     let view = Window::new(ContainerView {
-        child: Window::new(ReadView::new(1, [EnvMask::DPI; 3], vec![])),
+        child: Window::new(ReadView::new(1, [EnvMask::VIEWPORT_SIZE; 3], vec![])),
         child_position: position(Matrix4::identity()),
     });
     ui.try_update(&view, now, &mut open).unwrap();
@@ -389,8 +384,8 @@ fn window_setup_and_tree_bookkeeping_do_not_add_widget_reads() {
         assert!(caches.render_deps().is_none_or(|d| d.is_empty()));
     }
     let leaf = ui.tree().node_ref(find(ui.tree(), 1)).unwrap().caches();
-    assert_eq!(leaf.layout_deps(), Some(EnvMask::DPI));
-    assert_eq!(leaf.render_deps(), Some(EnvMask::DPI));
+    assert_eq!(leaf.layout_deps(), Some(EnvMask::VIEWPORT_SIZE));
+    assert_eq!(leaf.render_deps(), Some(EnvMask::VIEWPORT_SIZE));
 }
 
 #[test]
@@ -399,7 +394,7 @@ fn window_poll_invalidates_only_the_results_that_used_the_notified_metric() {
     use matcha_window::headless_interface::HeadlessEventLoop;
 
     let empty = EnvMask::empty();
-    let measured = ReadView::new(2, [EnvMask::DPI, empty, empty], vec![]);
+    let measured = ReadView::new(2, [EnvMask::VIEWPORT_SIZE, empty, empty], vec![]);
     let drawn = ReadView::new(3, [empty, empty, EnvMask::VIEWPORT_SIZE], vec![]);
     let idle = ReadView::new(4, [empty, empty, EnvMask::FRAME_TIME], vec![]);
     let window = Window::new(ReadView::new(1, [empty; 3], vec![measured, drawn, idle]));
@@ -425,21 +420,14 @@ fn window_poll_invalidates_only_the_results_that_used_the_notified_metric() {
     let dpi = WindowEvent::ScaleFactorChanged { scale_factor: 2.0 };
     ui.window_event(id, &dpi);
     ui.window_event(id, &dpi);
-    assert_eq!(
-        ui.poll_window(id, now).unwrap().update,
-        UpdateResult::LAYOUT
+    assert!(
+        ui.poll_window(id, now).unwrap().update.is_empty(),
+        "ScaleFactorChanged with unchanged logical viewport must preserve tree caches"
     );
-    assert_eq!(warm(&ui, 1), (false, false, true)); // Parent consumed the child's measure in both callbacks.
-    assert_eq!(warm(&ui, 2), (false, true, true));
+    assert_eq!(warm(&ui, 1), (true, true, true));
+    assert_eq!(warm(&ui, 2), (true, true, true));
     assert_eq!(warm(&ui, 3), (true, true, true));
     assert_eq!(warm(&ui, 4), (true, true, true));
-    assert!(matches!(
-        ui.render_window(id, now),
-        Err(RenderError::LayoutRequired)
-    ));
-    ui.measure_window_node(id, parent, Constraints::default(), now);
-    ui.layout_window(id, now);
-    assert!(ui.poll_window(id, now).unwrap().update.is_empty());
 
     // Notify a resize without changing physical bounds, to isolate the getter dependency.
     let size = ui.window(id).unwrap().inner_size().map(|n| n as f32);
@@ -452,13 +440,20 @@ fn window_poll_invalidates_only_the_results_that_used_the_notified_metric() {
     );
     assert_eq!(
         ui.poll_window(id, now).unwrap().update,
-        UpdateResult::RENDER
+        UpdateResult::LAYOUT | UpdateResult::RENDER
     );
-    assert_eq!(warm(&ui, 1), (true, true, true));
-    assert_eq!(warm(&ui, 2), (true, true, true));
+    assert_eq!(warm(&ui, 1), (false, false, true)); // Parent consumed child 2's measure in both callbacks.
+    assert_eq!(warm(&ui, 2), (false, true, true));
     assert_eq!(warm(&ui, 3), (true, true, false));
     assert_eq!(warm(&ui, 4), (true, true, true));
+    assert!(matches!(
+        ui.render_window(id, now),
+        Err(RenderError::LayoutRequired)
+    ));
+    ui.measure_window_node(id, parent, Constraints::default(), now);
+    ui.layout_window(id, now);
     ui.render_window(id, now).unwrap();
+    assert!(ui.poll_window(id, now).unwrap().update.is_empty());
 }
 
 #[test]
@@ -497,10 +492,10 @@ fn failed_resource_preparation_retains_previous_render_cache_and_dependencies() 
 
     let mesh = MeshSource::new(MeshDescriptor::triangles(3, 0), |_| Ok(()));
     let texture = TextureSource::new(
-        TextureDescriptor::new([1, 1], wgpu::TextureFormat::Rgba8Unorm),
+        TextureDescriptor::fixed([1, 1], wgpu::TextureFormat::Rgba8Unorm),
         |_| Ok(()),
     );
-    let mut view = ReadView::new(1, [EnvMask::DPI; 3], vec![]);
+    let mut view = ReadView::new(1, [EnvMask::FRAME_TIME; 3], vec![]);
     view.backdrop = true;
     view.draw.color.push(Color {
         mesh: mesh.clone(),
@@ -537,7 +532,7 @@ fn failed_resource_preparation_retains_previous_render_cache_and_dependencies() 
         ));
         let caches = tree.node_ref(root).unwrap().caches();
         assert_eq!(caches.render_draw().unwrap().color[0].mesh.id(), old_mesh);
-        assert_eq!(caches.render_deps(), Some(EnvMask::DPI));
+        assert_eq!(caches.render_deps(), Some(EnvMask::FRAME_TIME));
     }
     view.draw.color.pop();
     view.reads[2] = EnvMask::empty();

@@ -11,13 +11,32 @@ use crate::env::{EnvMask, FrameEnv};
 use crate::services::PlatformState;
 use crate::window::config::CloseHandler;
 
+pub(crate) fn normalize_scale_factor(scale_factor: f64) -> f64 {
+    if scale_factor.is_finite() && scale_factor > 0.0 {
+        scale_factor
+    } else {
+        1.0
+    }
+}
+
+pub(crate) fn window_scale_factor(window: &OsWindow) -> f64 {
+    normalize_scale_factor(window.dpi())
+}
+
+pub(crate) fn logical_size_from_physical(physical_size: [u32; 2], scale_factor: f64) -> [f32; 2] {
+    let scale = normalize_scale_factor(scale_factor);
+    [
+        (f64::from(physical_size[0]) / scale) as f32,
+        (f64::from(physical_size[1]) / scale) as f32,
+    ]
+}
+
 pub(crate) struct WindowEntry {
     node: NodeId,
     window: OsWindow,
     on_close_requested: Option<Arc<CloseHandler>>,
     platform: PlatformState,
-    // Metrics that the tree last applied to this window's caches.
-    applied_dpi: f64,
+    // Logical viewport that the tree last applied to this window's caches.
     applied_viewport: [f32; 2],
     pending_changes: EnvMask,
 }
@@ -49,29 +68,30 @@ impl WindowEntry {
         self.pending_changes |= changed;
     }
 
+    pub fn logical_viewport(&self) -> [f32; 2] {
+        logical_size_from_physical(self.window.inner_size(), window_scale_factor(&self.window))
+    }
+
+    pub fn check_viewport_changed(&self) -> bool {
+        self.applied_viewport != self.logical_viewport()
+    }
+
     pub fn frame_env(&self, frame_time: Instant) -> FrameEnv {
         FrameEnv::default()
-            .with_dpi(self.window.dpi())
-            .with_viewport_size(self.window.inner_size().map(|size| size as f32))
+            .with_viewport_size(self.logical_viewport())
             .with_frame_time(frame_time)
     }
 
     /// Consume notifications and compare the actual inputs of the upcoming pass. A queued
     /// resize or scale notification may describe an older state than the live window.
     pub fn prepare_pass(&mut self, frame_time: Instant) -> (FrameEnv, EnvMask, &mut PlatformState) {
-        let dpi = self.window.dpi();
-        let viewport = self.window.inner_size().map(|size| size as f32);
+        let viewport = self.logical_viewport();
         let mut changes = std::mem::take(&mut self.pending_changes);
-        if self.applied_dpi != dpi {
-            changes |= EnvMask::DPI;
-            self.applied_dpi = dpi;
-        }
         if self.applied_viewport != viewport {
             changes |= EnvMask::VIEWPORT_SIZE;
             self.applied_viewport = viewport;
         }
         let env = FrameEnv::default()
-            .with_dpi(dpi)
             .with_viewport_size(viewport)
             .with_frame_time(frame_time);
         (env, changes, &mut self.platform)
@@ -101,8 +121,8 @@ impl WindowManager {
     ) -> WindowId {
         let id = window.id();
         debug_assert!(self.entry_for_node_mut(node).is_none());
-        let applied_dpi = window.dpi();
-        let applied_viewport = window.inner_size().map(|size| size as f32);
+        let applied_viewport =
+            logical_size_from_physical(window.inner_size(), window_scale_factor(&window));
         self.entries.insert(
             id,
             WindowEntry {
@@ -110,7 +130,6 @@ impl WindowManager {
                 window,
                 on_close_requested,
                 platform: PlatformState::default(),
-                applied_dpi,
                 applied_viewport,
                 pending_changes: EnvMask::empty(),
             },
@@ -179,5 +198,23 @@ impl WindowManager {
             .values()
             .find(|entry| entry.node == node)
             .map(|entry| &entry.window)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scale_normalization_and_logical_size_conversion_handle_valid_and_invalid_scales() {
+        assert_eq!(normalize_scale_factor(1.0), 1.0);
+        assert_eq!(normalize_scale_factor(1.5), 1.5);
+        assert_eq!(normalize_scale_factor(2.0), 2.0);
+        for invalid in [0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(normalize_scale_factor(invalid), 1.0);
+            assert_eq!(logical_size_from_physical([100, 80], invalid), [100.0, 80.0]);
+        }
+        assert_eq!(logical_size_from_physical([300, 150], 1.5), [200.0, 100.0]);
+        assert_eq!(logical_size_from_physical([800, 600], 2.0), [400.0, 300.0]);
     }
 }

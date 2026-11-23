@@ -4,7 +4,7 @@ use render_interface::*;
 
 fn texture() -> TextureSource {
     TextureSource::new(
-        TextureDescriptor::new([1, 1], wgpu::TextureFormat::Rgba8Unorm),
+        TextureDescriptor::fixed([1, 1], wgpu::TextureFormat::Rgba8Unorm),
         |_| panic!("assembly is CPU-only"),
     )
 }
@@ -56,7 +56,7 @@ fn frames_register_shared_definitions_again_and_rebuild_draw_records() {
     let t = texture();
     let hint = texture();
     let mask = MaskSource::new(
-        MaskDescriptor::new([1, 1], wgpu::TextureFormat::R8Unorm),
+        MaskDescriptor::fixed([1, 1], wgpu::TextureFormat::R8Unorm),
         |_| panic!("not GPU"),
     );
     let placed = Matrix4::new_translation(&nalgebra::Vector3::new(10., 20., 0.));
@@ -93,7 +93,7 @@ fn failed_frames_clear_definitions_on_begin_and_recover() {
         let t = texture();
         let conflict = TextureSource::with_id(
             t.id(),
-            TextureDescriptor::new([2, 2], wgpu::TextureFormat::Rgba8Unorm),
+            TextureDescriptor::fixed([2, 2], wgpu::TextureFormat::Rgba8Unorm),
             |_| Ok(()),
         );
         let mut draw = frame.draw(Matrix4::identity(), None, 1.);
@@ -121,7 +121,7 @@ fn mask_scopes_inherit_coverage_and_restore_sibling_state() {
     let texture = texture();
     let mesh = unit_quad();
     let mask = MaskSource::new(
-        MaskDescriptor::new([1, 1], wgpu::TextureFormat::R8Unorm),
+        MaskDescriptor::fixed([1, 1], wgpu::TextureFormat::R8Unorm),
         |_| panic!("CPU only"),
     );
     let translated = Matrix4::new_translation(&nalgebra::Vector3::new(3., 5., 0.));

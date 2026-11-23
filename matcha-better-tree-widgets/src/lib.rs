@@ -15,7 +15,7 @@ pub use color_rect::ColorRect;
 pub use image::{Image, ObjectFit};
 pub use padding::Padding;
 
-/// Edge widths in physical pixels.
+/// Edge widths in logical pixels.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct Sides {
     pub top: f32,

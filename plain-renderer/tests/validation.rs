@@ -116,7 +116,7 @@ impl Fixture {
         });
         let counts = calls.clone();
         let texture = TextureSource::new(
-            TextureDescriptor::new([1, 1], wgpu::TextureFormat::Rgba8Unorm),
+            TextureDescriptor::fixed([1, 1], wgpu::TextureFormat::Rgba8Unorm),
             move |mut ctx| {
                 counts[1].fetch_add(1, Ordering::SeqCst);
                 upload_texture(&mut ctx.gpu, &ctx.target, &rgba)
@@ -124,7 +124,7 @@ impl Fixture {
         );
         let counts = calls.clone();
         let mask = MaskSource::new(
-            MaskDescriptor::new([1, 1], wgpu::TextureFormat::R8Unorm),
+            MaskDescriptor::fixed([1, 1], wgpu::TextureFormat::R8Unorm),
             move |mut ctx| {
                 counts[2].fetch_add(1, Ordering::SeqCst);
                 upload_texture(&mut ctx.gpu, &ctx.target, &[255])
@@ -283,7 +283,7 @@ fn warm_cache_rejects_changed_descriptors_for_all_three_resource_kinds() {
             }
             1 => {
                 let mut descriptor = *fixture.texture.descriptor();
-                descriptor.size = [2, 1];
+                descriptor.size = TextureExtent::Fixed([2, 1]);
                 fixture
                     .scene
                     .resources
@@ -300,7 +300,7 @@ fn warm_cache_rejects_changed_descriptors_for_all_three_resource_kinds() {
             }
             2 => {
                 let mut descriptor = *fixture.mask.descriptor();
-                descriptor.size = [2, 1];
+                descriptor.size = TextureExtent::Fixed([2, 1]);
                 fixture
                     .scene
                     .resources
@@ -370,7 +370,7 @@ fn prepare_failure_preserves_old_residency_and_rolls_back_every_new_resource_kin
         .scene
         .resources
         .insert_texture(TextureSource::new(
-            TextureDescriptor::new([1, 1], wgpu::TextureFormat::Rgba8Unorm),
+            TextureDescriptor::fixed([1, 1], wgpu::TextureFormat::Rgba8Unorm),
             move |mut ctx| {
                 if counts.fetch_add(1, Ordering::SeqCst) == 0 {
                     return Err("deliberate failure after phase-zero preparation".into());

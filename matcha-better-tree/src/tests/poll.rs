@@ -11,7 +11,7 @@ use web_time::Instant;
 struct PollState {
     response: PollSummary,
     width: f32,
-    scopes: Vec<(Instant, f64, [f32; 2])>,
+    scopes: Vec<(Instant, [f32; 2])>,
     measures: usize,
     layouts: usize,
     renders: usize,
@@ -86,7 +86,7 @@ impl Widget for PollWidget {
         self.width = state.width;
         state
             .scopes
-            .push((ctx.frame_time(), ctx.dpi(), ctx.viewport_size()));
+            .push((ctx.frame_time(), ctx.viewport_size()));
         Lifecycle::Keep {
             update: state.response.update,
             next_poll: state.response.next_poll,
@@ -288,7 +288,7 @@ fn native_poll_uses_window_scope_and_skips_nested_windows() {
     let event_loop = HeadlessEventLoop::new();
     let mut open = windows::headless_factory(&event_loop);
     let now = Instant::now();
-    let env = FrameEnv::default().with_dpi(3.0).with_frame_time(now);
+    let env = FrameEnv::default().with_frame_time(now);
     let mut ui = WindowedUi::new();
     ui.try_update(&view, now, &mut open).unwrap();
     let outside = ui.tree().root().unwrap();
@@ -321,7 +321,7 @@ fn native_poll_uses_window_scope_and_skips_nested_windows() {
         UpdateResult::LAYOUT
     );
     assert_eq!(*order.lock().unwrap(), ["inner"]);
-    assert_eq!(state.lock().unwrap().scopes, [(now, 1.0, [240.0, 120.0])]);
+    assert_eq!(state.lock().unwrap().scopes, [(now, [240.0, 120.0])]);
     assert!(!ui.tree().node_ref(inner).unwrap().caches().has_layout());
     for id in [outside, outer, outer_content] {
         assert!(ui.tree().node_ref(id).unwrap().caches().has_layout());
