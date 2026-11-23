@@ -24,7 +24,8 @@ pub enum RenderError {
 
 /// Build a complete Scene for PlainRenderer (or another render-interface implementation).
 /// Call layout after geometry updates. This method does not schedule layout or GPU work.
-/// Pure draw definitions/IDs are reused; Backdrop subtrees are refreshed every call.
+/// Cached Draw definitions/IDs are reused; colors marked with `reads_backdrop` open a new
+/// Phase (when needed) and receive a fresh `TextureId` on every Scene build.
 /// Rebuild the Scene when its external background or target mapping changes: replaying a
 /// previously returned Scene keeps its immutable IDs, including those of snapshot readers.
 pub fn render(
@@ -55,7 +56,6 @@ pub(crate) fn render_subtree(
         root,
         Matrix4::identity(),
         None,
-        false,
         &mut ctx,
         &mut scene,
     )?;
@@ -83,7 +83,6 @@ fn render_node(
     id: NodeId,
     parent_transform: Matrix4<f32>,
     parent_mask: Option<PixelMaskIndex>,
-    inherited_backdrop: bool,
     ctx: &mut Context,
     scene: &mut Scene,
 ) -> Result<(), RenderError> {
@@ -92,37 +91,39 @@ fn render_node(
         return Ok(());
     }
     let placement = node.placement().expect("layout validated before rendering");
-    let backdrop = inherited_backdrop || node.body().uses_backdrop();
     let world = parent_transform * placement.affine();
     let child_count = node.child_count();
 
     let mut scoped = ctx.unobserved();
-    let draw = node.cached_or_render(placement.bounds(), backdrop, |widget, bounds| {
+    let draw = node.cached_or_render(placement.bounds(), |widget, bounds| {
         let (draw, reads) = scoped.observe_env_reads(|ctx| widget.render(bounds, ctx));
         resources::manage(draw).map(|draw| (draw, reads))
     })?;
 
-    // All generators for this widget see the snapshot before its own colors. Later
-    // dependent children get a new phase after those colors. Empty phases are reused.
-    if backdrop
-        && scene
-            .phases
-            .last()
-            .is_some_and(|phase| !phase.objects.is_empty())
-    {
-        scene.phases.push(Phase::default());
-    }
     let subtree_mask = match &draw.mask {
         Some(mask) => Some(push_pixel_mask(scene, world, mask, parent_mask)?),
         None => parent_mask,
     };
     for color in &draw.color {
+        if color.reads_backdrop
+            && scene
+                .phases
+                .last()
+                .is_some_and(|phase| !phase.objects.is_empty())
+        {
+            scene.phases.push(Phase::default());
+        }
         let color_mask = match &color.mask {
             Some(mask) => Some(push_pixel_mask(scene, world, mask, subtree_mask)?),
             None => subtree_mask,
         };
         let mesh = scene.resources.share_mesh(&color.mesh)?;
-        let texture = scene.resources.share_texture(&color.texture)?;
+        let texture = if color.reads_backdrop {
+            let fresh = resources::fresh_texture(&color.texture);
+            scene.resources.share_texture(&fresh)?
+        } else {
+            scene.resources.share_texture(&color.texture)?
+        };
         scene
             .phases
             .last_mut()
@@ -143,7 +144,7 @@ fn render_node(
             .node_ref(id)
             .expect("live render tree")
             .child_id_at_z_order_index(index);
-        render_node(tree, child, world, subtree_mask, backdrop, ctx, scene)?;
+        render_node(tree, child, world, subtree_mask, ctx, scene)?;
     }
     Ok(())
 }

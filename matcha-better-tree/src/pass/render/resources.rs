@@ -62,7 +62,7 @@ fn fresh_mesh(source: &MeshSource) -> MeshSource {
     MeshSource::new(*source.descriptor(), move |ctx| source.prepare(ctx)).with_output_layout(layout)
 }
 
-fn fresh_texture(source: &TextureSource) -> TextureSource {
+pub(super) fn fresh_texture(source: &TextureSource) -> TextureSource {
     let source = source.clone();
     let layout = source.output_layout();
     TextureSource::new(*source.descriptor(), move |ctx| source.prepare(ctx))
@@ -101,6 +101,7 @@ mod tests {
                 transform: Matrix4::identity(),
                 opacity: 1.0,
                 mask: None,
+                reads_backdrop: false,
             }]
             .into(),
             mask: Some(Mask {
@@ -142,6 +143,7 @@ mod tests {
                     transform: Matrix4::identity(),
                     opacity: 1.0,
                     mask: None,
+                    reads_backdrop: false,
                 },
                 Color {
                     mesh: conflicting,
@@ -149,6 +151,7 @@ mod tests {
                     transform: Matrix4::identity(),
                     opacity: 1.0,
                     mask: None,
+                    reads_backdrop: false,
                 },
             ]
             .into(),
@@ -186,6 +189,7 @@ mod tests {
                     transform: Matrix4::identity(),
                     opacity: 1.0,
                     mask: Some(mask_template.clone()),
+                    reads_backdrop: false,
                 },
                 Color {
                     mesh: mesh.clone(),
@@ -197,6 +201,7 @@ mod tests {
                         mask: other_mask.clone(),
                         transform: Matrix4::identity(),
                     }),
+                    reads_backdrop: false,
                 },
             ]
             .into(),
@@ -246,6 +251,7 @@ mod tests {
                     mask: conflicting,
                     transform: Matrix4::identity(),
                 }),
+                reads_backdrop: false,
             }]
             .into(),
             mask: Some(Mask {

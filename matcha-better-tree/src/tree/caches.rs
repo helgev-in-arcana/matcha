@@ -93,11 +93,10 @@ impl NodeCaches {
 
     pub fn cached_or_render<E>(
         &mut self,
-        refresh: bool,
         render: impl FnOnce() -> Result<(Draw, EnvMask), E>,
     ) -> Result<&Draw, E> {
         self.render
-            .get_or_try_insert_with((), refresh, render)
+            .get_or_try_insert_with((), false, render)
             .map(|(draw, _)| draw)
     }
 

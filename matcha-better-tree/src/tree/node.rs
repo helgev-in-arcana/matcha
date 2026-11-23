@@ -269,12 +269,10 @@ impl UiNode {
     pub fn cached_or_render<E>(
         &mut self,
         bounds: Bounds,
-        refresh: bool,
         render: impl FnOnce(&dyn AnyWidget, Bounds) -> Result<(Draw, EnvMask), E>,
     ) -> Result<&Draw, E> {
         let body = self.body.as_deref().expect("live node has a mounted body");
-        self.caches
-            .cached_or_render(refresh, || render(body, bounds))
+        self.caches.cached_or_render(|| render(body, bounds))
     }
 
     #[cfg(test)]

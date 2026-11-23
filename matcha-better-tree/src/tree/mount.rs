@@ -141,7 +141,6 @@ pub trait AnyWidget: utils::MaybeSendSync {
         layout: &mut dyn ChildLayout,
         ctx: &mut Context,
     );
-    fn uses_backdrop(&self) -> bool;
     fn render(&self, bounds: Bounds, ctx: &mut Context) -> Draw;
 }
 
@@ -245,9 +244,5 @@ impl<W: Widget> AnyWidget for Mounted<W> {
 
     fn render(&self, bounds: Bounds, ctx: &mut Context) -> Draw {
         self.widget.render(bounds, ctx)
-    }
-
-    fn uses_backdrop(&self) -> bool {
-        self.widget.uses_backdrop()
     }
 }

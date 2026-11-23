@@ -22,7 +22,7 @@ struct ReadView {
     reads: [EnvMask; 3],
     children: Vec<ReadView>,
     draw: Draw,
-    backdrop: bool,
+    update_result: UpdateResult,
 }
 
 impl ReadView {
@@ -32,7 +32,7 @@ impl ReadView {
             reads,
             children,
             draw: Draw::default(),
-            backdrop: false,
+            update_result: UpdateResult::empty(),
         }
     }
 }
@@ -40,7 +40,6 @@ impl ReadView {
 struct ReadWidget {
     reads: [EnvMask; 3],
     draw: Draw,
-    backdrop: bool,
 }
 
 impl View for ReadView {
@@ -55,7 +54,6 @@ impl View for ReadView {
         ReadWidget {
             reads: self.reads,
             draw: self.draw.clone(),
-            backdrop: self.backdrop,
         }
     }
 }
@@ -68,9 +66,8 @@ impl Widget for ReadWidget {
             ctx.child(child);
         }
         self.draw = view.draw.clone();
-        self.backdrop = view.backdrop;
         // Changing which getters this fixture reads must not change cache policy.
-        UpdateResult::empty()
+        view.update_result
     }
     fn input(&mut self, _: Bounds, _: &DeviceEvent, ctx: &mut Context) -> InputResult {
         read(EnvMask::all(), ctx);
@@ -100,9 +97,6 @@ impl Widget for ReadWidget {
             child.layout(position(Matrix4::identity()), ctx);
         });
         read(self.reads[1] & EnvMask::FRAME_TIME, ctx);
-    }
-    fn uses_backdrop(&self) -> bool {
-        self.backdrop
     }
     fn render(&self, _: Bounds, ctx: &mut Context) -> Draw {
         read(self.reads[2], ctx);
@@ -486,7 +480,7 @@ fn direct_window_render_requires_layout_at_the_live_viewport_even_without_reader
 }
 
 #[test]
-fn failed_resource_preparation_retains_previous_render_cache_and_dependencies() {
+fn failed_resource_preparation_does_not_publish_cache_or_dependencies() {
     use crate::widget::Color;
     use render_interface::{MeshDescriptor, MeshSource, TextureDescriptor, TextureSource};
 
@@ -496,13 +490,13 @@ fn failed_resource_preparation_retains_previous_render_cache_and_dependencies() 
         |_| Ok(()),
     );
     let mut view = ReadView::new(1, [EnvMask::FRAME_TIME; 3], vec![]);
-    view.backdrop = true;
     view.draw.color.push(Color {
         mesh: mesh.clone(),
         texture,
         transform: Matrix4::identity(),
         opacity: 1.0,
         mask: None,
+        reads_backdrop: false,
     });
     let mut services = Services::new();
     let env = FrameEnv::default();
@@ -511,20 +505,17 @@ fn failed_resource_preparation_retains_previous_render_cache_and_dependencies() 
     layout::layout(&mut tree, bounds(), env, &mut services);
     render::render(&mut tree, env, &mut services).unwrap();
     let root = tree.root().unwrap();
-    let old_mesh = tree
-        .node_ref(root)
-        .unwrap()
-        .caches()
-        .render_draw()
-        .unwrap()
-        .color[0]
-        .mesh
-        .id();
+    {
+        let caches = tree.node_ref(root).unwrap().caches();
+        assert!(caches.render_draw().is_some());
+        assert_eq!(caches.render_deps(), Some(EnvMask::FRAME_TIME));
+    }
 
     let mut conflicting = view.draw.color[0].clone();
     conflicting.mesh = MeshSource::with_id(mesh.id(), MeshDescriptor::triangles(6, 0), |_| Ok(()));
     view.draw.color.push(conflicting);
     view.reads[2] = EnvMask::VIEWPORT_SIZE;
+    view.update_result = UpdateResult::RENDER;
     tree.update(&view, env, &mut services);
     for _ in 0..2 {
         assert!(matches!(
@@ -532,8 +523,8 @@ fn failed_resource_preparation_retains_previous_render_cache_and_dependencies() 
             Err(RenderError::Resource(_))
         ));
         let caches = tree.node_ref(root).unwrap().caches();
-        assert_eq!(caches.render_draw().unwrap().color[0].mesh.id(), old_mesh);
-        assert_eq!(caches.render_deps(), Some(EnvMask::FRAME_TIME));
+        assert!(caches.render_draw().is_none());
+        assert_eq!(caches.render_deps(), None);
     }
     view.draw.color.pop();
     view.reads[2] = EnvMask::empty();

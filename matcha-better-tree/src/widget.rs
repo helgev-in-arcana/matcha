@@ -263,17 +263,10 @@ pub trait Widget: Any + utils::MaybeSendSync {
         ctx: &mut Context,
     );
 
-    /// Whether any source returned by render reads the phase-start snapshot (Backdrop).
-    /// The minimal pipeline refreshes this widget and its descendants on every Scene build,
-    /// since earlier siblings and the renderer's external initial image can change independently.
-    fn uses_backdrop(&self) -> bool {
-        false
-    }
-
     /// Produce widget-local drawing definitions. The framework assigns the submitted content
     /// IDs and retains them while the draw cache is valid. Generators must capture immutable
     /// parameters; mutable external resources require an explicit update result.
-    /// If any generator reads the snapshot, uses_backdrop must return true.
+    /// Any color generator reading the phase-start snapshot must mark `Color::reads_backdrop`.
     fn render(&self, bounds: Bounds, ctx: &mut Context) -> Draw;
 }
 
@@ -442,6 +435,10 @@ pub struct Color {
     /// Coverage applied only to this Color, composed under any enclosing [`Draw::mask`].
     /// `mask.transform` is mask-local -> widget-local, matching [`Draw::mask`].
     pub mask: Option<Mask>,
+    /// Whether `texture` reads the phase-start snapshot.
+    /// Scene assembly opens a new `Phase` before this Color (when the current phase is non-empty)
+    /// and assigns a fresh `TextureId` on each Scene build while retaining this widget's `Draw` cache.
+    pub reads_backdrop: bool,
 }
 
 #[derive(Clone)]
