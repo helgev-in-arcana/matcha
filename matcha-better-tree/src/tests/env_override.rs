@@ -30,13 +30,13 @@ impl Widget for LocalViewportProbeWidget {
         InputResult::default()
     }
 
-    fn measure(&self, _: Constraints, _: Children<'_>, ctx: &mut Context) -> Bounds {
+    fn measure(&self, _: Constraints, _: Children<'_>, ctx: &mut Context) -> Measured {
         record_scope(&self.0, "measure", ctx);
         self.0.lock().unwrap().measure_calls += 1;
-        Bounds {
+        Measured::exact(Bounds {
             x: ctx.viewport_size()[0],
             ..bounds()
-        }
+        })
     }
 
     fn layout(&self, bounds: Bounds, _: Children<'_>, ctx: &mut Context) {
@@ -77,8 +77,8 @@ impl Widget for LocalViewportParentWidget {
         InputResult::default()
     }
 
-    fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Bounds {
-        Bounds::default()
+    fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Measured {
+        Measured::default()
     }
 
     fn layout(&self, _: Bounds, mut children: Children<'_>, ctx: &mut Context) {
@@ -88,7 +88,7 @@ impl Widget for LocalViewportParentWidget {
             let mut check_widths = |ctx: &mut Context, widths: [f32; 3]| {
                 for width in widths {
                     let mut child_ctx = ctx.reborrow().with_viewport_size([width, 80.0]);
-                    let measured = child.measure(Constraints::default(), &mut child_ctx);
+                    let measured = child.measure_size(Constraints::default(), &mut child_ctx);
                     assert_eq!(measured.x, width);
                     child.layout(position(Matrix4::identity()), &mut child_ctx);
                 }

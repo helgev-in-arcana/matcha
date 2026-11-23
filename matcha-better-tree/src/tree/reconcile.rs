@@ -11,7 +11,7 @@ use crate::arena::Id as NodeId;
 use crate::context::Context;
 use crate::env::FrameEnv;
 use crate::services::Services;
-use crate::widget::{ChildLink, UpdateResult, View, WidgetPhase};
+use crate::widget::{ChildLink, DynView, UpdateResult, View, WidgetPhase};
 use crate::window::config::WindowSpec;
 use host::{ReconcileCtx, ReconcileHost, StandaloneHost};
 
@@ -237,6 +237,20 @@ impl<'a, 'env, P> DeclContext<'a, 'env, P> {
     /// Changing only the z-index preserves layout, polling order, and widget identity.
     /// A retiring child keeps its last declared z-index until removal or revival.
     pub fn child_with_z_index<V: View>(&mut self, view: &'a V, data: P, z_index: i32) {
+        self.push_child(view, data, z_index);
+    }
+
+    /// Declare a type-erased child [`DynView`] and parent child data.
+    pub fn child_dyn_with(&mut self, view: &'a DynView, data: P) {
+        self.child_dyn_with_z_index(view, data, 0);
+    }
+
+    /// Declare a type-erased child [`DynView`], parent child data, and stacking order.
+    pub fn child_dyn_with_z_index(&mut self, view: &'a DynView, data: P, z_index: i32) {
+        self.push_child(view.as_any_view(), data, z_index);
+    }
+
+    fn push_child(&mut self, view: &'a dyn AnyView, data: P, z_index: i32) {
         let key = view.ui_key();
         let declaration = &mut *self.declaration;
         debug_assert!(
@@ -262,6 +276,11 @@ impl<'a> DeclContext<'a, '_> {
     /// Declare a child of a parent whose child properties are unit.
     pub fn child<V: View>(&mut self, view: &'a V) {
         self.child_with(view, ());
+    }
+
+    /// Declare a type-erased child [`DynView`] of a parent whose child properties are unit.
+    pub fn child_dyn(&mut self, view: &'a DynView) {
+        self.child_dyn_with(view, ());
     }
 
     pub(crate) fn declare_window<V: View>(&mut self, spec: WindowSpec<'a>, content: &'a V) {

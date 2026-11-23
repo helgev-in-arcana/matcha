@@ -2,6 +2,7 @@ use super::*;
 
 #[derive(Default)]
 struct Calls {
+    builds: usize,
     updates: usize,
     measures: usize,
     layouts: usize,
@@ -51,6 +52,7 @@ impl View for NodeView {
         Some(self.key)
     }
     fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
+        self.calls.lock().unwrap().builds += 1;
         self.declare_children(ctx);
         NodeWidget {
             width: self.width,
@@ -81,11 +83,11 @@ impl Widget for NodeWidget {
         constraints: Constraints,
         mut children: Children<'_>,
         ctx: &mut Context,
-    ) -> Bounds {
+    ) -> Measured {
         self.calls.lock().unwrap().measures += 1;
         let mut x = self.width;
-        children.for_each(|_, mut child| x += child.measure(constraints, ctx).x);
-        Bounds { x, ..bounds() }
+        children.for_each(|_, mut child| x += child.measure_size(constraints, ctx).x);
+        Measured::exact(Bounds { x, ..bounds() })
     }
     fn layout(&self, assigned: Bounds, mut children: Children<'_>, ctx: &mut Context) {
         self.calls.lock().unwrap().layouts += 1;
@@ -402,11 +404,11 @@ impl Widget for AlternateWidget {
     fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputResult {
         InputResult::default()
     }
-    fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Bounds {
-        Bounds {
+    fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Measured {
+        Measured::exact(Bounds {
             x: self.0,
             ..bounds()
-        }
+        })
     }
     fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}
     fn render(&self, _: Bounds, _: &mut Context) -> Draw {
@@ -434,4 +436,124 @@ fn same_key_type_rebuild_reports_layout_change_at_the_reused_arena_slot() {
         assert_cached(&tree, id, false);
     }
     assert_eq!(warm(&mut tree, root).x, 20.0);
+}
+
+#[test]
+fn dyn_view_preserves_identity_and_replaces_on_type_change_at_same_key() {
+    struct DynHost(Vec<DynView>);
+    struct DynHostWidget;
+
+    impl View for DynHost {
+        type ChildData = ();
+
+        fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
+            for child in &self.0 {
+                ctx.child_dyn(child);
+            }
+            DynHostWidget
+        }
+    }
+
+    impl Widget for DynHostWidget {
+        type V = DynHost;
+
+        fn update<'a>(&mut self, view: &'a Self::V, ctx: &mut DeclContext<'a, '_>) -> UpdateResult {
+            for child in &view.0 {
+                ctx.child_dyn(child);
+            }
+            UpdateResult::empty()
+        }
+
+        fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputResult {
+            InputResult::default()
+        }
+
+        fn measure(
+            &self,
+            constraints: Constraints,
+            mut children: Children<'_>,
+            ctx: &mut Context,
+        ) -> Measured {
+            let mut total = 0.0;
+            children.for_each(|_, mut child| total += child.measure_size(constraints, ctx).x);
+            Measured::exact(Bounds::xy(total, 10.0))
+        }
+
+        fn layout(&self, _: Bounds, mut children: Children<'_>, ctx: &mut Context) {
+            children.for_each(|_, mut child| {
+                let bounds = child.measure_size(Constraints::default(), ctx);
+                child.layout(
+                    Position {
+                        bounds,
+                        affine: Matrix4::identity(),
+                    },
+                    ctx,
+                );
+            });
+        }
+
+        fn render(&self, _: Bounds, _: &mut Context) -> Draw {
+            Draw::default()
+        }
+    }
+
+    let calls_a = Arc::new(Mutex::new(Calls::default()));
+    let calls_b = Arc::new(Mutex::new(Calls::default()));
+    let node = |key, width, calls: &Arc<Mutex<Calls>>| NodeView {
+        key,
+        width,
+        children: vec![],
+        alternate_child: None,
+        calls: Arc::clone(calls),
+    };
+
+    let mut tree = Tree::new();
+    let mut services = Services::new();
+    let env = FrameEnv::default();
+    tree.update(
+        &DynHost(vec![
+            DynView::new(node(1, 10.0, &calls_a)),
+            DynView::new(AlternateView { key: 2, width: 25.0 }),
+            DynView::new(node(3, 15.0, &calls_b)),
+        ]),
+        env,
+        &mut services,
+    );
+    let root = tree.root().unwrap();
+    let id_1 = child_at(&tree, root, 0);
+    let id_2 = child_at(&tree, root, 1);
+    let id_3 = child_at(&tree, root, 2);
+    assert_eq!(measure_test(&mut tree, root, Constraints::default(), env, &mut services).x, 50.0);
+
+    // Reorder heterogeneous keyed DynView children without rebuilding nodes.
+    tree.update(
+        &DynHost(vec![
+            DynView::new(node(3, 15.0, &calls_b)),
+            DynView::new(AlternateView { key: 2, width: 30.0 }),
+            DynView::new(node(1, 10.0, &calls_a)),
+        ]),
+        env,
+        &mut services,
+    );
+    assert_eq!(child_at(&tree, root, 0), id_3);
+    assert_eq!(child_at(&tree, root, 1), id_2);
+    assert_eq!(child_at(&tree, root, 2), id_1);
+    assert_eq!(calls_a.lock().unwrap().builds, 1);
+    assert_eq!(calls_b.lock().unwrap().builds, 1);
+    assert_eq!(measure_test(&mut tree, root, Constraints::default(), env, &mut services).x, 55.0);
+
+    // Replacing key 2 with a different concrete View type rebuilds in the same arena slot.
+    let calls_replaced = Arc::new(Mutex::new(Calls::default()));
+    tree.update(
+        &DynHost(vec![
+            DynView::new(node(3, 15.0, &calls_b)),
+            DynView::new(node(2, 40.0, &calls_replaced)),
+            DynView::new(node(1, 10.0, &calls_a)),
+        ]),
+        env,
+        &mut services,
+    );
+    assert_eq!(child_at(&tree, root, 1), id_2);
+    assert_eq!(calls_replaced.lock().unwrap().builds, 1);
+    assert_eq!(measure_test(&mut tree, root, Constraints::default(), env, &mut services).x, 65.0);
 }

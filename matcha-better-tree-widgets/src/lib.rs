@@ -9,11 +9,88 @@ use render_interface::{TextureSource, unit_quad};
 
 pub mod color_rect;
 pub mod image;
+pub mod layout;
 pub mod padding;
 
 pub use color_rect::ColorRect;
 pub use image::{Image, ObjectFit};
+pub use layout::{Column, Container, JustifyContent, Row, Wrap};
+pub use matcha_better_tree::{
+    metrics::Measured,
+    sizing::{AlignItems, Length, Sizing},
+    widget::DynView,
+};
 pub use padding::Padding;
+
+/// Generate fluent CSS box-sizing builder methods forwarding to a widget's [`Sizing`] field.
+#[macro_export]
+macro_rules! sizing_builders {
+    () => {
+        $crate::sizing_builders!(sizing);
+    };
+    ($($field:ident).+) => {
+        /// Replace all box sizing hints at once.
+        pub fn sizing(mut self, sizing: $crate::Sizing) -> Self {
+            self.$($field).+ = sizing;
+            self
+        }
+
+        pub fn width(mut self, v: $crate::Length) -> Self {
+            self.$($field).+.width = v;
+            self
+        }
+
+        pub fn height(mut self, v: $crate::Length) -> Self {
+            self.$($field).+.height = v;
+            self
+        }
+
+        pub fn min_width(mut self, v: $crate::Length) -> Self {
+            self.$($field).+.min_width = v;
+            self
+        }
+
+        pub fn min_height(mut self, v: $crate::Length) -> Self {
+            self.$($field).+.min_height = v;
+            self
+        }
+
+        pub fn max_width(mut self, v: $crate::Length) -> Self {
+            self.$($field).+.max_width = v;
+            self
+        }
+
+        pub fn max_height(mut self, v: $crate::Length) -> Self {
+            self.$($field).+.max_height = v;
+            self
+        }
+
+        pub fn aspect_ratio(mut self, ratio: f32) -> Self {
+            self.$($field).+.aspect_ratio = Some(ratio);
+            self
+        }
+
+        pub fn grow(mut self, weight: f32) -> Self {
+            self.$($field).+.grow = weight;
+            self
+        }
+
+        pub fn shrink(mut self, weight: f32) -> Self {
+            self.$($field).+.shrink = weight;
+            self
+        }
+
+        pub fn align_self(mut self, align: $crate::AlignItems) -> Self {
+            self.$($field).+.align_self = Some(align);
+            self
+        }
+
+        pub fn order(mut self, order: i32) -> Self {
+            self.$($field).+.order = order;
+            self
+        }
+    };
+}
 
 /// Edge widths in logical pixels.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
@@ -36,10 +113,14 @@ impl Sides {
 }
 
 fn fixed_bounds(size: [f32; 2], constraints: Constraints) -> Bounds {
+    constraints.clamp(Bounds::xy(size[0], size[1]))
+}
+
+pub(crate) fn bounds_max(a: Bounds, b: Bounds) -> Bounds {
     Bounds {
-        x: size[0].clamp(constraints.x[0], constraints.x[1]),
-        y: size[1].clamp(constraints.y[0], constraints.y[1]),
-        z: 0.0,
+        x: a.x.max(b.x),
+        y: a.y.max(b.y),
+        z: a.z.max(b.z),
     }
 }
 

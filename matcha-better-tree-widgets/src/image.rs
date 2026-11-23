@@ -5,7 +5,8 @@ use std::sync::{Arc, OnceLock};
 use ::image::{DynamicImage, RgbaImage, imageops::FilterType};
 use matcha_better_tree::{
     context::Context,
-    metrics::{Bounds, Constraints, Point},
+    metrics::{Bounds, Constraints, Measured, Point},
+    sizing::Sizing,
     tree::reconcile::DeclContext,
     widget::{Children, Draw, InputResult, UpdateResult, View, Widget},
 };
@@ -64,6 +65,7 @@ pub struct Image {
     bytes: Arc<[u8]>,
     size: [f32; 2],
     fit: ObjectFit,
+    sizing: Sizing,
     key: Option<u64>,
 }
 
@@ -73,9 +75,12 @@ impl Image {
             bytes,
             size: [width, height],
             fit: ObjectFit::default(),
+            sizing: Sizing::default(),
             key: None,
         }
     }
+
+    crate::sizing_builders!();
 
     pub fn fit(mut self, fit: ObjectFit) -> Self {
         self.fit = fit;
@@ -100,6 +105,7 @@ impl View for Image {
             bytes: Arc::clone(&self.bytes),
             size: self.size,
             fit: self.fit,
+            sizing: self.sizing,
             decoded: OnceLock::new(),
         }
     }
@@ -109,6 +115,7 @@ struct ImageWidget {
     bytes: Arc<[u8]>,
     size: [f32; 2],
     fit: ObjectFit,
+    sizing: Sizing,
     // Cache decoding (including failure) across changes to layout and fit.
     decoded: OnceLock<Option<DynamicImage>>,
 }
@@ -127,11 +134,16 @@ impl Widget for ImageWidget {
             self.fit = view.fit;
             update |= UpdateResult::RENDER;
         }
-        if self.size != view.size {
+        if self.size != view.size || self.sizing != view.sizing {
             self.size = view.size;
+            self.sizing = view.sizing;
             update |= UpdateResult::LAYOUT;
         }
         update
+    }
+
+    fn sizing(&self) -> Sizing {
+        self.sizing
     }
 
     fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputResult {
@@ -142,8 +154,10 @@ impl Widget for ImageWidget {
         false
     }
 
-    fn measure(&self, constraints: Constraints, _: Children<'_>, _: &mut Context) -> Bounds {
-        fixed_bounds(self.size, constraints)
+    fn measure(&self, constraints: Constraints, _: Children<'_>, _: &mut Context) -> Measured {
+        let inner = self.sizing.content_constraints(constraints);
+        let content = fixed_bounds(self.size, inner);
+        self.sizing.measured(constraints, Measured::exact(content))
     }
 
     fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}

@@ -185,12 +185,17 @@ fn a_replacement_and_its_exiting_predecessor_both_get_their_measured_space() {
         fn poll(&mut self, _: PollInfo, _: &mut Context) -> Lifecycle {
             Lifecycle::default() // Keep the old key alive during the replacement.
         }
-        fn measure(&self, c: Constraints, _: Children<'_>, _: &mut Context) -> Bounds {
-            Bounds {
+        fn measure(
+            &self,
+            c: Constraints,
+            _: Children<'_>,
+            _: &mut Context,
+        ) -> matcha_better_tree::metrics::Measured {
+            matcha_better_tree::metrics::Measured::exact(Bounds {
                 x: self.width.min(c.x[1]),
                 y: 1.0,
                 z: 0.0,
-            }
+            })
         }
         fn layout(&self, b: Bounds, _: Children<'_>, _: &mut Context) {
             self.placements

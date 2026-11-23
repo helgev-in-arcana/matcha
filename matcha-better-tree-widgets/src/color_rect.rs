@@ -1,7 +1,8 @@
 //! Fixed-size rectangular fill with optional square borders.
 
 use matcha_better_tree::context::Context;
-use matcha_better_tree::metrics::{Bounds, Constraints, Point};
+use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Point};
+use matcha_better_tree::sizing::Sizing;
 use matcha_better_tree::tree::reconcile::DeclContext;
 use matcha_better_tree::widget::{Children, Draw, InputResult, UpdateResult, View, Widget};
 use matcha_window::event::device_event::DeviceEvent;
@@ -28,9 +29,12 @@ impl ColorRect {
                 fill: [1.0; 4],
                 border: Sides::default(),
                 border_color: [0.0; 4],
+                sizing: Sizing::default(),
             },
         }
     }
+
+    crate::sizing_builders!(rect.sizing);
 
     /// Set the fill as straight linear RGBA in the range 0 to 1.
     pub fn color(mut self, rgba: [f32; 4]) -> Self {
@@ -69,6 +73,7 @@ struct RectWidget {
     fill: [f32; 4],
     border: Sides,
     border_color: [f32; 4],
+    sizing: Sizing,
 }
 
 impl Widget for RectWidget {
@@ -77,7 +82,7 @@ impl Widget for RectWidget {
     fn update<'a>(&mut self, view: &'a ColorRect, _: &mut DeclContext<'a, '_>) -> UpdateResult {
         let next = view.rect;
         let mut flags = UpdateResult::empty();
-        if self.size != next.size {
+        if self.size != next.size || self.sizing != next.sizing {
             flags |= UpdateResult::LAYOUT;
         }
         if self.fill != next.fill
@@ -90,6 +95,10 @@ impl Widget for RectWidget {
         flags
     }
 
+    fn sizing(&self) -> Sizing {
+        self.sizing
+    }
+
     fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputResult {
         InputResult::default()
     }
@@ -98,8 +107,10 @@ impl Widget for RectWidget {
         false
     }
 
-    fn measure(&self, c: Constraints, _: Children<'_>, _: &mut Context) -> Bounds {
-        fixed_bounds(self.size, c)
+    fn measure(&self, c: Constraints, _: Children<'_>, _: &mut Context) -> Measured {
+        let inner = self.sizing.content_constraints(c);
+        let content = fixed_bounds(self.size, inner);
+        self.sizing.measured(c, Measured::exact(content))
     }
 
     fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}

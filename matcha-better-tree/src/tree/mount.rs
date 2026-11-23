@@ -10,7 +10,8 @@ use super::reconcile::host::ReconcileCtx;
 use super::reconcile::{Candidate, Declaration};
 use crate::arena::Id as NodeId;
 use crate::context::Context;
-use crate::metrics::{Bounds, Constraints, Point};
+use crate::metrics::{Bounds, Constraints, Measured, Point};
+use crate::sizing::Sizing;
 use crate::widget::{
     ChildLayout, ChildLink, Children, Draw, InputResult, Lifecycle, PollInfo, UpdateResult, View,
     Widget, WidgetPhase,
@@ -125,13 +126,14 @@ pub trait AnyWidget: utils::MaybeSendSync {
     fn input(&mut self, bounds: Bounds, event: &DeviceEvent, ctx: &mut Context) -> InputResult;
     fn poll(&mut self, info: PollInfo, ctx: &mut Context) -> Lifecycle;
     fn is_inside(&self, b: Bounds, p: Point, ctx: &mut Context) -> bool;
+    fn sizing(&self) -> Sizing;
     fn measure(
         &self,
         constraints: Constraints,
         tree: &mut Tree,
         layout: &mut dyn ChildLayout,
         ctx: &mut Context,
-    ) -> Bounds;
+    ) -> Measured;
     fn layout(
         &self,
         bounds: Bounds,
@@ -212,13 +214,17 @@ impl<W: Widget> AnyWidget for Mounted<W> {
         self.widget.is_inside(b, p, ctx)
     }
 
+    fn sizing(&self) -> Sizing {
+        self.widget.sizing()
+    }
+
     fn measure(
         &self,
         constraints: Constraints,
         tree: &mut Tree,
         layout: &mut dyn ChildLayout,
         ctx: &mut Context,
-    ) -> Bounds {
+    ) -> Measured {
         self.widget.measure(
             constraints,
             Children::new(&self.children, tree, layout),

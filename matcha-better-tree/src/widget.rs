@@ -7,8 +7,10 @@ use web_time::Instant;
 
 use crate::arena::Id as NodeId;
 use crate::context::Context;
-use crate::metrics::{Bounds, Constraints, Point, Position};
+use crate::metrics::{Bounds, Constraints, Measured, Point, Position};
+use crate::sizing::Sizing;
 use crate::tree::Tree;
+use crate::tree::mount::AnyView;
 use crate::tree::reconcile::DeclContext;
 
 const COLOR_SMALLVEC: usize = 2;
@@ -29,7 +31,7 @@ pub(crate) trait ChildLayout: 'static {
         id: NodeId,
         constraints: Constraints,
         ctx: &mut Context,
-    ) -> Bounds;
+    ) -> Measured;
     fn layout(&mut self, tree: &mut Tree, id: NodeId, position: Position, ctx: &mut Context);
     fn is_inside(
         &mut self,
@@ -106,8 +108,22 @@ pub struct Child<'a> {
 }
 
 impl Child<'_> {
-    pub fn measure(&mut self, constraints: Constraints, ctx: &mut Context) -> Bounds {
+    pub fn measure(&mut self, constraints: Constraints, ctx: &mut Context) -> Measured {
         self.layout.measure(self.tree, self.id, constraints, ctx)
+    }
+
+    /// Measure this child and return only its [`Measured::preferred`] bounds.
+    pub fn measure_size(&mut self, constraints: Constraints, ctx: &mut Context) -> Bounds {
+        self.measure(constraints, ctx).preferred
+    }
+
+    /// Sizing hints reported by the mounted child widget via [`Widget::sizing`].
+    pub fn sizing(&self) -> Sizing {
+        self.tree
+            .node_ref(self.id)
+            .expect("live child")
+            .body()
+            .sizing()
     }
 
     /// Place the child using bounds in its own coordinates and an affine mapping to its parent.
@@ -147,6 +163,20 @@ pub trait View: Any {
 
     fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_, Self::ChildData>)
     -> impl Widget<V = Self>;
+}
+
+/// Type-erased owned [`View`] declaration, preserving the inner view's concrete type and key
+/// during sibling reconciliation without inserting an extra wrapper node in the tree.
+pub struct DynView(Box<dyn AnyView>);
+
+impl DynView {
+    pub fn new<V: View>(view: V) -> Self {
+        Self(Box::new(view))
+    }
+
+    pub(crate) fn as_any_view(&self) -> &dyn AnyView {
+        self.0.as_ref()
+    }
 }
 
 pub trait Widget: Any + utils::MaybeSendSync {
@@ -203,16 +233,23 @@ pub trait Widget: Any + utils::MaybeSendSync {
         (0.0 <= p.x && p.x <= b.x) && (0.0 <= p.y && p.y <= b.y) && (0.0 <= p.z && p.z <= b.z)
     }
 
-    /// Measure local bounds. A cached result includes the environment dependencies of
-    /// every child result used by this call, including repeated or cached measurements.
-    /// Placing children during measurement also makes this work sensitive to window
-    /// metric changes, since a subsequent layout can choose a different placement order.
+    /// Intrinsic and flex sizing hints inspected by container layouts via [`Child::sizing`].
+    /// Widget changes affecting this value must report [`UpdateResult::LAYOUT`].
+    fn sizing(&self) -> Sizing {
+        Sizing::default()
+    }
+
+    /// Measure local bounds range (`min`..=`max`) and `preferred` size within `constraints`.
+    /// A cached result includes the environment dependencies of every child result used by
+    /// this call, including repeated or cached measurements. Placing children during
+    /// measurement also makes this work sensitive to window metric changes, since a subsequent
+    /// layout can choose a different placement order.
     fn measure(
         &self,
         constraints: Constraints,
         children: Children<'_, <Self::V as View>::ChildData>,
         ctx: &mut Context,
-    ) -> Bounds;
+    ) -> Measured;
 
     /// Lay out this widget's children using its assigned local bounds.
     /// Any child placements passed to [`Child::layout`] are relative to this widget.

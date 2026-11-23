@@ -24,13 +24,13 @@ impl Widget for ViewportWidthWidget {
         InputResult::default()
     }
 
-    fn measure(&self, _: Constraints, _: Children<'_>, ctx: &mut Context) -> Bounds {
+    fn measure(&self, _: Constraints, _: Children<'_>, ctx: &mut Context) -> Measured {
         record_scope(&self.0, "measure", ctx);
         self.0.lock().unwrap().measure_calls += 1;
-        Bounds {
+        Measured::exact(Bounds {
             x: ctx.viewport_size()[0],
             ..bounds()
-        }
+        })
     }
 
     fn layout(&self, bounds: Bounds, _: Children<'_>, ctx: &mut Context) {
@@ -204,4 +204,58 @@ fn failed_generation_keeps_the_previous_key_and_value_and_can_be_retried() {
             .is_err()
     );
     assert!(cache.value().is_none());
+}
+
+#[test]
+fn measured_range_round_trips_through_measure_cache() {
+    struct RangeView(Arc<Mutex<usize>>);
+    struct RangeWidget(Arc<Mutex<usize>>);
+
+    impl View for RangeView {
+        type ChildData = ();
+
+        fn build<'a>(&'a self, _: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
+            RangeWidget(Arc::clone(&self.0))
+        }
+    }
+
+    impl Widget for RangeWidget {
+        type V = RangeView;
+
+        fn update<'a>(&mut self, view: &'a Self::V, _: &mut DeclContext<'a, '_>) -> UpdateResult {
+            self.0 = Arc::clone(&view.0);
+            UpdateResult::empty()
+        }
+
+        fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputResult {
+            InputResult::default()
+        }
+
+        fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Measured {
+            *self.0.lock().unwrap() += 1;
+            Measured::new(
+                Bounds::new(12.0, 8.0, 1.0),
+                Bounds::new(40.0, 20.0, 2.0),
+                Bounds::new(90.0, 36.0, 4.0),
+            )
+        }
+
+        fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}
+
+        fn render(&self, _: Bounds, _: &mut Context) -> Draw {
+            Draw::default()
+        }
+    }
+
+    let calls = Arc::default();
+    let (mut tree, _, child) = setup(RangeView(Arc::clone(&calls)));
+    let mut services = Services::new();
+    let env = FrameEnv::default();
+    let first = measure_full_test(&mut tree, child, Constraints::default(), env, &mut services);
+    let second = measure_full_test(&mut tree, child, Constraints::default(), env, &mut services);
+    assert_eq!(first, second);
+    assert_eq!(first.min, Bounds::new(12.0, 8.0, 1.0));
+    assert_eq!(first.preferred, Bounds::new(40.0, 20.0, 2.0));
+    assert_eq!(first.max, Bounds::new(90.0, 36.0, 4.0));
+    assert_eq!(*calls.lock().unwrap(), 1);
 }

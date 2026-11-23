@@ -6,7 +6,7 @@ use std::sync::Arc;
 use matcha_window::event::device_event::DeviceEvent;
 
 use crate::context::Context;
-use crate::metrics::{Bounds, Constraints, Point};
+use crate::metrics::{Bounds, Constraints, Measured, Point};
 use crate::tree::reconcile::DeclContext;
 use crate::widget::{Children, Draw, InputResult, UpdateResult, View, Widget};
 
@@ -106,8 +106,8 @@ impl<V: View> Widget for WindowWidget<V> {
         false
     }
 
-    fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Bounds {
-        Bounds::default()
+    fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Measured {
+        Measured::default()
     }
 
     fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {

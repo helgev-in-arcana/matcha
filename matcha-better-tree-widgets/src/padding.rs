@@ -3,18 +3,20 @@
 use std::marker::PhantomData;
 
 use matcha_better_tree::context::Context;
-use matcha_better_tree::metrics::{Bounds, Constraints, Point, Position};
+use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Point, Position};
+use matcha_better_tree::sizing::Sizing;
 use matcha_better_tree::tree::reconcile::DeclContext;
 use matcha_better_tree::widget::{Children, Draw, InputResult, UpdateResult, View, Widget};
 use matcha_window::event::device_event::DeviceEvent;
 use nalgebra::{Matrix4, Vector3};
 
-use crate::Sides;
+use crate::{Sides, bounds_max};
 
 /// Insets the child by the given logical pixels. The padding itself is transparent to input.
 pub struct Padding<V> {
     child: V,
     sides: Sides,
+    sizing: Sizing,
     key: Option<u64>,
 }
 
@@ -23,9 +25,12 @@ impl<V: View> Padding<V> {
         Self {
             child,
             sides,
+            sizing: Sizing::default(),
             key: None,
         }
     }
+
+    crate::sizing_builders!();
 
     pub fn with_key(mut self, key: u64) -> Self {
         self.key = Some(key);
@@ -44,6 +49,7 @@ impl<V: View> View for Padding<V> {
         ctx.child(&self.child);
         PaddingWidget {
             sides: self.sides,
+            sizing: self.sizing,
             child_type: PhantomData::<fn() -> V>,
         }
     }
@@ -51,6 +57,7 @@ impl<V: View> View for Padding<V> {
 
 struct PaddingWidget<V> {
     sides: Sides,
+    sizing: Sizing,
     child_type: PhantomData<fn() -> V>,
 }
 
@@ -69,11 +76,16 @@ impl<V: View> Widget for PaddingWidget<V> {
 
     fn update<'a>(&mut self, view: &'a Self::V, ctx: &mut DeclContext<'a, '_>) -> UpdateResult {
         ctx.child(&view.child);
-        if self.sides == view.sides {
+        if self.sides == view.sides && self.sizing == view.sizing {
             return UpdateResult::empty();
         }
         self.sides = view.sides;
+        self.sizing = view.sizing;
         UpdateResult::LAYOUT
+    }
+
+    fn sizing(&self) -> Sizing {
+        self.sizing
     }
 
     fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputResult {
@@ -84,28 +96,37 @@ impl<V: View> Widget for PaddingWidget<V> {
         false
     }
 
-    fn measure(&self, c: Constraints, mut children: Children<'_>, ctx: &mut Context) -> Bounds {
-        let inner = self.inner_constraints(c.x[1], c.y[1], c.z);
+    fn measure(&self, c: Constraints, mut children: Children<'_>, ctx: &mut Context) -> Measured {
+        let own = self.sizing.content_constraints(c);
+        let inner = self.inner_constraints(own.x[1], own.y[1], own.z);
         // A newly declared child may overlap its predecessor while that child is exiting.
-        let mut content = Bounds::default();
+        let mut content_min = Bounds::default();
+        let mut content_pref = Bounds::default();
+        let mut content_max = Bounds::default();
         children.for_each(|_, mut child| {
-            let size = child.measure(inner, ctx);
-            content.x = content.x.max(size.x);
-            content.y = content.y.max(size.y);
-            content.z = content.z.max(size.z);
+            let m = child.measure(inner, ctx);
+            content_min = bounds_max(content_min, m.min);
+            content_pref = bounds_max(content_pref, m.preferred);
+            content_max = bounds_max(content_max, m.max);
         });
-        Bounds {
-            x: (content.x + self.sides.left + self.sides.right).clamp(c.x[0], c.x[1]),
-            y: (content.y + self.sides.top + self.sides.bottom).clamp(c.y[0], c.y[1]),
-            z: content.z.clamp(c.z[0], c.z[1]),
-        }
+        let pad_bounds = |b: Bounds| Bounds {
+            x: b.x + self.sides.left + self.sides.right,
+            y: b.y + self.sides.top + self.sides.bottom,
+            z: b.z,
+        };
+        let padded = Measured::new(
+            pad_bounds(content_min),
+            pad_bounds(content_pref),
+            pad_bounds(content_max),
+        );
+        self.sizing.measured(c, padded)
     }
 
     fn layout(&self, bounds: Bounds, mut children: Children<'_>, ctx: &mut Context) {
         let inner = self.inner_constraints(bounds.x, bounds.y, [0.0, bounds.z]);
         let affine = Matrix4::new_translation(&Vector3::new(self.sides.left, self.sides.top, 0.0));
         children.for_each(|_, mut child| {
-            let bounds = child.measure(inner, ctx);
+            let bounds = child.measure_size(inner, ctx);
             child.layout(Position { bounds, affine }, ctx);
         });
     }

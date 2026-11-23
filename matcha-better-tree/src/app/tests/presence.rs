@@ -79,8 +79,8 @@ impl<V: View> Widget for BranchWidget<V> {
     fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputResult {
         InputResult::default()
     }
-    fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Bounds {
-        Bounds::default()
+    fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> crate::metrics::Measured {
+        crate::metrics::Measured::default()
     }
     fn layout(&self, bounds: Bounds, mut children: Children<'_>, ctx: &mut Context) {
         if let Some(counts) = &self.layout_counts {

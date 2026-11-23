@@ -85,13 +85,13 @@ impl Widget for ReadWidget {
         constraints: Constraints,
         mut children: Children<'_>,
         ctx: &mut Context,
-    ) -> Bounds {
+    ) -> Measured {
         read(self.reads[0] & !EnvMask::FRAME_TIME, ctx);
         children.for_each(|_, mut child| {
             child.measure(constraints, ctx);
         });
         read(self.reads[0] & EnvMask::FRAME_TIME, ctx);
-        bounds()
+        Measured::exact(bounds())
     }
     fn layout(&self, _: Bounds, mut children: Children<'_>, ctx: &mut Context) {
         read(self.reads[1] & !EnvMask::FRAME_TIME, ctx);

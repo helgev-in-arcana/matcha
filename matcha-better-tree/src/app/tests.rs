@@ -77,8 +77,8 @@ impl Widget for Button {
         InputResult::default()
     }
 
-    fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Bounds {
-        Bounds::default()
+    fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> crate::metrics::Measured {
+        crate::metrics::Measured::default()
     }
 
     fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}
@@ -126,8 +126,8 @@ impl Widget for WindowsWidget {
         InputResult::default()
     }
 
-    fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Bounds {
-        Bounds::default()
+    fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> crate::metrics::Measured {
+        crate::metrics::Measured::default()
     }
 
     fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}

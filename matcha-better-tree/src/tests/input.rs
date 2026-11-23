@@ -114,13 +114,13 @@ impl Widget for InputWidget {
         constraints: Constraints,
         mut children: Children<'_, Position>,
         ctx: &mut Context,
-    ) -> Bounds {
+    ) -> Measured {
         let mut width = self.width;
-        children.for_each(|_, mut child| width += child.measure(constraints, ctx).x);
-        Bounds {
+        children.for_each(|_, mut child| width += child.measure_size(constraints, ctx).x);
+        Measured::exact(Bounds {
             x: width,
             ..bounds()
-        }
+        })
     }
     fn layout(&self, _: Bounds, mut children: Children<'_, Position>, ctx: &mut Context) {
         children.for_each(|placement, mut child| child.layout(*placement, ctx));

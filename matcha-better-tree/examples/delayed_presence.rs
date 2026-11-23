@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use matcha_better_tree::context::Context;
 use matcha_better_tree::env::FrameEnv;
-use matcha_better_tree::metrics::{Bounds, Constraints, Position};
+use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::pass::{layout, poll, render};
 use matcha_better_tree::services::Services;
 use matcha_better_tree::tree::{Tree, reconcile::DeclContext};
@@ -73,8 +73,8 @@ impl Widget for NoticeWidget {
     fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputResult {
         InputResult::default()
     }
-    fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Bounds {
-        Bounds::default()
+    fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Measured {
+        Measured::default()
     }
     fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}
     fn render(&self, _: Bounds, _: &mut Context) -> Draw {
@@ -122,8 +122,8 @@ impl Widget for PageWidget {
     fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputResult {
         InputResult::default()
     }
-    fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Bounds {
-        Bounds::default()
+    fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Measured {
+        Measured::default()
     }
     fn layout(&self, bounds: Bounds, mut children: Children<'_>, ctx: &mut Context) {
         println!("  layout: {} active children", children.len());

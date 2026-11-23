@@ -48,24 +48,24 @@ impl Widget for TwoPass {
         InputResult::default()
     }
 
-    fn measure(&self, constraints: Constraints, _: Children<'_>, ctx: &mut Context) -> Bounds {
+    fn measure(&self, constraints: Constraints, _: Children<'_>, ctx: &mut Context) -> Measured {
         let Self::Leaf(calls) = self else {
-            return Bounds::default();
+            return Measured::default();
         };
         calls.lock().unwrap().push(constraints);
         if constraints == FIRST {
-            Bounds {
+            Measured::exact(Bounds {
                 x: ctx.viewport_size()[0],
                 ..Bounds::default()
-            }
+            })
         } else {
-            Bounds::default()
+            Measured::default()
         }
     }
 
     fn layout(&self, _: Bounds, mut children: Children<'_>, ctx: &mut Context) {
         children.for_each(|_, mut child| {
-            let first = child.measure(FIRST, ctx);
+            let first = child.measure_size(FIRST, ctx);
             child.measure(Constraints::default(), ctx);
             child.layout(
                 Position {
@@ -196,13 +196,13 @@ impl Widget for PlacementOrder {
         InputResult::default()
     }
 
-    fn measure(&self, _: Constraints, mut children: Children<'_>, ctx: &mut Context) -> Bounds {
+    fn measure(&self, _: Constraints, mut children: Children<'_>, ctx: &mut Context) -> Measured {
         children.for_each(|_, mut child| {
             let mut position = Position::default();
             position.bounds.x = 20.0;
             child.layout(position, ctx);
         });
-        Bounds::default()
+        Measured::default()
     }
 
     fn layout(&self, bounds: Bounds, mut children: Children<'_>, ctx: &mut Context) {

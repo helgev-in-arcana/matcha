@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use matcha_better_tree::app::model::{Model, ModelContext};
 use matcha_better_tree::context::Context;
-use matcha_better_tree::metrics::{Bounds, Constraints};
+use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::tree::reconcile::DeclContext;
 use matcha_better_tree::widget::{
     Children, Color, Draw, InputResult, Lifecycle, NextPoll, PollInfo, UpdateResult, View, Widget,
@@ -90,12 +90,12 @@ impl Widget for Square {
         InputResult::default()
     }
 
-    fn measure(&self, constraints: Constraints, _: Children<'_>, _: &mut Context) -> Bounds {
-        Bounds {
+    fn measure(&self, constraints: Constraints, _: Children<'_>, _: &mut Context) -> Measured {
+        Measured::exact(Bounds {
             x: constraints.x[0],
             y: constraints.y[0],
             z: 0.0,
-        }
+        })
     }
 
     fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}

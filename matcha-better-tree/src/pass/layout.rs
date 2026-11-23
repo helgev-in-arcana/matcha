@@ -5,7 +5,7 @@ use nalgebra::Matrix4;
 use crate::arena::Id as NodeId;
 use crate::context::Context;
 use crate::env::{EnvMask, FrameEnv};
-use crate::metrics::{Bounds, Constraints, Point, Position};
+use crate::metrics::{Bounds, Constraints, Measured, Point, Position};
 use crate::services::{PlatformState, Services, SharedServices};
 use crate::tree::Tree;
 use crate::widget::ChildLayout;
@@ -24,11 +24,11 @@ impl ChildLayout for ChildGeometry {
         id: NodeId,
         constraints: Constraints,
         ctx: &mut Context,
-    ) -> Bounds {
-        let (bounds, geometry) = measure_node(tree, id, constraints, ctx);
+    ) -> Measured {
+        let (measured, geometry) = measure_node(tree, id, constraints, ctx);
         self.dependencies |= geometry.dependencies;
         self.placed |= geometry.placed;
-        bounds
+        measured
     }
 
     /// Place the child using bounds in its own coordinates and an affine mapping to its parent.
@@ -98,7 +98,7 @@ pub(crate) fn measure_subtree(
     env: FrameEnv,
     platform: &mut PlatformState,
     services: &mut SharedServices,
-) -> Bounds {
+) -> Measured {
     let mut ctx = Context::new(env, Some(platform), services);
     measure_node(tree, id, constraints, &mut ctx).0
 }
@@ -109,7 +109,7 @@ pub(crate) fn measure_node_for_test(
     id: NodeId,
     constraints: Constraints,
     ctx: &mut Context,
-) -> Bounds {
+) -> Measured {
     measure_node(tree, id, constraints, ctx).0
 }
 
@@ -157,12 +157,12 @@ fn measure_node(
     id: NodeId,
     constraints: Constraints,
     ctx: &mut Context,
-) -> (Bounds, ChildGeometry) {
+) -> (Measured, ChildGeometry) {
     let node = tree.node_ref_mut(id).expect("live measured node");
     let env = ctx.geometry_environment();
-    if let Some((bounds, dependencies)) = node.caches().cached_measure(constraints, &env) {
+    if let Some((measured, dependencies)) = node.caches().cached_measure(constraints, &env) {
         return (
-            bounds,
+            measured,
             ChildGeometry {
                 dependencies,
                 placed: false,
@@ -171,7 +171,7 @@ fn measure_node(
     }
 
     let mut geometry = ChildGeometry::default();
-    let (bounds, reads) = tree.with_body(id, |tree, body| {
+    let (measured, reads) = tree.with_body(id, |tree, body| {
         ctx.observe_env_reads(|ctx| body.measure(constraints, tree, &mut geometry, ctx))
     });
     let node = tree
@@ -181,9 +181,9 @@ fn measure_node(
     geometry.dependencies = node.caches_mut().store_measure(
         constraints,
         env,
-        bounds,
+        measured,
         geometry.dependencies,
         geometry.placed,
     );
-    (bounds, geometry)
+    (measured, geometry)
 }

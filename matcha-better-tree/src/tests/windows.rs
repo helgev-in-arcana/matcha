@@ -56,6 +56,7 @@ fn measure_content(ui: &mut WindowedUi, window: NodeId, now: Instant) -> Bounds 
         .unwrap();
     let id = native_id(ui, window);
     ui.measure_window_node(id, child, Constraints::default(), now)
+        .preferred
 }
 
 #[test]
@@ -284,8 +285,8 @@ impl Widget for WindowListWidget {
     fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputResult {
         InputResult::default()
     }
-    fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Bounds {
-        Bounds::default()
+    fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Measured {
+        Measured::default()
     }
     fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}
     fn render(&self, _: Bounds, _: &mut Context) -> Draw {
@@ -370,8 +371,8 @@ fn cursor_and_ime_writes_require_a_window_scope() {
         fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputResult {
             InputResult::default()
         }
-        fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Bounds {
-            Bounds::default()
+        fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Measured {
+            Measured::default()
         }
         fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}
         fn render(&self, _: Bounds, _: &mut Context) -> Draw {
@@ -451,8 +452,8 @@ fn nested_windows_share_resources_but_isolate_context_scopes() {
         fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputResult {
             InputResult::default()
         }
-        fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Bounds {
-            Bounds::default()
+        fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Measured {
+            Measured::default()
         }
         fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}
         fn render(&self, _: Bounds, _: &mut Context) -> Draw {

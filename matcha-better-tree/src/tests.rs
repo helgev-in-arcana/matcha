@@ -10,7 +10,7 @@ use smallvec::SmallVec;
 use crate::arena::Id as NodeId;
 use crate::context::Context;
 use crate::env::{EnvMask, FrameEnv};
-use crate::metrics::{Bounds, Constraints, Point, Position};
+use crate::metrics::{Bounds, Constraints, Measured, Point, Position};
 use crate::pass::layout::ChildGeometry;
 use crate::pass::poll::PollSummary;
 use crate::pass::render::RenderError;
@@ -83,10 +83,10 @@ impl Widget for ProbeWidget {
 
     // Use Widget's default Bounds-based hit test.
 
-    fn measure(&self, _: Constraints, _: Children<'_>, ctx: &mut Context) -> Bounds {
+    fn measure(&self, _: Constraints, _: Children<'_>, ctx: &mut Context) -> Measured {
         record_scope(&self.0, "measure", ctx);
         self.0.lock().unwrap().measure_calls += 1;
-        bounds()
+        Measured::exact(bounds())
     }
 
     fn layout(&self, bounds: Bounds, _: Children<'_>, ctx: &mut Context) {
@@ -149,7 +149,7 @@ impl<V: View> Widget for ContainerWidget<V> {
         constraints: Constraints,
         mut children: Children<'_, Position>,
         ctx: &mut Context,
-    ) -> Bounds {
+    ) -> Measured {
         let mut measured = None;
         children.for_each(|_, mut child| measured = Some(child.measure(constraints, ctx)));
         measured.expect("container has one child")
@@ -216,6 +216,16 @@ fn measure_test(
     env: FrameEnv,
     services: &mut Services,
 ) -> Bounds {
+    measure_full_test(tree, id, constraints, env, services).preferred
+}
+
+fn measure_full_test(
+    tree: &mut Tree,
+    id: NodeId,
+    constraints: Constraints,
+    env: FrameEnv,
+    services: &mut Services,
+) -> Measured {
     with_ctx(env, services, |ctx| {
         layout::measure_node_for_test(tree, id, constraints, ctx)
     })

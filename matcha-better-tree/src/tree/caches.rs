@@ -2,7 +2,7 @@
 
 use crate::cache::Cache;
 use crate::env::{EnvMask, GeometryEnvironment};
-use crate::metrics::{Bounds, Constraints};
+use crate::metrics::{Bounds, Constraints, Measured};
 use crate::widget::{Draw, UpdateResult};
 
 bitflags::bitflags! {
@@ -28,7 +28,7 @@ impl InvalidatedCaches {
 
 #[derive(Default)]
 pub struct NodeCaches {
-    measure: Cache<(Constraints, GeometryEnvironment), (Bounds, EnvMask)>,
+    measure: Cache<(Constraints, GeometryEnvironment), (Measured, EnvMask)>,
     layout: Cache<(Bounds, GeometryEnvironment), EnvMask>,
     render: Cache<(), (Draw, EnvMask)>,
 }
@@ -38,7 +38,7 @@ impl NodeCaches {
         &self,
         constraints: Constraints,
         env: &GeometryEnvironment,
-    ) -> Option<(Bounds, EnvMask)> {
+    ) -> Option<(Measured, EnvMask)> {
         self.measure
             .get_if(|(stored_constraints, stored_env), (_, reads)| {
                 *stored_constraints == constraints && stored_env.matches(env, *reads)
@@ -50,7 +50,7 @@ impl NodeCaches {
         &mut self,
         constraints: Constraints,
         env: GeometryEnvironment,
-        bounds: Bounds,
+        measured: Measured,
         mut dependencies: EnvMask,
         placed_children: bool,
     ) -> EnvMask {
@@ -64,7 +64,7 @@ impl NodeCaches {
             }
         }
         self.measure
-            .store((constraints, env), (bounds, dependencies));
+            .store((constraints, env), (measured, dependencies));
         dependencies
     }
 

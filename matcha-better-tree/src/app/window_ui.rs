@@ -314,7 +314,7 @@ impl WindowedUi {
         node: NodeId,
         constraints: crate::metrics::Constraints,
         frame_time: Instant,
-    ) -> crate::metrics::Bounds {
+    ) -> crate::metrics::Measured {
         let entry = self.windows.entry_mut(id).expect("registered window");
         let env = entry.frame_env(frame_time);
         let platform = entry.platform_mut();

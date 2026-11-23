@@ -102,21 +102,21 @@ impl Widget for PollWidget {
         constraints: Constraints,
         mut children: Children<'_>,
         ctx: &mut Context,
-    ) -> Bounds {
+    ) -> Measured {
         self.state.lock().unwrap().measures += 1;
         let mut width = self.width;
-        children.for_each(|_, mut child| width += child.measure(constraints, ctx).x);
-        Bounds {
+        children.for_each(|_, mut child| width += child.measure_size(constraints, ctx).x);
+        Measured::exact(Bounds {
             x: width,
             ..bounds()
-        }
+        })
     }
 
     fn layout(&self, _: Bounds, mut children: Children<'_>, ctx: &mut Context) {
         self.state.lock().unwrap().layouts += 1;
         let mut x = 0.0;
         children.for_each(|_, mut child| {
-            let measured = child.measure(Constraints::default(), ctx);
+            let measured = child.measure_size(Constraints::default(), ctx);
             child.layout(
                 Position {
                     bounds: measured,
