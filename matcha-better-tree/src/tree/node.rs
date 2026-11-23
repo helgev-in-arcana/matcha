@@ -241,6 +241,10 @@ impl UiNode {
         self.body().child_id(index)
     }
 
+    pub fn child_id_at_z_order_index(&self, index: usize) -> NodeId {
+        self.body().child_id_at_z_order_index(index)
+    }
+
     pub fn body(&self) -> &dyn AnyWidget {
         self.body.as_deref().expect("live node has a mounted body")
     }

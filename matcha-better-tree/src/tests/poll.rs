@@ -19,6 +19,7 @@ struct PollState {
 
 struct PollView {
     name: &'static str,
+    z_index: i32,
     children: Vec<PollView>,
     state: Arc<Mutex<PollState>>,
     order: Arc<Mutex<Vec<&'static str>>>,
@@ -28,6 +29,7 @@ impl PollView {
     fn new(name: &'static str, children: Vec<Self>, order: &Arc<Mutex<Vec<&'static str>>>) -> Self {
         Self {
             name,
+            z_index: 0,
             children,
             state: Arc::new(Mutex::new(PollState {
                 width: 10.0,
@@ -54,7 +56,7 @@ impl View for PollView {
 
     fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
         for child in &self.children {
-            ctx.child(child);
+            ctx.child_with_z_index(child, (), child.z_index);
         }
         PollWidget {
             name: self.name,
@@ -70,7 +72,7 @@ impl Widget for PollWidget {
 
     fn update<'a>(&mut self, view: &'a Self::V, ctx: &mut DeclContext<'a, '_>) -> UpdateResult {
         for child in &view.children {
-            ctx.child(child);
+            ctx.child_with_z_index(child, (), child.z_index);
         }
         UpdateResult::empty()
     }
@@ -146,7 +148,8 @@ fn tree_view(order: &Arc<Mutex<Vec<&'static str>>>) -> PollView {
 #[test]
 fn full_poll_visits_cached_widgets_in_postorder_without_invalidating_them() {
     let order = Arc::default();
-    let view = tree_view(&order);
+    let mut view = tree_view(&order);
+    view.children[0].z_index = 1;
     let mut tree = Tree::new();
     let mut services = Services::new();
     let time = Instant::now();
@@ -160,6 +163,9 @@ fn full_poll_visits_cached_widgets_in_postorder_without_invalidating_them() {
     let result = poll::poll(&mut tree, env, &mut services);
     assert_eq!(result, PollSummary::default());
     assert_eq!(*order.lock().unwrap(), ["leaf", "sibling", "parent"]);
+    let first = child_at(&tree, root, 0);
+    let first_placement = tree.node_ref(first).unwrap().placement().unwrap();
+    assert_eq!(first_placement.affine()[(0, 3)], 0.0);
     measure_test(&mut tree, root, Constraints::default(), env, &mut services);
     layout::layout(&mut tree, bounds(), env, &mut services);
     render::render(&mut tree, env, &mut services).unwrap();

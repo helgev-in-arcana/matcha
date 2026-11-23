@@ -15,6 +15,7 @@ members = [
     "glyph-cache",
     "matcha-web",
     "matcha-better-tree",
+    "matcha-better-tree-widgets",
 ]
 resolver = "3"
 

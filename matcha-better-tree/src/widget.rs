@@ -17,6 +17,7 @@ const COLOR_SMALLVEC: usize = 2;
 pub(crate) struct ChildLink<P> {
     pub node: NodeId,
     pub data: P,
+    pub z_index: i32,
 }
 
 /// Abstracts the layout pass operations available through [`Child`] without coupling
@@ -384,7 +385,8 @@ impl Default for InputResult {
     }
 }
 
-/// Own content is painted before children, which are painted in declaration order.
+/// Own content is painted before children. Siblings paint in ascending z-index,
+/// with ties following the parent's child order.
 #[derive(Clone, Default)]
 pub struct Draw {
     pub color: SmallVec<[Color; COLOR_SMALLVEC]>,

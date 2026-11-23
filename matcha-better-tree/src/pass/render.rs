@@ -146,7 +146,10 @@ fn render_node(
     // Render callbacks cannot change topology. Copy one ID after each short borrow
     // instead of allocating a snapshot of the children for every rendered node.
     for index in 0..child_count {
-        let child = tree.node_ref(id).expect("live render tree").child_id(index);
+        let child = tree
+            .node_ref(id)
+            .expect("live render tree")
+            .child_id_at_z_order_index(index);
         render_node(tree, child, world, mask, backdrop, ctx, scene)?;
     }
     Ok(())

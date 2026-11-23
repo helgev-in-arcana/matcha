@@ -50,6 +50,7 @@ struct QueuedView<'a, P> {
     existing: Option<Candidate>,
     view: &'a dyn AnyView,
     data: P,
+    z_index: i32,
 }
 
 impl<'a, P> Declaration<'a, P> {
@@ -160,6 +161,7 @@ impl<'a, P> Declaration<'a, P> {
             declared.push(ChildLink {
                 node,
                 data: child.data,
+                z_index: child.z_index,
             });
         }
         if retained_exits {
@@ -226,6 +228,15 @@ impl<'a, 'env, P> DeclContext<'a, 'env, P> {
     /// Declare a child and the properties this parent uses for its measurement and layout.
     /// A change to the ordered child links invalidates this parent's measure and layout caches.
     pub fn child_with<V: View>(&mut self, view: &'a V, data: P) {
+        self.child_with_z_index(view, data, 0);
+    }
+
+    /// Declare a child and its stacking order among siblings. Higher values paint in
+    /// front and are hit-tested first. Equal values follow declaration order, and a
+    /// child's whole subtree stays above its parent's own drawing even at negative values.
+    /// Changing only the z-index preserves layout, polling order, and widget identity.
+    /// A retiring child keeps its last declared z-index until removal or revival.
+    pub fn child_with_z_index<V: View>(&mut self, view: &'a V, data: P, z_index: i32) {
         let key = view.ui_key();
         let declaration = &mut *self.declaration;
         debug_assert!(
@@ -242,6 +253,7 @@ impl<'a, 'env, P> DeclContext<'a, 'env, P> {
             existing,
             view,
             data,
+            z_index,
         });
     }
 }

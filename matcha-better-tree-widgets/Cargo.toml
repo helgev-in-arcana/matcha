@@ -1,0 +1,20 @@
+[package]
+name = "matcha-better-tree-widgets"
+edition = "2024"
+version.workspace = true
+publish = false
+
+[dependencies]
+matcha-better-tree = { path = "../matcha-better-tree", default-features = false }
+matcha-window = { path = "../matcha-window", default-features = false }
+render-interface = { workspace = true, features = ["scene-builder"] }
+image.workspace = true
+log.workspace = true
+nalgebra.workspace = true
+wgpu.workspace = true
+
+[target.'cfg(not(all(target_arch = "wasm32", target_os = "unknown")))'.dependencies]
+image = { workspace = true, features = ["rayon"] }
+
+[lints]
+workspace = true

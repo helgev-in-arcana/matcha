@@ -106,7 +106,7 @@ pub(crate) fn input_subtree(
     result
 }
 
-/// Reverse paint order: last declared child's subtree first, then this widget itself.
+/// Reverse paint order: frontmost child's subtree first, then this widget itself.
 /// Assumes parent content is behind children. There is no implicit clipping to parent bounds;
 /// explicit render-mask/clip policy will need to be shared with rendering when it is added.
 fn hit_test(tree: &Tree, id: NodeId, point: Point, ctx: &mut Context) -> Option<NodeId> {
@@ -119,7 +119,8 @@ fn hit_test(tree: &Tree, id: NodeId, point: Point, ctx: &mut Context) -> Option<
     let placement = node.placement()?;
     let point = placement.local_point(point)?;
 
-    for child in node.child_ids().rev() {
+    for index in (0..node.child_count()).rev() {
+        let child = node.child_id_at_z_order_index(index);
         if let Some(target) = hit_test(tree, child, point, &mut scoped) {
             return Some(target);
         }

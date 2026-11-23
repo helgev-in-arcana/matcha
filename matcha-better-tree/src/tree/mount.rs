@@ -19,6 +19,30 @@ use crate::widget::{
 struct Mounted<W: Widget> {
     widget: W,
     children: Vec<ChildLink<<W::V as View>::ChildData>>,
+    // Indices into children in ascending z-order. Empty when declaration order already matches.
+    z_order: Vec<usize>,
+}
+
+impl<W: Widget> Mounted<W> {
+    fn finish_declaration(
+        &mut self,
+        declaration: Declaration<'_, <W::V as View>::ChildData>,
+        tree: &mut Tree,
+        rec: &mut ReconcileCtx<'_>,
+    ) -> bool {
+        let layout_changed = declaration.finish(tree, rec, &mut self.children);
+        self.refresh_z_order();
+        layout_changed
+    }
+
+    fn refresh_z_order(&mut self) {
+        self.z_order.clear();
+        if !self.children.is_sorted_by_key(|child| child.z_index) {
+            self.z_order.extend(0..self.children.len());
+            self.z_order
+                .sort_unstable_by_key(|&index| (self.children[index].z_index, index));
+        }
+    }
 }
 
 pub trait AnyView: Any {
@@ -70,22 +94,20 @@ impl<V: View> AnyView for V {
         } else {
             NodeKind::Widget
         };
-        let mut children = Vec::new();
-        declaration.finish(tree, rec, &mut children);
-        UiNode::new(
-            label,
-            key,
-            parent,
-            kind,
-            phase,
-            Box::new(Mounted { widget, children }),
-        )
+        let mut mounted = Mounted {
+            widget,
+            children: Vec::new(),
+            z_order: Vec::new(),
+        };
+        mounted.finish_declaration(declaration, tree, rec);
+        UiNode::new(label, key, parent, kind, phase, Box::new(mounted))
     }
 }
 
 pub trait AnyWidget: utils::MaybeSendSync {
     fn child_count(&self) -> usize;
     fn child_id(&self, index: usize) -> NodeId;
+    fn child_id_at_z_order_index(&self, index: usize) -> NodeId;
     fn retain_children(&mut self, keep: &mut dyn FnMut(NodeId) -> bool);
     fn try_update(
         &mut self,
@@ -136,8 +158,17 @@ impl<W: Widget> AnyWidget for Mounted<W> {
         self.children[index].node
     }
 
+    fn child_id_at_z_order_index(&self, index: usize) -> NodeId {
+        let slot = self.z_order.get(index).copied().unwrap_or(index);
+        self.children[slot].node
+    }
+
     fn retain_children(&mut self, keep: &mut dyn FnMut(NodeId) -> bool) {
+        let previous_len = self.children.len();
         self.children.retain(|link| keep(link.node));
+        if self.children.len() != previous_len && !self.z_order.is_empty() {
+            self.refresh_z_order();
+        }
     }
 
     fn try_update(
@@ -154,7 +185,7 @@ impl<W: Widget> AnyWidget for Mounted<W> {
             let mut ctx = rec.widget_context();
             self.widget.update(view, &mut declaration.context(&mut ctx))
         };
-        if declaration.finish(tree, rec, &mut self.children) {
+        if self.finish_declaration(declaration, tree, rec) {
             result |= UpdateResult::LAYOUT;
         }
         Some(result)

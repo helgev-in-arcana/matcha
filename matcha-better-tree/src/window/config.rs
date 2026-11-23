@@ -18,6 +18,10 @@ pub(crate) struct WindowSpec<'a> {
 #[derive(Debug, Clone)]
 pub struct WindowConfig {
     pub title: String,
+    /// ID of an existing HTML canvas to use when this window is created.
+    /// With no ID, winit creates a canvas and appends it to the document.
+    #[cfg(web)]
+    pub canvas_id: Option<String>,
     pub inner_size: Option<Apply<Size>>,
     pub min_inner_size: Option<Apply<Size>>,
     pub max_inner_size: Option<Apply<Size>>,
@@ -66,6 +70,8 @@ impl Default for WindowConfig {
     fn default() -> Self {
         Self {
             title: "Matcha Window".into(),
+            #[cfg(web)]
+            canvas_id: None,
             inner_size: None,
             min_inner_size: None,
             max_inner_size: None,
@@ -94,7 +100,7 @@ impl WindowConfig {
             title: self.title,
             inner_size: self.inner_size.map(Apply::into_value),
             surface_config,
-            canvas_id: None,
+            canvas_id: self.canvas_id,
         };
 
         #[cfg(not(web))]
@@ -196,6 +202,8 @@ mod tests {
         surface.desired_maximum_frame_latency = 2;
         let config = WindowConfig {
             title: "test".into(),
+            #[cfg(web)]
+            canvas_id: Some("preview".into()),
             inner_size: Some(Apply::Init([500, 400].into())),
             resizable: Apply::Always(false),
             maximized: Apply::Init(true),
@@ -205,6 +213,8 @@ mod tests {
         assert_eq!(config.title, "test");
         assert_eq!(config.inner_size, Some([500, 400].into()));
         assert_eq!(config.surface_config, surface);
+        #[cfg(web)]
+        assert_eq!(config.canvas_id.as_deref(), Some("preview"));
         #[cfg(not(web))]
         {
             assert!(!config.resizable);

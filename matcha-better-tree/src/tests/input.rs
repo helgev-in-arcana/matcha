@@ -11,6 +11,8 @@ struct Delivery {
 struct InputView {
     key: u64,
     placement: Position,
+    z_index: Option<i32>,
+    draw: Draw,
     children: Vec<InputView>,
     preview: InputResult,
     input: InputResult,
@@ -23,11 +25,22 @@ impl InputView {
         Self {
             key,
             placement: position(Matrix4::identity()),
+            z_index: None,
+            draw: Draw::default(),
             children,
             preview: InputResult::default(),
             input: InputResult::default(),
             hit_self: true,
             log: Arc::clone(log),
+        }
+    }
+
+    fn declare<'a>(&'a self, ctx: &mut DeclContext<'a, '_, Position>) {
+        for child in &self.children {
+            match child.z_index {
+                Some(z) => ctx.child_with_z_index(child, child.placement, z),
+                None => ctx.child_with(child, child.placement),
+            }
         }
     }
 }
@@ -46,9 +59,7 @@ impl View for InputView {
         Some(self.key)
     }
     fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_, Position>) -> impl Widget<V = Self> {
-        for child in &self.children {
-            ctx.child_with(child, child.placement);
-        }
+        self.declare(ctx);
         InputWidget {
             view: self.clone(),
             width: 10.0,
@@ -83,9 +94,7 @@ impl Widget for InputWidget {
         ctx: &mut DeclContext<'a, '_, Position>,
     ) -> UpdateResult {
         self.view = view.clone();
-        for child in &view.children {
-            ctx.child_with(child, child.placement);
-        }
+        view.declare(ctx);
         UpdateResult::empty()
     }
     fn preview_input(&mut self, _: Bounds, event: &DeviceEvent, _: &mut Context) -> InputResult {
@@ -117,10 +126,7 @@ impl Widget for InputWidget {
         children.for_each(|placement, mut child| child.layout(*placement, ctx));
     }
     fn render(&self, _: Bounds, _: &mut Context) -> Draw {
-        Draw {
-            color: SmallVec::new(),
-            mask: None,
-        }
+        self.view.draw.clone()
     }
 }
 
@@ -386,6 +392,81 @@ fn overlapping_siblings_follow_declaration_order_even_after_slot_preserving_reor
         order(&view),
         vec![(1, true), (2, true), (2, false), (1, false)]
     );
+}
+
+#[test]
+fn z_index_orders_whole_subtrees_for_paint_and_hit_without_affecting_layout() {
+    use render_interface::{MeshDescriptor, MeshSource, TextureDescriptor, TextureSource};
+
+    let log = Arc::default();
+    let mesh = MeshSource::new(MeshDescriptor::triangles(3, 0), |_| Ok(()));
+    let texture = TextureSource::new(
+        TextureDescriptor::new([1, 1], wgpu::TextureFormat::Rgba8Unorm),
+        |_| Ok(()),
+    );
+    let node = |key: u64, z_index, children| {
+        let mut node = InputView::node(key, &log, children);
+        node.z_index = z_index;
+        node.draw.color.push(Color {
+            mesh: mesh.clone(),
+            texture: texture.clone(),
+            transform: Matrix4::identity(),
+            opacity: key as f32 / 8.0,
+        });
+        node
+    };
+    let first = node(2, Some(-1), vec![node(3, Some(100), vec![])]);
+    let mut view = node(
+        1,
+        None,
+        vec![first, node(4, None, vec![]), node(5, Some(-1), vec![])],
+    );
+    let mut tree = ready(&view);
+    let original = find(&tree, 2);
+    let env = FrameEnv::default();
+    let mut services = Services::new();
+
+    let assert_scene_and_hit =
+        |tree: &mut Tree, services: &mut Services, painted: &[u64], target| {
+            let scene = render::render(tree, env, services).unwrap();
+            let keys: Vec<_> = scene.phases[0]
+                .objects
+                .iter()
+                .map(|object| (object.opacity * 8.0) as u64)
+                .collect();
+            assert_eq!(keys, painted);
+            log.lock().unwrap().clear();
+            let _ = input::input(tree, &mouse_event(5.0, 5.0), env, services);
+            let deliveries = log.lock().unwrap();
+            assert_eq!(
+                deliveries.iter().find(|call| !call.preview).unwrap().key,
+                target
+            );
+        };
+
+    // Negative children stay above the parent; even a very high grandchild stays in its subtree.
+    assert_scene_and_hit(&mut tree, &mut services, &[1, 2, 3, 5, 4], 4);
+    view.children[0].z_index = Some(9);
+    tree.update(&view, env, &mut services);
+    assert_invalidated(&tree, &[]);
+    assert_eq!(find(&tree, 2), original);
+    assert_scene_and_hit(&mut tree, &mut services, &[1, 5, 4, 2, 3], 3);
+
+    // The retained link keeps its z-index while exiting, but no longer accepts input.
+    let mut first = view.children.remove(0);
+    tree.update(&view, env, &mut services);
+    assert_scene_and_hit(&mut tree, &mut services, &[1, 5, 4, 2, 3], 4);
+    first.z_index = None;
+    view.children.insert(0, first);
+    tree.update(&view, env, &mut services);
+    assert_eq!(find(&tree, 2), original);
+    assert_scene_and_hit(&mut tree, &mut services, &[1, 5, 2, 3, 4], 4);
+
+    view.children.remove(0);
+    tree.update(&view, env, &mut services);
+    let _ = poll::poll(&mut tree, env, &mut services);
+    layout::layout(&mut tree, bounds(), env, &mut services);
+    assert_scene_and_hit(&mut tree, &mut services, &[1, 5, 4], 4);
 }
 
 #[test]
