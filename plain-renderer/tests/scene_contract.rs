@@ -1213,3 +1213,192 @@ fn diagnostic_pixel_art_needs_extra_geometry_with_the_fixed_linear_sampler() {
         "Design diagnostic: pixel art is expressible with texel geometry, but efficient nearest-vs-linear sampling needs an explicit drawing-semantic decision."
     );
 }
+
+#[test]
+fn per_object_backdrop_texture_samples_snapshot_via_object_to_clip_even_when_shared() {
+    use wgpu::util::DeviceExt;
+
+    #[repr(C)]
+    #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+    struct Uniforms {
+        object_to_clip: [[f32; 4]; 4],
+        ndc_to_uv: [f32; 4],
+        uv_clamp: [f32; 4],
+    }
+
+    let _serial = gpu_test_lock();
+    let gpu = futures::executor::block_on(Gpu::new(gpu_descriptor())).expect("real GPU");
+    let (device, queue) = gpu.context().expect("GPU");
+    let mut backend = PlainRenderer::new(&device, &queue);
+    let target = output(&device);
+
+    let mut desc = TextureDescriptor::scalable([24.0, 48.0], wgpu::TextureFormat::Rgba8Unorm);
+    desc.usages = wgpu::TextureUsages::RENDER_ATTACHMENT;
+    let backdrop = TextureSource::per_object(desc, |mut c| {
+        let uniforms = Uniforms {
+            object_to_clip: c.object_to_clip.into(),
+            ndc_to_uv: c.gpu.snapshot.ndc_to_uv_scale_bias(),
+            uv_clamp: c.gpu.snapshot.uv_clamp(),
+        };
+        let shader = c
+            .gpu
+            .device
+            .create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("per-object backdrop"),
+                source: wgpu::ShaderSource::Wgsl(
+                    r#"
+struct Uniforms {
+    object_to_clip: mat4x4<f32>,
+    ndc_to_uv: vec4<f32>,
+    uv_clamp: vec4<f32>,
+};
+@group(0) @binding(0) var<uniform> u: Uniforms;
+@group(0) @binding(1) var snap: texture_2d<f32>;
+@group(0) @binding(2) var samp: sampler;
+struct VsOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+@vertex fn vs(@builtin(vertex_index) i: u32) -> VsOut {
+    let p = array<vec2<f32>, 3>(vec2(-1.0, -1.0), vec2(3.0, -1.0), vec2(-1.0, 3.0));
+    let pos = p[i];
+    let uv = vec2(pos.x * 0.5 + 0.5, 0.5 - pos.y * 0.5);
+    return VsOut(vec4(pos, 0.0, 1.0), uv);
+}
+@fragment fn fs(in: VsOut) -> @location(0) vec4<f32> {
+    let clip = u.object_to_clip * vec4(in.uv, 0.0, 1.0);
+    let ndc = clip.xy / clip.w;
+    let snap_uv = clamp(ndc * u.ndc_to_uv.xy + u.ndc_to_uv.zw, u.uv_clamp.xy, u.uv_clamp.zw);
+    let s = textureSample(snap, samp, snap_uv);
+    return vec4(1.0 - s.rgb, 1.0);
+}
+"#
+                    .into(),
+                ),
+            });
+        let pipeline = c
+            .gpu
+            .device
+            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("per-object backdrop"),
+                layout: None,
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: c.target.region.view_format(),
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                multiview_mask: None,
+                cache: None,
+            });
+        let buffer = c
+            .gpu
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("per-object backdrop uniforms"),
+                contents: bytemuck::bytes_of(&uniforms),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+        let sampler = c.gpu.device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("per-object backdrop sampler"),
+            mag_filter: wgpu::FilterMode::Nearest,
+            min_filter: wgpu::FilterMode::Nearest,
+            ..Default::default()
+        });
+        let group = c
+            .gpu
+            .device
+            .create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("per-object backdrop"),
+                layout: &pipeline.get_bind_group_layout(0),
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(c.gpu.snapshot.view()),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::Sampler(&sampler),
+                    },
+                ],
+            });
+        let mut pass = c.target.region.begin_render_pass(
+            &mut c.gpu,
+            RegionRenderPassDescriptor {
+                load: wgpu::LoadOp::Load,
+                store: wgpu::StoreOp::Store,
+                ..Default::default()
+            },
+        )?;
+        pass.set_pipeline(&pipeline);
+        pass.set_bind_group(0, &group, &[]);
+        pass.draw(0..3, 0..1);
+        Ok(())
+    });
+
+    let mut scene = Scene::default();
+    let quad = scene
+        .resources
+        .insert_mesh(sources::unit_quad())
+        .expect("quad");
+    let red = color(&mut scene, [255, 0, 0, 255]);
+    let blue = color(&mut scene, [0, 0, 255, 255]);
+    let backdrop_id = scene
+        .resources
+        .insert_texture(backdrop)
+        .expect("per-object backdrop");
+
+    scene.phases = vec![
+        Phase {
+            objects: vec![
+                Object::new(quad, red, rect(0.0, 0.0, 32.0, 64.0)),
+                Object::new(quad, blue, rect(32.0, 0.0, 32.0, 64.0)),
+            ],
+        },
+        Phase {
+            objects: vec![
+                Object::new(quad, backdrop_id, rect(4.0, 8.0, 24.0, 48.0)),
+                Object::new(quad, backdrop_id, rect(36.0, 8.0, 24.0, 48.0)),
+            ],
+        },
+    ];
+
+    let assert_pixels = |bytes: &[u8]| {
+        close(pixel(bytes, 16, 32), [0, 255, 255, 255]);
+        close(pixel(bytes, 48, 32), [255, 255, 0, 255]);
+        close(pixel(bytes, 2, 2), [255, 0, 0, 255]);
+        close(pixel(bytes, 62, 2), [0, 0, 255, 255]);
+    };
+
+    render(&mut backend, &scene, &target, [64.0, 64.0]);
+    let cache_after_first = backend.stats().cache_bytes;
+    assert_pixels(&pixels(&device, &queue, &target));
+
+    render(&mut backend, &scene, &target, [64.0, 64.0]);
+    let frame2_stats = backend.stats();
+    assert_eq!(frame2_stats.cache_bytes, cache_after_first);
+    assert!(frame2_stats.scratch_reuses >= 2);
+    assert_eq!(frame2_stats.output_texture_allocations, 0);
+    assert_pixels(&pixels(&device, &queue, &target));
+
+    backend.set_placement_mode(plain_renderer::PlacementMode::Dedicated);
+    render(&mut backend, &scene, &target, [64.0, 64.0]);
+    assert_pixels(&pixels(&device, &queue, &target));
+}

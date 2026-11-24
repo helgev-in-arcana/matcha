@@ -2,7 +2,7 @@
 //! culling cannot postpone generation to a later phase. No GPU placement lives here.
 use std::collections::HashSet;
 
-use render_interface::{MaskId, MeshId, Scene, TextureId};
+use render_interface::{MaskId, MeshId, Scene, TextureId, TextureSource};
 
 use crate::PlainError;
 
@@ -11,6 +11,7 @@ pub(crate) struct PhasePlan {
     pub(crate) meshes: Vec<MeshId>,
     pub(crate) textures: Vec<TextureId>,
     pub(crate) masks: Vec<MaskId>,
+    pub(crate) object_textures: Vec<usize>,
 }
 
 #[derive(Default)]
@@ -38,6 +39,7 @@ impl FramePlan {
             phase.meshes.clear();
             phase.textures.clear();
             phase.masks.clear();
+            phase.object_textures.clear();
         }
         self.phases
             .resize_with(scene.phases.len(), PhasePlan::default);
@@ -48,11 +50,17 @@ impl FramePlan {
             }
         }
         for (phase, plan) in scene.phases.iter().zip(&mut self.phases) {
-            for object in &phase.objects {
+            for (object_index, object) in phase.objects.iter().enumerate() {
                 if self.meshes.insert(object.mesh) {
                     plan.meshes.push(object.mesh);
                 }
-                if self.textures.insert(object.texture) {
+                let per_object = scene
+                    .resources
+                    .texture(object.texture)
+                    .is_some_and(TextureSource::is_per_object);
+                if per_object {
+                    plan.object_textures.push(object_index);
+                } else if self.textures.insert(object.texture) {
                     plan.textures.push(object.texture);
                 }
                 let mut index = object.mask;
@@ -191,7 +199,10 @@ mod tests {
         let plan = FramePlan::build(&scene).expect("empty phases are valid");
         assert_eq!(plan.phases.len(), 2);
         assert!(plan.phases.iter().all(|phase| {
-            phase.meshes.is_empty() && phase.textures.is_empty() && phase.masks.is_empty()
+            phase.meshes.is_empty()
+                && phase.textures.is_empty()
+                && phase.masks.is_empty()
+                && phase.object_textures.is_empty()
         }));
         assert!(
             FramePlan::build(&Scene::default())
@@ -223,5 +234,30 @@ mod tests {
             ..Scene::default()
         };
         assert!(FramePlan::build(&scene).is_err());
+    }
+
+    #[test]
+    fn per_object_textures_schedule_every_referencing_object_without_sharing_cache_slot() {
+        let mut scene = Scene::default();
+        let mesh = MeshId::new();
+        let source = TextureSource::per_object(
+            TextureDescriptor::fixed([4, 4], wgpu::TextureFormat::Rgba8Unorm),
+            |_| panic!("planning must not prepare per-object textures"),
+        );
+        let id = source.id();
+        scene.resources.insert_texture(source).unwrap();
+        scene.phases = vec![
+            Phase {
+                objects: vec![object(mesh, id, None), object(mesh, id, None)],
+            },
+            Phase {
+                objects: vec![object(mesh, id, None)],
+            },
+        ];
+        let plan = FramePlan::build(&scene).expect("valid per-object schedule");
+        assert!(plan.phases[0].textures.is_empty());
+        assert_eq!(plan.phases[0].object_textures, [0, 1]);
+        assert!(plan.phases[1].textures.is_empty());
+        assert_eq!(plan.phases[1].object_textures, [0]);
     }
 }

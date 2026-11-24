@@ -847,6 +847,40 @@ impl ResourceStore {
         Ok(())
     }
 
+    pub(crate) fn prepare_object_texture(
+        &mut self,
+        scene: &Scene,
+        id: TextureId,
+        object_to_clip: Matrix4<f32>,
+        encoder: &mut wgpu::CommandEncoder,
+        snapshot: RenderSnapshot<'_>,
+    ) -> Result<Image, PlainError> {
+        let source = scene.resources.texture(id).expect("scene was validated");
+        let desc = *source.descriptor();
+        let image = self.scratch.take_image(&self.device, desc);
+        source
+            .prepare_for_object(ObjectTexturePrepareContext {
+                gpu: GpuPrepareContext {
+                    device: &self.device,
+                    encoder,
+                    snapshot,
+                    render_pass_cache: &mut self.render_pass_cache,
+                },
+                target: image.target(),
+                object_to_clip,
+            })
+            .map_err(|source| PlainError::Prepare {
+                id: id.get(),
+                source,
+            })?;
+        self.stats.prepared += 1;
+        Ok(image)
+    }
+
+    pub(crate) fn return_transient_texture(&mut self, image: Image) {
+        self.scratch.return_image(image);
+    }
+
     pub(crate) fn prepare_mask(
         &mut self,
         scene: &Scene,

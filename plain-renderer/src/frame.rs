@@ -184,6 +184,7 @@ fn record_operations(
         target.logical_size[1],
         1.,
     ));
+    let view_proj = scene_to_clip(target.logical_size);
     if let Some(initial) = target.initial {
         compositor.draw(
             frame,
@@ -221,6 +222,25 @@ fn record_operations(
         }
         for id in &preparation.masks {
             resources.prepare_mask(scene, *id, &mut frame.encoder, snapshot)?;
+        }
+        let mut object_textures: Vec<Option<Image>> = if preparation.object_textures.is_empty() {
+            Vec::new()
+        } else {
+            std::iter::repeat_with(|| None)
+                .take(phase.objects.len())
+                .collect()
+        };
+        for &object_index in &preparation.object_textures {
+            let object = &phase.objects[object_index];
+            let object_to_clip = view_proj * object.transform;
+            let image = resources.prepare_object_texture(
+                scene,
+                object.texture,
+                object_to_clip,
+                &mut frame.encoder,
+                snapshot,
+            )?;
+            object_textures[object_index] = Some(image);
         }
         for operation in operations {
             match *operation {
@@ -279,6 +299,11 @@ fn record_operations(
                     let local_mask = local_mask.map(|index| {
                         ImageRef::from(&resources.masks[&scene.pixel_masks[index].texture].value)
                     });
+                    let image_ref: ImageRef<'_> = object_textures
+                        .get(index)
+                        .and_then(Option::as_ref)
+                        .unwrap_or_else(|| &resources.textures[&object.texture].value)
+                        .into();
                     let coverage =
                         screen_mask.map_or(&compositor.white.view, |slot| &s.masks[slot].view);
                     compositor.draw(
@@ -286,7 +311,7 @@ fn record_operations(
                         color_region,
                         &compositor.color_pipeline,
                         &resources.meshes[&object.mesh].value,
-                        (&resources.textures[&object.texture].value).into(),
+                        image_ref,
                         coverage,
                         Params {
                             transform: object.transform,
@@ -300,6 +325,13 @@ fn record_operations(
                     );
                     stats.draw_calls += 1;
                 }
+            }
+        }
+        if !object_textures.is_empty() {
+            // Flush draws reading transient phase textures before returning them to scratch.
+            flush(frame);
+            for image in object_textures.into_iter().flatten() {
+                resources.return_transient_texture(image);
             }
         }
     }
@@ -342,4 +374,25 @@ fn record_operations(
     stats.draw_batches = frame.batches;
     stats.bind_groups = frame.storage.bind_groups_created;
     Ok(())
+}
+
+fn scene_to_clip(logical_size: [f32; 2]) -> Matrix4<f32> {
+    Matrix4::new(
+        2.0 / logical_size[0],
+        0.0,
+        0.0,
+        -1.0,
+        0.0,
+        -2.0 / logical_size[1],
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+    )
 }
