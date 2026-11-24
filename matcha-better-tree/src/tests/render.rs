@@ -396,3 +396,44 @@ fn reads_backdrop_refreshes_texture_id_per_scene_while_keeping_draw_and_child_ca
     assert_eq!(c1.mesh, c2.mesh);
     assert_eq!(c1.texture, c2.texture);
 }
+
+#[test]
+fn per_object_backdrop_texture_splits_phase_without_per_scene_id_churn() {
+    let mesh = dummy_mesh();
+    let pure_tex = dummy_texture();
+    let backdrop_desc = TextureDescriptor::scalable([32.0, 24.0], wgpu::TextureFormat::Rgba8Unorm);
+    let backdrop_tex = TextureSource::per_object(backdrop_desc, |_| Ok(()))
+        .with_output_layout(PrepareOutputLayout::AnyRegion);
+
+    let draw = Draw {
+        color: vec![
+            make_color(mesh.clone(), pure_tex, None, 1.0, false),
+            make_color(mesh, backdrop_tex, None, 0.9, true),
+        ]
+        .into(),
+        mask: None,
+    };
+    let view = RenderTestView::new(1, draw);
+    let calls = Arc::clone(&view.render_calls);
+
+    let env = FrameEnv::default();
+    let mut services = Services::new();
+    let mut tree = Tree::new();
+    tree.update(&view, env, &mut services);
+    layout::layout(&mut tree, bounds(), env, &mut services);
+
+    let scene1 = render::render(&mut tree, env, &mut services).unwrap();
+    let scene2 = render::render(&mut tree, env, &mut services).unwrap();
+
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    assert_eq!(scene1.phases.len(), 2);
+    assert_eq!(scene2.phases.len(), 2);
+
+    let obj1 = &scene1.phases[1].objects[0];
+    let obj2 = &scene2.phases[1].objects[0];
+    assert_eq!(obj1.texture, obj2.texture);
+    let src = scene1.resources.texture(obj1.texture).unwrap();
+    assert!(src.is_per_object());
+    assert_eq!(*src.descriptor(), backdrop_desc);
+    assert_eq!(src.output_layout(), PrepareOutputLayout::AnyRegion);
+}

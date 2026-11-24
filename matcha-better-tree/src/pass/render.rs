@@ -25,7 +25,8 @@ pub enum RenderError {
 /// Build a complete Scene for PlainRenderer (or another render-interface implementation).
 /// Call layout after geometry updates. This method does not schedule layout or GPU work.
 /// Cached Draw definitions/IDs are reused; colors marked with `reads_backdrop` open a new
-/// Phase (when needed) and receive a fresh `TextureId` on every Scene build.
+/// Phase (when needed), while `TextureSource::per_object` keeps its managed ID (prepared
+/// transiently per `Object`) and shared snapshot readers receive a fresh `TextureId` per Scene.
 /// Rebuild the Scene when its external background or target mapping changes: replaying a
 /// previously returned Scene keeps its immutable IDs, including those of snapshot readers.
 pub fn render(
@@ -118,7 +119,7 @@ fn render_node(
             None => subtree_mask,
         };
         let mesh = scene.resources.share_mesh(&color.mesh)?;
-        let texture = if color.reads_backdrop {
+        let texture = if color.reads_backdrop && !color.texture.is_per_object() {
             let fresh = resources::fresh_texture(&color.texture);
             scene.resources.share_texture(&fresh)?
         } else {

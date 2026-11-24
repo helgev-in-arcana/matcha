@@ -65,8 +65,13 @@ fn fresh_mesh(source: &MeshSource) -> MeshSource {
 pub(super) fn fresh_texture(source: &TextureSource) -> TextureSource {
     let source = source.clone();
     let layout = source.output_layout();
-    TextureSource::new(*source.descriptor(), move |ctx| source.prepare(ctx))
-        .with_output_layout(layout)
+    if source.is_per_object() {
+        TextureSource::per_object(*source.descriptor(), move |ctx| source.prepare_for_object(ctx))
+            .with_output_layout(layout)
+    } else {
+        TextureSource::new(*source.descriptor(), move |ctx| source.prepare(ctx))
+            .with_output_layout(layout)
+    }
 }
 
 fn fresh_mask(source: &MaskSource) -> MaskSource {
@@ -261,5 +266,33 @@ mod tests {
             }),
         };
         assert!(matches!(manage(draw), Err(RenderError::Resource(_))));
+    }
+
+    #[test]
+    fn manage_preserves_per_object_texture_kind_and_output_layout() {
+        let mesh = MeshSource::new(MeshDescriptor::triangles(3, 0), |_| Ok(()));
+        let texture = TextureSource::per_object(
+            TextureDescriptor::scalable([16.0, 12.0], wgpu::TextureFormat::Rgba8Unorm),
+            |_| Ok(()),
+        )
+        .with_output_layout(PrepareOutputLayout::AnyRegion);
+        let original_id = texture.id();
+        let draw = Draw {
+            color: vec![Color {
+                mesh,
+                texture,
+                transform: Matrix4::identity(),
+                opacity: 1.0,
+                mask: None,
+                reads_backdrop: true,
+            }]
+            .into(),
+            mask: None,
+        };
+        let managed = manage(draw).unwrap();
+        let remapped = &managed.color[0].texture;
+        assert_ne!(remapped.id(), original_id);
+        assert!(remapped.is_per_object());
+        assert_eq!(remapped.output_layout(), PrepareOutputLayout::AnyRegion);
     }
 }
