@@ -8,15 +8,23 @@
 //!   independent of physical atlas placement.
 //! - Additional shader/draw settings, such as blend policy, need a defined scope
 //!   and composition semantics. These extension notes add no fields or behavior.
+//! - A future fragment-shader-only material path (where the renderer supplies
+//!   non-linear or custom vertex projection and widgets only inject fragment logic)
+//!   would complement per-object texture sources without changing existing `Scene` data.
 //!
 //! A caller owns and may reuse a complete [`Scene`]. A renderer borrows it only
 //! during `render`; CPU callbacks finish before that call returns, GPU work need
-//! not. Resource pools store Source values. IDs identify immutable logical
-//! content, never GPU placement, physical resolution choices for
-//! [`TextureExtent::Scalable`] sources, revisions or drawing order.
+//! not. Resource pools store Source values. For shared sources, IDs identify
+//! immutable logical content, never GPU placement, physical resolution choices
+//! for [`TextureExtent::Scalable`] sources, revisions or drawing order.
 //! A changed animation/background input requires a new ID. Regeneration with an
 //! existing ID must reproduce logically identical content, regardless of cache
 //! eviction or renderer-chosen resolution.
+//! By contrast, [`TextureSource::per_object`] defines a placement-dependent
+//! generator receiving `object_to_clip` via [`ObjectTexturePrepareContext`]: a
+//! renderer prepares it into transient storage once per referencing `Object` in its
+//! `Phase` rather than caching it across objects or frames by `TextureId`. Multiple
+//! objects may therefore reference the same per-object `TextureId` independently.
 //! Each Source holds its immutable generator in an `Arc<Prepare>`. Source::clone
 //! shares that allocation between provider caches and submitted resource pools.
 //! Explicit pool composition deduplicates IDs; direct duplicate insertions remain

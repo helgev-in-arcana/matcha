@@ -351,13 +351,125 @@ source!(
     MeshPrepare
 );
 
-source!(
-    TextureSource,
-    TextureId,
-    TextureDescriptor,
-    TexturePrepareContext,
-    TexturePrepare
-);
+pub type TexturePrepare =
+    dyn for<'a> Fn(TexturePrepareContext<'a>) -> PrepareResult + Send + Sync + 'static;
+pub type ObjectTexturePrepare =
+    dyn for<'a> Fn(ObjectTexturePrepareContext<'a>) -> PrepareResult + Send + Sync + 'static;
+
+#[derive(Clone)]
+enum TextureGenerator {
+    Shared(std::sync::Arc<TexturePrepare>),
+    PerObject(std::sync::Arc<ObjectTexturePrepare>),
+}
+
+/// Logical 2D texture definition: either a content-addressed shared texture or a
+/// placement-dependent per-object generator ([`TextureSource::per_object`]).
+#[derive(Clone)]
+pub struct TextureSource {
+    id: TextureId,
+    desc: TextureDescriptor,
+    output_layout: PrepareOutputLayout,
+    generator: TextureGenerator,
+}
+
+impl TextureSource {
+    pub fn new(
+        desc: TextureDescriptor,
+        prepare: impl for<'a> Fn(TexturePrepareContext<'a>) -> PrepareResult + Send + Sync + 'static,
+    ) -> Self {
+        Self::with_id(TextureId::new(), desc, prepare)
+    }
+
+    /// Re-submit an existing immutable shared texture definition. Caller guarantees
+    /// the descriptor and generated content are identical for this ID.
+    pub fn with_id(
+        id: TextureId,
+        desc: TextureDescriptor,
+        prepare: impl for<'a> Fn(TexturePrepareContext<'a>) -> PrepareResult + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            id,
+            desc,
+            output_layout: PrepareOutputLayout::WholeResource,
+            generator: TextureGenerator::Shared(std::sync::Arc::new(prepare)),
+        }
+    }
+
+    /// Define a placement-dependent (e.g. backdrop-sampling) texture generator
+    /// receiving each referencing `Object`'s `object_to_clip` matrix into transient
+    /// output storage rather than resident ID-cached storage.
+    pub fn per_object(
+        desc: TextureDescriptor,
+        prepare: impl for<'a> Fn(ObjectTexturePrepareContext<'a>) -> PrepareResult
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
+        Self::per_object_with_id(TextureId::new(), desc, prepare)
+    }
+
+    pub fn per_object_with_id(
+        id: TextureId,
+        desc: TextureDescriptor,
+        prepare: impl for<'a> Fn(ObjectTexturePrepareContext<'a>) -> PrepareResult
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
+        Self {
+            id,
+            desc,
+            output_layout: PrepareOutputLayout::WholeResource,
+            generator: TextureGenerator::PerObject(std::sync::Arc::new(prepare)),
+        }
+    }
+
+    /// Declare which physical output placements this generator accepts.
+    /// This changes preparation requirements, not logical content or ID.
+    pub fn with_output_layout(mut self, layout: PrepareOutputLayout) -> Self {
+        self.output_layout = layout;
+        self
+    }
+
+    pub fn output_layout(&self) -> PrepareOutputLayout {
+        self.output_layout
+    }
+
+    pub fn id(&self) -> TextureId {
+        self.id
+    }
+
+    pub fn descriptor(&self) -> &TextureDescriptor {
+        &self.desc
+    }
+
+    pub fn is_per_object(&self) -> bool {
+        matches!(self.generator, TextureGenerator::PerObject(_))
+    }
+
+    pub fn prepare(&self, ctx: TexturePrepareContext<'_>) -> PrepareResult {
+        match &self.generator {
+            TextureGenerator::Shared(prepare) => prepare(ctx),
+            TextureGenerator::PerObject(_) => {
+                Err("per-object texture source requires prepare_for_object".into())
+            }
+        }
+    }
+
+    pub fn prepare_for_object(&self, ctx: ObjectTexturePrepareContext<'_>) -> PrepareResult {
+        match &self.generator {
+            TextureGenerator::PerObject(prepare) => prepare(ctx),
+            TextureGenerator::Shared(_) => Err("shared texture source requires prepare".into()),
+        }
+    }
+
+    fn same_definition(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.desc == other.desc
+            && self.output_layout == other.output_layout
+            && self.is_per_object() == other.is_per_object()
+    }
+}
 
 source!(
     MaskSource,
@@ -762,6 +874,10 @@ impl<'a> RenderSnapshot<'a> {
         self.logical_size
     }
 
+    pub fn physical_size(&self) -> [u32; 2] {
+        self.color.size()
+    }
+
     /// `[scale_x, scale_y, bias_x, bias_y]` mapping normalized snapshot UV
     /// (`[0, 1] x [0, 1]`) to physical texture UV.
     pub fn uv_scale_bias(&self) -> [f32; 4] {
@@ -775,11 +891,23 @@ impl<'a> RenderSnapshot<'a> {
         [sx / self.logical_size[0], sy / self.logical_size[1], bx, by]
     }
 
+    /// `[scale_x, scale_y, bias_x, bias_y]` mapping WebGPU NDC
+    /// (`x in [-1, 1]` left-to-right, `y in [-1, 1]` bottom-to-top) directly to
+    /// physical snapshot texture UV: `physical_uv = ndc * scale + bias`.
+    pub fn ndc_to_uv_scale_bias(&self) -> [f32; 4] {
+        ndc_to_uv_from_region(self.color.uv_scale_bias())
+    }
+
     /// `[min_u, min_v, max_u, max_v]`, inset by half a physical texel for
     /// linear sampling without filtering outside the snapshot region.
     pub fn uv_clamp(&self) -> [f32; 4] {
         self.color.uv_clamp()
     }
+}
+
+fn ndc_to_uv_from_region(uv_scale_bias: [f32; 4]) -> [f32; 4] {
+    let [sx, sy, bx, by] = uv_scale_bias;
+    [0.5 * sx, -0.5 * sy, 0.5 * sx + bx, 0.5 * sy + by]
 }
 
 /// Borrowed recording access for a resource generator.
@@ -1031,6 +1159,16 @@ pub struct MeshPrepareContext<'a> {
 pub struct TexturePrepareContext<'a> {
     pub gpu: GpuPrepareContext<'a>,
     pub target: TextureTarget<'a>,
+}
+/// Preparation context for per-object (placement-dependent, e.g. backdrop)
+/// textures. Prepared once per referencing `Object` in its `Phase` into
+/// transient storage, never cached across objects or frames by `TextureId`.
+pub struct ObjectTexturePrepareContext<'a> {
+    pub gpu: GpuPrepareContext<'a>,
+    pub target: TextureTarget<'a>,
+    /// Matrix mapping object-local homogeneous coordinates to WebGPU clip
+    /// space (`ndc = clip.xy / clip.w`, `x` left-to-right, `y` bottom-to-top).
+    pub object_to_clip: Matrix4<f32>,
 }
 pub struct MaskPrepareContext<'a> {
     pub gpu: GpuPrepareContext<'a>,
@@ -1543,5 +1681,39 @@ mod tests {
         pool.share_mesh(&source)
             .expect("provider definition remains reusable");
         assert_eq!(pool.len(), 1);
+    }
+
+    #[test]
+    fn per_object_texture_source_distinguishes_kind_and_rejects_pool_conflict() {
+        let desc = TextureDescriptor::fixed([4, 4], wgpu::TextureFormat::Rgba8Unorm);
+        let per_object = TextureSource::per_object(desc, |_| Ok(()));
+        assert!(per_object.is_per_object());
+
+        let same_per_object =
+            TextureSource::per_object_with_id(per_object.id(), desc, |_| Ok(()));
+        assert!(same_per_object.is_per_object());
+
+        let conflicting_shared = TextureSource::with_id(per_object.id(), desc, |_| Ok(()));
+        assert!(!conflicting_shared.is_per_object());
+
+        let mut pool = ResourcePool::default();
+        assert_eq!(pool.share_texture(&per_object).unwrap(), per_object.id());
+        assert_eq!(
+            pool.share_texture(&same_per_object).unwrap(),
+            per_object.id()
+        );
+        assert!(pool.share_texture(&conflicting_shared).is_err());
+    }
+
+    #[test]
+    fn render_snapshot_ndc_to_uv_maps_corners_and_center_for_subregion() {
+        // Region occupies u in [0.25, 0.75] (scale 0.5, bias 0.25),
+        // v in [0.2, 0.6] (scale 0.4, bias 0.2).
+        let [sx, sy, bx, by] = ndc_to_uv_from_region([0.5, 0.4, 0.25, 0.2]);
+        let map = |ndc_x: f32, ndc_y: f32| [ndc_x * sx + bx, ndc_y * sy + by];
+
+        assert_eq!(map(-1.0, 1.0), [0.25, 0.2]);
+        assert_eq!(map(1.0, -1.0), [0.75, 0.6]);
+        assert_eq!(map(0.0, 0.0), [0.5, 0.4]);
     }
 }
