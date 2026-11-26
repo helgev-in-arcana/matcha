@@ -7,6 +7,17 @@ pub(crate) struct Id {
     generation: u64,
 }
 
+#[cfg(test)]
+impl Id {
+    pub fn index(self) -> usize {
+        self.index
+    }
+
+    pub fn generation(self) -> u64 {
+        self.generation
+    }
+}
+
 enum Slot<T> {
     Free {
         next: Option<usize>,

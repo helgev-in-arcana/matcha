@@ -420,7 +420,7 @@ impl Widget for AlternateWidget {
 }
 
 #[test]
-fn same_key_type_rebuild_reports_layout_change_at_the_reused_arena_slot() {
+fn same_key_type_rebuild_reports_layout_change_and_bumps_generation_at_reused_slot() {
     let mut view = NodeView::new(0, 0.0, vec![NodeView::new(1, 10.0, vec![])]);
     let (mut tree, root, parent) = setup(view.clone());
     let child = child_at(&tree, parent, 0);
@@ -431,8 +431,13 @@ fn same_key_type_rebuild_reports_layout_change_at_the_reused_arena_slot() {
         width: 20.0,
     });
     refresh(&mut tree, &view);
-    assert_eq!(child_at(&tree, parent, 0), child);
-    for id in [root, parent, child] {
+    let rebuilt = child_at(&tree, parent, 0);
+    assert_ne!(rebuilt, child);
+    assert!(tree.node_ref(child).is_none());
+    assert_eq!(rebuilt.index(), child.index());
+    assert_eq!(rebuilt.generation(), child.generation() + 1);
+    assert_eq!(tree.node_ref(rebuilt).unwrap().parent(), Some(parent));
+    for id in [root, parent, rebuilt] {
         assert_cached(&tree, id, false);
     }
     assert_eq!(warm(&mut tree, root).x, 20.0);
@@ -542,7 +547,8 @@ fn dyn_view_preserves_identity_and_replaces_on_type_change_at_same_key() {
     assert_eq!(calls_b.lock().unwrap().builds, 1);
     assert_eq!(measure_test(&mut tree, root, Constraints::default(), env, &mut services).x, 55.0);
 
-    // Replacing key 2 with a different concrete View type rebuilds in the same arena slot.
+    // Replacing key 2 with a different concrete View type rebuilds in the same arena slot
+    // with an incremented generation so stale NodeIds become invalid.
     let calls_replaced = Arc::new(Mutex::new(Calls::default()));
     tree.update(
         &DynHost(vec![
@@ -553,7 +559,145 @@ fn dyn_view_preserves_identity_and_replaces_on_type_change_at_same_key() {
         env,
         &mut services,
     );
-    assert_eq!(child_at(&tree, root, 1), id_2);
+    let new_id_2 = child_at(&tree, root, 1);
+    assert_ne!(new_id_2, id_2);
+    assert!(tree.node_ref(id_2).is_none());
+    assert_eq!(new_id_2.index(), id_2.index());
+    assert_eq!(new_id_2.generation(), id_2.generation() + 1);
     assert_eq!(calls_replaced.lock().unwrap().builds, 1);
     assert_eq!(measure_test(&mut tree, root, Constraints::default(), env, &mut services).x, 65.0);
+}
+
+#[test]
+fn root_type_replacement_bumps_generation_and_reparents_surviving_children() {
+    let child_view = NodeView::new(10, 15.0, vec![]);
+    let child_calls = Arc::clone(&child_view.calls);
+    let mut tree = Tree::new();
+    let mut services = Services::new();
+    let env = FrameEnv::default();
+
+    tree.update(
+        &NodeView::new(1, 5.0, vec![child_view.clone()]),
+        env,
+        &mut services,
+    );
+    let old_root = tree.root().unwrap();
+    let surviving_child = child_at(&tree, old_root, 0);
+    assert_eq!(tree.node_ref(surviving_child).unwrap().parent(), Some(old_root));
+
+    tree.update(
+        &ContainerView {
+            child: child_view,
+            child_position: position(Matrix4::identity()),
+        },
+        env,
+        &mut services,
+    );
+    let new_root = tree.root().unwrap();
+    assert_ne!(new_root, old_root);
+    assert!(tree.node_ref(old_root).is_none());
+    assert_eq!(new_root.index(), old_root.index());
+    assert_eq!(new_root.generation(), old_root.generation() + 1);
+    assert_eq!(child_at(&tree, new_root, 0), surviving_child);
+    assert_eq!(
+        tree.node_ref(surviving_child).unwrap().parent(),
+        Some(new_root)
+    );
+    assert_eq!(child_calls.lock().unwrap().builds, 1);
+    assert_eq!(child_calls.lock().unwrap().updates, 1);
+}
+
+#[test]
+fn retiring_sibling_stays_anchored_before_type_replaced_successor() {
+    struct Host(Vec<DynView>);
+    struct HostWidget;
+    impl View for Host {
+        type ChildData = ();
+        fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
+            for child in &self.0 {
+                ctx.child_dyn(child);
+            }
+            HostWidget
+        }
+    }
+    impl Widget for HostWidget {
+        type V = Host;
+        fn update<'a>(&mut self, view: &'a Self::V, ctx: &mut DeclContext<'a, '_>) -> UpdateResult {
+            for child in &view.0 {
+                ctx.child_dyn(child);
+            }
+            UpdateResult::empty()
+        }
+        fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Measured {
+            Measured::default()
+        }
+        fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}
+        fn render(&self, _: Bounds, _: &mut Context) -> Draw {
+            Draw::default()
+        }
+    }
+
+    struct StickyView(u64);
+    struct StickyWidget;
+    impl View for StickyView {
+        type ChildData = ();
+        fn key(&self) -> Option<u64> {
+            Some(self.0)
+        }
+        fn build<'a>(&'a self, _: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
+            StickyWidget
+        }
+    }
+    impl Widget for StickyWidget {
+        type V = StickyView;
+        fn update<'a>(&mut self, _: &'a Self::V, _: &mut DeclContext<'a, '_>) -> UpdateResult {
+            UpdateResult::empty()
+        }
+        fn poll(&mut self, _: PollInfo, _: &mut Context) -> Lifecycle {
+            Lifecycle::default()
+        }
+        fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Measured {
+            Measured::default()
+        }
+        fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}
+        fn render(&self, _: Bounds, _: &mut Context) -> Draw {
+            Draw::default()
+        }
+    }
+
+    let mut tree = Tree::new();
+    let mut services = Services::new();
+    let env = FrameEnv::default();
+    tree.update(
+        &Host(vec![
+            DynView::new(StickyView(1)),
+            DynView::new(NodeView::new(2, 10.0, vec![])),
+            DynView::new(NodeView::new(3, 10.0, vec![])),
+        ]),
+        env,
+        &mut services,
+    );
+    let root = tree.root().unwrap();
+    let retiring_id = child_at(&tree, root, 0);
+    let old_anchor = child_at(&tree, root, 1);
+    let tail_id = child_at(&tree, root, 2);
+
+    // Omit key 1 (starts retiring) while simultaneously type-replacing key 2.
+    tree.update(
+        &Host(vec![
+            DynView::new(AlternateView { key: 2, width: 20.0 }),
+            DynView::new(NodeView::new(3, 10.0, vec![])),
+        ]),
+        env,
+        &mut services,
+    );
+    let children: Vec<_> = tree.node_ref(root).unwrap().child_ids().collect();
+    assert_eq!(children.len(), 3);
+    assert_eq!(children[0], retiring_id);
+    assert!(tree.node_ref(retiring_id).unwrap().is_exiting());
+    assert_ne!(children[1], old_anchor);
+    assert!(tree.node_ref(old_anchor).is_none());
+    assert_eq!(children[1].index(), old_anchor.index());
+    assert_eq!(children[1].generation(), old_anchor.generation() + 1);
+    assert_eq!(children[2], tail_id);
 }

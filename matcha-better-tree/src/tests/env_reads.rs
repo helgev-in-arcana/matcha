@@ -346,8 +346,12 @@ fn reordering_keeps_node_caches_and_replacement_starts_fresh() {
 
     let root = tree.root().unwrap();
     tree.update(&ProbeView(Arc::default()), env, &mut services);
-    assert_eq!(tree.root().unwrap(), root);
-    let caches = tree.node_ref(root).unwrap().caches();
+    let replaced_root = tree.root().unwrap();
+    assert_ne!(replaced_root, root);
+    assert!(tree.node_ref(root).is_none());
+    assert_eq!(replaced_root.index(), root.index());
+    assert_eq!(replaced_root.generation(), root.generation() + 1);
+    let caches = tree.node_ref(replaced_root).unwrap().caches();
     assert_eq!(caches.measure_deps(), None);
     assert_eq!(caches.layout_deps(), None);
     assert_eq!(caches.render_deps(), None);

@@ -130,6 +130,10 @@ impl UiNode {
         self.parent
     }
 
+    pub fn set_parent(&mut self, parent: Option<NodeId>) {
+        self.parent = parent;
+    }
+
     pub fn is_window(&self) -> bool {
         self.kind == NodeKind::Window
     }

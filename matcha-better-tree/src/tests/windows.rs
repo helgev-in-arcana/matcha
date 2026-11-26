@@ -254,13 +254,22 @@ fn replacing_a_window_at_the_same_node_unregisters_only_the_old_id() {
     assert!(ui.windows().node(old).is_none());
     assert_eq!(ui.window_ids().len(), 1);
     let new = ui.window_ids()[0];
+    let replaced_root = ui.tree().root().unwrap();
     assert_ne!(old, new);
-    assert_eq!(ui.tree().root(), Some(root));
+    assert_ne!(replaced_root, root);
+    assert!(ui.tree().node_ref(root).is_none());
+    assert_eq!(replaced_root.index(), root.index());
+    assert_eq!(replaced_root.generation(), root.generation() + 1);
     assert_eq!(ui.window(new).unwrap().id(), new);
-    assert_eq!(ui.windows().node(new), Some(root));
+    assert_eq!(ui.windows().node(new), Some(replaced_root));
     update(&mut ui, &event_loop, &probe());
+    let plain_root = ui.tree().root().unwrap();
     assert!(ui.window_ids().is_empty());
-    assert!(!ui.tree().node_ref(root).unwrap().is_window());
+    assert_ne!(plain_root, replaced_root);
+    assert!(ui.tree().node_ref(replaced_root).is_none());
+    assert_eq!(plain_root.index(), replaced_root.index());
+    assert_eq!(plain_root.generation(), replaced_root.generation() + 1);
+    assert!(!ui.tree().node_ref(plain_root).unwrap().is_window());
 }
 
 struct WindowList(Vec<Window<ProbeView>>);
@@ -856,8 +865,13 @@ fn entering_and_leaving_a_window_invalidates_reused_descendants() {
         &mut open,
     )
     .unwrap();
-    assert_eq!(ui.tree().root().unwrap(), root);
-    assert_eq!(child_at(ui.tree(), root, 0), child);
+    let plain_root = ui.tree().root().unwrap();
+    assert_ne!(plain_root, root);
+    assert!(ui.tree().node_ref(root).is_none());
+    assert_eq!(plain_root.index(), root.index());
+    assert_eq!(plain_root.generation(), root.generation() + 1);
+    assert_eq!(child_at(ui.tree(), plain_root, 0), child);
+    assert_eq!(ui.tree().node_ref(child).unwrap().parent(), Some(plain_root));
     for id in [child, leaf] {
         let node = ui.tree().node_ref(id).unwrap();
         assert!(!node.caches().has_measure());
@@ -883,12 +897,19 @@ fn entering_and_leaving_a_window_invalidates_reused_descendants() {
 
     ui.try_update(&Window::new(content()), now, &mut open)
         .unwrap();
-    assert_eq!(child_at(ui.tree(), root, 0), child);
+    let new_window_root = ui.tree().root().unwrap();
+    assert_ne!(new_window_root, plain_root);
+    assert!(ui.tree().node_ref(plain_root).is_none());
+    assert_eq!(child_at(ui.tree(), new_window_root, 0), child);
+    assert_eq!(
+        ui.tree().node_ref(child).unwrap().parent(),
+        Some(new_window_root)
+    );
     let leaf_node = ui.tree().node_ref(leaf).unwrap();
     assert!(!leaf_node.caches().has_layout());
     assert!(!leaf_node.caches().has_measure());
     assert!(!leaf_node.caches().has_render());
-    let new_native = native_id(&ui, root);
+    let new_native = native_id(&ui, new_window_root);
     assert_ne!(old_native, new_native);
     ui.layout_window(new_native, now);
     ui.render_window(new_native, now).unwrap();
