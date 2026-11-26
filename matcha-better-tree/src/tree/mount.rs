@@ -13,8 +13,8 @@ use crate::context::Context;
 use crate::metrics::{Bounds, Constraints, Measured, Point};
 use crate::sizing::Sizing;
 use crate::widget::{
-    ChildLayout, ChildLink, Children, Draw, InputResult, Lifecycle, PollInfo, UpdateResult, View,
-    Widget, WidgetPhase,
+    ChildLayout, ChildLink, Children, Draw, HitPolicy, InputResult, Lifecycle, PollInfo,
+    UpdateResult, View, Widget, WidgetPhase,
 };
 
 struct Mounted<W: Widget> {
@@ -125,6 +125,7 @@ pub trait AnyWidget: utils::MaybeSendSync {
     ) -> InputResult;
     fn input(&mut self, bounds: Bounds, event: &DeviceEvent, ctx: &mut Context) -> InputResult;
     fn poll(&mut self, info: PollInfo, ctx: &mut Context) -> Lifecycle;
+    fn hit_policy(&self) -> HitPolicy;
     fn is_inside(&self, b: Bounds, p: Point, ctx: &mut Context) -> bool;
     fn sizing(&self) -> Sizing;
     fn measure(
@@ -207,6 +208,10 @@ impl<W: Widget> AnyWidget for Mounted<W> {
 
     fn poll(&mut self, info: PollInfo, ctx: &mut Context) -> Lifecycle {
         self.widget.poll(info, ctx)
+    }
+
+    fn hit_policy(&self) -> HitPolicy {
+        self.widget.hit_policy()
     }
 
     fn is_inside(&self, b: Bounds, p: Point, ctx: &mut Context) -> bool {

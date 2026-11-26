@@ -73,6 +73,9 @@ impl Widget for ReadWidget {
         read(EnvMask::all(), ctx);
         InputResult::default()
     }
+    fn hit_policy(&self) -> HitPolicy {
+        HitPolicy::OPAQUE
+    }
     fn is_inside(&self, _: Bounds, _: Point, ctx: &mut Context) -> bool {
         read(EnvMask::all(), ctx);
         true

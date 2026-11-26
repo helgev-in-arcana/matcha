@@ -85,6 +85,10 @@ impl Widget for Probe {
         }
     }
 
+    fn hit_policy(&self) -> HitPolicy {
+        HitPolicy::OPAQUE
+    }
+
     fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputResult {
         let mut state = self.0.lock().unwrap();
         let layouts = state.layouts.len();

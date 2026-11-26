@@ -222,11 +222,29 @@ pub trait Widget: Any + utils::MaybeSendSync {
     /// Handle an event from target to root. `mouse_position()` is widget-local.
     /// The framework routes events; widgets do not forward them to children.
     /// Report LAYOUT and/or RENDER independently, even when stopping propagation.
-    fn input(&mut self, bounds: Bounds, event: &DeviceEvent, ctx: &mut Context) -> InputResult;
+    /// Defaults to a no-op that continues propagation with no invalidation.
+    fn input(&mut self, bounds: Bounds, event: &DeviceEvent, ctx: &mut Context) -> InputResult {
+        let _ = (bounds, event, ctx);
+        InputResult::default()
+    }
+
+    /// Pointer hit-testing policy for this widget.
+    ///
+    /// Defaults to [`HitPolicy::PASSTHROUGH`]: descendants are hit-tested without clipping,
+    /// this widget is not selected as the hit target itself, and events targeting a
+    /// descendant still bubble through this widget.
+    fn hit_policy(&self) -> HitPolicy {
+        HitPolicy::PASSTHROUGH
+    }
 
     /// Test a point in this widget's local coordinates. The framework applies the relative
-    /// affine's inverse before calling this method. Test only this widget's own shape;
-    /// descendants are searched separately, even when this method returns false.
+    /// affine's inverse before calling this method. Test only this widget's own shape.
+    ///
+    /// During pointer hit-testing, this method is consulted according to [`Widget::hit_policy`]
+    /// (at most once per node, and not at all for [`HitPolicy::PASSTHROUGH`]): when
+    /// [`HitPolicy::clips_children`] is true, returning `false` prunes descendants; when
+    /// [`HitPolicy::hits_self`] is true, returning `true` allows this widget to be selected
+    /// if no descendant is hit.
     fn is_inside(&self, b: Bounds, p: Point, ctx: &mut Context) -> bool {
         let _ = ctx;
 
@@ -387,6 +405,64 @@ impl Default for Lifecycle {
             update: UpdateResult::empty(),
             next_poll: NextPoll::Wait,
         }
+    }
+}
+
+/// Controls how pointer hit-testing evaluates a widget and its descendants.
+///
+/// Target resolution uses `HitPolicy` together with [`Widget::is_inside`] to select one
+/// target node before event dispatch. Once a target is chosen, [`Widget::preview_input`]
+/// and [`Widget::input`] still traverse every ancestor along the root-to-target path,
+/// regardless of an ancestor's `HitPolicy`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HitPolicy {
+    clip_children: bool,
+    hit_self: bool,
+}
+
+impl HitPolicy {
+    /// Do not clip descendants and do not hit this widget itself.
+    ///
+    /// Descendants are still hit-tested, and events targeting a descendant still bubble
+    /// through this widget.
+    pub const PASSTHROUGH: Self = Self::new(false, false);
+
+    /// Do not clip descendants; hit this widget itself when no descendant is hit and
+    /// [`Widget::is_inside`] returns `true`.
+    pub const OPAQUE: Self = Self::new(false, true);
+
+    /// Clip descendants to [`Widget::is_inside`], and do not hit this widget itself.
+    pub const CLIP_PASSTHROUGH: Self = Self::new(true, false);
+
+    /// Clip descendants to [`Widget::is_inside`], and hit this widget itself when no
+    /// descendant is hit and [`Widget::is_inside`] returns `true`.
+    pub const CLIP_OPAQUE: Self = Self::new(true, true);
+
+    /// Construct a policy from its child-clipping and self-hit flags.
+    #[must_use]
+    pub const fn new(clip_children: bool, hit_self: bool) -> Self {
+        Self {
+            clip_children,
+            hit_self,
+        }
+    }
+
+    /// Whether descendants are skipped when [`Widget::is_inside`] returns `false`.
+    #[must_use]
+    pub const fn clips_children(self) -> bool {
+        self.clip_children
+    }
+
+    /// Whether this widget can be selected as the hit target when no descendant is hit.
+    #[must_use]
+    pub const fn hits_self(self) -> bool {
+        self.hit_self
+    }
+}
+
+impl Default for HitPolicy {
+    fn default() -> Self {
+        Self::PASSTHROUGH
     }
 }
 

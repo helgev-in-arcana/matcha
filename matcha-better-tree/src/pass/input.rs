@@ -106,9 +106,9 @@ pub(crate) fn input_subtree(
     result
 }
 
-/// Reverse paint order: frontmost child's subtree first, then this widget itself.
-/// Assumes parent content is behind children. There is no implicit clipping to parent bounds;
-/// explicit render-mask/clip policy will need to be shared with rendering when it is added.
+/// Reverse paint order: frontmost child's subtree first, then this widget itself,
+/// governed by each widget's [`HitPolicy`](crate::widget::HitPolicy).
+/// Assumes parent content is behind children.
 fn hit_test(tree: &Tree, id: NodeId, point: Point, ctx: &mut Context) -> Option<NodeId> {
     let node = tree.node_ref(id)?;
     // Retiring widgets still paint, but the entire subtree stops receiving new input.
@@ -118,6 +118,17 @@ fn hit_test(tree: &Tree, id: NodeId, point: Point, ctx: &mut Context) -> Option<
     let mut scoped = ctx.unobserved();
     let placement = node.placement()?;
     let point = placement.local_point(point)?;
+    let policy = node.body().hit_policy();
+
+    let inside = if policy.clips_children() {
+        let inside = node.body().is_inside(placement.bounds(), point, &mut scoped);
+        if !inside {
+            return None;
+        }
+        Some(true)
+    } else {
+        None
+    };
 
     for index in (0..node.child_count()).rev() {
         let child = node.child_id_at_z_order_index(index);
@@ -125,9 +136,14 @@ fn hit_test(tree: &Tree, id: NodeId, point: Point, ctx: &mut Context) -> Option<
             return Some(target);
         }
     }
-    node.body()
-        .is_inside(placement.bounds(), point, &mut scoped)
-        .then_some(id)
+
+    if !policy.hits_self() {
+        return None;
+    }
+
+    let is_inside =
+        inside.unwrap_or_else(|| node.body().is_inside(placement.bounds(), point, &mut scoped));
+    is_inside.then_some(id)
 }
 
 #[cfg(test)]

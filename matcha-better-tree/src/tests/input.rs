@@ -1,3 +1,5 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use super::*;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -16,7 +18,9 @@ struct InputView {
     children: Vec<InputView>,
     preview: InputResult,
     input: InputResult,
+    hit_policy: HitPolicy,
     hit_self: bool,
+    is_inside_calls: Arc<AtomicUsize>,
     log: Arc<Mutex<Vec<Delivery>>>,
 }
 
@@ -30,9 +34,34 @@ impl InputView {
             children,
             preview: InputResult::default(),
             input: InputResult::default(),
+            hit_policy: HitPolicy::OPAQUE,
             hit_self: true,
+            is_inside_calls: Arc::new(AtomicUsize::new(0)),
             log: Arc::clone(log),
         }
+    }
+
+    fn with_policy(mut self, policy: HitPolicy) -> Self {
+        self.hit_policy = policy;
+        self
+    }
+
+    fn with_bounds(mut self, x: f32, y: f32) -> Self {
+        self.placement.bounds = Bounds { x, y, z: 10.0 };
+        self
+    }
+
+    fn with_offset(mut self, x: f32, y: f32) -> Self {
+        self.placement.affine = translation(x, y, 0.0);
+        self
+    }
+
+    fn is_inside_count(&self) -> usize {
+        self.is_inside_calls.load(Ordering::Relaxed)
+    }
+
+    fn reset_is_inside_count(&self) {
+        self.is_inside_calls.store(0, Ordering::Relaxed);
     }
 
     fn declare<'a>(&'a self, ctx: &mut DeclContext<'a, '_, Position>) {
@@ -103,7 +132,11 @@ impl Widget for InputWidget {
     fn input(&mut self, _: Bounds, event: &DeviceEvent, _: &mut Context) -> InputResult {
         self.record(false, event)
     }
+    fn hit_policy(&self) -> HitPolicy {
+        self.view.hit_policy
+    }
     fn is_inside(&self, b: Bounds, p: Point, _: &mut Context) -> bool {
+        self.view.is_inside_calls.fetch_add(1, Ordering::Relaxed);
         self.view.hit_self
             && (0.0..=b.x).contains(&p.x)
             && (0.0..=b.y).contains(&p.y)
@@ -550,4 +583,414 @@ fn preview_and_bubble_union_flags_without_cross_invalidating_drawing() {
                 .has_render()
         );
     }
+}
+
+#[test]
+fn hit_policy_constants_default_and_accessors() {
+    assert_eq!(HitPolicy::default(), HitPolicy::PASSTHROUGH);
+    assert!(!HitPolicy::PASSTHROUGH.clips_children());
+    assert!(!HitPolicy::PASSTHROUGH.hits_self());
+
+    assert!(!HitPolicy::OPAQUE.clips_children());
+    assert!(HitPolicy::OPAQUE.hits_self());
+
+    assert!(HitPolicy::CLIP_PASSTHROUGH.clips_children());
+    assert!(!HitPolicy::CLIP_PASSTHROUGH.hits_self());
+
+    assert!(HitPolicy::CLIP_OPAQUE.clips_children());
+    assert!(HitPolicy::CLIP_OPAQUE.hits_self());
+
+    assert_eq!(HitPolicy::new(false, false), HitPolicy::PASSTHROUGH);
+    assert_eq!(HitPolicy::new(false, true), HitPolicy::OPAQUE);
+    assert_eq!(HitPolicy::new(true, false), HitPolicy::CLIP_PASSTHROUGH);
+    assert_eq!(HitPolicy::new(true, true), HitPolicy::CLIP_OPAQUE);
+}
+
+#[test]
+fn passthrough_lets_sibling_behind_hit_visits_children_and_receives_bubbled_events() {
+    let log = Arc::default();
+    let back = InputView::node(2, &log, vec![]).with_policy(HitPolicy::OPAQUE);
+    let inside_child = InputView::node(4, &log, vec![])
+        .with_policy(HitPolicy::OPAQUE)
+        .with_bounds(4.0, 4.0);
+    let overflow_child = InputView::node(5, &log, vec![])
+        .with_policy(HitPolicy::OPAQUE)
+        .with_offset(20.0, 0.0);
+    let front = InputView::node(3, &log, vec![inside_child, overflow_child])
+        .with_policy(HitPolicy::PASSTHROUGH);
+    let view = InputView::node(1, &log, vec![back, front]).with_policy(HitPolicy::PASSTHROUGH);
+    let mut tree = ready(&view);
+    let mut services = Services::new();
+    let env = FrameEnv::default();
+
+    // Empty area on passthrough front falls through to opaque sibling behind;
+    // is_inside is never called on PASSTHROUGH nodes.
+    let _ = input::input(&mut tree, &mouse_event(7.0, 7.0), env, &mut services);
+    assert_eq!(
+        order(&view),
+        vec![(1, true), (2, true), (2, false), (1, false)]
+    );
+    assert_eq!(view.is_inside_count(), 0);
+    assert_eq!(view.children[1].is_inside_count(), 0);
+
+    // Child inside passthrough front is hit and events bubble through front to root.
+    view.log.lock().unwrap().clear();
+    let _ = input::input(&mut tree, &mouse_event(2.0, 2.0), env, &mut services);
+    assert_eq!(
+        order(&view),
+        vec![
+            (1, true),
+            (3, true),
+            (4, true),
+            (4, false),
+            (3, false),
+            (1, false),
+        ]
+    );
+    assert_eq!(view.is_inside_count(), 0);
+    assert_eq!(view.children[1].is_inside_count(), 0);
+
+    // Overflowing child outside passthrough front's bounds is still hit and bubbles through front.
+    view.log.lock().unwrap().clear();
+    let _ = input::input(&mut tree, &mouse_event(25.0, 5.0), env, &mut services);
+    assert_eq!(
+        order(&view),
+        vec![
+            (1, true),
+            (3, true),
+            (5, true),
+            (5, false),
+            (3, false),
+            (1, false),
+        ]
+    );
+    assert_eq!(view.is_inside_count(), 0);
+    assert_eq!(view.children[1].is_inside_count(), 0);
+}
+
+#[test]
+fn opaque_blocks_siblings_behind_prioritizes_children_and_bubbles_continue_to_parent() {
+    let log = Arc::default();
+    let back = InputView::node(2, &log, vec![]).with_policy(HitPolicy::OPAQUE);
+    let child = InputView::node(4, &log, vec![])
+        .with_policy(HitPolicy::OPAQUE)
+        .with_bounds(4.0, 4.0);
+    let overflow_child = InputView::node(5, &log, vec![])
+        .with_policy(HitPolicy::OPAQUE)
+        .with_offset(20.0, 0.0);
+    let front =
+        InputView::node(3, &log, vec![child, overflow_child]).with_policy(HitPolicy::OPAQUE);
+    let view = InputView::node(1, &log, vec![back, front]).with_policy(HitPolicy::PASSTHROUGH);
+    let mut tree = ready(&view);
+    let mut services = Services::new();
+    let env = FrameEnv::default();
+
+    // In-bounds empty area hits front, blocks back, and Continue bubbles to parent (not back).
+    let _ = input::input(&mut tree, &mouse_event(7.0, 7.0), env, &mut services);
+    assert_eq!(
+        order(&view),
+        vec![(1, true), (3, true), (3, false), (1, false)]
+    );
+    assert_eq!(view.children[1].is_inside_count(), 1);
+    assert_eq!(view.children[0].is_inside_count(), 0);
+
+    // Child takes priority over opaque parent without calling parent's is_inside.
+    view.log.lock().unwrap().clear();
+    view.children[1].reset_is_inside_count();
+    let _ = input::input(&mut tree, &mouse_event(2.0, 2.0), env, &mut services);
+    assert_eq!(
+        order(&view),
+        vec![
+            (1, true),
+            (3, true),
+            (4, true),
+            (4, false),
+            (3, false),
+            (1, false),
+        ]
+    );
+    assert_eq!(view.children[1].is_inside_count(), 0);
+
+    // OPAQUE does not clip overflowing children.
+    view.log.lock().unwrap().clear();
+    let _ = input::input(&mut tree, &mouse_event(25.0, 5.0), env, &mut services);
+    assert_eq!(
+        order(&view),
+        vec![
+            (1, true),
+            (3, true),
+            (5, true),
+            (5, false),
+            (3, false),
+            (1, false),
+        ]
+    );
+    assert_eq!(view.children[1].is_inside_count(), 0);
+}
+
+#[test]
+fn clip_passthrough_clips_out_of_bounds_children_and_falls_through_empty_area() {
+    let log = Arc::default();
+    let back = InputView::node(2, &log, vec![])
+        .with_policy(HitPolicy::OPAQUE)
+        .with_bounds(30.0, 10.0);
+    let inside_child = InputView::node(4, &log, vec![])
+        .with_policy(HitPolicy::OPAQUE)
+        .with_bounds(4.0, 4.0);
+    let outside_child = InputView::node(5, &log, vec![])
+        .with_policy(HitPolicy::OPAQUE)
+        .with_offset(15.0, 0.0);
+    let front = InputView::node(3, &log, vec![inside_child, outside_child])
+        .with_policy(HitPolicy::CLIP_PASSTHROUGH);
+    let view = InputView::node(1, &log, vec![back, front]).with_policy(HitPolicy::PASSTHROUGH);
+    let mut tree = ready(&view);
+    let mut services = Services::new();
+    let env = FrameEnv::default();
+
+    // Point over outside_child is clipped by front (outside_child is not visited) and hits back.
+    let _ = input::input(&mut tree, &mouse_event(20.0, 5.0), env, &mut services);
+    assert_eq!(
+        order(&view),
+        vec![(1, true), (2, true), (2, false), (1, false)]
+    );
+    assert_eq!(view.children[1].is_inside_count(), 1);
+    assert_eq!(view.children[1].children[1].is_inside_count(), 0);
+
+    // Point in front's empty in-bounds area passes through to sibling behind.
+    view.log.lock().unwrap().clear();
+    view.children[1].reset_is_inside_count();
+    let _ = input::input(&mut tree, &mouse_event(7.0, 7.0), env, &mut services);
+    assert_eq!(
+        order(&view),
+        vec![(1, true), (2, true), (2, false), (1, false)]
+    );
+    assert_eq!(view.children[1].is_inside_count(), 1);
+
+    // Point on inside_child hits inside_child and bubbles through clipped passthrough front.
+    view.log.lock().unwrap().clear();
+    view.children[1].reset_is_inside_count();
+    let _ = input::input(&mut tree, &mouse_event(2.0, 2.0), env, &mut services);
+    assert_eq!(
+        order(&view),
+        vec![
+            (1, true),
+            (3, true),
+            (4, true),
+            (4, false),
+            (3, false),
+            (1, false),
+        ]
+    );
+    assert_eq!(view.children[1].is_inside_count(), 1);
+}
+
+#[test]
+fn clip_opaque_clips_children_hits_self_and_calls_is_inside_at_most_once() {
+    let log = Arc::default();
+    let back = InputView::node(2, &log, vec![])
+        .with_policy(HitPolicy::OPAQUE)
+        .with_bounds(30.0, 10.0);
+    let inside_child = InputView::node(4, &log, vec![])
+        .with_policy(HitPolicy::OPAQUE)
+        .with_bounds(4.0, 4.0);
+    let outside_child = InputView::node(5, &log, vec![])
+        .with_policy(HitPolicy::OPAQUE)
+        .with_offset(15.0, 0.0);
+    let front = InputView::node(3, &log, vec![inside_child, outside_child])
+        .with_policy(HitPolicy::CLIP_OPAQUE);
+    let view = InputView::node(1, &log, vec![back, front]).with_policy(HitPolicy::PASSTHROUGH);
+    let mut tree = ready(&view);
+    let mut services = Services::new();
+    let env = FrameEnv::default();
+
+    // Point over outside_child is clipped by front without visiting children, hitting back.
+    let _ = input::input(&mut tree, &mouse_event(20.0, 5.0), env, &mut services);
+    assert_eq!(
+        order(&view),
+        vec![(1, true), (2, true), (2, false), (1, false)]
+    );
+    assert_eq!(view.children[1].is_inside_count(), 1);
+    assert_eq!(view.children[1].children[1].is_inside_count(), 0);
+
+    // Point in front's empty in-bounds area hits front itself, blocks back,
+    // and reuses the single is_inside result rather than calling is_inside twice.
+    view.log.lock().unwrap().clear();
+    view.children[0].reset_is_inside_count();
+    view.children[1].reset_is_inside_count();
+    let _ = input::input(&mut tree, &mouse_event(7.0, 7.0), env, &mut services);
+    assert_eq!(
+        order(&view),
+        vec![(1, true), (3, true), (3, false), (1, false)]
+    );
+    assert_eq!(view.children[1].is_inside_count(), 1);
+    assert_eq!(view.children[0].is_inside_count(), 0);
+
+    // Point on inside_child hits inside_child with only 1 is_inside call on front.
+    view.log.lock().unwrap().clear();
+    view.children[1].reset_is_inside_count();
+    view.children[1].children[0].reset_is_inside_count();
+    let _ = input::input(&mut tree, &mouse_event(2.0, 2.0), env, &mut services);
+    assert_eq!(
+        order(&view),
+        vec![
+            (1, true),
+            (3, true),
+            (4, true),
+            (4, false),
+            (3, false),
+            (1, false),
+        ]
+    );
+    assert_eq!(view.children[1].is_inside_count(), 1);
+    assert_eq!(view.children[1].children[0].is_inside_count(), 1);
+}
+
+#[test]
+fn default_widget_input_can_be_omitted_and_continues_propagation() {
+    struct DefaultPassthroughView;
+    struct DefaultPassthroughWidget;
+
+    impl View for DefaultPassthroughView {
+        type ChildData = ();
+        fn build<'a>(&'a self, _: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
+            DefaultPassthroughWidget
+        }
+    }
+
+    impl Widget for DefaultPassthroughWidget {
+        type V = DefaultPassthroughView;
+        fn update<'a>(&mut self, _: &'a Self::V, _: &mut DeclContext<'a, '_>) -> UpdateResult {
+            UpdateResult::empty()
+        }
+        fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Measured {
+            Measured::exact(bounds())
+        }
+        fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}
+        fn render(&self, _: Bounds, _: &mut Context) -> Draw {
+            Draw::default()
+        }
+    }
+
+    struct OpaqueDefaultInputView;
+    struct OpaqueDefaultInputWidget;
+
+    impl View for OpaqueDefaultInputView {
+        type ChildData = ();
+        fn build<'a>(&'a self, _: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
+            OpaqueDefaultInputWidget
+        }
+    }
+
+    impl Widget for OpaqueDefaultInputWidget {
+        type V = OpaqueDefaultInputView;
+        fn update<'a>(&mut self, _: &'a Self::V, _: &mut DeclContext<'a, '_>) -> UpdateResult {
+            UpdateResult::empty()
+        }
+        fn hit_policy(&self) -> HitPolicy {
+            HitPolicy::OPAQUE
+        }
+        fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Measured {
+            Measured::exact(bounds())
+        }
+        fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}
+        fn render(&self, _: Bounds, _: &mut Context) -> Draw {
+            Draw::default()
+        }
+    }
+
+    struct RecordingParentView<V> {
+        child: V,
+        log: Arc<Mutex<Vec<bool>>>,
+    }
+    struct RecordingParentWidget<V> {
+        log: Arc<Mutex<Vec<bool>>>,
+        child_type: PhantomData<fn() -> V>,
+    }
+
+    impl<V: View> View for RecordingParentView<V> {
+        type ChildData = ();
+        fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
+            ctx.child(&self.child);
+            RecordingParentWidget {
+                log: Arc::clone(&self.log),
+                child_type: PhantomData,
+            }
+        }
+    }
+
+    impl<V: View> Widget for RecordingParentWidget<V> {
+        type V = RecordingParentView<V>;
+        fn update<'a>(&mut self, view: &'a Self::V, ctx: &mut DeclContext<'a, '_>) -> UpdateResult {
+            ctx.child(&view.child);
+            UpdateResult::empty()
+        }
+        fn preview_input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputResult {
+            self.log.lock().unwrap().push(true);
+            InputResult::default()
+        }
+        fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputResult {
+            self.log.lock().unwrap().push(false);
+            InputResult::default()
+        }
+        fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Measured {
+            Measured::exact(bounds())
+        }
+        fn layout(&self, _: Bounds, mut children: Children<'_>, ctx: &mut Context) {
+            children.for_each(|_, mut child| child.layout(position(Matrix4::identity()), ctx));
+        }
+        fn render(&self, _: Bounds, _: &mut Context) -> Draw {
+            Draw::default()
+        }
+    }
+
+    let mut services = Services::new();
+    let env = FrameEnv::default();
+
+    // Omitting hit_policy defaults to PASSTHROUGH, so a leaf without HitPolicy::OPAQUE is not hit.
+    let passthrough_log = Arc::default();
+    let mut passthrough_tree = Tree::new();
+    passthrough_tree.update(
+        &RecordingParentView {
+            child: DefaultPassthroughView,
+            log: Arc::clone(&passthrough_log),
+        },
+        env,
+        &mut services,
+    );
+    layout::layout(&mut passthrough_tree, bounds(), env, &mut services);
+    let _ = input::input(&mut passthrough_tree, &mouse_event(5.0, 5.0), env, &mut services);
+    assert!(passthrough_log.lock().unwrap().is_empty());
+
+    // Omitting Widget::input on an OPAQUE target compiles, hits the target,
+    // returns InputResult::default() (Continue, empty update), and bubbles to its parent.
+    let opaque_log = Arc::default();
+    let mut opaque_tree = Tree::new();
+    opaque_tree.update(
+        &RecordingParentView {
+            child: OpaqueDefaultInputView,
+            log: Arc::clone(&opaque_log),
+        },
+        env,
+        &mut services,
+    );
+    layout::layout(&mut opaque_tree, bounds(), env, &mut services);
+    let root = opaque_tree.root().unwrap();
+    let child = child_at(&opaque_tree, root, 0);
+    let hit = with_ctx(env, &mut services, |ctx| {
+        input::hit_test_for_test(
+            &opaque_tree,
+            root,
+            Point {
+                x: 5.0,
+                y: 5.0,
+                z: 0.0,
+            },
+            ctx,
+        )
+    });
+    assert_eq!(hit, Some(child));
+
+    let result = input::input(&mut opaque_tree, &mouse_event(5.0, 5.0), env, &mut services);
+    assert_eq!(result, InputResult::default());
+    assert_eq!(*opaque_log.lock().unwrap(), vec![true, false]);
 }

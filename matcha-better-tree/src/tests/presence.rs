@@ -154,6 +154,10 @@ impl Widget for ItemWidget {
         Draw::default()
     }
 
+    fn hit_policy(&self) -> HitPolicy {
+        HitPolicy::OPAQUE
+    }
+
     fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputResult {
         self.trace.lock().unwrap().inputs += 1;
         InputResult::default()

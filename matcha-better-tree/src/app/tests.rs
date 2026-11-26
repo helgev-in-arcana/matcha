@@ -11,7 +11,7 @@ use super::model::{Model, ModelContext, ViewUpdateHandle};
 use crate::context::Context;
 use crate::metrics::{Bounds, Constraints};
 use crate::tree::reconcile::DeclContext;
-use crate::widget::{Children, Draw, InputResult, UpdateResult, View, Widget};
+use crate::widget::{Children, Draw, HitPolicy, InputResult, UpdateResult, View, Widget};
 use crate::window::Window;
 use crate::window::config::{Apply, WindowConfig};
 
@@ -70,6 +70,10 @@ impl Widget for Button {
             .send(Observed::Updated(self.value))
             .unwrap();
         UpdateResult::RENDER
+    }
+
+    fn hit_policy(&self) -> HitPolicy {
+        HitPolicy::OPAQUE
     }
 
     fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputResult {

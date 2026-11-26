@@ -83,6 +83,10 @@ impl Widget for ProbeWidget {
         InputResult::default()
     }
 
+    fn hit_policy(&self) -> HitPolicy {
+        HitPolicy::OPAQUE
+    }
+
     // Use Widget's default Bounds-based hit test.
 
     fn measure(&self, _: Constraints, _: Children<'_>, ctx: &mut Context) -> Measured {
