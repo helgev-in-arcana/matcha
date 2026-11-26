@@ -1031,3 +1031,88 @@ fn declarative_cursor_resolution_is_isolated_per_window() {
         CursorIcon::Text
     );
 }
+
+#[test]
+fn window_focus_loss_releases_capture_and_resets_cursor_for_that_window_only() {
+    struct CaptureView {
+        icon: CursorIcon,
+        events: Arc<Mutex<Vec<WidgetEvent>>>,
+    }
+    struct CaptureWidget {
+        icon: CursorIcon,
+        events: Arc<Mutex<Vec<WidgetEvent>>>,
+    }
+    impl View for CaptureView {
+        type ChildData = ();
+        fn build<'a>(&'a self, _: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
+            CaptureWidget {
+                icon: self.icon,
+                events: Arc::clone(&self.events),
+            }
+        }
+    }
+    impl Widget for CaptureWidget {
+        type V = CaptureView;
+        fn update<'a>(&mut self, view: &'a Self::V, _: &mut DeclContext<'a, '_>) -> UpdateResult {
+            self.icon = view.icon;
+            UpdateResult::empty()
+        }
+        fn hit_policy(&self) -> HitPolicy {
+            HitPolicy::OPAQUE
+        }
+        fn cursor(&self, _: Bounds, _: Point, _: &mut Context) -> Option<CursorIcon> {
+            Some(self.icon)
+        }
+        fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputResult {
+            InputResult {
+                capture: PointerCapture::Exclusive,
+                ..InputResult::default()
+            }
+        }
+        fn notify(&mut self, event: WidgetEvent, _: &mut Context) -> UpdateResult {
+            self.events.lock().unwrap().push(event);
+            UpdateResult::RENDER
+        }
+        fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Measured {
+            Measured::exact(bounds())
+        }
+        fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}
+        fn render(&self, _: Bounds, _: &mut Context) -> Draw {
+            Draw::default()
+        }
+    }
+
+    let event_loop = HeadlessEventLoop::new();
+    let mut ui = WindowedUi::new();
+    let now = Instant::now();
+    let events = Arc::default();
+    let view = Window::new(CaptureView {
+        icon: CursorIcon::Grabbing,
+        events: Arc::clone(&events),
+    })
+    .with_config(config("focus-test", Some(Apply::Init([100, 80].into()))));
+    update(&mut ui, &event_loop, &view);
+    let win = ui.window_ids()[0];
+    ui.layout_window(win, now);
+
+    let _ = ui.input_window(win, &mouse_event(5.0, 5.0), now);
+    assert_eq!(
+        ui.windows().entry(win).unwrap().platform().cursor_icon(),
+        CursorIcon::Grabbing
+    );
+    events.lock().unwrap().clear();
+
+    let result = ui.window_event(win, &WindowEvent::Focus(false));
+    assert_eq!(result, Some(UpdateResult::RENDER));
+    let notified = events.lock().unwrap().clone();
+    assert!(notified.contains(&WidgetEvent::CaptureLost));
+    assert!(notified.contains(&WidgetEvent::HoverChanged(PointerPresence::None)));
+    assert_eq!(
+        ui.windows().entry(win).unwrap().platform().cursor_icon(),
+        CursorIcon::Default
+    );
+    assert_eq!(
+        ui.windows().entry(win).unwrap().platform().pushed_cursor_icon(),
+        CursorIcon::Default
+    );
+}

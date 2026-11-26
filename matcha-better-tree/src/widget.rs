@@ -229,6 +229,13 @@ pub trait Widget: Any + utils::MaybeSendSync {
         InputResult::default()
     }
 
+    /// Receive framework-synthesized state transitions such as hover, active, or capture loss.
+    /// Report LAYOUT and/or RENDER if the transition changes layout or appearance.
+    fn notify(&mut self, event: WidgetEvent, ctx: &mut Context) -> UpdateResult {
+        let _ = (event, ctx);
+        UpdateResult::empty()
+    }
+
     /// Pointer hit-testing policy for this widget.
     ///
     /// Defaults to [`HitPolicy::PASSTHROUGH`]: descendants are hit-tested without clipping,
@@ -476,6 +483,57 @@ impl Default for HitPolicy {
     }
 }
 
+/// Relationship of the pointer (or pressed active target) to a widget.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PointerPresence {
+    /// Neither this widget nor any descendant is targeted.
+    #[default]
+    None,
+    /// A descendant of this widget is targeted, not this widget directly.
+    Descendant,
+    /// This widget itself is the direct target.
+    Direct,
+}
+
+impl PointerPresence {
+    /// Returns `true` when this widget or any of its descendants is targeted.
+    #[must_use]
+    pub const fn is_within(self) -> bool {
+        !matches!(self, Self::None)
+    }
+
+    /// Returns `true` only when this widget itself is the direct target.
+    #[must_use]
+    pub const fn is_direct(self) -> bool {
+        matches!(self, Self::Direct)
+    }
+}
+
+/// Framework-synthesized state transition delivered to [`Widget::notify`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WidgetEvent {
+    /// This widget's hover presence changed.
+    HoverChanged(PointerPresence),
+    /// This widget's active (pointer-pressed) presence changed.
+    ActiveChanged(PointerPresence),
+    /// A previously held [`PointerCapture`] was forcibly revoked.
+    CaptureLost,
+}
+
+/// Per-event pointer capture lease returned in [`InputResult::capture`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PointerCapture {
+    /// Do not hold pointer capture (releases any existing lease held by this widget).
+    #[default]
+    None,
+    /// Exclusively route subsequent pointer move and click events directly to this widget,
+    /// suppressing normal hit-testing and hover updates for other widgets.
+    Exclusive,
+    /// Receive subsequent pointer move and click events even outside this widget's bounds
+    /// while allowing normal hit-testing and hover updates for other widgets.
+    Shared,
+}
+
 /// Whether the current event should reach further widgets or the next dispatch phase.
 /// This does not capture future pointer events or affect cache invalidation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -484,12 +542,13 @@ pub enum InputPropagation {
     Stop,
 }
 
-/// Local state changes and event propagation are independent.
+/// Local state changes, event propagation, and pointer capture lease are independent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[must_use]
 pub struct InputResult {
     pub update: UpdateResult,
     pub propagation: InputPropagation,
+    pub capture: PointerCapture,
 }
 
 impl Default for InputResult {
@@ -497,6 +556,7 @@ impl Default for InputResult {
         Self {
             update: UpdateResult::empty(),
             propagation: InputPropagation::Continue,
+            capture: PointerCapture::None,
         }
     }
 }

@@ -8,6 +8,7 @@ use web_time::Instant;
 
 use crate::arena::Id as NodeId;
 use crate::env::{EnvMask, FrameEnv};
+use crate::pass::input::InputState;
 use crate::services::PlatformState;
 use crate::window::config::CloseHandler;
 
@@ -36,6 +37,7 @@ pub(crate) struct WindowEntry {
     window: OsWindow,
     on_close_requested: Option<Arc<CloseHandler>>,
     platform: PlatformState,
+    input: InputState,
     // Logical viewport that the tree last applied to this window's caches.
     applied_viewport: [f32; 2],
     pending_changes: EnvMask,
@@ -84,7 +86,10 @@ impl WindowEntry {
 
     /// Consume notifications and compare the actual inputs of the upcoming pass. A queued
     /// resize or scale notification may describe an older state than the live window.
-    pub fn prepare_pass(&mut self, frame_time: Instant) -> (FrameEnv, EnvMask, &mut PlatformState) {
+    pub fn prepare_pass(
+        &mut self,
+        frame_time: Instant,
+    ) -> (FrameEnv, EnvMask, &mut PlatformState, &mut InputState) {
         let viewport = self.logical_viewport();
         let mut changes = std::mem::take(&mut self.pending_changes);
         if self.applied_viewport != viewport {
@@ -94,7 +99,11 @@ impl WindowEntry {
         let env = FrameEnv::default()
             .with_viewport_size(viewport)
             .with_frame_time(frame_time);
-        (env, changes, &mut self.platform)
+        (env, changes, &mut self.platform, &mut self.input)
+    }
+
+    pub fn platform_and_input_mut(&mut self) -> (&mut PlatformState, &mut InputState) {
+        (&mut self.platform, &mut self.input)
     }
 
     pub fn sync_platform(&mut self) {
@@ -130,6 +139,7 @@ impl WindowManager {
                 window,
                 on_close_requested,
                 platform: PlatformState::default(),
+                input: InputState::default(),
                 applied_viewport,
                 pending_changes: EnvMask::empty(),
             },

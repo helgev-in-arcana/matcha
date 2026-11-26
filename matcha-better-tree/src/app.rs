@@ -192,6 +192,10 @@ impl<M: Model + utils::MaybeSendSync + 'static> Application for App<M> {
         let now = Instant::now();
         let _ = self.poll_window(id, now);
         self.ui.layout_window(id, now);
+        let sync_update = self.ui.sync_pointer_window(id, now);
+        if sync_update.contains(UpdateResult::LAYOUT) {
+            self.ui.layout_window(id, now);
+        }
         match self.ui.render_window(id, now) {
             Ok(Some(scene)) => {
                 if let Some(window) = self.ui.window(id)

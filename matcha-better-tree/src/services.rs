@@ -37,6 +37,7 @@ impl<T: Copy + PartialEq> Synced<T> {
 }
 
 use super::app::window_manager::{normalize_scale_factor, window_scale_factor};
+use crate::pass::input::InputState;
 
 pub(crate) fn scale_ime_cursor_area(
     position: [f32; 2],
@@ -178,11 +179,12 @@ impl SharedServices {
 
 /// Persistent application services passed into [`Tree`](crate::tree::Tree) passes.
 /// Reuse the same `Services` across frames to retain clipboard handles, shared resources,
-/// and standalone cursor/IME state.
+/// and standalone cursor/IME/pointer state.
 #[derive(Default)]
 pub struct Services {
     platform: PlatformState,
     shared: SharedServices,
+    input: InputState,
 }
 
 impl Services {
@@ -228,6 +230,12 @@ impl Services {
 
     pub(crate) fn parts_mut(&mut self) -> (&mut PlatformState, &mut SharedServices) {
         (&mut self.platform, &mut self.shared)
+    }
+
+    pub(crate) fn input_parts_mut(
+        &mut self,
+    ) -> (&mut PlatformState, &mut SharedServices, &mut InputState) {
+        (&mut self.platform, &mut self.shared, &mut self.input)
     }
 
     #[cfg(test)]

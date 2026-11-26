@@ -20,8 +20,8 @@ pub enum NodeKind {
 /// Identity of a node among its siblings, used to match a new view against the old children.
 ///
 /// - `Key`: the view returned an explicit key. Matched by key alone, regardless of type; if the
-///   type changed, the node is rebuilt in place and keeps its `NodeId` and the
-///   candidates for its own children.
+///   type changed, the slot is rebuilt with an incremented generation (a new `NodeId`) and keeps
+///   the candidates for its own children.
 /// - `Type`: no explicit key. Matched by type, in order of appearance among same-typed siblings.
 ///
 /// The two variants never collide, so keyed and unkeyed siblings are matched independently.

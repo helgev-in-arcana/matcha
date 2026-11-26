@@ -1,5 +1,9 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use matcha_window::event::device_event::{
+    ElementState,
+    mouse_input::{PhysicalMouseButton, ScrollDelta},
+};
 use matcha_window::window::CursorIcon;
 
 use super::*;
@@ -20,11 +24,15 @@ struct InputView {
     children: Vec<InputView>,
     preview: InputResult,
     input: InputResult,
+    notify_update: UpdateResult,
     hit_policy: HitPolicy,
     hit_self: bool,
+    retain_on_exit: bool,
     cursor: Option<CursorIcon>,
     cursor_points: Arc<Mutex<Vec<(u64, Point)>>>,
     is_inside_calls: Arc<AtomicUsize>,
+    notifications: Arc<Mutex<Vec<(u64, WidgetEvent)>>>,
+    on_input: Option<Arc<dyn Fn(&DeviceEvent) -> InputResult + Send + Sync>>,
     log: Arc<Mutex<Vec<Delivery>>>,
 }
 
@@ -38,11 +46,15 @@ impl InputView {
             children,
             preview: InputResult::default(),
             input: InputResult::default(),
+            notify_update: UpdateResult::empty(),
             hit_policy: HitPolicy::OPAQUE,
             hit_self: true,
+            retain_on_exit: false,
             cursor: None,
             cursor_points: Arc::default(),
             is_inside_calls: Arc::new(AtomicUsize::new(0)),
+            notifications: Arc::default(),
+            on_input: None,
             log: Arc::clone(log),
         }
     }
@@ -54,6 +66,19 @@ impl InputView {
 
     fn with_cursor(mut self, icon: CursorIcon) -> Self {
         self.cursor = Some(icon);
+        self
+    }
+
+    fn with_notifications(mut self, notifications: &Arc<Mutex<Vec<(u64, WidgetEvent)>>>) -> Self {
+        self.notifications = Arc::clone(notifications);
+        self
+    }
+
+    fn with_on_input(
+        mut self,
+        handler: impl Fn(&DeviceEvent) -> InputResult + Send + Sync + 'static,
+    ) -> Self {
+        self.on_input = Some(Arc::new(handler));
         self
     }
 
@@ -116,6 +141,8 @@ impl InputWidget {
         });
         let result = if preview {
             self.view.preview
+        } else if let Some(handler) = &self.view.on_input {
+            handler(event)
         } else {
             self.view.input
         };
@@ -137,11 +164,26 @@ impl Widget for InputWidget {
         view.declare(ctx);
         UpdateResult::empty()
     }
+    fn poll(&mut self, info: PollInfo, _: &mut Context) -> Lifecycle {
+        if info.phase == WidgetPhase::Exiting && self.view.retain_on_exit {
+            Lifecycle::default()
+        } else {
+            info.phase.default_lifecycle()
+        }
+    }
     fn preview_input(&mut self, _: Bounds, event: &DeviceEvent, _: &mut Context) -> InputResult {
         self.record(true, event)
     }
     fn input(&mut self, _: Bounds, event: &DeviceEvent, _: &mut Context) -> InputResult {
         self.record(false, event)
+    }
+    fn notify(&mut self, event: WidgetEvent, _: &mut Context) -> UpdateResult {
+        self.view
+            .notifications
+            .lock()
+            .unwrap()
+            .push((self.view.key, event));
+        self.view.notify_update
     }
     fn hit_policy(&self) -> HitPolicy {
         self.view.hit_policy
@@ -264,6 +306,7 @@ fn preview_stop_prevents_target_delivery_but_invalidates_ancestors() {
     view.children[0].preview = InputResult {
         update: UpdateResult::LAYOUT,
         propagation: InputPropagation::Stop,
+        ..InputResult::default()
     };
     let mut tree = ready(&view);
     assert_eq!(
@@ -285,6 +328,7 @@ fn target_stop_does_not_stop_cache_invalidation_to_root() {
     view.children[0].children[0].input = InputResult {
         update: UpdateResult::LAYOUT,
         propagation: InputPropagation::Stop,
+        ..InputResult::default()
     };
     let mut tree = ready(&view);
     let mut services = Services::new();
@@ -332,7 +376,8 @@ fn changes_in_preview_survive_a_later_unchanged_stop() {
         result,
         InputResult {
             update: UpdateResult::LAYOUT,
-            propagation: InputPropagation::Stop
+            propagation: InputPropagation::Stop,
+            ..InputResult::default()
         }
     );
     assert_invalidated(&tree, &[1]);
@@ -576,6 +621,7 @@ fn preview_and_bubble_union_flags_without_cross_invalidating_drawing() {
     view.children[0].children[0].input = InputResult {
         update: UpdateResult::LAYOUT,
         propagation: InputPropagation::Stop,
+        ..InputResult::default()
     };
     let mut tree = ready(&view);
     let mut services = Services::new();
@@ -586,6 +632,7 @@ fn preview_and_bubble_union_flags_without_cross_invalidating_drawing() {
         InputResult {
             update: UpdateResult::LAYOUT | UpdateResult::RENDER,
             propagation: InputPropagation::Stop,
+            ..InputResult::default()
         }
     );
     assert_invalidated(&tree, &[1, 2, 3]);
@@ -1093,5 +1140,744 @@ fn cursor_resolves_leaf_to_root_with_local_coordinates_and_defaults_on_none_or_m
     let _ = input::input(&mut tree, &mouse_event(13.0, 25.0), env, &mut services);
     assert_eq!(services.cursor_icon(), CursorIcon::Text);
     let _ = input::input(&mut tree, &mouse_event(500.0, 500.0), env, &mut services);
+    assert_eq!(services.cursor_icon(), CursorIcon::Default);
+}
+
+fn mouse_click_event(
+    x: f32,
+    y: f32,
+    button: PhysicalMouseButton,
+    state: ElementState,
+) -> DeviceEvent {
+    let mut machine = DeviceEventState::default();
+    let _ = machine.process(DeviceEvent::stateless(DeviceEventData::MouseInput {
+        dragging_from_primary: None,
+        dragging_from_secondary: None,
+        dragging_from_middle: None,
+        event: Some(MouseInput::Moved { position: [x, y] }),
+    }));
+    machine
+        .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
+            dragging_from_primary: None,
+            dragging_from_secondary: None,
+            dragging_from_middle: None,
+            event: Some(MouseInput::ButtonInput { state, button }),
+        }))
+        .unwrap()
+}
+
+fn mouse_scroll_event(x: f32, y: f32, delta: [f32; 2]) -> DeviceEvent {
+    let mut machine = DeviceEventState::default();
+    let _ = machine.process(DeviceEvent::stateless(DeviceEventData::MouseInput {
+        dragging_from_primary: None,
+        dragging_from_secondary: None,
+        dragging_from_middle: None,
+        event: Some(MouseInput::Moved { position: [x, y] }),
+    }));
+    machine
+        .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
+            dragging_from_primary: None,
+            dragging_from_secondary: None,
+            dragging_from_middle: None,
+            event: Some(MouseInput::ScrollRaw {
+                delta: ScrollDelta::PixelDelta(delta),
+            }),
+        }))
+        .unwrap()
+}
+
+fn mouse_left_event(x: f32, y: f32) -> DeviceEvent {
+    let mut machine = DeviceEventState::default();
+    let _ = machine.process(DeviceEvent::stateless(DeviceEventData::MouseInput {
+        dragging_from_primary: None,
+        dragging_from_secondary: None,
+        dragging_from_middle: None,
+        event: Some(MouseInput::Moved { position: [x, y] }),
+    }));
+    machine
+        .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
+            dragging_from_primary: None,
+            dragging_from_secondary: None,
+            dragging_from_middle: None,
+            event: Some(MouseInput::Left),
+        }))
+        .unwrap()
+}
+
+#[test]
+fn hover_presence_transitions_and_notify_invalidations() {
+    assert!(!PointerPresence::None.is_within());
+    assert!(!PointerPresence::None.is_direct());
+    assert!(PointerPresence::Descendant.is_within());
+    assert!(!PointerPresence::Descendant.is_direct());
+    assert!(PointerPresence::Direct.is_within());
+    assert!(PointerPresence::Direct.is_direct());
+
+    let log = Arc::default();
+    let notes = Arc::default();
+    let child_a = InputView::node(3, &log, vec![])
+        .with_notifications(&notes)
+        .with_bounds(4.0, 4.0)
+        .with_offset(0.0, 0.0);
+    let mut child_b = InputView::node(4, &log, vec![])
+        .with_notifications(&notes)
+        .with_bounds(4.0, 4.0)
+        .with_offset(5.0, 0.0);
+    child_b.notify_update = UpdateResult::RENDER;
+    let parent = InputView::node(2, &log, vec![child_a, child_b])
+        .with_notifications(&notes)
+        .with_bounds(20.0, 10.0);
+    let root = InputView::node(1, &log, vec![parent])
+        .with_policy(HitPolicy::PASSTHROUGH)
+        .with_notifications(&notes);
+
+    let mut tree = ready(&root);
+    let mut services = Services::new();
+    let env = FrameEnv::default();
+    render::render(&mut tree, env, &mut services).unwrap();
+
+    // None -> Direct on parent (empty area of parent).
+    let _ = input::input(&mut tree, &mouse_event(15.0, 5.0), env, &mut services);
+    assert_eq!(
+        *notes.lock().unwrap(),
+        vec![
+            (1, WidgetEvent::HoverChanged(PointerPresence::Descendant)),
+            (2, WidgetEvent::HoverChanged(PointerPresence::Direct)),
+        ]
+    );
+
+    // Direct -> Descendant on parent when moving onto child_a; root stays Descendant silently.
+    notes.lock().unwrap().clear();
+    let _ = input::input(&mut tree, &mouse_event(2.0, 2.0), env, &mut services);
+    assert_eq!(
+        *notes.lock().unwrap(),
+        vec![
+            (2, WidgetEvent::HoverChanged(PointerPresence::Descendant)),
+            (3, WidgetEvent::HoverChanged(PointerPresence::Direct)),
+        ]
+    );
+
+    // Sibling switch child_a -> child_b shares common ancestors (1, 2) without spurious None.
+    // child_b's notify returns RENDER and invalidates its render cache.
+    notes.lock().unwrap().clear();
+    let res = input::input(&mut tree, &mouse_event(7.0, 2.0), env, &mut services);
+    assert_eq!(res.update, UpdateResult::RENDER);
+    assert!(!tree.node_ref(find(&tree, 4)).unwrap().caches().has_render());
+    assert_eq!(
+        *notes.lock().unwrap(),
+        vec![
+            (3, WidgetEvent::HoverChanged(PointerPresence::None)),
+            (4, WidgetEvent::HoverChanged(PointerPresence::Direct)),
+        ]
+    );
+
+    // Moving off all widgets clears Descendant -> None and Direct -> None.
+    notes.lock().unwrap().clear();
+    let _ = input::input(&mut tree, &mouse_event(500.0, 500.0), env, &mut services);
+    assert_eq!(
+        *notes.lock().unwrap(),
+        vec![
+            (4, WidgetEvent::HoverChanged(PointerPresence::None)),
+            (2, WidgetEvent::HoverChanged(PointerPresence::None)),
+            (1, WidgetEvent::HoverChanged(PointerPresence::None)),
+        ]
+    );
+}
+
+#[test]
+fn active_presence_transitions_track_press_and_release_outside_bounds() {
+    let log = Arc::default();
+    let notes = Arc::default();
+    let leaf = InputView::node(3, &log, vec![])
+        .with_notifications(&notes)
+        .with_bounds(10.0, 10.0);
+    let parent = InputView::node(2, &log, vec![leaf])
+        .with_policy(HitPolicy::PASSTHROUGH)
+        .with_notifications(&notes);
+    let root = InputView::node(1, &log, vec![parent])
+        .with_policy(HitPolicy::PASSTHROUGH)
+        .with_notifications(&notes);
+
+    let mut tree = ready(&root);
+    let mut services = Services::new();
+    let env = FrameEnv::default();
+
+    // Press primary on leaf sets active path [1, 2, 3].
+    let _ = input::input(
+        &mut tree,
+        &mouse_click_event(5.0, 5.0, PhysicalMouseButton::Left, ElementState::Pressed(1)),
+        env,
+        &mut services,
+    );
+    let active_events: Vec<_> = notes
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(_, ev)| matches!(ev, WidgetEvent::ActiveChanged(_)))
+        .copied()
+        .collect();
+    assert_eq!(
+        active_events,
+        vec![
+            (1, WidgetEvent::ActiveChanged(PointerPresence::Descendant)),
+            (2, WidgetEvent::ActiveChanged(PointerPresence::Descendant)),
+            (3, WidgetEvent::ActiveChanged(PointerPresence::Direct)),
+        ]
+    );
+
+    // Pressing secondary while primary is held keeps active_path intact; releasing secondary alone keeps it.
+    notes.lock().unwrap().clear();
+    let _ = input::input(
+        &mut tree,
+        &mouse_click_event(50.0, 50.0, PhysicalMouseButton::Right, ElementState::Pressed(1)),
+        env,
+        &mut services,
+    );
+    let _ = input::input(
+        &mut tree,
+        &mouse_click_event(50.0, 50.0, PhysicalMouseButton::Right, ElementState::Released(1)),
+        env,
+        &mut services,
+    );
+    assert!(
+        !notes
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(_, ev)| matches!(ev, WidgetEvent::ActiveChanged(_)))
+    );
+
+    // Releasing primary outside the pressed widget clears active_path for all ancestors and leaf.
+    notes.lock().unwrap().clear();
+    let _ = input::input(
+        &mut tree,
+        &mouse_click_event(50.0, 50.0, PhysicalMouseButton::Left, ElementState::Released(1)),
+        env,
+        &mut services,
+    );
+    let active_events: Vec<_> = notes
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(_, ev)| matches!(ev, WidgetEvent::ActiveChanged(_)))
+        .copied()
+        .collect();
+    assert_eq!(
+        active_events,
+        vec![
+            (3, WidgetEvent::ActiveChanged(PointerPresence::None)),
+            (2, WidgetEvent::ActiveChanged(PointerPresence::None)),
+            (1, WidgetEvent::ActiveChanged(PointerPresence::None)),
+        ]
+    );
+}
+
+#[test]
+fn exclusive_capture_routes_outside_and_across_left_suppresses_hover_keeps_cursor_and_bypasses_scroll()
+{
+    let log = Arc::default();
+    let notes = Arc::default();
+
+    let slider = InputView::node(2, &log, vec![])
+        .with_notifications(&notes)
+        .with_cursor(CursorIcon::Grabbing)
+        .with_bounds(10.0, 10.0)
+        .with_on_input(|ev| {
+            let is_release = matches!(
+                ev.event(),
+                DeviceEventData::MouseInput {
+                    event: Some(MouseInput::Click {
+                        click_state: ElementState::Released(_),
+                        ..
+                    }),
+                    ..
+                }
+            );
+            InputResult {
+                capture: if is_release {
+                    PointerCapture::None
+                } else {
+                    PointerCapture::Exclusive
+                },
+                ..InputResult::default()
+            }
+        });
+    let other = InputView::node(3, &log, vec![])
+        .with_notifications(&notes)
+        .with_cursor(CursorIcon::Text)
+        .with_bounds(10.0, 10.0)
+        .with_offset(20.0, 0.0);
+    let root = InputView::node(1, &log, vec![slider, other])
+        .with_policy(HitPolicy::PASSTHROUGH)
+        .with_notifications(&notes);
+
+    let mut tree = ready(&root);
+    let mut services = Services::new();
+    let env = FrameEnv::default();
+
+    // Press slider -> acquires Exclusive capture.
+    let _ = input::input(
+        &mut tree,
+        &mouse_click_event(5.0, 5.0, PhysicalMouseButton::Left, ElementState::Pressed(1)),
+        env,
+        &mut services,
+    );
+    assert_eq!(services.cursor_icon(), CursorIcon::Grabbing);
+
+    // Move over `other` (25, 5): routed ONLY directly to slider, `other` gets NO hover or input, cursor stays Grabbing.
+    root.log.lock().unwrap().clear();
+    notes.lock().unwrap().clear();
+    let _ = input::input(&mut tree, &mouse_event(25.0, 5.0), env, &mut services);
+    assert_eq!(order(&root), vec![(2, false)]);
+    assert!(notes.lock().unwrap().is_empty());
+    assert_eq!(services.cursor_icon(), CursorIcon::Grabbing);
+
+    // MouseInput::Left does NOT drop Exclusive capture or clear slider's hover/cursor.
+    root.log.lock().unwrap().clear();
+    notes.lock().unwrap().clear();
+    let _ = input::input(&mut tree, &mouse_left_event(25.0, 5.0), env, &mut services);
+    assert!(notes.lock().unwrap().is_empty());
+    assert_eq!(services.cursor_icon(), CursorIcon::Grabbing);
+
+    // Scroll over `other` bypasses Exclusive capture via normal hit-test and does NOT drop the lease.
+    root.log.lock().unwrap().clear();
+    let _ = input::input(
+        &mut tree,
+        &mouse_scroll_event(25.0, 5.0, [0.0, -10.0]),
+        env,
+        &mut services,
+    );
+    assert_eq!(
+        order(&root),
+        vec![(1, true), (3, true), (3, false), (1, false)]
+    );
+
+    // Off-window move still reaches slider (lease survived Left and Scroll).
+    root.log.lock().unwrap().clear();
+    let _ = input::input(&mut tree, &mouse_event(-50.0, 5.0), env, &mut services);
+    assert_eq!(order(&root), vec![(2, false)]);
+
+    // Release outside bounds reaches slider; slider returns PointerCapture::None -> lease released,
+    // hover immediately clears, and cursor immediately resets to Default before any next Moved.
+    root.log.lock().unwrap().clear();
+    notes.lock().unwrap().clear();
+    let _ = input::input(
+        &mut tree,
+        &mouse_click_event(-50.0, 5.0, PhysicalMouseButton::Left, ElementState::Released(1)),
+        env,
+        &mut services,
+    );
+    assert_eq!(order(&root), vec![(2, false)]);
+    assert!(
+        notes
+            .lock()
+            .unwrap()
+            .contains(&(2, WidgetEvent::HoverChanged(PointerPresence::None)))
+    );
+    assert_eq!(services.cursor_icon(), CursorIcon::Default);
+
+    // Re-acquire Exclusive capture on slider, then release directly over `other` (25, 5):
+    // hover and cursor switch immediately to `other` on the Released event itself.
+    let _ = input::input(
+        &mut tree,
+        &mouse_click_event(5.0, 5.0, PhysicalMouseButton::Left, ElementState::Pressed(1)),
+        env,
+        &mut services,
+    );
+    assert_eq!(services.cursor_icon(), CursorIcon::Grabbing);
+    root.log.lock().unwrap().clear();
+    notes.lock().unwrap().clear();
+    let _ = input::input(
+        &mut tree,
+        &mouse_click_event(25.0, 5.0, PhysicalMouseButton::Left, ElementState::Released(1)),
+        env,
+        &mut services,
+    );
+    assert_eq!(order(&root), vec![(2, false)]);
+    let release_notes = notes.lock().unwrap().clone();
+    assert!(release_notes.contains(&(2, WidgetEvent::HoverChanged(PointerPresence::None))));
+    assert!(release_notes.contains(&(3, WidgetEvent::HoverChanged(PointerPresence::Direct))));
+    assert_eq!(services.cursor_icon(), CursorIcon::Text);
+
+    // Subsequent move over `other` runs normal hit-test with no redundant hover transition.
+    root.log.lock().unwrap().clear();
+    notes.lock().unwrap().clear();
+    let _ = input::input(&mut tree, &mouse_event(25.0, 5.0), env, &mut services);
+    assert_eq!(
+        order(&root),
+        vec![(1, true), (3, true), (3, false), (1, false)]
+    );
+    assert!(notes.lock().unwrap().is_empty());
+    assert_eq!(services.cursor_icon(), CursorIcon::Text);
+}
+
+#[test]
+fn exclusive_capture_steals_from_shared_with_capture_lost_and_deepest_wins() {
+    let log = Arc::default();
+    let notes = Arc::default();
+
+    let shared_holder = InputView::node(2, &log, vec![])
+        .with_notifications(&notes)
+        .with_bounds(10.0, 10.0)
+        .with_on_input(|_| InputResult {
+            capture: PointerCapture::Shared,
+            ..InputResult::default()
+        });
+
+    let deep_child = InputView::node(4, &log, vec![])
+        .with_notifications(&notes)
+        .with_bounds(10.0, 10.0)
+        .with_on_input(|_| InputResult {
+            capture: PointerCapture::Exclusive,
+            ..InputResult::default()
+        });
+    let parent = InputView::node(3, &log, vec![deep_child])
+        .with_notifications(&notes)
+        .with_bounds(10.0, 10.0)
+        .with_offset(20.0, 0.0)
+        .with_on_input(|_| InputResult {
+            capture: PointerCapture::Exclusive,
+            ..InputResult::default()
+        });
+    let root = InputView::node(1, &log, vec![shared_holder, parent])
+        .with_policy(HitPolicy::PASSTHROUGH)
+        .with_notifications(&notes);
+
+    let mut tree = ready(&root);
+    let mut services = Services::new();
+    let env = FrameEnv::default();
+
+    // Acquire Shared capture on key 2.
+    let _ = input::input(&mut tree, &mouse_event(5.0, 5.0), env, &mut services);
+
+    // Now move onto key 4 (child of key 3); both 4 and 3 return Exclusive (with Continue).
+    // Deepest (4) wins, and key 2 receives CaptureLost.
+    notes.lock().unwrap().clear();
+    let _ = input::input(&mut tree, &mouse_event(25.0, 5.0), env, &mut services);
+    assert!(
+        notes
+            .lock()
+            .unwrap()
+            .contains(&(2, WidgetEvent::CaptureLost))
+    );
+
+    // Subsequent event goes exclusively to key 4 (deepest winner).
+    root.log.lock().unwrap().clear();
+    let _ = input::input(&mut tree, &mouse_event(5.0, 5.0), env, &mut services);
+    assert_eq!(order(&root), vec![(4, false)]);
+}
+
+#[test]
+fn shared_capture_deduplicates_normal_delivery_allows_hover_orders_multiple_and_survives_scroll() {
+    let log = Arc::default();
+    let notes = Arc::default();
+
+    let mut cap_a = InputView::node(2, &log, vec![])
+        .with_notifications(&notes)
+        .with_cursor(CursorIcon::Move)
+        .with_bounds(10.0, 10.0)
+        .with_on_input(|_| InputResult {
+            propagation: InputPropagation::Stop,
+            capture: PointerCapture::Shared,
+            ..InputResult::default()
+        });
+    cap_a.z_index = Some(1);
+
+    let mut cap_b = InputView::node(3, &log, vec![])
+        .with_notifications(&notes)
+        .with_cursor(CursorIcon::Grab)
+        .with_bounds(10.0, 10.0)
+        .with_offset(20.0, 0.0)
+        .with_on_input(|_| InputResult {
+            propagation: InputPropagation::Stop,
+            capture: PointerCapture::Shared,
+            ..InputResult::default()
+        });
+    cap_b.z_index = Some(5);
+
+    let drop_target = InputView::node(4, &log, vec![])
+        .with_notifications(&notes)
+        .with_cursor(CursorIcon::Pointer)
+        .with_bounds(10.0, 10.0)
+        .with_offset(40.0, 0.0);
+
+    let root = InputView::node(1, &log, vec![cap_a, cap_b, drop_target])
+        .with_policy(HitPolicy::PASSTHROUGH)
+        .with_notifications(&notes);
+
+    let mut tree = ready(&root);
+    let mut services = Services::new();
+    let env = FrameEnv::default();
+
+    // Acquire Shared capture on cap_a (z=1) and cap_b (z=5).
+    let _ = input::input(&mut tree, &mouse_event(5.0, 5.0), env, &mut services);
+    let _ = input::input(&mut tree, &mouse_event(25.0, 5.0), env, &mut services);
+
+    // Move over cap_a itself (5, 5): cap_a receives normal path ONCE (zero duplicate input calls!),
+    // while undelivered cap_b receives direct input().
+    root.log.lock().unwrap().clear();
+    let _ = input::input(&mut tree, &mouse_event(5.0, 5.0), env, &mut services);
+    let input_calls_a = root
+        .log
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|d| d.key == 2 && !d.preview)
+        .count();
+    assert_eq!(input_calls_a, 1, "Shared capture must not receive duplicate input()");
+    assert_eq!(order(&root), vec![(1, true), (2, true), (2, false), (3, false)]);
+
+    // Move over drop_target (45, 5): drop_target gets hover + normal dispatch + Pointer cursor,
+    // AND both cap_b (z=5) then cap_a (z=1) receive direct input in reverse z-order
+    // even though cap_b returns Stop (Stop is a no-op in direct delivery).
+    root.log.lock().unwrap().clear();
+    notes.lock().unwrap().clear();
+    let _ = input::input(&mut tree, &mouse_event(45.0, 5.0), env, &mut services);
+    assert_eq!(
+        order(&root),
+        vec![(1, true), (4, true), (4, false), (1, false), (3, false), (2, false)]
+    );
+    assert!(
+        notes
+            .lock()
+            .unwrap()
+            .contains(&(4, WidgetEvent::HoverChanged(PointerPresence::Direct)))
+    );
+    assert_eq!(services.cursor_icon(), CursorIcon::Pointer);
+
+    // Move over empty area (100, 100): cursor falls back to frontmost Shared capture (cap_b, z=5 -> Grab).
+    let _ = input::input(&mut tree, &mouse_event(100.0, 100.0), env, &mut services);
+    assert_eq!(services.cursor_icon(), CursorIcon::Grab);
+
+    // Scroll over drop_target does NOT drop Shared leases.
+    root.log.lock().unwrap().clear();
+    let _ = input::input(
+        &mut tree,
+        &mouse_scroll_event(45.0, 5.0, [0.0, 12.0]),
+        env,
+        &mut services,
+    );
+    assert_eq!(
+        order(&root),
+        vec![(1, true), (4, true), (4, false), (1, false)]
+    );
+    root.log.lock().unwrap().clear();
+    let _ = input::input(&mut tree, &mouse_event(100.0, 100.0), env, &mut services);
+    assert_eq!(order(&root), vec![(3, false), (2, false)]);
+}
+
+#[test]
+fn capture_lifecycle_handles_exiting_removal_type_replacement_and_focus_loss() {
+    let log = Arc::default();
+    let notes = Arc::default();
+
+    let mut exiting_cap = InputView::node(2, &log, vec![])
+        .with_notifications(&notes)
+        .with_cursor(CursorIcon::Grabbing)
+        .with_bounds(10.0, 10.0)
+        .with_on_input(|_| InputResult {
+            capture: PointerCapture::Exclusive,
+            ..InputResult::default()
+        });
+    exiting_cap.retain_on_exit = true;
+
+    let mut view = InputView::node(1, &log, vec![exiting_cap])
+        .with_policy(HitPolicy::PASSTHROUGH)
+        .with_notifications(&notes);
+
+    let mut tree = ready(&view);
+    let mut services = Services::new();
+    let env = FrameEnv::default();
+
+    // Acquire Exclusive capture on key 2.
+    let _ = input::input(&mut tree, &mouse_event(5.0, 5.0), env, &mut services);
+    assert_eq!(services.cursor_icon(), CursorIcon::Grabbing);
+
+    // Omit key 2 -> becomes Exiting; sync_pointer fires CaptureLost + HoverChanged(None) and resets cursor.
+    view.children.clear();
+    tree.update(&view, env, &mut services);
+    notes.lock().unwrap().clear();
+    let _ = input::sync_pointer(&mut tree, env, &mut services);
+    let events = notes.lock().unwrap().clone();
+    assert!(events.contains(&(2, WidgetEvent::CaptureLost)));
+    assert!(events.contains(&(2, WidgetEvent::HoverChanged(PointerPresence::None))));
+    assert_eq!(services.cursor_icon(), CursorIcon::Default);
+
+    // Test silent drop on type replacement (old NodeId invalidated via generation bump).
+    struct AltView(Arc<Mutex<Vec<WidgetEvent>>>);
+    struct AltWidget(Arc<Mutex<Vec<WidgetEvent>>>);
+    impl View for AltView {
+        type ChildData = ();
+        fn key(&self) -> Option<u64> {
+            Some(99)
+        }
+        fn build<'a>(&'a self, _: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
+            AltWidget(Arc::clone(&self.0))
+        }
+    }
+    impl Widget for AltWidget {
+        type V = AltView;
+        fn update<'a>(&mut self, _: &'a Self::V, _: &mut DeclContext<'a, '_>) -> UpdateResult {
+            UpdateResult::empty()
+        }
+        fn notify(&mut self, event: WidgetEvent, _: &mut Context) -> UpdateResult {
+            self.0.lock().unwrap().push(event);
+            UpdateResult::empty()
+        }
+        fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Measured {
+            Measured::exact(bounds())
+        }
+        fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}
+        fn render(&self, _: Bounds, _: &mut Context) -> Draw {
+            Draw::default()
+        }
+    }
+
+    let mut services = Services::new();
+    let mut replace_tree = Tree::new();
+    let cap_root = InputView::node(99, &log, vec![])
+        .with_notifications(&notes)
+        .with_on_input(|_| InputResult {
+            capture: PointerCapture::Exclusive,
+            ..InputResult::default()
+        });
+    replace_tree.update(&cap_root, env, &mut services);
+    layout::layout(&mut replace_tree, bounds(), env, &mut services);
+    let _ = input::input(&mut replace_tree, &mouse_event(5.0, 5.0), env, &mut services);
+
+    // Replace root type at the same key (same arena slot, generation + 1).
+    let alt_notes = Arc::default();
+    replace_tree.update(&AltView(Arc::clone(&alt_notes)), env, &mut services);
+    layout::layout(&mut replace_tree, bounds(), env, &mut services);
+    let _ = input::sync_pointer(&mut replace_tree, env, &mut services);
+    // Replacement widget must NEVER receive CaptureLost or HoverChanged(None) meant for the old widget.
+    assert!(alt_notes.lock().unwrap().is_empty());
+
+    // Test WindowEvent::Focus(false) via standalone window_focus_lost:
+    // forcibly releases captures, clears active/hover, and resets cursor to Default.
+    let mut services = Services::new();
+    let focus_notes = Arc::default();
+    let focus_widget = InputView::node(10, &log, vec![])
+        .with_notifications(&focus_notes)
+        .with_cursor(CursorIcon::Grabbing)
+        .with_on_input(|_| InputResult {
+            capture: PointerCapture::Exclusive,
+            ..InputResult::default()
+        });
+    let mut focus_tree = ready(&focus_widget);
+    let _ = input::input(
+        &mut focus_tree,
+        &mouse_click_event(5.0, 5.0, PhysicalMouseButton::Left, ElementState::Pressed(1)),
+        env,
+        &mut services,
+    );
+    assert_eq!(services.cursor_icon(), CursorIcon::Grabbing);
+
+    focus_notes.lock().unwrap().clear();
+    let _ = input::window_focus_lost(&mut focus_tree, env, &mut services);
+    let lost_events = focus_notes.lock().unwrap().clone();
+    assert!(lost_events.contains(&(10, WidgetEvent::CaptureLost)));
+    assert!(lost_events.contains(&(10, WidgetEvent::ActiveChanged(PointerPresence::None))));
+    assert!(lost_events.contains(&(10, WidgetEvent::HoverChanged(PointerPresence::None))));
+    assert_eq!(services.cursor_icon(), CursorIcon::Default);
+}
+
+#[test]
+fn sync_pointer_updates_hover_and_cursor_when_widget_moves_under_stationary_pointer() {
+    let log = Arc::default();
+    let notes = Arc::default();
+    let moving = InputView::node(2, &log, vec![])
+        .with_notifications(&notes)
+        .with_cursor(CursorIcon::Pointer)
+        .with_bounds(10.0, 10.0)
+        .with_offset(50.0, 0.0);
+    let mut root = InputView::node(1, &log, vec![moving])
+        .with_policy(HitPolicy::PASSTHROUGH)
+        .with_notifications(&notes);
+
+    let mut tree = ready(&root);
+    let mut services = Services::new();
+    let env = FrameEnv::default();
+
+    // Pointer rests at (5, 5) over empty space.
+    let _ = input::input(&mut tree, &mouse_event(5.0, 5.0), env, &mut services);
+    assert!(notes.lock().unwrap().is_empty());
+    assert_eq!(services.cursor_icon(), CursorIcon::Default);
+
+    // Widget moves under the stationary pointer -> sync_pointer hovers it and sets Pointer cursor.
+    root.children[0].placement.affine = translation(0.0, 0.0, 0.0);
+    tree.update(&root, env, &mut services);
+    layout::layout(&mut tree, bounds(), env, &mut services);
+    let _ = input::sync_pointer(&mut tree, env, &mut services);
+    assert_eq!(
+        *notes.lock().unwrap(),
+        vec![
+            (1, WidgetEvent::HoverChanged(PointerPresence::Descendant)),
+            (2, WidgetEvent::HoverChanged(PointerPresence::Direct)),
+        ]
+    );
+    assert_eq!(services.cursor_icon(), CursorIcon::Pointer);
+
+    // Widget moves away -> sync_pointer clears hover and resets cursor to Default.
+    notes.lock().unwrap().clear();
+    root.children[0].placement.affine = translation(50.0, 0.0, 0.0);
+    tree.update(&root, env, &mut services);
+    layout::layout(&mut tree, bounds(), env, &mut services);
+    let _ = input::sync_pointer(&mut tree, env, &mut services);
+    assert_eq!(
+        *notes.lock().unwrap(),
+        vec![
+            (2, WidgetEvent::HoverChanged(PointerPresence::None)),
+            (1, WidgetEvent::HoverChanged(PointerPresence::None)),
+        ]
+    );
+    assert_eq!(services.cursor_icon(), CursorIcon::Default);
+}
+
+#[test]
+fn left_during_exclusive_capture_then_exit_clears_ancestor_hover_without_spurious_direct() {
+    let log = Arc::default();
+    let notes = Arc::default();
+    let mut child = InputView::node(3, &log, vec![])
+        .with_notifications(&notes)
+        .with_cursor(CursorIcon::Grabbing)
+        .with_bounds(10.0, 10.0)
+        .with_on_input(|_| InputResult {
+            capture: PointerCapture::Exclusive,
+            ..InputResult::default()
+        });
+    child.retain_on_exit = true;
+    let parent = InputView::node(2, &log, vec![child])
+        .with_notifications(&notes)
+        .with_cursor(CursorIcon::Pointer)
+        .with_bounds(10.0, 10.0);
+    let mut root = InputView::node(1, &log, vec![parent])
+        .with_policy(HitPolicy::PASSTHROUGH)
+        .with_notifications(&notes);
+
+    let mut tree = ready(&root);
+    let mut services = Services::new();
+    let env = FrameEnv::default();
+
+    // Hover and acquire Exclusive capture on child (3).
+    let _ = input::input(&mut tree, &mouse_event(5.0, 5.0), env, &mut services);
+    assert_eq!(services.cursor_icon(), CursorIcon::Grabbing);
+
+    // Pointer leaves window while child holds Exclusive capture.
+    let _ = input::input(&mut tree, &mouse_left_event(5.0, 5.0), env, &mut services);
+    assert_eq!(services.cursor_icon(), CursorIcon::Grabbing);
+
+    // Child becomes Exiting; sync_pointer releases capture and clears hover across all ancestors
+    // (parent must go Descendant -> None, NEVER spurious Direct while pointer is outside).
+    root.children[0].children.clear();
+    tree.update(&root, env, &mut services);
+    notes.lock().unwrap().clear();
+    let _ = input::sync_pointer(&mut tree, env, &mut services);
+    let events = notes.lock().unwrap().clone();
+    assert!(events.contains(&(3, WidgetEvent::CaptureLost)));
+    assert!(events.contains(&(3, WidgetEvent::HoverChanged(PointerPresence::None))));
+    assert!(events.contains(&(2, WidgetEvent::HoverChanged(PointerPresence::None))));
+    assert!(events.contains(&(1, WidgetEvent::HoverChanged(PointerPresence::None))));
+    assert!(!events.contains(&(2, WidgetEvent::HoverChanged(PointerPresence::Direct))));
     assert_eq!(services.cursor_icon(), CursorIcon::Default);
 }

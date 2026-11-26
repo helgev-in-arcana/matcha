@@ -13,7 +13,9 @@ use super::window_manager::{WindowManager, normalize_scale_factor, window_scale_
 use crate::arena::Id as NodeId;
 use crate::context::Context;
 use crate::env::{EnvMask, FrameEnv};
-use crate::pass::input::input_subtree;
+use crate::pass::input::{
+    InputState, input_subtree, sync_pointer_subtree, window_focus_lost_subtree,
+};
 use crate::pass::layout::layout_subtree;
 use crate::pass::poll::{PollSummary, poll_subtree};
 use crate::pass::render::{RenderError, render_subtree};
@@ -169,6 +171,18 @@ impl WindowedUi {
                     .invalidate_caches_from(node_id, UpdateResult::RENDER);
                 return Some(UpdateResult::RENDER);
             }
+            WindowEvent::Focus(false) => {
+                let flags = self
+                    .window_focus_lost(id, Instant::now())
+                    .unwrap_or_default();
+                if !flags.is_empty()
+                    && let Some(window) = self.windows.window(id)
+                {
+                    window.request_redraw();
+                }
+                self.windows.sync_to_window(id);
+                return Some(flags);
+            }
             _ => return Some(UpdateResult::empty()),
         };
         entry.window().request_redraw();
@@ -204,7 +218,7 @@ impl WindowedUi {
     pub fn poll_window(&mut self, id: WindowId, frame_time: Instant) -> Option<PollSummary> {
         let entry = self.windows.entry_mut(id)?;
         let content = self.tree.window_content(entry.node());
-        let (env, changed, platform) = entry.prepare_pass(frame_time);
+        let (env, changed, platform, _) = entry.prepare_pass(frame_time);
         let mut summary = poll_subtree(
             &mut self.tree,
             content,
@@ -223,7 +237,7 @@ impl WindowedUi {
 
     /// Lay out one native window's content in its own viewport, independently of parent placement.
     pub fn layout_window(&mut self, id: WindowId, frame_time: Instant) -> bool {
-        let Some((content, env, platform)) =
+        let Some((content, env, platform, _)) =
             prepare_window_pass(&mut self.windows, &mut self.tree, id, frame_time)
         else {
             return false;
@@ -245,7 +259,7 @@ impl WindowedUi {
         id: WindowId,
         frame_time: Instant,
     ) -> Result<Option<Scene>, RenderError> {
-        let Some((content, env, platform)) =
+        let Some((content, env, platform, _)) =
             prepare_window_pass(&mut self.windows, &mut self.tree, id, frame_time)
         else {
             return Ok(None);
@@ -267,7 +281,7 @@ impl WindowedUi {
             return InputResult::default();
         };
         let logical_event = scale_device_event_to_logical(event, scale_factor);
-        let Some((content, env, platform)) =
+        let Some((content, env, platform, input)) =
             prepare_window_pass(&mut self.windows, &mut self.tree, id, frame_time)
         else {
             return InputResult::default();
@@ -279,7 +293,41 @@ impl WindowedUi {
             env,
             platform,
             &mut self.shared,
+            input,
         )
+    }
+
+    /// Re-synchronize pointer hover/capture/cursor state after layout or tree changes.
+    pub fn sync_pointer_window(&mut self, id: WindowId, frame_time: Instant) -> UpdateResult {
+        let Some((content, env, platform, input)) =
+            prepare_window_pass(&mut self.windows, &mut self.tree, id, frame_time)
+        else {
+            return UpdateResult::empty();
+        };
+        sync_pointer_subtree(
+            &mut self.tree,
+            content,
+            env,
+            platform,
+            &mut self.shared,
+            input,
+        )
+    }
+
+    /// Release captures, active/hover state, and cursor when a window loses focus.
+    pub fn window_focus_lost(&mut self, id: WindowId, frame_time: Instant) -> Option<UpdateResult> {
+        let entry = self.windows.entry_mut(id)?;
+        let content = self.tree.window_content(entry.node());
+        let env = entry.frame_env(frame_time);
+        let (platform, input) = entry.platform_and_input_mut();
+        Some(window_focus_lost_subtree(
+            &mut self.tree,
+            content,
+            env,
+            platform,
+            &mut self.shared,
+            input,
+        ))
     }
 
     #[cfg(test)]
@@ -376,14 +424,14 @@ fn prepare_window_pass<'a>(
     tree: &mut Tree,
     id: WindowId,
     frame_time: Instant,
-) -> Option<(NodeId, FrameEnv, &'a mut PlatformState)> {
+) -> Option<(NodeId, FrameEnv, &'a mut PlatformState, &'a mut InputState)> {
     let entry = windows.entry_mut(id)?;
     let content = tree.window_content(entry.node());
-    let (env, changed, platform) = entry.prepare_pass(frame_time);
+    let (env, changed, platform, input) = entry.prepare_pass(frame_time);
     if !changed.is_empty() {
         tree.apply_env_changes_subtree(content, changed);
     }
-    Some((content, env, platform))
+    Some((content, env, platform, input))
 }
 
 #[cfg(test)]

@@ -15,7 +15,7 @@ use crate::metrics::{Bounds, Constraints, Measured, Point};
 use crate::sizing::Sizing;
 use crate::widget::{
     ChildLayout, ChildLink, Children, Draw, HitPolicy, InputResult, Lifecycle, PollInfo,
-    UpdateResult, View, Widget, WidgetPhase,
+    UpdateResult, View, Widget, WidgetEvent, WidgetPhase,
 };
 
 struct Mounted<W: Widget> {
@@ -125,6 +125,7 @@ pub trait AnyWidget: utils::MaybeSendSync {
         ctx: &mut Context,
     ) -> InputResult;
     fn input(&mut self, bounds: Bounds, event: &DeviceEvent, ctx: &mut Context) -> InputResult;
+    fn notify(&mut self, event: WidgetEvent, ctx: &mut Context) -> UpdateResult;
     fn poll(&mut self, info: PollInfo, ctx: &mut Context) -> Lifecycle;
     fn hit_policy(&self) -> HitPolicy;
     fn cursor(&self, bounds: Bounds, point: Point, ctx: &mut Context) -> Option<CursorIcon>;
@@ -206,6 +207,10 @@ impl<W: Widget> AnyWidget for Mounted<W> {
 
     fn input(&mut self, bounds: Bounds, event: &DeviceEvent, ctx: &mut Context) -> InputResult {
         self.widget.input(bounds, event, ctx)
+    }
+
+    fn notify(&mut self, event: WidgetEvent, ctx: &mut Context) -> UpdateResult {
+        self.widget.notify(event, ctx)
     }
 
     fn poll(&mut self, info: PollInfo, ctx: &mut Context) -> Lifecycle {

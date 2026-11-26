@@ -1,7 +1,13 @@
-//! Hit-testing and preview/bubble mouse input dispatch.
+//! Hit-testing, pointer state (hover/active/capture), declarative cursor resolution,
+//! and preview/bubble mouse input dispatch.
 
-use matcha_window::event::device_event::{DeviceEvent, DeviceEventData};
+use std::cmp::Ordering;
+
+use matcha_window::event::device_event::{
+    DeviceEvent, DeviceEventData, ElementState, MouseInput, MouseLogicalButton,
+};
 use matcha_window::window::CursorIcon;
+use smallvec::SmallVec;
 
 use crate::arena::Id as NodeId;
 use crate::context::Context;
@@ -9,9 +15,64 @@ use crate::env::FrameEnv;
 use crate::metrics::{Bounds, Point};
 use crate::services::{PlatformState, Services, SharedServices};
 use crate::tree::Tree;
-use crate::widget::{InputPropagation, InputResult, UpdateResult};
+use crate::widget::{
+    InputPropagation, InputResult, PointerCapture, PointerPresence, UpdateResult, WidgetEvent,
+};
 
-/// Dispatch a viewport-coordinate mouse event through the hit target's ancestor path.
+/// Retained pointer tracking state scoped per window (or per standalone [`Services`]).
+#[derive(Default)]
+pub(crate) struct InputState {
+    /// Last pointer position while inside the window (cleared on `MouseInput::Left` / focus loss).
+    last_pointer_pos: Option<Point>,
+    /// Last known pointer position retained across `MouseInput::Left` while capturing so
+    /// cursor resolution during off-window drags still has local coordinates.
+    last_known_pos: Option<Point>,
+    /// Currently hovered path, ordered root -> target.
+    hover_path: Vec<NodeId>,
+    /// Currently active (pressed) path, ordered root -> target.
+    active_path: Vec<NodeId>,
+    /// Logical buttons currently pressed.
+    pressed_buttons: SmallVec<[MouseLogicalButton; 4]>,
+    /// Exclusive capture holder, if any.
+    exclusive_capture: Option<NodeId>,
+    /// Shared capture holders (unique set).
+    shared_captures: Vec<NodeId>,
+}
+
+impl InputState {
+    fn has_captures(&self) -> bool {
+        self.exclusive_capture.is_some() || !self.shared_captures.is_empty()
+    }
+
+    fn add_shared_capture(&mut self, id: NodeId) {
+        if !self.shared_captures.contains(&id) {
+            self.shared_captures.push(id);
+        }
+    }
+
+    fn remove_shared_capture(&mut self, id: NodeId) {
+        self.shared_captures.retain(|&existing| existing != id);
+    }
+
+    fn record_button_pressed(&mut self, button: MouseLogicalButton) {
+        if !self.pressed_buttons.contains(&button) {
+            self.pressed_buttons.push(button);
+        }
+    }
+
+    fn record_button_released(&mut self, button: MouseLogicalButton) -> bool {
+        self.pressed_buttons.retain(|existing| *existing != button);
+        self.pressed_buttons.is_empty()
+    }
+
+    fn clear_known_pos_if_idle(&mut self) {
+        if self.last_pointer_pos.is_none() && !self.has_captures() {
+            self.last_known_pos = None;
+        }
+    }
+}
+
+/// Dispatch a viewport-coordinate mouse event through the retained tree.
 /// Layout must be current. Focus/capture and non-mouse delivery are separate routes.
 pub fn input(
     tree: &mut Tree,
@@ -22,8 +83,26 @@ pub fn input(
     let Some(root) = tree.root() else {
         return InputResult::default();
     };
-    let (platform, shared) = services.parts_mut();
-    input_subtree(tree, root, event, env, platform, shared)
+    let (platform, shared, state) = services.input_parts_mut();
+    input_subtree(tree, root, event, env, platform, shared, state)
+}
+
+/// Re-synchronize pointer hover, active, capture, and cursor state after layout or tree updates.
+pub fn sync_pointer(tree: &mut Tree, env: FrameEnv, services: &mut Services) -> UpdateResult {
+    let Some(root) = tree.root() else {
+        return UpdateResult::empty();
+    };
+    let (platform, shared, state) = services.input_parts_mut();
+    sync_pointer_subtree(tree, root, env, platform, shared, state)
+}
+
+/// Forcibly release all captures and reset hover/active/cursor state when the host window loses focus.
+pub fn window_focus_lost(tree: &mut Tree, env: FrameEnv, services: &mut Services) -> UpdateResult {
+    let Some(root) = tree.root() else {
+        return UpdateResult::empty();
+    };
+    let (platform, shared, state) = services.input_parts_mut();
+    window_focus_lost_subtree(tree, root, env, platform, shared, state)
 }
 
 pub(crate) fn input_subtree(
@@ -33,79 +112,528 @@ pub(crate) fn input_subtree(
     env: FrameEnv,
     platform: &mut PlatformState,
     services: &mut SharedServices,
+    state: &mut InputState,
 ) -> InputResult {
-    if !matches!(event.event(), DeviceEventData::MouseInput { .. }) {
+    let DeviceEventData::MouseInput {
+        event: mouse_subevent,
+        ..
+    } = event.event()
+    else {
         return InputResult::default();
+    };
+    let mouse_subevent = *mouse_subevent;
+
+    // MouseInput::Left leaves the viewport: clear hover (unless exclusive capture holds),
+    // keep active captures for off-window drags, and refresh cursor.
+    if matches!(mouse_subevent, Some(MouseInput::Left)) {
+        let update = {
+            let mut ctx = Context::new(env, Some(platform), services);
+            let mut update = prune_captures_and_active(tree, root, state, &mut ctx);
+            state.last_pointer_pos = None;
+            if state.exclusive_capture.is_none() {
+                update |=
+                    sync_hover_path(tree, state, Vec::new(), &mut ctx);
+            }
+            state.clear_known_pos_if_idle();
+            update
+        };
+        resolve_cursor(tree, root, state, env, platform, services);
+        return InputResult {
+            update,
+            propagation: InputPropagation::Continue,
+            capture: PointerCapture::None,
+        };
     }
 
     let Some([x, y]) = event.mouse_position() else {
-        platform.set_cursor_icon(CursorIcon::Default);
+        resolve_cursor(tree, root, state, env, platform, services);
         return InputResult::default();
     };
     let root_point = Point { x, y, z: 0.0 };
-    let target = {
-        let mut ctx = Context::new(env, Some(platform), services);
-        hit_test(tree, root, root_point, &mut ctx)
+
+    // Scroll always routes through the normal hit-test path and never consumes/updates capture leases.
+    if matches!(
+        mouse_subevent,
+        Some(MouseInput::Scroll { .. } | MouseInput::ScrollRaw { .. })
+    ) {
+        let mut result = InputResult::default();
+        {
+            let mut ctx = Context::new(env, Some(platform), services);
+            result.update |= prune_captures_and_active(tree, root, state, &mut ctx);
+            if let Some(target) = hit_test(tree, root, root_point, &mut ctx) {
+                let ids = ancestor_path(tree, root, target).unwrap_or_default();
+                let dispatched = dispatch_normal_path(tree, &ids, event, &mut ctx);
+                result.update |= dispatched.result.update;
+                result.propagation = dispatched.result.propagation;
+            }
+        }
+        resolve_cursor(tree, root, state, env, platform, services);
+        return result;
+    }
+
+    state.last_pointer_pos = Some(root_point);
+    state.last_known_pos = Some(root_point);
+
+    let pressed_button = match mouse_subevent {
+        Some(MouseInput::Click {
+            click_state: ElementState::Pressed(_),
+            button,
+        }) => Some(button),
+        _ => None,
     };
-    let Some(target) = target else {
-        platform.set_cursor_icon(CursorIcon::Default);
-        return InputResult::default();
+    let released_button = match mouse_subevent {
+        Some(MouseInput::Click {
+            click_state: ElementState::Released(_),
+            button,
+        }) => Some(button),
+        _ => None,
     };
 
-    // Snapshot the selected path and each node's local event before any callback runs.
+    let mut result = InputResult::default();
+    {
+        let mut ctx = Context::new(env, Some(platform), services);
+        result.update |= prune_captures_and_active(tree, root, state, &mut ctx);
+
+        if let Some(cap_id) = state.exclusive_capture {
+            // Exclusive capture: bypass normal hit-test and hover updates for other widgets.
+            if let Some(button) = pressed_button {
+                state.record_button_pressed(button);
+                if state.active_path.is_empty()
+                    && let Some(path) = ancestor_path(tree, root, cap_id)
+                {
+                    result.update |= sync_active_path(tree, state, path, &mut ctx);
+                }
+            }
+            if let Some(response) = deliver_direct(tree, root, cap_id, event, &mut ctx) {
+                result.update |= response.update;
+                match response.capture {
+                    PointerCapture::Exclusive => {}
+                    PointerCapture::Shared => {
+                        state.exclusive_capture = None;
+                        state.add_shared_capture(cap_id);
+                    }
+                    PointerCapture::None => {
+                        state.exclusive_capture = None;
+                    }
+                }
+            }
+            if state.exclusive_capture.is_none() {
+                let hit_path = hit_test(tree, root, root_point, &mut ctx)
+                    .and_then(|target| ancestor_path(tree, root, target))
+                    .unwrap_or_default();
+                result.update |= sync_hover_path(tree, state, hit_path, &mut ctx);
+            }
+            if let Some(button) = released_button
+                && state.record_button_released(button)
+            {
+                result.update |= sync_active_path(tree, state, Vec::new(), &mut ctx);
+            }
+        } else {
+            // Normal dispatch (optionally accompanied by Shared captures).
+            let hit_path = hit_test(tree, root, root_point, &mut ctx)
+                .and_then(|target| ancestor_path(tree, root, target))
+                .unwrap_or_default();
+
+            result.update |= sync_hover_path(tree, state, hit_path.clone(), &mut ctx);
+
+            if let Some(button) = pressed_button {
+                state.record_button_pressed(button);
+                if state.active_path.is_empty() && !hit_path.is_empty() {
+                    result.update |= sync_active_path(tree, state, hit_path.clone(), &mut ctx);
+                }
+            }
+
+            let mut shared_before = state.shared_captures.clone();
+            sort_reverse_paint_order(tree, root, &mut shared_before);
+
+            let dispatched = if hit_path.is_empty() {
+                NormalDispatch::default()
+            } else {
+                dispatch_normal_path(tree, &hit_path, event, &mut ctx)
+            };
+            result.update |= dispatched.result.update;
+            result.propagation = dispatched.result.propagation;
+
+            let (shared_update, shared_responses) = dispatch_undelivered_shared_captures(
+                tree,
+                root,
+                &shared_before,
+                &dispatched.delivered_input,
+                event,
+                &mut ctx,
+            );
+            result.update |= shared_update;
+
+            // Combine capture responses without duplicates: normal `input()` (deepest-first),
+            // then direct `Shared` `input()` responses, then preview-only fallback for nodes
+            // whose `input()` did not run on this event.
+            let mut capture_responses = dispatched.input_captures;
+            capture_responses.extend(shared_responses);
+            for (id, capture) in dispatched.preview_captures.into_iter().rev() {
+                if !capture_responses.iter().any(|&(seen, _)| seen == id) {
+                    capture_responses.push((id, capture));
+                }
+            }
+            result.update |=
+                apply_capture_updates(tree, state, &shared_before, &capture_responses, &mut ctx);
+
+            if let Some(button) = released_button
+                && state.record_button_released(button)
+            {
+                result.update |= sync_active_path(tree, state, Vec::new(), &mut ctx);
+            }
+        }
+        state.clear_known_pos_if_idle();
+    }
+
+    resolve_cursor(tree, root, state, env, platform, services);
+    result
+}
+
+pub(crate) fn sync_pointer_subtree(
+    tree: &mut Tree,
+    root: NodeId,
+    env: FrameEnv,
+    platform: &mut PlatformState,
+    services: &mut SharedServices,
+    state: &mut InputState,
+) -> UpdateResult {
+    let update = {
+        let mut ctx = Context::new(env, Some(platform), services);
+        let mut update = prune_captures_and_active(tree, root, state, &mut ctx);
+        if state.exclusive_capture.is_none() {
+            let hit_path = state
+                .last_pointer_pos
+                .and_then(|pos| hit_test(tree, root, pos, &mut ctx))
+                .and_then(|target| ancestor_path(tree, root, target))
+                .unwrap_or_default();
+            update |= sync_hover_path(tree, state, hit_path, &mut ctx);
+        } else {
+            update |= prune_hover_path(tree, root, state, &mut ctx);
+        }
+        state.clear_known_pos_if_idle();
+        update
+    };
+    resolve_cursor(tree, root, state, env, platform, services);
+    update
+}
+
+pub(crate) fn window_focus_lost_subtree(
+    tree: &mut Tree,
+    root: NodeId,
+    env: FrameEnv,
+    platform: &mut PlatformState,
+    services: &mut SharedServices,
+    state: &mut InputState,
+) -> UpdateResult {
+    let _ = root;
+    let update = {
+        let mut ctx = Context::new(env, Some(platform), services);
+        let mut update = UpdateResult::empty();
+
+        if let Some(cap_id) = state.exclusive_capture.take() {
+            update |= notify_if_present(tree, cap_id, WidgetEvent::CaptureLost, &mut ctx);
+        }
+        for cap_id in state.shared_captures.drain(..) {
+            update |= notify_if_present(tree, cap_id, WidgetEvent::CaptureLost, &mut ctx);
+        }
+
+        state.pressed_buttons.clear();
+        update |= sync_active_path(tree, state, Vec::new(), &mut ctx);
+        update |= sync_hover_path(tree, state, Vec::new(), &mut ctx);
+        state.last_pointer_pos = None;
+        state.last_known_pos = None;
+        update
+    };
+    platform.set_cursor_icon(CursorIcon::Default);
+    update
+}
+
+// ----------------------------------------------------------------------------
+// Stage 1: Tree queries, pruning, and hover/active state diffing
+// ----------------------------------------------------------------------------
+
+fn is_live_active_in_subtree(tree: &Tree, root: NodeId, id: NodeId) -> bool {
+    let mut current = Some(id);
+    while let Some(node_id) = current {
+        let Some(node) = tree.node_ref(node_id) else {
+            return false;
+        };
+        if !node.is_active() || node.is_window() {
+            return false;
+        }
+        if node_id == root {
+            return true;
+        }
+        current = node.parent();
+    }
+    false
+}
+
+fn ancestor_path(tree: &Tree, root: NodeId, target: NodeId) -> Option<Vec<NodeId>> {
     let mut ids = Vec::new();
     let mut current = Some(target);
     while let Some(id) = current {
-        let node = tree
-            .node_ref(id)
-            .expect("hit target and ancestors are live");
+        let node = tree.node_ref(id)?;
         ids.push(id);
-        current = if id == root { None } else { node.parent() };
+        if id == root {
+            ids.reverse();
+            return Some(ids);
+        }
+        current = node.parent();
     }
-    ids.reverse();
-    let mut local_event = event.clone();
-    let path: Vec<_> = ids
+    None
+}
+
+fn presence_in_path(path: &[NodeId], id: NodeId) -> PointerPresence {
+    if path.last() == Some(&id) {
+        PointerPresence::Direct
+    } else if path.contains(&id) {
+        PointerPresence::Descendant
+    } else {
+        PointerPresence::None
+    }
+}
+
+fn notify_if_present(
+    tree: &mut Tree,
+    id: NodeId,
+    event: WidgetEvent,
+    ctx: &mut Context,
+) -> UpdateResult {
+    let Some(node) = tree.node_ref_mut(id) else {
+        return UpdateResult::empty();
+    };
+    let flags = node.body_mut().notify(event, ctx);
+    if !flags.is_empty() {
+        tree.invalidate_node(id, flags);
+    }
+    flags
+}
+
+fn diff_and_notify_path(
+    tree: &mut Tree,
+    old_path: &[NodeId],
+    new_path: &[NodeId],
+    make_event: impl Fn(PointerPresence) -> WidgetEvent,
+    ctx: &mut Context,
+) -> UpdateResult {
+    let mut update = UpdateResult::empty();
+    // Notify leaving nodes first (leaf -> root).
+    for &id in old_path.iter().rev() {
+        let old = presence_in_path(old_path, id);
+        let new = presence_in_path(new_path, id);
+        if new != old && new == PointerPresence::None {
+            update |= notify_if_present(tree, id, make_event(PointerPresence::None), ctx);
+        }
+    }
+    // Notify entering or presence-changing nodes (root -> leaf).
+    for &id in new_path {
+        let old = presence_in_path(old_path, id);
+        let new = presence_in_path(new_path, id);
+        if new != old {
+            update |= notify_if_present(tree, id, make_event(new), ctx);
+        }
+    }
+    update
+}
+
+fn sync_hover_path(
+    tree: &mut Tree,
+    state: &mut InputState,
+    new_path: Vec<NodeId>,
+    ctx: &mut Context,
+) -> UpdateResult {
+    let old_path = std::mem::replace(&mut state.hover_path, new_path);
+    diff_and_notify_path(
+        tree,
+        &old_path,
+        &state.hover_path,
+        WidgetEvent::HoverChanged,
+        ctx,
+    )
+}
+
+fn sync_active_path(
+    tree: &mut Tree,
+    state: &mut InputState,
+    new_path: Vec<NodeId>,
+    ctx: &mut Context,
+) -> UpdateResult {
+    let old_path = std::mem::replace(&mut state.active_path, new_path);
+    diff_and_notify_path(
+        tree,
+        &old_path,
+        &state.active_path,
+        WidgetEvent::ActiveChanged,
+        ctx,
+    )
+}
+
+fn prune_captures_and_active(
+    tree: &mut Tree,
+    root: NodeId,
+    state: &mut InputState,
+    ctx: &mut Context,
+) -> UpdateResult {
+    let mut update = UpdateResult::empty();
+
+    if let Some(cap_id) = state.exclusive_capture
+        && !is_live_active_in_subtree(tree, root, cap_id)
+    {
+        state.exclusive_capture = None;
+        update |= notify_if_present(tree, cap_id, WidgetEvent::CaptureLost, ctx);
+    }
+
+    let mut dropped_shared = Vec::new();
+    state.shared_captures.retain(|&cap_id| {
+        if is_live_active_in_subtree(tree, root, cap_id) {
+            true
+        } else {
+            dropped_shared.push(cap_id);
+            false
+        }
+    });
+    for cap_id in dropped_shared {
+        update |= notify_if_present(tree, cap_id, WidgetEvent::CaptureLost, ctx);
+    }
+
+    if !state.active_path.is_empty()
+        && !state
+            .active_path
+            .iter()
+            .all(|&id| is_live_active_in_subtree(tree, root, id))
+    {
+        update |= sync_active_path(tree, state, Vec::new(), ctx);
+    }
+
+    update
+}
+
+fn prune_hover_path(
+    tree: &mut Tree,
+    root: NodeId,
+    state: &mut InputState,
+    ctx: &mut Context,
+) -> UpdateResult {
+    if state.hover_path.is_empty() {
+        return UpdateResult::empty();
+    }
+    let valid_len = state
+        .hover_path
         .iter()
-        .copied()
-        .map(|id| {
-            let placement = tree
-                .node_ref(id)
-                .expect("hit path contains live nodes")
-                .placement()
-                .expect("hit path contains placed nodes");
-            local_event = local_event.transform(placement.affine());
-            (id, placement.bounds(), local_event.clone())
-        })
-        .collect();
+        .take_while(|&&id| is_live_active_in_subtree(tree, root, id))
+        .count();
+    if valid_len == state.hover_path.len() {
+        return UpdateResult::empty();
+    }
+    let new_path = state.hover_path[..valid_len].to_vec();
+    sync_hover_path(tree, state, new_path, ctx)
+}
+
+// ----------------------------------------------------------------------------
+// Stage 2: Single-node direct delivery
+// ----------------------------------------------------------------------------
+
+fn local_event_for_path(
+    tree: &Tree,
+    ids: &[NodeId],
+    event: &DeviceEvent,
+) -> Option<(Bounds, DeviceEvent)> {
+    let mut local_event = event.clone();
+    let mut last_bounds = None;
+    for &id in ids {
+        let placement = tree.node_ref(id)?.placement()?;
+        local_event = local_event.transform(placement.affine());
+        last_bounds = Some(placement.bounds());
+    }
+    Some((last_bounds?, local_event))
+}
+
+fn deliver_direct(
+    tree: &mut Tree,
+    root: NodeId,
+    id: NodeId,
+    event: &DeviceEvent,
+    ctx: &mut Context,
+) -> Option<InputResult> {
+    let ids = ancestor_path(tree, root, id)?;
+    let (bounds, local_event) = local_event_for_path(tree, &ids, event)?;
+    let response = tree
+        .node_ref_mut(id)?
+        .body_mut()
+        .input(bounds, &local_event, ctx);
+    if !response.update.is_empty() {
+        tree.invalidate_node(id, response.update);
+    }
+    Some(response)
+}
+
+// ----------------------------------------------------------------------------
+// Stage 3: Normal path dispatch (preview_input root->target, input target->root)
+// ----------------------------------------------------------------------------
+
+#[derive(Default)]
+struct NormalDispatch {
+    result: InputResult,
+    delivered_input: Vec<NodeId>,
+    input_captures: Vec<(NodeId, PointerCapture)>,
+    preview_captures: Vec<(NodeId, PointerCapture)>,
+}
+
+fn dispatch_normal_path(
+    tree: &mut Tree,
+    ids: &[NodeId],
+    event: &DeviceEvent,
+    ctx: &mut Context,
+) -> NormalDispatch {
+    let mut local_event = event.clone();
+    let mut path = Vec::with_capacity(ids.len());
+    for &id in ids {
+        let Some(placement) = tree.node_ref(id).and_then(|node| node.placement()) else {
+            return NormalDispatch::default();
+        };
+        local_event = local_event.transform(placement.affine());
+        path.push((id, placement.bounds(), local_event.clone()));
+    }
 
     let mut result = InputResult::default();
     let mut deepest_changed: Option<usize> = None;
+    let mut delivered_input = Vec::new();
+    let mut input_captures = Vec::new();
+    let mut preview_captures = Vec::new();
+
     let preview = (0..path.len()).map(|index| (index, true));
     let bubble = (0..path.len()).rev().map(|index| (index, false));
-    {
-        let mut ctx = Context::new(env, Some(platform), services);
-        for (index, is_preview) in preview.chain(bubble) {
-            let (id, bounds, event) = &path[index];
-            let widget = tree
-                .node_ref_mut(*id)
-                .expect("input callbacks cannot remove nodes")
-                .body_mut();
-            let response = if is_preview {
-                widget.preview_input(*bounds, event, &mut ctx)
-            } else {
-                widget.input(*bounds, event, &mut ctx)
-            };
-            result.update |= response.update;
-            if response.update.contains(UpdateResult::RENDER) {
-                tree.invalidate_node(*id, UpdateResult::RENDER);
+    for (index, is_preview) in preview.chain(bubble) {
+        let (id, bounds, event) = &path[index];
+        let widget = tree
+            .node_ref_mut(*id)
+            .expect("input callbacks cannot remove nodes")
+            .body_mut();
+        let response = if is_preview {
+            widget.preview_input(*bounds, event, ctx)
+        } else {
+            widget.input(*bounds, event, ctx)
+        };
+        result.update |= response.update;
+        if response.update.contains(UpdateResult::RENDER) {
+            tree.invalidate_node(*id, UpdateResult::RENDER);
+        }
+        if response.update.contains(UpdateResult::LAYOUT) {
+            deepest_changed = Some(deepest_changed.map_or(index, |old| old.max(index)));
+        }
+        if is_preview {
+            if response.capture != PointerCapture::None {
+                preview_captures.push((*id, response.capture));
             }
-            if response.update.contains(UpdateResult::LAYOUT) {
-                deepest_changed = Some(deepest_changed.map_or(index, |old| old.max(index)));
-            }
-            if response.propagation == InputPropagation::Stop {
-                result.propagation = InputPropagation::Stop;
-                break;
-            }
+        } else {
+            delivered_input.push(*id);
+            input_captures.push((*id, response.capture));
+        }
+        if response.propagation == InputPropagation::Stop {
+            result.propagation = InputPropagation::Stop;
+            break;
         }
     }
 
@@ -114,9 +642,129 @@ pub(crate) fn input_subtree(
     if let Some(last) = deepest_changed {
         tree.invalidate_node(path[last].0, UpdateResult::LAYOUT);
     }
-    resolve_cursor_along_path(tree, &ids, root_point, env, platform, services);
-    result
+
+    NormalDispatch {
+        result,
+        delivered_input,
+        input_captures,
+        preview_captures,
+    }
 }
+
+// ----------------------------------------------------------------------------
+// Stage 4: Undelivered Shared capture delivery & lease updates
+// ----------------------------------------------------------------------------
+
+fn z_order_path(tree: &Tree, root: NodeId, id: NodeId) -> SmallVec<[usize; 8]> {
+    let mut path = SmallVec::new();
+    let mut current = id;
+    while current != root {
+        let Some(parent_id) = tree.node_ref(current).and_then(|n| n.parent()) else {
+            break;
+        };
+        let Some(parent) = tree.node_ref(parent_id) else {
+            break;
+        };
+        if let Some(rank) =
+            (0..parent.child_count()).find(|&idx| parent.child_id_at_z_order_index(idx) == current)
+        {
+            path.push(rank);
+        }
+        current = parent_id;
+    }
+    path.reverse();
+    path
+}
+
+fn cmp_reverse_paint_order(a: &[usize], b: &[usize]) -> Ordering {
+    for (za, zb) in a.iter().zip(b.iter()) {
+        match zb.cmp(za) {
+            Ordering::Equal => continue,
+            non_eq => return non_eq,
+        }
+    }
+    // Descendant is painted in front of its ancestor.
+    b.len().cmp(&a.len())
+}
+
+fn sort_reverse_paint_order(tree: &Tree, root: NodeId, nodes: &mut [NodeId]) {
+    if nodes.len() <= 1 {
+        return;
+    }
+    nodes.sort_by(|&a, &b| {
+        cmp_reverse_paint_order(&z_order_path(tree, root, a), &z_order_path(tree, root, b))
+    });
+}
+
+/// Deliver directly to snapshotted `Shared` capture holders that did not already receive
+/// `input()` during normal path dispatch (Option 1 deduplication).
+///
+/// Kept isolated as a single function so changing to a separate unconditional capture phase
+/// or callback later is a localized edit.
+fn dispatch_undelivered_shared_captures(
+    tree: &mut Tree,
+    root: NodeId,
+    shared_snapshot: &[NodeId],
+    delivered_input: &[NodeId],
+    event: &DeviceEvent,
+    ctx: &mut Context,
+) -> (UpdateResult, Vec<(NodeId, PointerCapture)>) {
+    let mut update = UpdateResult::empty();
+    let mut responses = Vec::new();
+    for &cap_id in shared_snapshot {
+        if delivered_input.contains(&cap_id) {
+            continue;
+        }
+        if !is_live_active_in_subtree(tree, root, cap_id) {
+            continue;
+        }
+        if let Some(response) = deliver_direct(tree, root, cap_id, event, ctx) {
+            update |= response.update;
+            responses.push((cap_id, response.capture));
+        }
+    }
+    (update, responses)
+}
+
+fn apply_capture_updates(
+    tree: &mut Tree,
+    state: &mut InputState,
+    shared_before: &[NodeId],
+    responses: &[(NodeId, PointerCapture)],
+    ctx: &mut Context,
+) -> UpdateResult {
+    let mut update = UpdateResult::empty();
+
+    if let Some(&(winner, _)) = responses
+        .iter()
+        .find(|&&(_, capture)| capture == PointerCapture::Exclusive)
+    {
+        for &old_cap in shared_before {
+            let voluntarily_released = responses
+                .iter()
+                .any(|&(id, capture)| id == old_cap && capture == PointerCapture::None);
+            if old_cap != winner && !voluntarily_released {
+                update |= notify_if_present(tree, old_cap, WidgetEvent::CaptureLost, ctx);
+            }
+        }
+        state.shared_captures.clear();
+        state.exclusive_capture = Some(winner);
+        return update;
+    }
+
+    for &(id, capture) in responses {
+        match capture {
+            PointerCapture::Shared => state.add_shared_capture(id),
+            PointerCapture::None => state.remove_shared_capture(id),
+            PointerCapture::Exclusive => unreachable!("handled above"),
+        }
+    }
+    update
+}
+
+// ----------------------------------------------------------------------------
+// Stage 5: Declarative cursor resolution
+// ----------------------------------------------------------------------------
 
 /// Map a root-local point down a root-to-node chain, yielding each node's local coordinates.
 fn local_points_along_path(
@@ -142,33 +790,78 @@ fn local_points_along_path(
     mapped
 }
 
-/// Walk `nodes` (ordered root -> leaf) from leaf to root, picking the first `Some(icon)`
-/// from [`Widget::cursor`](crate::widget::Widget::cursor) or falling back to
-/// [`CursorIcon::Default`], and write the resolved icon into `platform`.
-pub(crate) fn resolve_cursor_along_path(
+fn query_cursor_along_path(
     tree: &Tree,
     nodes: &[NodeId],
     root_point: Point,
+    ctx: &mut Context,
+) -> Option<CursorIcon> {
+    let mut scoped = ctx.unobserved();
+    let mapped = local_points_along_path(tree, nodes, root_point);
+    mapped.iter().rev().find_map(|&(id, bounds, point)| {
+        let node = tree.node_ref(id)?;
+        node.body().cursor(bounds, point, &mut scoped)
+    })
+}
+
+fn query_cursor_for_node(
+    tree: &Tree,
+    root: NodeId,
+    id: NodeId,
+    root_point: Point,
+    ctx: &mut Context,
+) -> Option<CursorIcon> {
+    let path = ancestor_path(tree, root, id)?;
+    let mapped = local_points_along_path(tree, &path, root_point);
+    let &(last_id, bounds, point) = mapped.last()?;
+    if last_id != id {
+        return None;
+    }
+    let mut scoped = ctx.unobserved();
+    tree.node_ref(id)?.body().cursor(bounds, point, &mut scoped)
+}
+
+fn resolve_cursor(
+    tree: &Tree,
+    root: NodeId,
+    state: &InputState,
     env: FrameEnv,
     platform: &mut PlatformState,
     services: &mut SharedServices,
 ) -> CursorIcon {
     let icon = {
         let mut ctx = Context::new(env, Some(platform), services);
-        let mut scoped = ctx.unobserved();
-        let mapped = local_points_along_path(tree, nodes, root_point);
-        mapped
-            .iter()
-            .rev()
-            .find_map(|&(id, bounds, point)| {
-                let node = tree.node_ref(id)?;
-                node.body().cursor(bounds, point, &mut scoped)
-            })
-            .unwrap_or(CursorIcon::Default)
+        if let Some(cap_id) = state.exclusive_capture {
+            state
+                .last_known_pos
+                .and_then(|pos| {
+                    let path = ancestor_path(tree, root, cap_id)?;
+                    query_cursor_along_path(tree, &path, pos, &mut ctx)
+                })
+                .unwrap_or(CursorIcon::Default)
+        } else {
+            let hover_icon = state.last_pointer_pos.and_then(|pos| {
+                query_cursor_along_path(tree, &state.hover_path, pos, &mut ctx)
+            });
+            hover_icon
+                .or_else(|| {
+                    let pos = state.last_known_pos?;
+                    let mut shared = state.shared_captures.clone();
+                    sort_reverse_paint_order(tree, root, &mut shared);
+                    shared
+                        .into_iter()
+                        .find_map(|cap_id| query_cursor_for_node(tree, root, cap_id, pos, &mut ctx))
+                })
+                .unwrap_or(CursorIcon::Default)
+        }
     };
     platform.set_cursor_icon(icon);
     icon
 }
+
+// ----------------------------------------------------------------------------
+// Hit-testing
+// ----------------------------------------------------------------------------
 
 /// Reverse paint order: frontmost child's subtree first, then this widget itself,
 /// governed by each widget's [`HitPolicy`](crate::widget::HitPolicy).
