@@ -8,6 +8,7 @@ use matcha_window::event::device_event::{
     MouseLogicalButton, NamedKey,
 };
 use matcha_window::window::CursorIcon;
+use nalgebra::{Matrix4, Vector4};
 use smallvec::SmallVec;
 
 use crate::arena::Id as NodeId;
@@ -253,6 +254,7 @@ fn input_keyboard_subtree(
         }
     }
     state.pending_focus = pending_focus;
+    resolve_ime(tree, root, state, env, platform, services);
     result
 }
 
@@ -291,6 +293,7 @@ fn input_ime_subtree(
         }
     }
     state.pending_focus = pending_focus;
+    resolve_ime(tree, root, state, env, platform, services);
     result
 }
 
@@ -326,6 +329,7 @@ fn input_mouse_subtree(
         };
         state.pending_focus = pending_focus;
         resolve_cursor(tree, root, state, env, platform, services);
+        resolve_ime(tree, root, state, env, platform, services);
         return InputResult {
             update,
             propagation: InputPropagation::Continue,
@@ -335,6 +339,7 @@ fn input_mouse_subtree(
 
     let Some([x, y]) = event.mouse_position() else {
         resolve_cursor(tree, root, state, env, platform, services);
+        resolve_ime(tree, root, state, env, platform, services);
         return InputResult::default();
     };
     let root_point = Point { x, y, z: 0.0 };
@@ -362,6 +367,7 @@ fn input_mouse_subtree(
         }
         state.pending_focus = pending_focus;
         resolve_cursor(tree, root, state, env, platform, services);
+        resolve_ime(tree, root, state, env, platform, services);
         return result;
     }
 
@@ -499,6 +505,7 @@ fn input_mouse_subtree(
     state.pending_focus = pending_focus;
 
     resolve_cursor(tree, root, state, env, platform, services);
+    resolve_ime(tree, root, state, env, platform, services);
     result
 }
 
@@ -533,6 +540,7 @@ pub(crate) fn sync_pointer_subtree(
     };
     state.pending_focus = pending_focus;
     resolve_cursor(tree, root, state, env, platform, services);
+    resolve_ime(tree, root, state, env, platform, services);
     update
 }
 
@@ -573,6 +581,7 @@ pub(crate) fn window_focus_lost_subtree(
     };
     state.pending_focus = pending_focus;
     platform.set_cursor_icon(CursorIcon::Default);
+    resolve_ime(tree, root, state, env, platform, services);
     update
 }
 
@@ -597,6 +606,7 @@ pub(crate) fn window_focus_gained_subtree(
         update
     };
     state.pending_focus = pending_focus;
+    resolve_ime(tree, root, state, env, platform, services);
     update
 }
 
@@ -805,10 +815,11 @@ fn set_focus_target(
 // Keyboard composition guard & Tab-stop traversal
 // ----------------------------------------------------------------------------
 
-/// While an IME composition is active, suppress `KeyDown` (`Pressed`) dispatch and Tab
-/// navigation while still allowing `KeyUp` (`Released`) and `ModifiersChanged` through.
+/// While an IME composition is active, suppress `KeyDown` (`Pressed` / `LongPressed`)
+/// dispatch and Tab navigation while still allowing `KeyUp` (`Released`) and
+/// `ModifiersChanged` through.
 fn should_suppress_key_during_composition(is_composing: bool, key_input: &KeyInput) -> bool {
-    is_composing && matches!(key_input.state, ElementState::Pressed(_))
+    is_composing && matches!(key_input.state, ElementState::Pressed(_) | ElementState::LongPressed(_))
 }
 
 /// Returns `Some(backward)` when `key_input` is an unmodified (or Shift-only) Tab press.
@@ -1395,6 +1406,98 @@ fn resolve_cursor(
     };
     platform.set_cursor_icon(icon);
     icon
+}
+
+// ----------------------------------------------------------------------------
+// Stage 6: Declarative IME resolution
+// ----------------------------------------------------------------------------
+
+fn compose_path_affine(tree: &Tree, path: &[NodeId]) -> Option<(Bounds, Matrix4<f32>)> {
+    let mut world = Matrix4::identity();
+    let mut last_bounds = None;
+    for &id in path {
+        let placement = tree.node_ref(id)?.placement()?;
+        world *= placement.affine();
+        last_bounds = Some(placement.bounds());
+    }
+    Some((last_bounds?, world))
+}
+
+fn transform_rect_aabb(
+    world: &Matrix4<f32>,
+    position: [f32; 2],
+    size: [f32; 2],
+) -> Option<([f32; 2], [f32; 2])> {
+    let x0 = position[0];
+    let y0 = position[1];
+    let x1 = x0 + size[0];
+    let y1 = y0 + size[1];
+    let corners = [
+        world * Vector4::new(x0, y0, 0.0, 1.0),
+        world * Vector4::new(x1, y0, 0.0, 1.0),
+        world * Vector4::new(x0, y1, 0.0, 1.0),
+        world * Vector4::new(x1, y1, 0.0, 1.0),
+    ];
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for corner in corners {
+        if !corner.x.is_finite() || !corner.y.is_finite() {
+            return None;
+        }
+        min_x = min_x.min(corner.x);
+        min_y = min_y.min(corner.y);
+        max_x = max_x.max(corner.x);
+        max_y = max_y.max(corner.y);
+    }
+    Some(([min_x, min_y], [max_x - min_x, max_y - min_y]))
+}
+
+/// Synchronize OS IME enablement and logical cursor area from the currently focused widget's
+/// declarative [`Widget::ime`](crate::widget::Widget::ime) into `platform`.
+fn resolve_ime(
+    tree: &Tree,
+    root: NodeId,
+    state: &InputState,
+    env: FrameEnv,
+    platform: &mut PlatformState,
+    services: &mut SharedServices,
+) {
+    let resolved = if state.window_focused
+        && let Some(focus_id) = state.focus_target
+        && is_valid_focus_target(tree, root, focus_id)
+        && let Some(path) = ancestor_path(tree, root, focus_id)
+        && let Some((bounds, world)) = compose_path_affine(tree, &path)
+    {
+        let mut ctx = Context::new(env, Some(platform), services);
+        let mut scoped = ctx.unobserved();
+        tree.node_ref(focus_id)
+            .and_then(|node| node.body().ime(bounds, &mut scoped))
+            .map(|config| {
+                let area = config
+                    .cursor_area
+                    .and_then(|rect| transform_rect_aabb(&world, rect.position, rect.size));
+                area
+            })
+    } else {
+        None
+    };
+
+    match resolved {
+        Some(Some((pos, size))) => {
+            platform.set_ime_allowed(true);
+            platform.set_ime_cursor_area(pos, size);
+        }
+        Some(None) => {
+            platform.set_ime_allowed(true);
+            platform.clear_ime_cursor_area();
+        }
+        None => {
+            platform.set_ime_allowed(false);
+            platform.clear_ime_cursor_area();
+        }
+    }
 }
 
 // ----------------------------------------------------------------------------

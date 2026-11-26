@@ -14,8 +14,8 @@ use crate::context::Context;
 use crate::metrics::{Bounds, Constraints, Measured, Point};
 use crate::sizing::Sizing;
 use crate::widget::{
-    ChildLayout, ChildLink, Children, Draw, FocusPolicy, HitPolicy, InputResult, Lifecycle,
-    PollInfo, UpdateResult, View, Widget, WidgetEvent, WidgetPhase,
+    ChildLayout, ChildLink, Children, Draw, FocusPolicy, HitPolicy, ImeConfig, InputResult,
+    Lifecycle, PollInfo, UpdateResult, View, Widget, WidgetEvent, WidgetPhase,
 };
 
 struct Mounted<W: Widget> {
@@ -86,7 +86,8 @@ impl<V: View> AnyView for V {
             Declaration::new(id, old_children, Some(WidgetPhase::Active), rec.can_poll());
         let widget = {
             let mut ctx = rec.widget_context();
-            self.build(&mut declaration.context(&mut ctx))
+            let mut node_ctx = ctx.for_focus_node(id);
+            self.build(&mut declaration.context(&mut node_ctx))
         };
         let phase = declaration
             .initial_phase()
@@ -130,6 +131,7 @@ pub trait AnyWidget: utils::MaybeSendSync {
     fn hit_policy(&self) -> HitPolicy;
     fn focus_policy(&self) -> FocusPolicy;
     fn cursor(&self, bounds: Bounds, point: Point, ctx: &mut Context) -> Option<CursorIcon>;
+    fn ime(&self, bounds: Bounds, ctx: &mut Context) -> Option<ImeConfig>;
     fn is_inside(&self, b: Bounds, p: Point, ctx: &mut Context) -> bool;
     fn sizing(&self) -> Sizing;
     fn measure(
@@ -230,6 +232,10 @@ impl<W: Widget> AnyWidget for Mounted<W> {
 
     fn cursor(&self, bounds: Bounds, point: Point, ctx: &mut Context) -> Option<CursorIcon> {
         self.widget.cursor(bounds, point, ctx)
+    }
+
+    fn ime(&self, bounds: Bounds, ctx: &mut Context) -> Option<ImeConfig> {
+        self.widget.ime(bounds, ctx)
     }
 
     fn is_inside(&self, b: Bounds, p: Point, ctx: &mut Context) -> bool {

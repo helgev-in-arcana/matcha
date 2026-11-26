@@ -86,6 +86,10 @@ impl PlatformState {
         self.ime_cursor_area = Some((position, size));
     }
 
+    pub fn clear_ime_cursor_area(&mut self) {
+        self.ime_cursor_area = None;
+    }
+
     pub(crate) fn take_ime_cursor_area_push(
         &mut self,
         allowed_changed: bool,

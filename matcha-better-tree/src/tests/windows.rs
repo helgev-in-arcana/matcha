@@ -345,13 +345,14 @@ fn keyed_windows_reorder_without_recreation_and_removal_invalidates_old_ids() {
 }
 
 #[test]
-fn cursor_and_ime_writes_require_a_window_scope() {
-    struct PlatformProbe {
+fn platform_getters_default_outside_window_scope_and_reflect_declarative_ime() {
+    struct ImeProbe {
         inspect: fn(&mut Context),
-        windows: Vec<Window<PlatformProbe>>,
+        ime: Option<ImeConfig>,
+        windows: Vec<Window<ImeProbe>>,
     }
 
-    impl PlatformProbe {
+    impl ImeProbe {
         fn declare<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) {
             (self.inspect)(ctx.context());
             for window in &self.windows {
@@ -360,28 +361,37 @@ fn cursor_and_ime_writes_require_a_window_scope() {
         }
     }
 
-    impl View for PlatformProbe {
+    impl View for ImeProbe {
         type ChildData = ();
 
         fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
             self.declare(ctx);
-            PlatformWidget
+            ImeProbeWidget { ime: self.ime }
         }
     }
 
-    struct PlatformWidget;
-    impl Widget for PlatformWidget {
-        type V = PlatformProbe;
+    struct ImeProbeWidget {
+        ime: Option<ImeConfig>,
+    }
+    impl Widget for ImeProbeWidget {
+        type V = ImeProbe;
 
         fn update<'a>(&mut self, view: &'a Self::V, ctx: &mut DeclContext<'a, '_>) -> UpdateResult {
+            self.ime = view.ime;
             view.declare(ctx);
             UpdateResult::empty()
         }
-        fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputResult {
-            InputResult::default()
+        fn hit_policy(&self) -> HitPolicy {
+            HitPolicy::OPAQUE
+        }
+        fn focus_policy(&self) -> FocusPolicy {
+            FocusPolicy::TAB_STOP
+        }
+        fn ime(&self, _: Bounds, _: &mut Context) -> Option<ImeConfig> {
+            self.ime
         }
         fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Measured {
-            Measured::default()
+            Measured::exact(bounds())
         }
         fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}
         fn render(&self, _: Bounds, _: &mut Context) -> Draw {
@@ -395,36 +405,72 @@ fn cursor_and_ime_writes_require_a_window_scope() {
         assert_eq!(ctx.ime_cursor_area(), None);
     }
 
-    let window = |inspect| {
-        Window::new(PlatformProbe {
+    let area = ImeCursorArea {
+        position: [10.0, 20.0],
+        size: [30.0, 40.0],
+    };
+    let window = |inspect, ime| {
+        Window::new(ImeProbe {
             inspect,
+            ime,
             windows: vec![],
         })
     };
-    let mut root = PlatformProbe {
-        inspect: |ctx| {
-            assert_defaults(ctx);
-            ctx.set_ime_allowed(true);
-            ctx.set_ime_cursor_area([1.0, 2.0], [3.0, 4.0]);
-            assert_defaults(ctx);
-        },
-        windows: vec![window(|ctx| {
-            assert_defaults(ctx);
-            ctx.set_ime_allowed(true);
-            ctx.set_ime_cursor_area([10.0, 20.0], [30.0, 40.0]);
-        })],
+    let mut root = ImeProbe {
+        inspect: assert_defaults,
+        ime: Some(ImeConfig {
+            cursor_area: Some(area),
+        }),
+        windows: vec![window(
+            assert_defaults,
+            Some(ImeConfig {
+                cursor_area: Some(area),
+            }),
+        )],
     };
     let event_loop = HeadlessEventLoop::new();
     let mut ui = WindowedUi::new();
+    let now = Instant::now();
     update(&mut ui, &event_loop, &root);
-    root.windows[0] = window(|ctx| {
-        assert_eq!(ctx.cursor_icon(), CursorIcon::Default);
-        assert!(ctx.is_ime_allowed());
-        assert_eq!(ctx.ime_cursor_area(), Some(([10.0, 20.0], [30.0, 40.0])));
-    });
+    let win = ui.window_ids()[0];
+    ui.layout_window(win, now);
+
+    // Clicking the focusable IME widget inside the window enables IME and resolves its cursor area.
+    let mut state = DeviceEventState::default();
+    let _ = state.process(DeviceEvent::stateless(DeviceEventData::MouseInput {
+        dragging_from_primary: None,
+        dragging_from_secondary: None,
+        dragging_from_middle: None,
+        event: Some(MouseInput::Moved {
+            position: [5.0, 5.0],
+        }),
+    }));
+    let press = state
+        .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
+            dragging_from_primary: None,
+            dragging_from_secondary: None,
+            dragging_from_middle: None,
+            event: Some(MouseInput::ButtonInput {
+                state: matcha_window::event::device_event::ElementState::Pressed(0),
+                button: matcha_window::event::device_event::mouse_input::PhysicalMouseButton::Left,
+            }),
+        }))
+        .unwrap();
+    let _ = ui.input_window(win, &press, now);
+
+    root.windows[0] = window(
+        |ctx| {
+            assert_eq!(ctx.cursor_icon(), CursorIcon::Default);
+            assert!(ctx.is_ime_allowed());
+            assert_eq!(ctx.ime_cursor_area(), Some(([10.0, 20.0], [30.0, 40.0])));
+        },
+        Some(ImeConfig {
+            cursor_area: Some(area),
+        }),
+    );
     update(&mut ui, &event_loop, &root);
     assert_eq!(event_loop.created_window_ids().len(), 1);
-    root.windows.push(window(assert_defaults));
+    root.windows.push(window(assert_defaults, None));
     update(&mut ui, &event_loop, &root);
     update(&mut ui, &event_loop, &root);
     assert_eq!(event_loop.created_window_ids().len(), 2);
@@ -434,7 +480,6 @@ fn cursor_and_ime_writes_require_a_window_scope() {
 fn nested_windows_share_resources_but_isolate_context_scopes() {
     struct ServiceProbe {
         expected: Arc<String>,
-        set_ime: bool,
         reads: Arc<Mutex<Vec<String>>>,
     }
     impl View for ServiceProbe {
@@ -443,9 +488,6 @@ fn nested_windows_share_resources_but_isolate_context_scopes() {
             let resource = ctx.context().resource::<String>().unwrap();
             assert!(Arc::ptr_eq(&resource, &self.expected));
             self.reads.lock().unwrap().push((*resource).clone());
-            if self.set_ime {
-                ctx.context().set_ime_allowed(true);
-            }
             ServiceWidget
         }
     }
@@ -479,7 +521,6 @@ fn nested_windows_share_resources_but_isolate_context_scopes() {
         &Window::new(ContainerView {
             child: Window::new(ServiceProbe {
                 expected: Arc::clone(&shared),
-                set_ime: false,
                 reads: Arc::clone(&reads),
             }),
             child_position: position(Matrix4::identity()),

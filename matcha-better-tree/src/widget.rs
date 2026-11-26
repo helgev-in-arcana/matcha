@@ -261,6 +261,15 @@ pub trait Widget: Any + utils::MaybeSendSync {
         None
     }
 
+    /// Declaratively opt in to OS IME input while this widget holds keyboard focus.
+    ///
+    /// Return `Some(config)` to enable IME and optionally report a widget-local
+    /// [`ImeCursorArea`] for OS candidate window placement. Defaults to `None` (IME disabled).
+    fn ime(&self, bounds: Bounds, ctx: &mut Context) -> Option<ImeConfig> {
+        let _ = (bounds, ctx);
+        None
+    }
+
     /// Test a point in this widget's local coordinates. The framework applies the relative
     /// affine's inverse before calling this method. Test only this widget's own shape.
     ///
@@ -570,6 +579,19 @@ pub enum FocusReason {
     Pointer,
     Keyboard,
     Programmatic,
+}
+
+/// Widget-local caret/preedit rectangle reported by [`Widget::ime`] for OS candidate placement.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ImeCursorArea {
+    pub position: [f32; 2],
+    pub size: [f32; 2],
+}
+
+/// Declarative IME configuration returned by [`Widget::ime`] for a focused widget.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct ImeConfig {
+    pub cursor_area: Option<ImeCursorArea>,
 }
 
 /// Relationship of the pointer (or pressed active target) to a widget.

@@ -16,9 +16,9 @@ use crate::services::{PlatformState, SharedServices};
 ///
 /// In an [`App`](crate::app::App), cursor and IME state belong to the enclosing window.
 /// Widgets outside all windows read [`CursorIcon::Default`], disabled IME, and no IME cursor
-/// area, and IME writes have no effect there. Standalone trees keep the state in the host's
-/// [`Services`](crate::services::Services). Cursor icons are chosen declaratively via
-/// [`Widget::cursor`](crate::widget::Widget::cursor).
+/// area. Standalone trees keep the state in the host's [`Services`](crate::services::Services).
+/// Cursor icons and IME settings are chosen declaratively via
+/// [`Widget::cursor`](crate::widget::Widget::cursor) and [`Widget::ime`](crate::widget::Widget::ime).
 pub struct Context<'a> {
     env: FrameEnv,
     overrides: EnvMask,
@@ -64,9 +64,8 @@ impl<'a> Context<'a> {
         self.focus_slot.as_deref_mut().and_then(Option::take)
     }
 
-    /// Reborrow services for one node. Metrics are scoped; resource changes persist, and
-    /// IME changes persist when this context has a window or standalone platform scope.
-    /// Environment reads remain attributed to the current callback across reborrows.
+    /// Reborrow services for one node. Metrics are scoped; resource changes persist across
+    /// reborrows. Environment reads remain attributed to the current callback across reborrows.
     /// The scoped context cannot escape the parent borrow.
     /// ```compile_fail
     /// use matcha_better_tree::context::Context;
@@ -159,9 +158,9 @@ impl Context<'_> {
 
     /// Request keyboard focus for the currently executing widget.
     ///
-    /// Takes effect when called during `poll`, `input`, `preview_input`, `notify`, or `update`
-    /// inside a window (or standalone tree). Calling this during `measure`, `layout`, `render`,
-    /// or outside any window is a no-op. Last request wins within a pass.
+    /// Takes effect when called during `build`, `update`, `poll`, `input`, `preview_input`,
+    /// or `notify` inside a window (or standalone tree). Calling this during `measure`,
+    /// `layout`, `render`, or outside any window is a no-op. Last request wins within a pass.
     pub fn request_focus(&mut self) {
         if let (Some(node), Some(slot)) = (self.focus_node, self.focus_slot.as_deref_mut()) {
             *slot = Some(PendingFocusRequest::Request(node));
@@ -170,9 +169,9 @@ impl Context<'_> {
 
     /// Release keyboard focus if the currently executing widget holds it.
     ///
-    /// Takes effect when called during `poll`, `input`, `preview_input`, `notify`, or `update`
-    /// inside a window (or standalone tree). Calling this during `measure`, `layout`, `render`,
-    /// or outside any window is a no-op. Last request wins within a pass.
+    /// Takes effect when called during `build`, `update`, `poll`, `input`, `preview_input`,
+    /// or `notify` inside a window (or standalone tree). Calling this during `measure`,
+    /// `layout`, `render`, or outside any window is a no-op. Last request wins within a pass.
     pub fn release_focus(&mut self) {
         if let (Some(node), Some(slot)) = (self.focus_node, self.focus_slot.as_deref_mut()) {
             *slot = Some(PendingFocusRequest::Release(node));
@@ -181,22 +180,10 @@ impl Context<'_> {
 
     // --- IME ---
 
-    pub fn set_ime_allowed(&mut self, allowed: bool) {
-        if let Some(platform) = self.platform.as_deref_mut() {
-            platform.set_ime_allowed(allowed);
-        }
-    }
-
     pub fn is_ime_allowed(&self) -> bool {
         self.platform
             .as_deref()
             .is_some_and(PlatformState::is_ime_allowed)
-    }
-
-    pub fn set_ime_cursor_area(&mut self, position: [f32; 2], size: [f32; 2]) {
-        if let Some(platform) = self.platform.as_deref_mut() {
-            platform.set_ime_cursor_area(position, size);
-        }
     }
 
     pub fn ime_cursor_area(&self) -> Option<([f32; 2], [f32; 2])> {
@@ -281,6 +268,7 @@ mod tests {
             let env = FrameEnv::default().with_viewport_size([80.0, 60.0]);
             let (platform, shared) = services.parts_mut();
             platform.set_cursor_icon(CursorIcon::Text);
+            platform.set_ime_allowed(true);
             let mut parent = Context::new(env, Some(platform), shared);
             {
                 let mut child = parent.reborrow().with_viewport_size([120.0, 90.0]);
@@ -293,7 +281,7 @@ mod tests {
                     &nested.get_or_init_resource::<Vec<u32>>(|| panic!("already initialized")),
                     &initialized,
                 ));
-                nested.set_ime_allowed(true);
+                assert!(nested.is_ime_allowed());
             }
             assert_eq!(parent.viewport_size(), [80.0, 60.0]);
             assert_eq!(parent.cursor_icon(), CursorIcon::Text);
@@ -314,11 +302,12 @@ mod tests {
         {
             let (platform, shared) = services.parts_mut();
             platform.set_cursor_icon(CursorIcon::Text);
-            let mut ctx = Context::new(FrameEnv::default(), Some(platform), shared);
-            ctx.set_ime_allowed(true);
-            ctx.set_ime_cursor_area(area.0, area.1);
+            platform.set_ime_allowed(true);
+            platform.set_ime_cursor_area(area.0, area.1);
+            let ctx = Context::new(FrameEnv::default(), Some(platform), shared);
             assert_eq!(ctx.cursor_icon(), CursorIcon::Text);
             assert!(ctx.is_ime_allowed());
+            assert_eq!(ctx.ime_cursor_area(), Some(area));
         }
 
         assert!(!services.platform().pushed_ime_allowed());

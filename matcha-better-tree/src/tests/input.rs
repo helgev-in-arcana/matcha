@@ -27,6 +27,7 @@ struct InputView {
     notify_update: UpdateResult,
     hit_policy: HitPolicy,
     focus_policy: FocusPolicy,
+    ime: Option<ImeConfig>,
     hit_self: bool,
     retain_on_exit: bool,
     cursor: Option<CursorIcon>,
@@ -50,6 +51,7 @@ impl InputView {
             notify_update: UpdateResult::empty(),
             hit_policy: HitPolicy::OPAQUE,
             focus_policy: FocusPolicy::NONE,
+            ime: None,
             hit_self: true,
             retain_on_exit: false,
             cursor: None,
@@ -68,6 +70,11 @@ impl InputView {
 
     fn with_focus_policy(mut self, policy: FocusPolicy) -> Self {
         self.focus_policy = policy;
+        self
+    }
+
+    fn with_ime(mut self, config: ImeConfig) -> Self {
+        self.ime = Some(config);
         self
     }
 
@@ -214,6 +221,9 @@ impl Widget for InputWidget {
     fn cursor(&self, _: Bounds, p: Point, _: &mut Context) -> Option<CursorIcon> {
         self.view.cursor_points.lock().unwrap().push((self.view.key, p));
         self.view.cursor
+    }
+    fn ime(&self, _: Bounds, _: &mut Context) -> Option<ImeConfig> {
+        self.view.ime
     }
     fn is_inside(&self, b: Bounds, p: Point, _: &mut Context) -> bool {
         self.view.is_inside_calls.fetch_add(1, Ordering::Relaxed);
@@ -2093,6 +2103,7 @@ fn pointer_primary_press_auto_focuses_deepest_focusable_and_clears_on_miss() {
 fn context_focus_requests_work_in_input_poll_update_and_are_noop_in_layout_render() {
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum PhaseCall {
+        BuildRequest,
         UpdateRequest,
         UpdateRelease,
         PollRequest,
@@ -2114,7 +2125,10 @@ fn context_focus_requests_work_in_input_poll_update_and_are_noop_in_layout_rende
         fn key(&self) -> Option<u64> {
             Some(self.key)
         }
-        fn build<'a>(&'a self, _: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
+        fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
+            if self.phase == PhaseCall::BuildRequest {
+                ctx.context().request_focus();
+            }
             ReqWidget { view: self.clone() }
         }
     }
@@ -2177,6 +2191,31 @@ fn context_focus_requests_work_in_input_poll_update_and_are_noop_in_layout_rende
     let mut tree = Tree::new();
     let mut services = Services::new();
     let env = FrameEnv::default();
+
+    // Calling request_focus on initial mount (View::build) takes effect on sync_pointer.
+    let build_notes = Arc::default();
+    let mut build_tree = Tree::new();
+    let mut build_services = Services::new();
+    build_tree.update(
+        &ReqView {
+            key: 7,
+            phase: PhaseCall::BuildRequest,
+            notes: Arc::clone(&build_notes),
+        },
+        env,
+        &mut build_services,
+    );
+    let _ = input::sync_pointer(&mut build_tree, env, &mut build_services);
+    assert_eq!(
+        *build_notes.lock().unwrap(),
+        vec![(
+            7,
+            WidgetEvent::FocusChanged {
+                presence: FocusPresence::Direct,
+                reason: FocusReason::Programmatic,
+            }
+        )]
+    );
 
     // Calling request_focus in measure/layout/render must be a no-op.
     tree.update(&view, env, &mut services);
@@ -2900,12 +2939,18 @@ fn ime_routes_directly_without_bubbling_and_composition_suppresses_keydown_and_t
     );
     assert_eq!(order(&root), vec![(2, false)]);
 
-    // While composing: KeyDown (including Tab) is suppressed and does NOT move focus.
+    // While composing: KeyDown (Pressed & LongPressed, including Tab) is suppressed and does NOT move focus.
     root.log.lock().unwrap().clear();
     notes.lock().unwrap().clear();
     let _ = input::input(
         &mut tree,
         &key_event(Key::Named(NamedKey::Enter), ElementState::Pressed(0), Modifiers::empty()),
+        env,
+        &mut services,
+    );
+    let _ = input::input(
+        &mut tree,
+        &key_event(Key::Named(NamedKey::Enter), ElementState::LongPressed(1), Modifiers::empty()),
         env,
         &mut services,
     );
@@ -3008,4 +3053,105 @@ fn ime_routes_directly_without_bubbling_and_composition_suppresses_keydown_and_t
         &mut services,
     );
     assert_eq!(order(&root), vec![(1, true), (3, true), (3, false), (1, false)]);
+}
+
+#[test]
+fn declarative_ime_follows_focused_widget_window_focus_and_transforms_local_area() {
+    let log = Arc::default();
+
+    // IME field at child-local offset (5, 10) inside scaled & translated parent:
+    // parent affine = translate(100, 50) * scale(2, 3)
+    // child affine = translate(5, 10)
+    // local cursor_area = pos [4, 2], size [10, 6]
+    // -> in parent coords: [9, 12]..[19, 18]
+    // -> in window-logical coords: [100 + 2*9, 50 + 3*12]..[100 + 2*19, 50 + 3*18]
+    //                            = [118, 86]..[138, 104] => pos [118, 86], size [20, 18].
+    let ime_field = InputView::node(3, &log, vec![])
+        .with_focus_policy(FocusPolicy::TAB_STOP)
+        .with_ime(ImeConfig {
+            cursor_area: Some(ImeCursorArea {
+                position: [4.0, 2.0],
+                size: [10.0, 6.0],
+            }),
+        })
+        .with_bounds(20.0, 20.0)
+        .with_offset(5.0, 10.0);
+
+    let mut scaled_parent = InputView::node(2, &log, vec![ime_field])
+        .with_policy(HitPolicy::PASSTHROUGH);
+    scaled_parent.placement.affine =
+        translation(100.0, 50.0, 0.0) * Matrix4::new_nonuniform_scaling(&Vector3::new(2.0, 3.0, 1.0));
+
+    let ime_no_area = InputView::node(4, &log, vec![])
+        .with_focus_policy(FocusPolicy::TAB_STOP)
+        .with_ime(ImeConfig { cursor_area: None })
+        .with_bounds(10.0, 10.0)
+        .with_offset(0.0, 0.0);
+
+    let non_ime = InputView::node(5, &log, vec![])
+        .with_focus_policy(FocusPolicy::TAB_STOP)
+        .with_bounds(10.0, 10.0)
+        .with_offset(20.0, 0.0);
+
+    let root = InputView::node(1, &log, vec![scaled_parent, ime_no_area, non_ime])
+        .with_policy(HitPolicy::PASSTHROUGH);
+
+    let mut tree = ready(&root);
+    let mut services = Services::new();
+    let env = FrameEnv::default();
+
+    // Unfocused initially -> IME disabled.
+    let _ = input::sync_pointer(&mut tree, env, &mut services);
+    assert!(!services.is_ime_allowed());
+    assert_eq!(services.ime_cursor_area(), None);
+
+    // Tab focuses first TAB_STOP (ime_field, key 3) -> IME enabled with transformed logical AABB.
+    let _ = input::input(
+        &mut tree,
+        &key_event(Key::Named(NamedKey::Tab), ElementState::Pressed(0), Modifiers::empty()),
+        env,
+        &mut services,
+    );
+    assert!(services.is_ime_allowed());
+    assert_eq!(
+        services.ime_cursor_area(),
+        Some(([118.0, 86.0], [20.0, 18.0]))
+    );
+    // Verify DPI physical scaling in PlatformState (2x DPI => physical [236, 172], [40, 36]).
+    assert_eq!(
+        services.parts_mut().0.take_ime_cursor_area_push(true, 2.0),
+        Some(([236.0, 172.0], [40.0, 36.0]))
+    );
+
+    // Window focus loss disables IME and clears cursor area; regain restores both!
+    let _ = input::window_focus_lost(&mut tree, env, &mut services);
+    assert!(!services.is_ime_allowed());
+    assert_eq!(services.ime_cursor_area(), None);
+
+    let _ = input::window_focus_gained(&mut tree, env, &mut services);
+    assert!(services.is_ime_allowed());
+    assert_eq!(
+        services.ime_cursor_area(),
+        Some(([118.0, 86.0], [20.0, 18.0]))
+    );
+
+    // Tab to ime_no_area (key 4) -> IME stays enabled, cursor_area cleared to None.
+    let _ = input::input(
+        &mut tree,
+        &key_event(Key::Named(NamedKey::Tab), ElementState::Pressed(0), Modifiers::empty()),
+        env,
+        &mut services,
+    );
+    assert!(services.is_ime_allowed());
+    assert_eq!(services.ime_cursor_area(), None);
+
+    // Tab to non_ime (key 5) -> IME disabled.
+    let _ = input::input(
+        &mut tree,
+        &key_event(Key::Named(NamedKey::Tab), ElementState::Pressed(0), Modifiers::empty()),
+        env,
+        &mut services,
+    );
+    assert!(!services.is_ime_allowed());
+    assert_eq!(services.ime_cursor_area(), None);
 }
