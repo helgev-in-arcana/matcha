@@ -1,10 +1,11 @@
-//! Hit-testing, pointer state (hover/active/capture), declarative cursor resolution,
-//! and preview/bubble mouse input dispatch.
+//! Hit-testing, pointer/focus/IME state, declarative cursor resolution,
+//! Tab navigation, and preview/bubble input dispatch.
 
 use std::cmp::Ordering;
 
 use matcha_window::event::device_event::{
-    DeviceEvent, DeviceEventData, ElementState, MouseInput, MouseLogicalButton,
+    DeviceEvent, DeviceEventData, ElementState, ImeEvent, Key, KeyInput, MouseInput,
+    MouseLogicalButton, NamedKey,
 };
 use matcha_window::window::CursorIcon;
 use smallvec::SmallVec;
@@ -55,6 +56,8 @@ pub(crate) struct InputState {
     logical_focus_path: Vec<NodeId>,
     /// Reason associated with the current logical focus.
     focus_reason: FocusReason,
+    /// Whether an active IME composition is currently in progress.
+    is_composing: bool,
     /// Deferred programmatic focus request from `update`/`poll`/`input`/`notify` (last wins).
     pending_focus: Option<PendingFocusRequest>,
 }
@@ -74,6 +77,7 @@ impl Default for InputState {
             focus_path: Vec::new(),
             logical_focus_path: Vec::new(),
             focus_reason: FocusReason::Programmatic,
+            is_composing: false,
             pending_focus: None,
         }
     }
@@ -120,8 +124,8 @@ impl InputState {
     }
 }
 
-/// Dispatch a viewport-coordinate mouse event through the retained tree.
-/// Layout must be current. Focus/capture and non-mouse delivery are separate routes.
+/// Dispatch a device event (mouse, keyboard, modifiers, or IME) through the retained tree.
+/// Layout must be current.
 pub fn input(
     tree: &mut Tree,
     event: &DeviceEvent,
@@ -176,14 +180,131 @@ pub(crate) fn input_subtree(
     services: &mut SharedServices,
     state: &mut InputState,
 ) -> InputResult {
-    let DeviceEventData::MouseInput {
-        event: mouse_subevent,
-        ..
-    } = event.event()
-    else {
-        return InputResult::default();
-    };
-    let mouse_subevent = *mouse_subevent;
+    match event.event() {
+        DeviceEventData::MouseInput {
+            event: mouse_subevent,
+            ..
+        } => input_mouse_subtree(tree, root, event, *mouse_subevent, env, platform, services, state),
+        DeviceEventData::Keyboard(key_input) => {
+            input_keyboard_subtree(tree, root, event, Some(key_input), env, platform, services, state)
+        }
+        DeviceEventData::ModifiersChanged(_) => {
+            input_keyboard_subtree(tree, root, event, None, env, platform, services, state)
+        }
+        DeviceEventData::Ime(ime_event) => {
+            input_ime_subtree(tree, root, event, ime_event, env, platform, services, state)
+        }
+        _ => InputResult::default(),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn input_keyboard_subtree(
+    tree: &mut Tree,
+    root: NodeId,
+    event: &DeviceEvent,
+    key_input: Option<&KeyInput>,
+    env: FrameEnv,
+    platform: &mut PlatformState,
+    services: &mut SharedServices,
+    state: &mut InputState,
+) -> InputResult {
+    let mut result = InputResult::default();
+    let mut pending_focus = state.pending_focus.take();
+    {
+        let mut ctx = Context::new(env, Some(platform), services)
+            .with_focus_slot(Some(&mut pending_focus));
+        result.update |= validate_focus(tree, root, state, &mut ctx);
+        result.update |= drain_pending_focus(tree, root, state, &mut ctx);
+
+        if state.window_focused {
+            let suppressed = key_input
+                .is_some_and(|key| should_suppress_key_during_composition(state.is_composing, key));
+            if !suppressed {
+                let target_path = if state.focus_path.is_empty() {
+                    vec![root]
+                } else {
+                    state.focus_path.clone()
+                };
+                let dispatched = dispatch_normal_path(tree, &target_path, event, &mut ctx);
+                result.update |= dispatched.result.update;
+                result.propagation = dispatched.result.propagation;
+                result.update |= drain_pending_focus(tree, root, state, &mut ctx);
+
+                if dispatched.result.propagation == InputPropagation::Continue
+                    && !state.is_composing
+                    && let Some(backward) = key_input.and_then(tab_direction)
+                {
+                    let stops = collect_tab_stops(tree, root);
+                    if let Some(next_id) = next_tab_stop(&stops, state.focus_target, backward)
+                        && let Some(path) = ancestor_path(tree, root, next_id)
+                    {
+                        result.update |= set_focus_target(
+                            tree,
+                            state,
+                            Some((next_id, path)),
+                            FocusReason::Keyboard,
+                            &mut ctx,
+                        );
+                        result.update |= drain_pending_focus(tree, root, state, &mut ctx);
+                    }
+                }
+            }
+        }
+    }
+    state.pending_focus = pending_focus;
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+fn input_ime_subtree(
+    tree: &mut Tree,
+    root: NodeId,
+    event: &DeviceEvent,
+    ime_event: &ImeEvent,
+    env: FrameEnv,
+    platform: &mut PlatformState,
+    services: &mut SharedServices,
+    state: &mut InputState,
+) -> InputResult {
+    let mut result = InputResult::default();
+    let mut pending_focus = state.pending_focus.take();
+    {
+        let mut ctx = Context::new(env, Some(platform), services)
+            .with_focus_slot(Some(&mut pending_focus));
+        result.update |= validate_focus(tree, root, state, &mut ctx);
+        result.update |= drain_pending_focus(tree, root, state, &mut ctx);
+
+        if state.window_focused
+            && let Some(focus_id) = state.focus_target
+        {
+            match ime_event {
+                ImeEvent::Preedit { text, .. } => state.is_composing = !text.is_empty(),
+                ImeEvent::Commit { .. } | ImeEvent::Disabled => state.is_composing = false,
+                ImeEvent::Enabled => {}
+            }
+            if let Some(response) = deliver_direct(tree, root, focus_id, event, &mut ctx) {
+                result.update |= response.update;
+                result.propagation = response.propagation;
+            }
+            result.update |= drain_pending_focus(tree, root, state, &mut ctx);
+        }
+    }
+    state.pending_focus = pending_focus;
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+fn input_mouse_subtree(
+    tree: &mut Tree,
+    root: NodeId,
+    event: &DeviceEvent,
+    mouse_subevent: Option<MouseInput>,
+    env: FrameEnv,
+    platform: &mut PlatformState,
+    services: &mut SharedServices,
+    state: &mut InputState,
+) -> InputResult {
 
     // MouseInput::Left leaves the viewport: clear hover (unless exclusive capture holds),
     // keep active captures for off-window drags, and refresh cursor.
@@ -445,6 +566,7 @@ pub(crate) fn window_focus_lost_subtree(
         // Retain logical focus_target, logical_focus_path, and focus_reason for Focus(true),
         // while clearing active focus_path and notifying FocusChanged(None).
         state.window_focused = false;
+        state.is_composing = false;
         update |= sync_focus_path(tree, state, Vec::new(), FocusReason::Programmatic, &mut ctx);
         update |= drain_pending_focus(tree, root, state, &mut ctx);
         update
@@ -665,6 +787,9 @@ fn set_focus_target(
         Some((id, path)) => (Some(id), path),
         None => (None, Vec::new()),
     };
+    if new_target != state.focus_target {
+        state.is_composing = false;
+    }
     state.focus_target = new_target;
     state.logical_focus_path = new_logical_path;
     state.focus_reason = reason;
@@ -673,6 +798,77 @@ fn set_focus_target(
         sync_focus_path(tree, state, active_path, reason, ctx)
     } else {
         UpdateResult::empty()
+    }
+}
+
+// ----------------------------------------------------------------------------
+// Keyboard composition guard & Tab-stop traversal
+// ----------------------------------------------------------------------------
+
+/// While an IME composition is active, suppress `KeyDown` (`Pressed`) dispatch and Tab
+/// navigation while still allowing `KeyUp` (`Released`) and `ModifiersChanged` through.
+fn should_suppress_key_during_composition(is_composing: bool, key_input: &KeyInput) -> bool {
+    is_composing && matches!(key_input.state, ElementState::Pressed(_))
+}
+
+/// Returns `Some(backward)` when `key_input` is an unmodified (or Shift-only) Tab press.
+fn tab_direction(key_input: &KeyInput) -> Option<bool> {
+    if !matches!(key_input.state, ElementState::Pressed(_)) {
+        return None;
+    }
+    if key_input.logical_key != Key::Named(NamedKey::Tab) {
+        return None;
+    }
+    if key_input.ctrl_held() || key_input.alt_held() || key_input.super_held() {
+        return None;
+    }
+    Some(key_input.shift_held())
+}
+
+/// Collect active Tab stops in declaration order (depth-first pre-order), skipping
+/// non-active and nested window subtrees.
+fn collect_tab_stops(tree: &Tree, root: NodeId) -> Vec<NodeId> {
+    fn visit(tree: &Tree, id: NodeId, out: &mut Vec<NodeId>) {
+        let Some(node) = tree.node_ref(id) else {
+            return;
+        };
+        if !node.is_active() || node.is_window() {
+            return;
+        }
+        if node.body().focus_policy().is_tab_stop() {
+            out.push(id);
+        }
+        for child in node.child_ids() {
+            visit(tree, child, out);
+        }
+    }
+
+    let mut stops = Vec::new();
+    visit(tree, root, &mut stops);
+    stops
+}
+
+/// Select the next (or previous, when `backward` is true) Tab stop with cyclic wrap.
+/// When `current_focus` is empty or not in `stops`, picks the first stop on forward Tab
+/// and the last stop on Shift+Tab.
+fn next_tab_stop(stops: &[NodeId], current_focus: Option<NodeId>, backward: bool) -> Option<NodeId> {
+    if stops.is_empty() {
+        return None;
+    }
+    if let Some(current) = current_focus
+        && let Some(pos) = stops.iter().position(|&id| id == current)
+    {
+        let next = if backward {
+            (pos + stops.len() - 1) % stops.len()
+        } else {
+            (pos + 1) % stops.len()
+        };
+        return Some(stops[next]);
+    }
+    if backward {
+        stops.last().copied()
+    } else {
+        stops.first().copied()
     }
 }
 

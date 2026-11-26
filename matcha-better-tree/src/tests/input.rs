@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use matcha_window::event::device_event::{
-    ElementState,
+    Code, ElementState, ImeEvent, Key, KeyInput, KeyboardState, Location, NamedKey,
     mouse_input::{PhysicalMouseButton, ScrollDelta},
 };
 use matcha_window::window::CursorIcon;
@@ -2615,4 +2615,397 @@ fn window_focus_lost_and_gained_retains_and_restores_logical_focus_with_fallback
             ),
         ]
     );
+}
+
+fn key_event(logical_key: Key, state: ElementState, modifiers: Modifiers) -> DeviceEvent {
+    let physical_key = match &logical_key {
+        Key::Named(NamedKey::Tab) => Code::Tab,
+        Key::Named(NamedKey::Enter) => Code::Enter,
+        _ => Code::KeyA,
+    };
+    let mut machine = DeviceEventState::default();
+    if !modifiers.is_empty() {
+        let _ = machine.process(DeviceEvent::stateless(DeviceEventData::ModifiersChanged(
+            modifiers,
+        )));
+    }
+    machine
+        .process(DeviceEvent::stateless(DeviceEventData::Keyboard(KeyInput {
+            physical_key,
+            logical_key,
+            text: None,
+            location: Location::Standard,
+            state,
+            repeat: false,
+            snapshot: KeyboardState::default(),
+        })))
+        .unwrap()
+}
+
+fn ime_device_event(ime: ImeEvent) -> DeviceEvent {
+    DeviceEventState::default()
+        .process(DeviceEvent::stateless(DeviceEventData::Ime(ime)))
+        .unwrap()
+}
+
+#[test]
+fn keyboard_and_modifiers_dispatch_along_focus_path_and_fallback_to_root_when_unfocused() {
+    let log = Arc::default();
+    let leaf = InputView::node(3, &log, vec![]).with_focus_policy(FocusPolicy::TAB_STOP);
+    let parent = InputView::node(2, &log, vec![leaf]).with_policy(HitPolicy::PASSTHROUGH);
+    let root = InputView::node(1, &log, vec![parent]).with_policy(HitPolicy::PASSTHROUGH);
+
+    let mut tree = ready(&root);
+    let mut services = Services::new();
+    let env = FrameEnv::default();
+
+    // Nothing focused yet -> KeyDown, KeyUp, and ModifiersChanged dispatch to [root].
+    let _ = input::input(
+        &mut tree,
+        &key_event(Key::Character("a".into()), ElementState::Pressed(0), Modifiers::empty()),
+        env,
+        &mut services,
+    );
+    assert_eq!(order(&root), vec![(1, true), (1, false)]);
+
+    root.log.lock().unwrap().clear();
+    let _ = input::input(
+        &mut tree,
+        &DeviceEvent::stateless(DeviceEventData::ModifiersChanged(Modifiers::SHIFT)),
+        env,
+        &mut services,
+    );
+    assert_eq!(order(&root), vec![(1, true), (1, false)]);
+
+    // Click leaf (3) to focus it -> keyboard & modifiers dispatch root -> parent -> leaf -> parent -> root.
+    let _ = input::input(
+        &mut tree,
+        &mouse_click_event(5.0, 5.0, PhysicalMouseButton::Left, ElementState::Pressed(1)),
+        env,
+        &mut services,
+    );
+    root.log.lock().unwrap().clear();
+    let _ = input::input(
+        &mut tree,
+        &key_event(Key::Character("b".into()), ElementState::Pressed(0), Modifiers::empty()),
+        env,
+        &mut services,
+    );
+    assert_eq!(
+        order(&root),
+        vec![(1, true), (2, true), (3, true), (3, false), (2, false), (1, false)]
+    );
+
+    root.log.lock().unwrap().clear();
+    let _ = input::input(
+        &mut tree,
+        &key_event(Key::Character("b".into()), ElementState::Released(0), Modifiers::empty()),
+        env,
+        &mut services,
+    );
+    assert_eq!(
+        order(&root),
+        vec![(1, true), (2, true), (3, true), (3, false), (2, false), (1, false)]
+    );
+
+    root.log.lock().unwrap().clear();
+    let _ = input::input(
+        &mut tree,
+        &DeviceEvent::stateless(DeviceEventData::ModifiersChanged(Modifiers::CONTROL)),
+        env,
+        &mut services,
+    );
+    assert_eq!(
+        order(&root),
+        vec![(1, true), (2, true), (3, true), (3, false), (2, false), (1, false)]
+    );
+}
+
+#[test]
+fn tab_navigation_is_widget_first_cycles_in_declaration_order_skips_focusable_only_and_ignores_modified_tab()
+{
+    let log = Arc::default();
+    let notes = Arc::default();
+
+    // Key 2 is TAB_STOP (declared first), key 3 is FOCUSABLE only (skipped by Tab),
+    // key 4 is TAB_STOP that consumes Tab (Stop), key 5 is TAB_STOP (declared last).
+    let mut tab_a = InputView::node(2, &log, vec![])
+        .with_focus_policy(FocusPolicy::TAB_STOP)
+        .with_notifications(&notes);
+    tab_a.z_index = Some(10); // High z-index must NOT alter declaration-order Tab traversal.
+
+    let focusable_only = InputView::node(3, &log, vec![])
+        .with_focus_policy(FocusPolicy::FOCUSABLE)
+        .with_notifications(&notes);
+
+    let tab_consumer = InputView::node(4, &log, vec![])
+        .with_focus_policy(FocusPolicy::TAB_STOP)
+        .with_notifications(&notes)
+        .with_on_input(|ev| {
+            let is_plain_tab = matches!(
+                ev.event(),
+                DeviceEventData::Keyboard(k)
+                    if matches!(k.state, ElementState::Pressed(_))
+                        && k.logical_key == Key::Named(NamedKey::Tab)
+                        && !k.shift_held()
+            );
+            InputResult {
+                propagation: if is_plain_tab {
+                    InputPropagation::Stop
+                } else {
+                    InputPropagation::Continue
+                },
+                ..InputResult::default()
+            }
+        });
+
+    let tab_b = InputView::node(5, &log, vec![])
+        .with_focus_policy(FocusPolicy::TAB_STOP)
+        .with_notifications(&notes);
+
+    let root = InputView::node(1, &log, vec![tab_a, focusable_only, tab_consumer, tab_b])
+        .with_policy(HitPolicy::PASSTHROUGH)
+        .with_notifications(&notes);
+
+    let mut tree = ready(&root);
+    let mut services = Services::new();
+    let env = FrameEnv::default();
+
+    let take_direct_focus = |notes: &Arc<Mutex<Vec<(u64, WidgetEvent)>>>| -> Vec<(u64, FocusReason)> {
+        let mut locked = notes.lock().unwrap();
+        let res = locked
+            .iter()
+            .filter_map(|&(key, ev)| match ev {
+                WidgetEvent::FocusChanged {
+                    presence: FocusPresence::Direct,
+                    reason,
+                } => Some((key, reason)),
+                _ => None,
+            })
+            .collect();
+        locked.clear();
+        res
+    };
+
+    // Ctrl+Tab, Alt+Tab, and Meta+Tab must NOT trigger Tab focus traversal.
+    for mods in [Modifiers::CONTROL, Modifiers::ALT, Modifiers::META] {
+        let _ = input::input(
+            &mut tree,
+            &key_event(Key::Named(NamedKey::Tab), ElementState::Pressed(0), mods),
+            env,
+            &mut services,
+        );
+        assert!(take_direct_focus(&notes).is_empty(), "modified Tab {mods:?} must not traverse");
+    }
+
+    // Empty focus + Shift+Tab focuses the LAST tab stop (key 5).
+    let _ = input::input(
+        &mut tree,
+        &key_event(Key::Named(NamedKey::Tab), ElementState::Pressed(0), Modifiers::SHIFT),
+        env,
+        &mut services,
+    );
+    assert_eq!(take_direct_focus(&notes), vec![(5, FocusReason::Keyboard)]);
+
+    // Forward Tab from last (5) wraps around to first (2), skipping nothing.
+    let _ = input::input(
+        &mut tree,
+        &key_event(Key::Named(NamedKey::Tab), ElementState::Pressed(0), Modifiers::empty()),
+        env,
+        &mut services,
+    );
+    assert_eq!(take_direct_focus(&notes), vec![(2, FocusReason::Keyboard)]);
+
+    // Forward Tab from key 2 skips key 3 (FOCUSABLE only) and lands on key 4.
+    let _ = input::input(
+        &mut tree,
+        &key_event(Key::Named(NamedKey::Tab), ElementState::Pressed(0), Modifiers::empty()),
+        env,
+        &mut services,
+    );
+    assert_eq!(take_direct_focus(&notes), vec![(4, FocusReason::Keyboard)]);
+
+    // Plain Tab on key 4 is consumed (InputPropagation::Stop -> literal '\t'), so focus stays on key 4!
+    let _ = input::input(
+        &mut tree,
+        &key_event(Key::Named(NamedKey::Tab), ElementState::Pressed(0), Modifiers::empty()),
+        env,
+        &mut services,
+    );
+    assert!(take_direct_focus(&notes).is_empty());
+
+    // Shift+Tab on key 4 returns Continue, moving backward to key 2 (skipping key 3).
+    let _ = input::input(
+        &mut tree,
+        &key_event(Key::Named(NamedKey::Tab), ElementState::Pressed(0), Modifiers::SHIFT),
+        env,
+        &mut services,
+    );
+    assert_eq!(take_direct_focus(&notes), vec![(2, FocusReason::Keyboard)]);
+}
+
+#[test]
+fn ime_routes_directly_without_bubbling_and_composition_suppresses_keydown_and_tab_only() {
+    let log = Arc::default();
+    let notes = Arc::default();
+
+    let field_a = InputView::node(2, &log, vec![])
+        .with_focus_policy(FocusPolicy::TAB_STOP)
+        .with_notifications(&notes)
+        .with_bounds(10.0, 10.0);
+    let field_b = InputView::node(3, &log, vec![])
+        .with_focus_policy(FocusPolicy::TAB_STOP)
+        .with_notifications(&notes)
+        .with_bounds(10.0, 10.0)
+        .with_offset(20.0, 0.0);
+    let root = InputView::node(1, &log, vec![field_a, field_b])
+        .with_policy(HitPolicy::PASSTHROUGH)
+        .with_notifications(&notes);
+
+    let mut tree = ready(&root);
+    let mut services = Services::new();
+    let env = FrameEnv::default();
+
+    // IME when unfocused is ignored.
+    let _ = input::input(
+        &mut tree,
+        &ime_device_event(ImeEvent::Preedit {
+            text: "a".into(),
+            cursor: Some((0, 1)),
+        }),
+        env,
+        &mut services,
+    );
+    assert!(order(&root).is_empty());
+
+    // Focus field_a (2).
+    let _ = input::input(
+        &mut tree,
+        &mouse_click_event(5.0, 5.0, PhysicalMouseButton::Left, ElementState::Pressed(1)),
+        env,
+        &mut services,
+    );
+
+    // Non-empty Preedit delivers directly to field_a's input() ONLY (no preview, no root bubble)
+    // and sets is_composing = true.
+    root.log.lock().unwrap().clear();
+    let _ = input::input(
+        &mut tree,
+        &ime_device_event(ImeEvent::Preedit {
+            text: "にほん".into(),
+            cursor: Some((0, 9)),
+        }),
+        env,
+        &mut services,
+    );
+    assert_eq!(order(&root), vec![(2, false)]);
+
+    // While composing: KeyDown (including Tab) is suppressed and does NOT move focus.
+    root.log.lock().unwrap().clear();
+    notes.lock().unwrap().clear();
+    let _ = input::input(
+        &mut tree,
+        &key_event(Key::Named(NamedKey::Enter), ElementState::Pressed(0), Modifiers::empty()),
+        env,
+        &mut services,
+    );
+    let _ = input::input(
+        &mut tree,
+        &key_event(Key::Named(NamedKey::Tab), ElementState::Pressed(0), Modifiers::empty()),
+        env,
+        &mut services,
+    );
+    assert!(order(&root).is_empty());
+    assert!(notes.lock().unwrap().is_empty());
+
+    // While composing: KeyUp and ModifiersChanged ARE still delivered.
+    let _ = input::input(
+        &mut tree,
+        &key_event(Key::Named(NamedKey::Enter), ElementState::Released(0), Modifiers::empty()),
+        env,
+        &mut services,
+    );
+    assert_eq!(order(&root), vec![(1, true), (2, true), (2, false), (1, false)]);
+
+    root.log.lock().unwrap().clear();
+    let _ = input::input(
+        &mut tree,
+        &DeviceEvent::stateless(DeviceEventData::ModifiersChanged(Modifiers::SHIFT)),
+        env,
+        &mut services,
+    );
+    assert_eq!(order(&root), vec![(1, true), (2, true), (2, false), (1, false)]);
+
+    // Commit ends composition -> KeyDown resumes immediately!
+    root.log.lock().unwrap().clear();
+    let _ = input::input(
+        &mut tree,
+        &ime_device_event(ImeEvent::Commit { text: "日本".into() }),
+        env,
+        &mut services,
+    );
+    assert_eq!(order(&root), vec![(2, false)]);
+
+    root.log.lock().unwrap().clear();
+    let _ = input::input(
+        &mut tree,
+        &key_event(Key::Character("x".into()), ElementState::Pressed(0), Modifiers::empty()),
+        env,
+        &mut services,
+    );
+    assert_eq!(order(&root), vec![(1, true), (2, true), (2, false), (1, false)]);
+
+    // Start composing again, then cancel via empty Preedit -> KeyDown resumes.
+    let _ = input::input(
+        &mut tree,
+        &ime_device_event(ImeEvent::Preedit {
+            text: "a".into(),
+            cursor: None,
+        }),
+        env,
+        &mut services,
+    );
+    let _ = input::input(
+        &mut tree,
+        &ime_device_event(ImeEvent::Preedit {
+            text: String::new(),
+            cursor: None,
+        }),
+        env,
+        &mut services,
+    );
+    root.log.lock().unwrap().clear();
+    let _ = input::input(
+        &mut tree,
+        &key_event(Key::Character("y".into()), ElementState::Pressed(0), Modifiers::empty()),
+        env,
+        &mut services,
+    );
+    assert_eq!(order(&root), vec![(1, true), (2, true), (2, false), (1, false)]);
+
+    // Start composing on field_a, then click field_b (focus change resets is_composing = false)
+    // -> KeyDown immediately reaches field_b.
+    let _ = input::input(
+        &mut tree,
+        &ime_device_event(ImeEvent::Preedit {
+            text: "z".into(),
+            cursor: None,
+        }),
+        env,
+        &mut services,
+    );
+    let _ = input::input(
+        &mut tree,
+        &mouse_click_event(25.0, 5.0, PhysicalMouseButton::Left, ElementState::Pressed(1)),
+        env,
+        &mut services,
+    );
+    root.log.lock().unwrap().clear();
+    let _ = input::input(
+        &mut tree,
+        &key_event(Key::Character("k".into()), ElementState::Pressed(0), Modifiers::empty()),
+        env,
+        &mut services,
+    );
+    assert_eq!(order(&root), vec![(1, true), (3, true), (3, false), (1, false)]);
 }
