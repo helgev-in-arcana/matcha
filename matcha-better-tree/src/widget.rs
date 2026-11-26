@@ -1,6 +1,7 @@
 use std::any::Any;
 
 use matcha_window::event::device_event::DeviceEvent;
+use matcha_window::window::CursorIcon;
 use nalgebra::Matrix4;
 use smallvec::SmallVec;
 use web_time::Instant;
@@ -235,6 +236,15 @@ pub trait Widget: Any + utils::MaybeSendSync {
     /// descendant still bubble through this widget.
     fn hit_policy(&self) -> HitPolicy {
         HitPolicy::PASSTHROUGH
+    }
+
+    /// Declaratively choose a cursor icon for a widget-local point.
+    ///
+    /// The framework queries the active or hovered path from leaf to root, selecting the
+    /// first `Some(icon)` and falling back to [`CursorIcon::Default`].
+    fn cursor(&self, bounds: Bounds, point: Point, ctx: &mut Context) -> Option<CursorIcon> {
+        let _ = (bounds, point, ctx);
+        None
     }
 
     /// Test a point in this widget's local coordinates. The framework applies the relative

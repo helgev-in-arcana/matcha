@@ -1,5 +1,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use matcha_window::window::CursorIcon;
+
 use super::*;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -20,6 +22,8 @@ struct InputView {
     input: InputResult,
     hit_policy: HitPolicy,
     hit_self: bool,
+    cursor: Option<CursorIcon>,
+    cursor_points: Arc<Mutex<Vec<(u64, Point)>>>,
     is_inside_calls: Arc<AtomicUsize>,
     log: Arc<Mutex<Vec<Delivery>>>,
 }
@@ -36,6 +40,8 @@ impl InputView {
             input: InputResult::default(),
             hit_policy: HitPolicy::OPAQUE,
             hit_self: true,
+            cursor: None,
+            cursor_points: Arc::default(),
             is_inside_calls: Arc::new(AtomicUsize::new(0)),
             log: Arc::clone(log),
         }
@@ -43,6 +49,11 @@ impl InputView {
 
     fn with_policy(mut self, policy: HitPolicy) -> Self {
         self.hit_policy = policy;
+        self
+    }
+
+    fn with_cursor(mut self, icon: CursorIcon) -> Self {
+        self.cursor = Some(icon);
         self
     }
 
@@ -134,6 +145,10 @@ impl Widget for InputWidget {
     }
     fn hit_policy(&self) -> HitPolicy {
         self.view.hit_policy
+    }
+    fn cursor(&self, _: Bounds, p: Point, _: &mut Context) -> Option<CursorIcon> {
+        self.view.cursor_points.lock().unwrap().push((self.view.key, p));
+        self.view.cursor
     }
     fn is_inside(&self, b: Bounds, p: Point, _: &mut Context) -> bool {
         self.view.is_inside_calls.fetch_add(1, Ordering::Relaxed);
@@ -993,4 +1008,90 @@ fn default_widget_input_can_be_omitted_and_continues_propagation() {
     let result = input::input(&mut opaque_tree, &mouse_event(5.0, 5.0), env, &mut services);
     assert_eq!(result, InputResult::default());
     assert_eq!(*opaque_log.lock().unwrap(), vec![true, false]);
+}
+
+#[test]
+fn cursor_resolves_leaf_to_root_with_local_coordinates_and_defaults_on_none_or_miss() {
+    let log = Arc::default();
+    let cursor_points = Arc::default();
+    let mut leaf_with_cursor = InputView::node(3, &log, vec![])
+        .with_cursor(CursorIcon::Text)
+        .with_bounds(4.0, 4.0)
+        .with_offset(1.0, 2.0);
+    leaf_with_cursor.cursor_points = Arc::clone(&cursor_points);
+
+    let mut leaf_without_cursor = InputView::node(4, &log, vec![])
+        .with_bounds(4.0, 4.0)
+        .with_offset(5.0, 0.0);
+    leaf_without_cursor.cursor_points = Arc::clone(&cursor_points);
+
+    let mut parent = InputView::node(2, &log, vec![leaf_with_cursor, leaf_without_cursor])
+        .with_policy(HitPolicy::PASSTHROUGH)
+        .with_cursor(CursorIcon::Pointer)
+        .with_offset(10.0, 20.0);
+    parent.cursor_points = Arc::clone(&cursor_points);
+
+    let mut plain = InputView::node(5, &log, vec![])
+        .with_bounds(4.0, 4.0)
+        .with_offset(40.0, 0.0);
+    plain.cursor_points = Arc::clone(&cursor_points);
+
+    let mut root = InputView::node(1, &log, vec![parent, plain]).with_policy(HitPolicy::PASSTHROUGH);
+    root.cursor_points = Arc::clone(&cursor_points);
+
+    let mut tree = ready(&root);
+    let mut services = Services::new();
+    let env = FrameEnv::default();
+
+    // Leaf returning Some(Text) takes precedence over parent's Pointer, receiving local point.
+    let _ = input::input(&mut tree, &mouse_event(13.0, 25.0), env, &mut services);
+    assert_eq!(services.cursor_icon(), CursorIcon::Text);
+    assert_eq!(
+        *cursor_points.lock().unwrap(),
+        vec![(
+            3,
+            Point {
+                x: 2.0,
+                y: 3.0,
+                z: 0.0
+            }
+        )]
+    );
+
+    // Leaf returning None falls back to parent's Pointer (with parent-local point).
+    cursor_points.lock().unwrap().clear();
+    let _ = input::input(&mut tree, &mouse_event(17.0, 22.0), env, &mut services);
+    assert_eq!(services.cursor_icon(), CursorIcon::Pointer);
+    assert_eq!(
+        *cursor_points.lock().unwrap(),
+        vec![
+            (
+                4,
+                Point {
+                    x: 2.0,
+                    y: 2.0,
+                    z: 0.0
+                }
+            ),
+            (
+                2,
+                Point {
+                    x: 7.0,
+                    y: 2.0,
+                    z: 0.0
+                }
+            ),
+        ]
+    );
+
+    // Path where every widget returns None falls back to CursorIcon::Default.
+    cursor_points.lock().unwrap().clear();
+    let _ = input::input(&mut tree, &mouse_event(42.0, 2.0), env, &mut services);
+    assert_eq!(services.cursor_icon(), CursorIcon::Default);
+
+    // Missing all widgets resets cursor back to Default.
+    let _ = input::input(&mut tree, &mouse_event(13.0, 25.0), env, &mut services);
+    assert_eq!(services.cursor_icon(), CursorIcon::Text);
+    let _ = input::input(&mut tree, &mouse_event(500.0, 500.0), env, &mut services);
+    assert_eq!(services.cursor_icon(), CursorIcon::Default);
 }

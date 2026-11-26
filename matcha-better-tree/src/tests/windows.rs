@@ -404,14 +404,12 @@ fn cursor_and_ime_writes_require_a_window_scope() {
     let mut root = PlatformProbe {
         inspect: |ctx| {
             assert_defaults(ctx);
-            ctx.set_cursor_icon(CursorIcon::Pointer);
             ctx.set_ime_allowed(true);
             ctx.set_ime_cursor_area([1.0, 2.0], [3.0, 4.0]);
             assert_defaults(ctx);
         },
         windows: vec![window(|ctx| {
             assert_defaults(ctx);
-            ctx.set_cursor_icon(CursorIcon::Text);
             ctx.set_ime_allowed(true);
             ctx.set_ime_cursor_area([10.0, 20.0], [30.0, 40.0]);
         })],
@@ -420,7 +418,7 @@ fn cursor_and_ime_writes_require_a_window_scope() {
     let mut ui = WindowedUi::new();
     update(&mut ui, &event_loop, &root);
     root.windows[0] = window(|ctx| {
-        assert_eq!(ctx.cursor_icon(), CursorIcon::Text);
+        assert_eq!(ctx.cursor_icon(), CursorIcon::Default);
         assert!(ctx.is_ime_allowed());
         assert_eq!(ctx.ime_cursor_area(), Some(([10.0, 20.0], [30.0, 40.0])));
     });
@@ -446,7 +444,6 @@ fn nested_windows_share_resources_but_isolate_context_scopes() {
             assert!(Arc::ptr_eq(&resource, &self.expected));
             self.reads.lock().unwrap().push((*resource).clone());
             if self.set_ime {
-                ctx.context().set_cursor_icon(CursorIcon::Text);
                 ctx.context().set_ime_allowed(true);
             }
             ServiceWidget
@@ -915,4 +912,122 @@ fn entering_and_leaving_a_window_invalidates_reused_descendants() {
     ui.render_window(new_native, now).unwrap();
     assert_eq!(observed.lock().unwrap().layout_calls, 3);
     assert_eq!(observed.lock().unwrap().render_calls, 3);
+}
+
+#[test]
+fn declarative_cursor_resolution_is_isolated_per_window() {
+    struct CursorView {
+        icon: Option<CursorIcon>,
+    }
+    struct CursorWidget {
+        icon: Option<CursorIcon>,
+    }
+    impl View for CursorView {
+        type ChildData = ();
+        fn build<'a>(&'a self, _: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
+            CursorWidget { icon: self.icon }
+        }
+    }
+    impl Widget for CursorWidget {
+        type V = CursorView;
+        fn update<'a>(&mut self, view: &'a Self::V, _: &mut DeclContext<'a, '_>) -> UpdateResult {
+            self.icon = view.icon;
+            UpdateResult::empty()
+        }
+        fn hit_policy(&self) -> HitPolicy {
+            HitPolicy::OPAQUE
+        }
+        fn cursor(&self, _: Bounds, _: Point, _: &mut Context) -> Option<CursorIcon> {
+            self.icon
+        }
+        fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Measured {
+            Measured::exact(bounds())
+        }
+        fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}
+        fn render(&self, _: Bounds, _: &mut Context) -> Draw {
+            Draw::default()
+        }
+    }
+
+    struct TwoWindows {
+        a: Window<CursorView>,
+        b: Window<CursorView>,
+    }
+    struct TwoWindowsWidget;
+    impl View for TwoWindows {
+        type ChildData = ();
+        fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
+            ctx.child(&self.a);
+            ctx.child(&self.b);
+            TwoWindowsWidget
+        }
+    }
+    impl Widget for TwoWindowsWidget {
+        type V = TwoWindows;
+        fn update<'a>(&mut self, view: &'a Self::V, ctx: &mut DeclContext<'a, '_>) -> UpdateResult {
+            ctx.child(&view.a);
+            ctx.child(&view.b);
+            UpdateResult::empty()
+        }
+        fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Measured {
+            Measured::default()
+        }
+        fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}
+        fn render(&self, _: Bounds, _: &mut Context) -> Draw {
+            Draw::default()
+        }
+    }
+
+    let event_loop = HeadlessEventLoop::new();
+    let mut ui = WindowedUi::new();
+    let now = Instant::now();
+    let view = TwoWindows {
+        a: Window::new(CursorView {
+            icon: Some(CursorIcon::Pointer),
+        })
+        .with_key(1)
+        .with_config(config("a", Some(Apply::Init([100, 80].into())))),
+        b: Window::new(CursorView {
+            icon: Some(CursorIcon::Text),
+        })
+        .with_key(2)
+        .with_config(config("b", Some(Apply::Init([100, 80].into())))),
+    };
+    update(&mut ui, &event_loop, &view);
+    let root = ui.tree().root().unwrap();
+    let win_a = native_id(&ui, child_at(ui.tree(), root, 0));
+    let win_b = native_id(&ui, child_at(ui.tree(), root, 1));
+    ui.layout_window(win_a, now);
+    ui.layout_window(win_b, now);
+
+    let _ = ui.input_window(win_a, &mouse_event(5.0, 5.0), now);
+    assert_eq!(
+        ui.windows().entry(win_a).unwrap().platform().cursor_icon(),
+        CursorIcon::Pointer
+    );
+    assert_eq!(
+        ui.windows().entry(win_b).unwrap().platform().cursor_icon(),
+        CursorIcon::Default
+    );
+
+    let _ = ui.input_window(win_b, &mouse_event(5.0, 5.0), now);
+    assert_eq!(
+        ui.windows().entry(win_a).unwrap().platform().cursor_icon(),
+        CursorIcon::Pointer
+    );
+    assert_eq!(
+        ui.windows().entry(win_b).unwrap().platform().cursor_icon(),
+        CursorIcon::Text
+    );
+
+    // Moving outside bounds in window A resets only window A to Default.
+    let _ = ui.input_window(win_a, &mouse_event(500.0, 500.0), now);
+    assert_eq!(
+        ui.windows().entry(win_a).unwrap().platform().cursor_icon(),
+        CursorIcon::Default
+    );
+    assert_eq!(
+        ui.windows().entry(win_b).unwrap().platform().cursor_icon(),
+        CursorIcon::Text
+    );
 }

@@ -3,6 +3,7 @@
 use std::any::{Any, TypeId};
 
 use matcha_window::event::device_event::DeviceEvent;
+use matcha_window::window::CursorIcon;
 
 use super::Tree;
 use super::node::{NodeKind, UiKey, UiNode};
@@ -126,6 +127,7 @@ pub trait AnyWidget: utils::MaybeSendSync {
     fn input(&mut self, bounds: Bounds, event: &DeviceEvent, ctx: &mut Context) -> InputResult;
     fn poll(&mut self, info: PollInfo, ctx: &mut Context) -> Lifecycle;
     fn hit_policy(&self) -> HitPolicy;
+    fn cursor(&self, bounds: Bounds, point: Point, ctx: &mut Context) -> Option<CursorIcon>;
     fn is_inside(&self, b: Bounds, p: Point, ctx: &mut Context) -> bool;
     fn sizing(&self) -> Sizing;
     fn measure(
@@ -212,6 +214,10 @@ impl<W: Widget> AnyWidget for Mounted<W> {
 
     fn hit_policy(&self) -> HitPolicy {
         self.widget.hit_policy()
+    }
+
+    fn cursor(&self, bounds: Bounds, point: Point, ctx: &mut Context) -> Option<CursorIcon> {
+        self.widget.cursor(bounds, point, ctx)
     }
 
     fn is_inside(&self, b: Bounds, p: Point, ctx: &mut Context) -> bool {

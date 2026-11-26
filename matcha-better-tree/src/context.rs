@@ -12,10 +12,11 @@ use crate::services::{PlatformState, SharedServices};
 ///
 /// Environment getters take exclusive access to record the current callback's reads.
 ///
-/// In an [`App`](crate::app::App), cursor and IME settings belong to the enclosing window.
+/// In an [`App`](crate::app::App), cursor and IME state belong to the enclosing window.
 /// Widgets outside all windows read [`CursorIcon::Default`], disabled IME, and no IME cursor
-/// area. Writes to these settings have no effect there. Standalone trees keep the settings
-/// in the host's [`Services`](crate::services::Services).
+/// area, and IME writes have no effect there. Standalone trees keep the state in the host's
+/// [`Services`](crate::services::Services). Cursor icons are chosen declaratively via
+/// [`Widget::cursor`](crate::widget::Widget::cursor).
 pub struct Context<'a> {
     env: FrameEnv,
     overrides: EnvMask,
@@ -40,7 +41,7 @@ impl<'a> Context<'a> {
     }
 
     /// Reborrow services for one node. Metrics are scoped; resource changes persist, and
-    /// cursor/IME changes persist when this context has a window or standalone platform scope.
+    /// IME changes persist when this context has a window or standalone platform scope.
     /// Environment reads remain attributed to the current callback across reborrows.
     /// The scoped context cannot escape the parent borrow.
     /// ```compile_fail
@@ -120,12 +121,6 @@ impl Context<'_> {
     }
 
     // --- Cursor ---
-
-    pub fn set_cursor_icon(&mut self, icon: CursorIcon) {
-        if let Some(platform) = self.platform.as_deref_mut() {
-            platform.set_cursor_icon(icon);
-        }
-    }
 
     pub fn cursor_icon(&self) -> CursorIcon {
         self.platform
@@ -234,13 +229,13 @@ mod tests {
         {
             let env = FrameEnv::default().with_viewport_size([80.0, 60.0]);
             let (platform, shared) = services.parts_mut();
+            platform.set_cursor_icon(CursorIcon::Text);
             let mut parent = Context::new(env, Some(platform), shared);
             {
                 let mut child = parent.reborrow().with_viewport_size([120.0, 90.0]);
                 assert_eq!(Arc::strong_count(&original), 2);
                 assert!(Arc::ptr_eq(&child.resource::<String>().unwrap(), &original));
                 child.insert_resource(String::from("replacement"));
-                child.set_cursor_icon(CursorIcon::Text);
                 let initialized = child.get_or_init_resource(|| vec![1_u32, 2]);
                 let mut nested = child.reborrow();
                 assert!(Arc::ptr_eq(
@@ -267,8 +262,8 @@ mod tests {
         let area = ([10.0, 20.0], [30.0, 40.0]);
         {
             let (platform, shared) = services.parts_mut();
+            platform.set_cursor_icon(CursorIcon::Text);
             let mut ctx = Context::new(FrameEnv::default(), Some(platform), shared);
-            ctx.set_cursor_icon(CursorIcon::Text);
             ctx.set_ime_allowed(true);
             ctx.set_ime_cursor_area(area.0, area.1);
             assert_eq!(ctx.cursor_icon(), CursorIcon::Text);

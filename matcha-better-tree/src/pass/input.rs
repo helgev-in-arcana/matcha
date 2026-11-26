@@ -1,11 +1,12 @@
 //! Hit-testing and preview/bubble mouse input dispatch.
 
 use matcha_window::event::device_event::{DeviceEvent, DeviceEventData};
+use matcha_window::window::CursorIcon;
 
 use crate::arena::Id as NodeId;
 use crate::context::Context;
 use crate::env::FrameEnv;
-use crate::metrics::Point;
+use crate::metrics::{Bounds, Point};
 use crate::services::{PlatformState, Services, SharedServices};
 use crate::tree::Tree;
 use crate::widget::{InputPropagation, InputResult, UpdateResult};
@@ -38,10 +39,16 @@ pub(crate) fn input_subtree(
     }
 
     let Some([x, y]) = event.mouse_position() else {
+        platform.set_cursor_icon(CursorIcon::Default);
         return InputResult::default();
     };
-    let mut ctx = Context::new(env, Some(platform), services);
-    let Some(target) = hit_test(tree, root, Point { x, y, z: 0.0 }, &mut ctx) else {
+    let root_point = Point { x, y, z: 0.0 };
+    let target = {
+        let mut ctx = Context::new(env, Some(platform), services);
+        hit_test(tree, root, root_point, &mut ctx)
+    };
+    let Some(target) = target else {
+        platform.set_cursor_icon(CursorIcon::Default);
         return InputResult::default();
     };
 
@@ -58,7 +65,8 @@ pub(crate) fn input_subtree(
     ids.reverse();
     let mut local_event = event.clone();
     let path: Vec<_> = ids
-        .into_iter()
+        .iter()
+        .copied()
         .map(|id| {
             let placement = tree
                 .node_ref(id)
@@ -74,27 +82,30 @@ pub(crate) fn input_subtree(
     let mut deepest_changed: Option<usize> = None;
     let preview = (0..path.len()).map(|index| (index, true));
     let bubble = (0..path.len()).rev().map(|index| (index, false));
-    for (index, is_preview) in preview.chain(bubble) {
-        let (id, bounds, event) = &path[index];
-        let widget = tree
-            .node_ref_mut(*id)
-            .expect("input callbacks cannot remove nodes")
-            .body_mut();
-        let response = if is_preview {
-            widget.preview_input(*bounds, event, &mut ctx)
-        } else {
-            widget.input(*bounds, event, &mut ctx)
-        };
-        result.update |= response.update;
-        if response.update.contains(UpdateResult::RENDER) {
-            tree.invalidate_node(*id, UpdateResult::RENDER);
-        }
-        if response.update.contains(UpdateResult::LAYOUT) {
-            deepest_changed = Some(deepest_changed.map_or(index, |old| old.max(index)));
-        }
-        if response.propagation == InputPropagation::Stop {
-            result.propagation = InputPropagation::Stop;
-            break;
+    {
+        let mut ctx = Context::new(env, Some(platform), services);
+        for (index, is_preview) in preview.chain(bubble) {
+            let (id, bounds, event) = &path[index];
+            let widget = tree
+                .node_ref_mut(*id)
+                .expect("input callbacks cannot remove nodes")
+                .body_mut();
+            let response = if is_preview {
+                widget.preview_input(*bounds, event, &mut ctx)
+            } else {
+                widget.input(*bounds, event, &mut ctx)
+            };
+            result.update |= response.update;
+            if response.update.contains(UpdateResult::RENDER) {
+                tree.invalidate_node(*id, UpdateResult::RENDER);
+            }
+            if response.update.contains(UpdateResult::LAYOUT) {
+                deepest_changed = Some(deepest_changed.map_or(index, |old| old.max(index)));
+            }
+            if response.propagation == InputPropagation::Stop {
+                result.propagation = InputPropagation::Stop;
+                break;
+            }
         }
     }
 
@@ -103,7 +114,60 @@ pub(crate) fn input_subtree(
     if let Some(last) = deepest_changed {
         tree.invalidate_node(path[last].0, UpdateResult::LAYOUT);
     }
+    resolve_cursor_along_path(tree, &ids, root_point, env, platform, services);
     result
+}
+
+/// Map a root-local point down a root-to-node chain, yielding each node's local coordinates.
+fn local_points_along_path(
+    tree: &Tree,
+    nodes: &[NodeId],
+    root_point: Point,
+) -> Vec<(NodeId, Bounds, Point)> {
+    let mut point = root_point;
+    let mut mapped = Vec::with_capacity(nodes.len());
+    for &id in nodes {
+        let Some(node) = tree.node_ref(id) else {
+            break;
+        };
+        let Some(placement) = node.placement() else {
+            break;
+        };
+        let Some(local) = placement.local_point(point) else {
+            break;
+        };
+        point = local;
+        mapped.push((id, placement.bounds(), local));
+    }
+    mapped
+}
+
+/// Walk `nodes` (ordered root -> leaf) from leaf to root, picking the first `Some(icon)`
+/// from [`Widget::cursor`](crate::widget::Widget::cursor) or falling back to
+/// [`CursorIcon::Default`], and write the resolved icon into `platform`.
+pub(crate) fn resolve_cursor_along_path(
+    tree: &Tree,
+    nodes: &[NodeId],
+    root_point: Point,
+    env: FrameEnv,
+    platform: &mut PlatformState,
+    services: &mut SharedServices,
+) -> CursorIcon {
+    let icon = {
+        let mut ctx = Context::new(env, Some(platform), services);
+        let mut scoped = ctx.unobserved();
+        let mapped = local_points_along_path(tree, nodes, root_point);
+        mapped
+            .iter()
+            .rev()
+            .find_map(|&(id, bounds, point)| {
+                let node = tree.node_ref(id)?;
+                node.body().cursor(bounds, point, &mut scoped)
+            })
+            .unwrap_or(CursorIcon::Default)
+    };
+    platform.set_cursor_icon(icon);
+    icon
 }
 
 /// Reverse paint order: frontmost child's subtree first, then this widget itself,
