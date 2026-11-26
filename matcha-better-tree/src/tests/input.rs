@@ -26,13 +26,14 @@ struct InputView {
     input: InputResult,
     notify_update: UpdateResult,
     hit_policy: HitPolicy,
+    focus_policy: FocusPolicy,
     hit_self: bool,
     retain_on_exit: bool,
     cursor: Option<CursorIcon>,
     cursor_points: Arc<Mutex<Vec<(u64, Point)>>>,
     is_inside_calls: Arc<AtomicUsize>,
     notifications: Arc<Mutex<Vec<(u64, WidgetEvent)>>>,
-    on_input: Option<Arc<dyn Fn(&DeviceEvent) -> InputResult + Send + Sync>>,
+    on_input: Option<Arc<dyn Fn(&DeviceEvent, &mut Context) -> InputResult + Send + Sync>>,
     log: Arc<Mutex<Vec<Delivery>>>,
 }
 
@@ -48,6 +49,7 @@ impl InputView {
             input: InputResult::default(),
             notify_update: UpdateResult::empty(),
             hit_policy: HitPolicy::OPAQUE,
+            focus_policy: FocusPolicy::NONE,
             hit_self: true,
             retain_on_exit: false,
             cursor: None,
@@ -64,6 +66,11 @@ impl InputView {
         self
     }
 
+    fn with_focus_policy(mut self, policy: FocusPolicy) -> Self {
+        self.focus_policy = policy;
+        self
+    }
+
     fn with_cursor(mut self, icon: CursorIcon) -> Self {
         self.cursor = Some(icon);
         self
@@ -77,6 +84,14 @@ impl InputView {
     fn with_on_input(
         mut self,
         handler: impl Fn(&DeviceEvent) -> InputResult + Send + Sync + 'static,
+    ) -> Self {
+        self.on_input = Some(Arc::new(move |ev, _| handler(ev)));
+        self
+    }
+
+    fn with_on_input_ctx(
+        mut self,
+        handler: impl Fn(&DeviceEvent, &mut Context) -> InputResult + Send + Sync + 'static,
     ) -> Self {
         self.on_input = Some(Arc::new(handler));
         self
@@ -133,7 +148,7 @@ impl View for InputView {
 }
 
 impl InputWidget {
-    fn record(&mut self, preview: bool, event: &DeviceEvent) -> InputResult {
+    fn record(&mut self, preview: bool, event: &DeviceEvent, ctx: &mut Context) -> InputResult {
         self.view.log.lock().unwrap().push(Delivery {
             key: self.view.key,
             preview,
@@ -142,7 +157,7 @@ impl InputWidget {
         let result = if preview {
             self.view.preview
         } else if let Some(handler) = &self.view.on_input {
-            handler(event)
+            handler(event, ctx)
         } else {
             self.view.input
         };
@@ -171,11 +186,16 @@ impl Widget for InputWidget {
             info.phase.default_lifecycle()
         }
     }
-    fn preview_input(&mut self, _: Bounds, event: &DeviceEvent, _: &mut Context) -> InputResult {
-        self.record(true, event)
+    fn preview_input(
+        &mut self,
+        _: Bounds,
+        event: &DeviceEvent,
+        ctx: &mut Context,
+    ) -> InputResult {
+        self.record(true, event, ctx)
     }
-    fn input(&mut self, _: Bounds, event: &DeviceEvent, _: &mut Context) -> InputResult {
-        self.record(false, event)
+    fn input(&mut self, _: Bounds, event: &DeviceEvent, ctx: &mut Context) -> InputResult {
+        self.record(false, event, ctx)
     }
     fn notify(&mut self, event: WidgetEvent, _: &mut Context) -> UpdateResult {
         self.view
@@ -187,6 +207,9 @@ impl Widget for InputWidget {
     }
     fn hit_policy(&self) -> HitPolicy {
         self.view.hit_policy
+    }
+    fn focus_policy(&self) -> FocusPolicy {
+        self.view.focus_policy
     }
     fn cursor(&self, _: Bounds, p: Point, _: &mut Context) -> Option<CursorIcon> {
         self.view.cursor_points.lock().unwrap().push((self.view.key, p));
@@ -1880,4 +1903,716 @@ fn left_during_exclusive_capture_then_exit_clears_ancestor_hover_without_spuriou
     assert!(events.contains(&(1, WidgetEvent::HoverChanged(PointerPresence::None))));
     assert!(!events.contains(&(2, WidgetEvent::HoverChanged(PointerPresence::Direct))));
     assert_eq!(services.cursor_icon(), CursorIcon::Default);
+}
+
+#[test]
+fn focus_policy_and_presence_invariants() {
+    assert_eq!(FocusPolicy::default(), FocusPolicy::NONE);
+    assert!(!FocusPolicy::NONE.is_focusable());
+    assert!(!FocusPolicy::NONE.is_tab_stop());
+
+    assert!(FocusPolicy::FOCUSABLE.is_focusable());
+    assert!(!FocusPolicy::FOCUSABLE.is_tab_stop());
+
+    assert!(FocusPolicy::TAB_STOP.is_focusable());
+    assert!(FocusPolicy::TAB_STOP.is_tab_stop());
+
+    // Invariant: tab_stop implies focusable.
+    let enforced = FocusPolicy::new(false, true);
+    assert!(enforced.is_focusable());
+    assert!(enforced.is_tab_stop());
+    assert_eq!(enforced, FocusPolicy::TAB_STOP);
+
+    assert!(!FocusPresence::None.is_within());
+    assert!(!FocusPresence::None.is_direct());
+    assert!(FocusPresence::Descendant.is_within());
+    assert!(!FocusPresence::Descendant.is_direct());
+    assert!(FocusPresence::Direct.is_within());
+    assert!(FocusPresence::Direct.is_direct());
+}
+
+#[test]
+fn pointer_primary_press_auto_focuses_deepest_focusable_and_clears_on_miss() {
+    let log = Arc::default();
+    let notes = Arc::default();
+
+    let non_focus_child = InputView::node(4, &log, vec![])
+        .with_notifications(&notes)
+        .with_bounds(4.0, 4.0)
+        .with_offset(0.0, 0.0);
+    let focus_child = InputView::node(5, &log, vec![])
+        .with_focus_policy(FocusPolicy::TAB_STOP)
+        .with_notifications(&notes)
+        .with_bounds(4.0, 4.0)
+        .with_offset(5.0, 0.0);
+    let focus_parent = InputView::node(2, &log, vec![non_focus_child, focus_child])
+        .with_focus_policy(FocusPolicy::FOCUSABLE)
+        .with_notifications(&notes)
+        .with_bounds(15.0, 10.0);
+    let plain_sibling = InputView::node(3, &log, vec![])
+        .with_notifications(&notes)
+        .with_bounds(10.0, 10.0)
+        .with_offset(20.0, 0.0);
+    let root = InputView::node(1, &log, vec![focus_parent, plain_sibling])
+        .with_policy(HitPolicy::PASSTHROUGH)
+        .with_notifications(&notes);
+
+    let mut tree = ready(&root);
+    let mut services = Services::new();
+    let env = FrameEnv::default();
+
+    // Primary press on non_focus_child (4) walks up to focus_parent (2).
+    let _ = input::input(
+        &mut tree,
+        &mouse_click_event(2.0, 2.0, PhysicalMouseButton::Left, ElementState::Pressed(1)),
+        env,
+        &mut services,
+    );
+    let focus_events: Vec<_> = notes
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(_, e)| matches!(e, WidgetEvent::FocusChanged { .. }))
+        .copied()
+        .collect();
+    assert_eq!(
+        focus_events,
+        vec![
+            (
+                1,
+                WidgetEvent::FocusChanged {
+                    presence: FocusPresence::Descendant,
+                    reason: FocusReason::Pointer,
+                }
+            ),
+            (
+                2,
+                WidgetEvent::FocusChanged {
+                    presence: FocusPresence::Direct,
+                    reason: FocusReason::Pointer,
+                }
+            ),
+        ]
+    );
+
+    // Primary press on focus_child (5) moves focus Direct -> Descendant on parent (2) and None -> Direct on child (5).
+    notes.lock().unwrap().clear();
+    let _ = input::input(
+        &mut tree,
+        &mouse_click_event(7.0, 2.0, PhysicalMouseButton::Left, ElementState::Pressed(1)),
+        env,
+        &mut services,
+    );
+    let focus_events: Vec<_> = notes
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(_, e)| matches!(e, WidgetEvent::FocusChanged { .. }))
+        .copied()
+        .collect();
+    assert_eq!(
+        focus_events,
+        vec![
+            (
+                2,
+                WidgetEvent::FocusChanged {
+                    presence: FocusPresence::Descendant,
+                    reason: FocusReason::Pointer,
+                }
+            ),
+            (
+                5,
+                WidgetEvent::FocusChanged {
+                    presence: FocusPresence::Direct,
+                    reason: FocusReason::Pointer,
+                }
+            ),
+        ]
+    );
+
+    // Secondary press on plain_sibling does NOT clear focus.
+    notes.lock().unwrap().clear();
+    let _ = input::input(
+        &mut tree,
+        &mouse_click_event(25.0, 5.0, PhysicalMouseButton::Right, ElementState::Pressed(1)),
+        env,
+        &mut services,
+    );
+    assert!(
+        !notes
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(_, e)| matches!(e, WidgetEvent::FocusChanged { .. }))
+    );
+
+    // Primary press on non-focusable plain_sibling clears focus (clear_on_miss).
+    notes.lock().unwrap().clear();
+    let _ = input::input(
+        &mut tree,
+        &mouse_click_event(25.0, 5.0, PhysicalMouseButton::Left, ElementState::Pressed(1)),
+        env,
+        &mut services,
+    );
+    let focus_events: Vec<_> = notes
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(_, e)| matches!(e, WidgetEvent::FocusChanged { .. }))
+        .copied()
+        .collect();
+    assert_eq!(
+        focus_events,
+        vec![
+            (
+                5,
+                WidgetEvent::FocusChanged {
+                    presence: FocusPresence::None,
+                    reason: FocusReason::Pointer,
+                }
+            ),
+            (
+                2,
+                WidgetEvent::FocusChanged {
+                    presence: FocusPresence::None,
+                    reason: FocusReason::Pointer,
+                }
+            ),
+            (
+                1,
+                WidgetEvent::FocusChanged {
+                    presence: FocusPresence::None,
+                    reason: FocusReason::Pointer,
+                }
+            ),
+        ]
+    );
+}
+
+#[test]
+fn context_focus_requests_work_in_input_poll_update_and_are_noop_in_layout_render() {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum PhaseCall {
+        UpdateRequest,
+        UpdateRelease,
+        PollRequest,
+        LayoutRequest,
+        RenderRequest,
+    }
+
+    #[derive(Clone)]
+    struct ReqView {
+        key: u64,
+        phase: PhaseCall,
+        notes: Arc<Mutex<Vec<(u64, WidgetEvent)>>>,
+    }
+    struct ReqWidget {
+        view: ReqView,
+    }
+    impl View for ReqView {
+        type ChildData = ();
+        fn key(&self) -> Option<u64> {
+            Some(self.key)
+        }
+        fn build<'a>(&'a self, _: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
+            ReqWidget { view: self.clone() }
+        }
+    }
+    impl Widget for ReqWidget {
+        type V = ReqView;
+        fn update<'a>(&mut self, view: &'a Self::V, ctx: &mut DeclContext<'a, '_>) -> UpdateResult {
+            self.view = view.clone();
+            match self.view.phase {
+                PhaseCall::UpdateRequest => ctx.context().request_focus(),
+                PhaseCall::UpdateRelease => ctx.context().release_focus(),
+                _ => {}
+            }
+            UpdateResult::LAYOUT | UpdateResult::RENDER
+        }
+        fn poll(&mut self, info: PollInfo, ctx: &mut Context) -> Lifecycle {
+            if self.view.phase == PhaseCall::PollRequest {
+                ctx.request_focus();
+            }
+            info.phase.default_lifecycle()
+        }
+        fn focus_policy(&self) -> FocusPolicy {
+            FocusPolicy::FOCUSABLE
+        }
+        fn hit_policy(&self) -> HitPolicy {
+            HitPolicy::OPAQUE
+        }
+        fn notify(&mut self, event: WidgetEvent, _: &mut Context) -> UpdateResult {
+            self.view
+                .notes
+                .lock()
+                .unwrap()
+                .push((self.view.key, event));
+            UpdateResult::empty()
+        }
+        fn measure(&self, _: Constraints, _: Children<'_>, ctx: &mut Context) -> Measured {
+            if self.view.phase == PhaseCall::LayoutRequest {
+                ctx.request_focus();
+            }
+            Measured::exact(bounds())
+        }
+        fn layout(&self, _: Bounds, _: Children<'_>, ctx: &mut Context) {
+            if self.view.phase == PhaseCall::LayoutRequest {
+                ctx.request_focus();
+            }
+        }
+        fn render(&self, _: Bounds, ctx: &mut Context) -> Draw {
+            if self.view.phase == PhaseCall::RenderRequest {
+                ctx.request_focus();
+            }
+            Draw::default()
+        }
+    }
+
+    let notes = Arc::default();
+    let mut view = ReqView {
+        key: 1,
+        phase: PhaseCall::LayoutRequest,
+        notes: Arc::clone(&notes),
+    };
+    let mut tree = Tree::new();
+    let mut services = Services::new();
+    let env = FrameEnv::default();
+
+    // Calling request_focus in measure/layout/render must be a no-op.
+    tree.update(&view, env, &mut services);
+    let root = tree.root().unwrap();
+    measure_test(&mut tree, root, Constraints::default(), env, &mut services);
+    layout::layout(&mut tree, bounds(), env, &mut services);
+    let _ = input::sync_pointer(&mut tree, env, &mut services);
+    assert!(notes.lock().unwrap().is_empty());
+
+    view.phase = PhaseCall::RenderRequest;
+    tree.update(&view, env, &mut services);
+    layout::layout(&mut tree, bounds(), env, &mut services);
+    render::render(&mut tree, env, &mut services).unwrap();
+    let _ = input::sync_pointer(&mut tree, env, &mut services);
+    assert!(notes.lock().unwrap().is_empty());
+
+    // Calling request_focus in update takes effect on sync_pointer with Programmatic reason.
+    view.phase = PhaseCall::UpdateRequest;
+    tree.update(&view, env, &mut services);
+    let _ = input::sync_pointer(&mut tree, env, &mut services);
+    assert_eq!(
+        *notes.lock().unwrap(),
+        vec![(
+            1,
+            WidgetEvent::FocusChanged {
+                presence: FocusPresence::Direct,
+                reason: FocusReason::Programmatic,
+            }
+        )]
+    );
+
+    // Calling release_focus in update releases focus.
+    notes.lock().unwrap().clear();
+    view.phase = PhaseCall::UpdateRelease;
+    tree.update(&view, env, &mut services);
+    let _ = input::sync_pointer(&mut tree, env, &mut services);
+    assert_eq!(
+        *notes.lock().unwrap(),
+        vec![(
+            1,
+            WidgetEvent::FocusChanged {
+                presence: FocusPresence::None,
+                reason: FocusReason::Programmatic,
+            }
+        )]
+    );
+
+    // Calling request_focus in poll takes effect on sync_pointer.
+    notes.lock().unwrap().clear();
+    view.phase = PhaseCall::PollRequest;
+    tree.update(&view, env, &mut services);
+    let _ = poll::poll(&mut tree, env, &mut services);
+    let _ = input::sync_pointer(&mut tree, env, &mut services);
+    assert_eq!(
+        *notes.lock().unwrap(),
+        vec![(
+            1,
+            WidgetEvent::FocusChanged {
+                presence: FocusPresence::Direct,
+                reason: FocusReason::Programmatic,
+            }
+        )]
+    );
+
+    // Calling release_focus inside input() overrides pointer auto-focus on the same click.
+    let log = Arc::default();
+    let click_notes = Arc::default();
+    let auto_blur = InputView::node(2, &log, vec![])
+        .with_focus_policy(FocusPolicy::FOCUSABLE)
+        .with_notifications(&click_notes)
+        .with_on_input_ctx(|_, ctx| {
+            ctx.release_focus();
+            InputResult::default()
+        });
+    let mut click_tree = ready(&auto_blur);
+    let mut click_services = Services::new();
+    let _ = input::input(
+        &mut click_tree,
+        &mouse_click_event(5.0, 5.0, PhysicalMouseButton::Left, ElementState::Pressed(1)),
+        env,
+        &mut click_services,
+    );
+    let focus_events: Vec<_> = click_notes
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(_, e)| matches!(e, WidgetEvent::FocusChanged { .. }))
+        .copied()
+        .collect();
+    assert_eq!(
+        focus_events,
+        vec![
+            (
+                2,
+                WidgetEvent::FocusChanged {
+                    presence: FocusPresence::Direct,
+                    reason: FocusReason::Pointer,
+                }
+            ),
+            (
+                2,
+                WidgetEvent::FocusChanged {
+                    presence: FocusPresence::None,
+                    reason: FocusReason::Programmatic,
+                }
+            ),
+        ]
+    );
+}
+
+#[test]
+fn focus_falls_back_to_parent_on_exit_removal_or_replacement_and_survives_ancestor_replacement() {
+    let log = Arc::default();
+    let notes = Arc::default();
+
+    let mut leaf = InputView::node(3, &log, vec![])
+        .with_focus_policy(FocusPolicy::FOCUSABLE)
+        .with_notifications(&notes);
+    leaf.retain_on_exit = true;
+    let parent = InputView::node(2, &log, vec![leaf])
+        .with_focus_policy(FocusPolicy::FOCUSABLE)
+        .with_notifications(&notes);
+    let mut root = InputView::node(1, &log, vec![parent])
+        .with_policy(HitPolicy::PASSTHROUGH)
+        .with_notifications(&notes);
+
+    let mut tree = ready(&root);
+    let mut services = Services::new();
+    let env = FrameEnv::default();
+
+    // Focus leaf (3).
+    let _ = input::input(
+        &mut tree,
+        &mouse_click_event(5.0, 5.0, PhysicalMouseButton::Left, ElementState::Pressed(1)),
+        env,
+        &mut services,
+    );
+
+    // Omit leaf -> leaf becomes Exiting; sync_pointer falls back to focusable parent (2).
+    root.children[0].children.clear();
+    tree.update(&root, env, &mut services);
+    notes.lock().unwrap().clear();
+    let _ = input::sync_pointer(&mut tree, env, &mut services);
+    let focus_events: Vec<_> = notes
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(_, e)| matches!(e, WidgetEvent::FocusChanged { .. }))
+        .copied()
+        .collect();
+    assert_eq!(
+        focus_events,
+        vec![
+            (
+                3,
+                WidgetEvent::FocusChanged {
+                    presence: FocusPresence::None,
+                    reason: FocusReason::Programmatic,
+                }
+            ),
+            (
+                2,
+                WidgetEvent::FocusChanged {
+                    presence: FocusPresence::Direct,
+                    reason: FocusReason::Programmatic,
+                }
+            ),
+        ]
+    );
+
+    // Now test surviving focused leaf when its ancestor is type-replaced.
+    struct WrapperA {
+        child: InputView,
+        notes: Arc<Mutex<Vec<(u64, WidgetEvent)>>>,
+    }
+    struct WrapperAWidget {
+        notes: Arc<Mutex<Vec<(u64, WidgetEvent)>>>,
+    }
+    impl View for WrapperA {
+        type ChildData = ();
+        fn key(&self) -> Option<u64> {
+            Some(10)
+        }
+        fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
+            ctx.child(&self.child);
+            WrapperAWidget {
+                notes: Arc::clone(&self.notes),
+            }
+        }
+    }
+    impl Widget for WrapperAWidget {
+        type V = WrapperA;
+        fn update<'a>(&mut self, view: &'a Self::V, ctx: &mut DeclContext<'a, '_>) -> UpdateResult {
+            ctx.child(&view.child);
+            UpdateResult::empty()
+        }
+        fn notify(&mut self, event: WidgetEvent, _: &mut Context) -> UpdateResult {
+            self.notes.lock().unwrap().push((10, event));
+            UpdateResult::empty()
+        }
+        fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Measured {
+            Measured::exact(bounds())
+        }
+        fn layout(&self, _: Bounds, mut children: Children<'_>, ctx: &mut Context) {
+            children.for_each(|_, mut c| c.layout(position(Matrix4::identity()), ctx));
+        }
+        fn render(&self, _: Bounds, _: &mut Context) -> Draw {
+            Draw::default()
+        }
+    }
+
+    struct WrapperB {
+        child: InputView,
+        notes: Arc<Mutex<Vec<(u64, WidgetEvent)>>>,
+    }
+    struct WrapperBWidget {
+        notes: Arc<Mutex<Vec<(u64, WidgetEvent)>>>,
+    }
+    impl View for WrapperB {
+        type ChildData = ();
+        fn key(&self) -> Option<u64> {
+            Some(10)
+        }
+        fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
+            ctx.child(&self.child);
+            WrapperBWidget {
+                notes: Arc::clone(&self.notes),
+            }
+        }
+    }
+    impl Widget for WrapperBWidget {
+        type V = WrapperB;
+        fn update<'a>(&mut self, view: &'a Self::V, ctx: &mut DeclContext<'a, '_>) -> UpdateResult {
+            ctx.child(&view.child);
+            UpdateResult::empty()
+        }
+        fn notify(&mut self, event: WidgetEvent, _: &mut Context) -> UpdateResult {
+            self.notes.lock().unwrap().push((20, event));
+            UpdateResult::empty()
+        }
+        fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Measured {
+            Measured::exact(bounds())
+        }
+        fn layout(&self, _: Bounds, mut children: Children<'_>, ctx: &mut Context) {
+            children.for_each(|_, mut c| c.layout(position(Matrix4::identity()), ctx));
+        }
+        fn render(&self, _: Bounds, _: &mut Context) -> Draw {
+            Draw::default()
+        }
+    }
+
+    let anc_notes = Arc::default();
+    let surviving_leaf = InputView::node(30, &log, vec![])
+        .with_focus_policy(FocusPolicy::TAB_STOP)
+        .with_notifications(&anc_notes);
+    let mut anc_tree = Tree::new();
+    let mut anc_services = Services::new();
+    anc_tree.update(
+        &WrapperA {
+            child: surviving_leaf.clone(),
+            notes: Arc::clone(&anc_notes),
+        },
+        env,
+        &mut anc_services,
+    );
+    layout::layout(&mut anc_tree, bounds(), env, &mut anc_services);
+    let _ = input::input(
+        &mut anc_tree,
+        &mouse_click_event(5.0, 5.0, PhysicalMouseButton::Left, ElementState::Pressed(1)),
+        env,
+        &mut anc_services,
+    );
+
+    // Type-replace root WrapperA -> WrapperB; surviving_leaf keeps its NodeId and focus!
+    anc_notes.lock().unwrap().clear();
+    anc_tree.update(
+        &WrapperB {
+            child: surviving_leaf,
+            notes: Arc::clone(&anc_notes),
+        },
+        env,
+        &mut anc_services,
+    );
+    layout::layout(&mut anc_tree, bounds(), env, &mut anc_services);
+    let _ = input::sync_pointer(&mut anc_tree, env, &mut anc_services);
+    let anc_focus: Vec<_> = anc_notes
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(_, e)| matches!(e, WidgetEvent::FocusChanged { .. }))
+        .copied()
+        .collect();
+    // Leaf (30) stays Direct without interruption; new ancestor WrapperB (20) receives Descendant.
+    assert_eq!(
+        anc_focus,
+        vec![(
+            20,
+            WidgetEvent::FocusChanged {
+                presence: FocusPresence::Descendant,
+                reason: FocusReason::Pointer,
+            }
+        )]
+    );
+}
+
+#[test]
+fn window_focus_lost_and_gained_retains_and_restores_logical_focus_with_fallback() {
+    let log = Arc::default();
+    let notes = Arc::default();
+    let leaf = InputView::node(3, &log, vec![])
+        .with_focus_policy(FocusPolicy::TAB_STOP)
+        .with_notifications(&notes);
+    let parent = InputView::node(2, &log, vec![leaf])
+        .with_focus_policy(FocusPolicy::FOCUSABLE)
+        .with_notifications(&notes);
+    let mut root = InputView::node(1, &log, vec![parent])
+        .with_policy(HitPolicy::PASSTHROUGH)
+        .with_notifications(&notes);
+
+    let mut tree = ready(&root);
+    let mut services = Services::new();
+    let env = FrameEnv::default();
+
+    // Focus leaf via Pointer.
+    let _ = input::input(
+        &mut tree,
+        &mouse_click_event(5.0, 5.0, PhysicalMouseButton::Left, ElementState::Pressed(1)),
+        env,
+        &mut services,
+    );
+
+    // Window loses focus -> active focus_path notifies None (reason: Programmatic).
+    notes.lock().unwrap().clear();
+    let _ = input::window_focus_lost(&mut tree, env, &mut services);
+    let lost_focus: Vec<_> = notes
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(_, e)| matches!(e, WidgetEvent::FocusChanged { .. }))
+        .copied()
+        .collect();
+    assert_eq!(
+        lost_focus,
+        vec![
+            (
+                3,
+                WidgetEvent::FocusChanged {
+                    presence: FocusPresence::None,
+                    reason: FocusReason::Programmatic,
+                }
+            ),
+            (
+                2,
+                WidgetEvent::FocusChanged {
+                    presence: FocusPresence::None,
+                    reason: FocusReason::Programmatic,
+                }
+            ),
+            (
+                1,
+                WidgetEvent::FocusChanged {
+                    presence: FocusPresence::None,
+                    reason: FocusReason::Programmatic,
+                }
+            ),
+        ]
+    );
+
+    // Window regains focus -> restores leaf with preserved FocusReason::Pointer!
+    notes.lock().unwrap().clear();
+    let _ = input::window_focus_gained(&mut tree, env, &mut services);
+    let gained_focus: Vec<_> = notes
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(_, e)| matches!(e, WidgetEvent::FocusChanged { .. }))
+        .copied()
+        .collect();
+    assert_eq!(
+        gained_focus,
+        vec![
+            (
+                1,
+                WidgetEvent::FocusChanged {
+                    presence: FocusPresence::Descendant,
+                    reason: FocusReason::Pointer,
+                }
+            ),
+            (
+                2,
+                WidgetEvent::FocusChanged {
+                    presence: FocusPresence::Descendant,
+                    reason: FocusReason::Pointer,
+                }
+            ),
+            (
+                3,
+                WidgetEvent::FocusChanged {
+                    presence: FocusPresence::Direct,
+                    reason: FocusReason::Pointer,
+                }
+            ),
+        ]
+    );
+
+    // Lose focus again, remove leaf while unfocused, then regain focus -> falls back to parent (2).
+    let _ = input::window_focus_lost(&mut tree, env, &mut services);
+    root.children[0].children.clear();
+    tree.update(&root, env, &mut services);
+    let _ = poll::poll(&mut tree, env, &mut services);
+    notes.lock().unwrap().clear();
+    let _ = input::window_focus_gained(&mut tree, env, &mut services);
+    let restored_fallback: Vec<_> = notes
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(_, e)| matches!(e, WidgetEvent::FocusChanged { .. }))
+        .copied()
+        .collect();
+    assert_eq!(
+        restored_fallback,
+        vec![
+            (
+                1,
+                WidgetEvent::FocusChanged {
+                    presence: FocusPresence::Descendant,
+                    reason: FocusReason::Pointer,
+                }
+            ),
+            (
+                2,
+                WidgetEvent::FocusChanged {
+                    presence: FocusPresence::Direct,
+                    reason: FocusReason::Pointer,
+                }
+            ),
+        ]
+    );
 }

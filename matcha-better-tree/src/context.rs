@@ -5,7 +5,9 @@ use matcha_window::clipboard::Clipboard;
 use matcha_window::window::CursorIcon;
 use web_time::Instant;
 
+use crate::arena::Id as NodeId;
 use crate::env::{EnvMask, FrameEnv, GeometryEnvironment};
+use crate::pass::input::PendingFocusRequest;
 use crate::services::{PlatformState, SharedServices};
 
 /// Environment and service context supplied to widget callbacks.
@@ -23,6 +25,8 @@ pub struct Context<'a> {
     env_reads: Option<&'a mut EnvMask>,
     platform: Option<&'a mut PlatformState>,
     services: &'a mut SharedServices,
+    focus_slot: Option<&'a mut Option<PendingFocusRequest>>,
+    focus_node: Option<NodeId>,
 }
 
 impl<'a> Context<'a> {
@@ -37,7 +41,27 @@ impl<'a> Context<'a> {
             env_reads: None,
             platform,
             services,
+            focus_slot: None,
+            focus_node: None,
         }
+    }
+
+    pub(crate) fn with_focus_slot(
+        mut self,
+        slot: Option<&'a mut Option<PendingFocusRequest>>,
+    ) -> Self {
+        self.focus_slot = slot;
+        self
+    }
+
+    pub(crate) fn for_focus_node(&mut self, node: NodeId) -> Context<'_> {
+        let mut ctx = self.reborrow();
+        ctx.focus_node = Some(node);
+        ctx
+    }
+
+    pub(crate) fn take_pending_focus(&mut self) -> Option<PendingFocusRequest> {
+        self.focus_slot.as_deref_mut().and_then(Option::take)
     }
 
     /// Reborrow services for one node. Metrics are scoped; resource changes persist, and
@@ -57,6 +81,8 @@ impl<'a> Context<'a> {
             env_reads: self.env_reads.as_deref_mut(),
             platform: self.platform.as_deref_mut(),
             services: self.services,
+            focus_slot: self.focus_slot.as_deref_mut(),
+            focus_node: self.focus_node,
         }
     }
 
@@ -81,6 +107,7 @@ impl<'a> Context<'a> {
     pub(crate) fn unobserved(&mut self) -> Context<'_> {
         let mut context = self.reborrow();
         context.env_reads = None;
+        context.focus_node = None;
         context
     }
 
@@ -126,6 +153,30 @@ impl Context<'_> {
         self.platform
             .as_deref()
             .map_or(CursorIcon::Default, PlatformState::cursor_icon)
+    }
+
+    // --- Focus ---
+
+    /// Request keyboard focus for the currently executing widget.
+    ///
+    /// Takes effect when called during `poll`, `input`, `preview_input`, `notify`, or `update`
+    /// inside a window (or standalone tree). Calling this during `measure`, `layout`, `render`,
+    /// or outside any window is a no-op. Last request wins within a pass.
+    pub fn request_focus(&mut self) {
+        if let (Some(node), Some(slot)) = (self.focus_node, self.focus_slot.as_deref_mut()) {
+            *slot = Some(PendingFocusRequest::Request(node));
+        }
+    }
+
+    /// Release keyboard focus if the currently executing widget holds it.
+    ///
+    /// Takes effect when called during `poll`, `input`, `preview_input`, `notify`, or `update`
+    /// inside a window (or standalone tree). Calling this during `measure`, `layout`, `render`,
+    /// or outside any window is a no-op. Last request wins within a pass.
+    pub fn release_focus(&mut self) {
+        if let (Some(node), Some(slot)) = (self.focus_node, self.focus_slot.as_deref_mut()) {
+            *slot = Some(PendingFocusRequest::Release(node));
+        }
     }
 
     // --- IME ---

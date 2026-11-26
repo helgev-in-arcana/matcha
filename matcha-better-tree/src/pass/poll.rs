@@ -3,6 +3,7 @@
 use crate::arena::Id as NodeId;
 use crate::context::Context;
 use crate::env::{EnvMask, FrameEnv};
+use crate::pass::input::PendingFocusRequest;
 use crate::services::{PlatformState, Services, SharedServices};
 use crate::tree::Tree;
 use crate::tree::caches::InvalidatedCaches;
@@ -23,8 +24,16 @@ pub fn poll(tree: &mut Tree, env: FrameEnv, services: &mut Services) -> PollSumm
     let Some(root) = tree.root() else {
         return PollSummary::default();
     };
-    let (platform, shared) = services.parts_mut();
-    poll_subtree(tree, root, env, EnvMask::empty(), platform, shared)
+    let (platform, shared, input) = services.input_parts_mut();
+    poll_subtree(
+        tree,
+        root,
+        env,
+        EnvMask::empty(),
+        platform,
+        shared,
+        input.pending_focus_mut(),
+    )
 }
 
 pub(crate) fn poll_subtree(
@@ -34,8 +43,9 @@ pub(crate) fn poll_subtree(
     changed: EnvMask,
     platform: &mut PlatformState,
     services: &mut SharedServices,
+    pending_focus: &mut Option<PendingFocusRequest>,
 ) -> PollSummary {
-    let mut ctx = Context::new(env, Some(platform), services);
+    let mut ctx = Context::new(env, Some(platform), services).with_focus_slot(Some(pending_focus));
     // The tree root (or a window's single content root) is always declared.
     let (lifecycle, env_update) = poll_node(tree, root, &mut ctx, changed);
     let mut result = match lifecycle {
@@ -102,7 +112,8 @@ fn poll_node(
                 .node_ref_mut(id)
                 .expect("children cannot remove their parent")
                 .take_poll_info(membership_changed);
-            let response = body.poll(info, ctx);
+            let mut node_ctx = ctx.for_focus_node(id);
+            let response = body.poll(info, &mut node_ctx);
             (response, membership_changed, env_update, update, next_poll)
         });
 

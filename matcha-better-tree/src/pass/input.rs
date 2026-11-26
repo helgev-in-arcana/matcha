@@ -16,11 +16,18 @@ use crate::metrics::{Bounds, Point};
 use crate::services::{PlatformState, Services, SharedServices};
 use crate::tree::Tree;
 use crate::widget::{
-    InputPropagation, InputResult, PointerCapture, PointerPresence, UpdateResult, WidgetEvent,
+    FocusPresence, FocusReason, InputPropagation, InputResult, PointerCapture, PointerPresence,
+    UpdateResult, WidgetEvent,
 };
 
-/// Retained pointer tracking state scoped per window (or per standalone [`Services`]).
-#[derive(Default)]
+/// Programmatic focus request recorded via [`Context::request_focus`] / [`Context::release_focus`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PendingFocusRequest {
+    Request(NodeId),
+    Release(NodeId),
+}
+
+/// Retained pointer and focus state scoped per window (or per standalone [`Services`]).
 pub(crate) struct InputState {
     /// Last pointer position while inside the window (cleared on `MouseInput::Left` / focus loss).
     last_pointer_pos: Option<Point>,
@@ -37,9 +44,50 @@ pub(crate) struct InputState {
     exclusive_capture: Option<NodeId>,
     /// Shared capture holders (unique set).
     shared_captures: Vec<NodeId>,
+    /// Whether the host window currently has OS focus.
+    window_focused: bool,
+    /// Logical focus target retained across window focus loss.
+    focus_target: Option<NodeId>,
+    /// Currently notified focus path, ordered root -> target (empty while `!window_focused`).
+    focus_path: Vec<NodeId>,
+    /// Last known root -> target chain for `focus_target`, preserved across `!window_focused`
+    /// so parent fallback still works if `focus_target` disappears while unfocused.
+    logical_focus_path: Vec<NodeId>,
+    /// Reason associated with the current logical focus.
+    focus_reason: FocusReason,
+    /// Deferred programmatic focus request from `update`/`poll`/`input`/`notify` (last wins).
+    pending_focus: Option<PendingFocusRequest>,
+}
+
+impl Default for InputState {
+    fn default() -> Self {
+        Self {
+            last_pointer_pos: None,
+            last_known_pos: None,
+            hover_path: Vec::new(),
+            active_path: Vec::new(),
+            pressed_buttons: SmallVec::new(),
+            exclusive_capture: None,
+            shared_captures: Vec::new(),
+            window_focused: true,
+            focus_target: None,
+            focus_path: Vec::new(),
+            logical_focus_path: Vec::new(),
+            focus_reason: FocusReason::Programmatic,
+            pending_focus: None,
+        }
+    }
 }
 
 impl InputState {
+    pub(crate) fn pending_focus_mut(&mut self) -> &mut Option<PendingFocusRequest> {
+        &mut self.pending_focus
+    }
+
+    pub(crate) fn has_pending_focus(&self) -> bool {
+        self.pending_focus.is_some()
+    }
+
     fn has_captures(&self) -> bool {
         self.exclusive_capture.is_some() || !self.shared_captures.is_empty()
     }
@@ -97,12 +145,26 @@ pub fn sync_pointer(tree: &mut Tree, env: FrameEnv, services: &mut Services) -> 
 }
 
 /// Forcibly release all captures and reset hover/active/cursor state when the host window loses focus.
+/// Logical focus target and reason are retained for restoration on [`window_focus_gained`].
 pub fn window_focus_lost(tree: &mut Tree, env: FrameEnv, services: &mut Services) -> UpdateResult {
     let Some(root) = tree.root() else {
         return UpdateResult::empty();
     };
     let (platform, shared, state) = services.input_parts_mut();
     window_focus_lost_subtree(tree, root, env, platform, shared, state)
+}
+
+/// Restore retained logical focus when the host window regains focus.
+pub fn window_focus_gained(
+    tree: &mut Tree,
+    env: FrameEnv,
+    services: &mut Services,
+) -> UpdateResult {
+    let Some(root) = tree.root() else {
+        return UpdateResult::empty();
+    };
+    let (platform, shared, state) = services.input_parts_mut();
+    window_focus_gained_subtree(tree, root, env, platform, shared, state)
 }
 
 pub(crate) fn input_subtree(
@@ -126,17 +188,22 @@ pub(crate) fn input_subtree(
     // MouseInput::Left leaves the viewport: clear hover (unless exclusive capture holds),
     // keep active captures for off-window drags, and refresh cursor.
     if matches!(mouse_subevent, Some(MouseInput::Left)) {
+        let mut pending_focus = state.pending_focus.take();
         let update = {
-            let mut ctx = Context::new(env, Some(platform), services);
+            let mut ctx = Context::new(env, Some(platform), services)
+                .with_focus_slot(Some(&mut pending_focus));
             let mut update = prune_captures_and_active(tree, root, state, &mut ctx);
+            update |= validate_focus(tree, root, state, &mut ctx);
+            update |= drain_pending_focus(tree, root, state, &mut ctx);
             state.last_pointer_pos = None;
             if state.exclusive_capture.is_none() {
-                update |=
-                    sync_hover_path(tree, state, Vec::new(), &mut ctx);
+                update |= sync_hover_path(tree, state, Vec::new(), &mut ctx);
             }
+            update |= drain_pending_focus(tree, root, state, &mut ctx);
             state.clear_known_pos_if_idle();
             update
         };
+        state.pending_focus = pending_focus;
         resolve_cursor(tree, root, state, env, platform, services);
         return InputResult {
             update,
@@ -157,16 +224,22 @@ pub(crate) fn input_subtree(
         Some(MouseInput::Scroll { .. } | MouseInput::ScrollRaw { .. })
     ) {
         let mut result = InputResult::default();
+        let mut pending_focus = state.pending_focus.take();
         {
-            let mut ctx = Context::new(env, Some(platform), services);
+            let mut ctx = Context::new(env, Some(platform), services)
+                .with_focus_slot(Some(&mut pending_focus));
             result.update |= prune_captures_and_active(tree, root, state, &mut ctx);
+            result.update |= validate_focus(tree, root, state, &mut ctx);
+            result.update |= drain_pending_focus(tree, root, state, &mut ctx);
             if let Some(target) = hit_test(tree, root, root_point, &mut ctx) {
                 let ids = ancestor_path(tree, root, target).unwrap_or_default();
                 let dispatched = dispatch_normal_path(tree, &ids, event, &mut ctx);
                 result.update |= dispatched.result.update;
                 result.propagation = dispatched.result.propagation;
             }
+            result.update |= drain_pending_focus(tree, root, state, &mut ctx);
         }
+        state.pending_focus = pending_focus;
         resolve_cursor(tree, root, state, env, platform, services);
         return result;
     }
@@ -190,9 +263,13 @@ pub(crate) fn input_subtree(
     };
 
     let mut result = InputResult::default();
+    let mut pending_focus = state.pending_focus.take();
     {
-        let mut ctx = Context::new(env, Some(platform), services);
+        let mut ctx = Context::new(env, Some(platform), services)
+            .with_focus_slot(Some(&mut pending_focus));
         result.update |= prune_captures_and_active(tree, root, state, &mut ctx);
+        result.update |= validate_focus(tree, root, state, &mut ctx);
+        result.update |= drain_pending_focus(tree, root, state, &mut ctx);
 
         if let Some(cap_id) = state.exclusive_capture {
             // Exclusive capture: bypass normal hit-test and hover updates for other widgets.
@@ -241,6 +318,18 @@ pub(crate) fn input_subtree(
                 if state.active_path.is_empty() && !hit_path.is_empty() {
                     result.update |= sync_active_path(tree, state, hit_path.clone(), &mut ctx);
                 }
+                // Auto-focus deepest focusable node along hit path on primary press
+                // (or clear on miss) before preview_input/input dispatch.
+                if button == MouseLogicalButton::Primary {
+                    let focus_target = deepest_focusable_in_path(tree, &hit_path);
+                    result.update |= set_focus_target(
+                        tree,
+                        state,
+                        focus_target,
+                        FocusReason::Pointer,
+                        &mut ctx,
+                    );
+                }
             }
 
             let mut shared_before = state.shared_captures.clone();
@@ -283,8 +372,10 @@ pub(crate) fn input_subtree(
                 result.update |= sync_active_path(tree, state, Vec::new(), &mut ctx);
             }
         }
+        result.update |= drain_pending_focus(tree, root, state, &mut ctx);
         state.clear_known_pos_if_idle();
     }
+    state.pending_focus = pending_focus;
 
     resolve_cursor(tree, root, state, env, platform, services);
     result
@@ -298,9 +389,13 @@ pub(crate) fn sync_pointer_subtree(
     services: &mut SharedServices,
     state: &mut InputState,
 ) -> UpdateResult {
+    let mut pending_focus = state.pending_focus.take();
     let update = {
-        let mut ctx = Context::new(env, Some(platform), services);
+        let mut ctx = Context::new(env, Some(platform), services)
+            .with_focus_slot(Some(&mut pending_focus));
         let mut update = prune_captures_and_active(tree, root, state, &mut ctx);
+        update |= validate_focus(tree, root, state, &mut ctx);
+        update |= drain_pending_focus(tree, root, state, &mut ctx);
         if state.exclusive_capture.is_none() {
             let hit_path = state
                 .last_pointer_pos
@@ -311,9 +406,11 @@ pub(crate) fn sync_pointer_subtree(
         } else {
             update |= prune_hover_path(tree, root, state, &mut ctx);
         }
+        update |= drain_pending_focus(tree, root, state, &mut ctx);
         state.clear_known_pos_if_idle();
         update
     };
+    state.pending_focus = pending_focus;
     resolve_cursor(tree, root, state, env, platform, services);
     update
 }
@@ -326,9 +423,10 @@ pub(crate) fn window_focus_lost_subtree(
     services: &mut SharedServices,
     state: &mut InputState,
 ) -> UpdateResult {
-    let _ = root;
+    let mut pending_focus = state.pending_focus.take();
     let update = {
-        let mut ctx = Context::new(env, Some(platform), services);
+        let mut ctx = Context::new(env, Some(platform), services)
+            .with_focus_slot(Some(&mut pending_focus));
         let mut update = UpdateResult::empty();
 
         if let Some(cap_id) = state.exclusive_capture.take() {
@@ -343,9 +441,40 @@ pub(crate) fn window_focus_lost_subtree(
         update |= sync_hover_path(tree, state, Vec::new(), &mut ctx);
         state.last_pointer_pos = None;
         state.last_known_pos = None;
+
+        // Retain logical focus_target, logical_focus_path, and focus_reason for Focus(true),
+        // while clearing active focus_path and notifying FocusChanged(None).
+        state.window_focused = false;
+        update |= sync_focus_path(tree, state, Vec::new(), FocusReason::Programmatic, &mut ctx);
+        update |= drain_pending_focus(tree, root, state, &mut ctx);
         update
     };
+    state.pending_focus = pending_focus;
     platform.set_cursor_icon(CursorIcon::Default);
+    update
+}
+
+pub(crate) fn window_focus_gained_subtree(
+    tree: &mut Tree,
+    root: NodeId,
+    env: FrameEnv,
+    platform: &mut PlatformState,
+    services: &mut SharedServices,
+    state: &mut InputState,
+) -> UpdateResult {
+    let mut pending_focus = state.pending_focus.take();
+    let update = {
+        let mut ctx = Context::new(env, Some(platform), services)
+            .with_focus_slot(Some(&mut pending_focus));
+        state.window_focused = true;
+        let preserved_reason = state.focus_reason;
+        let resolved =
+            resolve_surviving_focus(tree, root, state.focus_target, &state.logical_focus_path);
+        let mut update = set_focus_target(tree, state, resolved, preserved_reason, &mut ctx);
+        update |= drain_pending_focus(tree, root, state, &mut ctx);
+        update
+    };
+    state.pending_focus = pending_focus;
     update
 }
 
@@ -395,6 +524,67 @@ fn presence_in_path(path: &[NodeId], id: NodeId) -> PointerPresence {
     }
 }
 
+fn focus_presence_in_path(path: &[NodeId], id: NodeId) -> FocusPresence {
+    if path.last() == Some(&id) {
+        FocusPresence::Direct
+    } else if path.contains(&id) {
+        FocusPresence::Descendant
+    } else {
+        FocusPresence::None
+    }
+}
+
+fn is_valid_focus_target(tree: &Tree, root: NodeId, id: NodeId) -> bool {
+    is_live_active_in_subtree(tree, root, id)
+        && tree
+            .node_ref(id)
+            .is_some_and(|node| node.body().focus_policy().is_focusable())
+}
+
+/// Validate `focus_target` and, if it is gone or no longer focusable, fall back to the
+/// deepest surviving `Active` focusable ancestor from the previously stored focus path.
+///
+/// Isolated as a single function so focus-loss fallback policy can be swapped later
+/// without touching other layers.
+fn resolve_surviving_focus(
+    tree: &Tree,
+    root: NodeId,
+    focus_target: Option<NodeId>,
+    previous_focus_path: &[NodeId],
+) -> Option<(NodeId, Vec<NodeId>)> {
+    if let Some(target) = focus_target
+        && is_valid_focus_target(tree, root, target)
+        && let Some(path) = ancestor_path(tree, root, target)
+    {
+        return Some((target, path));
+    }
+
+    for &ancestor in previous_focus_path.iter().rev() {
+        if Some(ancestor) == focus_target {
+            continue;
+        }
+        if is_valid_focus_target(tree, root, ancestor)
+            && let Some(path) = ancestor_path(tree, root, ancestor)
+        {
+            return Some((ancestor, path));
+        }
+    }
+
+    None
+}
+
+fn deepest_focusable_in_path(tree: &Tree, hit_path: &[NodeId]) -> Option<(NodeId, Vec<NodeId>)> {
+    for (idx, &id) in hit_path.iter().enumerate().rev() {
+        if tree
+            .node_ref(id)
+            .is_some_and(|node| node.body().focus_policy().is_focusable())
+        {
+            return Some((id, hit_path[..=idx].to_vec()));
+        }
+    }
+    None
+}
+
 fn notify_if_present(
     tree: &mut Tree,
     id: NodeId,
@@ -404,11 +594,161 @@ fn notify_if_present(
     let Some(node) = tree.node_ref_mut(id) else {
         return UpdateResult::empty();
     };
-    let flags = node.body_mut().notify(event, ctx);
+    let mut node_ctx = ctx.for_focus_node(id);
+    let flags = node.body_mut().notify(event, &mut node_ctx);
     if !flags.is_empty() {
         tree.invalidate_node(id, flags);
     }
     flags
+}
+
+fn diff_and_notify_focus_path(
+    tree: &mut Tree,
+    old_path: &[NodeId],
+    new_path: &[NodeId],
+    reason: FocusReason,
+    ctx: &mut Context,
+) -> UpdateResult {
+    let mut update = UpdateResult::empty();
+    for &id in old_path.iter().rev() {
+        let old = focus_presence_in_path(old_path, id);
+        let new = focus_presence_in_path(new_path, id);
+        if new != old && new == FocusPresence::None {
+            update |= notify_if_present(
+                tree,
+                id,
+                WidgetEvent::FocusChanged {
+                    presence: FocusPresence::None,
+                    reason,
+                },
+                ctx,
+            );
+        }
+    }
+    for &id in new_path {
+        let old = focus_presence_in_path(old_path, id);
+        let new = focus_presence_in_path(new_path, id);
+        if new != old {
+            update |= notify_if_present(
+                tree,
+                id,
+                WidgetEvent::FocusChanged {
+                    presence: new,
+                    reason,
+                },
+                ctx,
+            );
+        }
+    }
+    update
+}
+
+fn sync_focus_path(
+    tree: &mut Tree,
+    state: &mut InputState,
+    new_path: Vec<NodeId>,
+    reason: FocusReason,
+    ctx: &mut Context,
+) -> UpdateResult {
+    let old_path = std::mem::replace(&mut state.focus_path, new_path);
+    diff_and_notify_focus_path(tree, &old_path, &state.focus_path, reason, ctx)
+}
+
+fn set_focus_target(
+    tree: &mut Tree,
+    state: &mut InputState,
+    target: Option<(NodeId, Vec<NodeId>)>,
+    reason: FocusReason,
+    ctx: &mut Context,
+) -> UpdateResult {
+    let (new_target, new_logical_path) = match target {
+        Some((id, path)) => (Some(id), path),
+        None => (None, Vec::new()),
+    };
+    state.focus_target = new_target;
+    state.logical_focus_path = new_logical_path;
+    state.focus_reason = reason;
+    if state.window_focused {
+        let active_path = state.logical_focus_path.clone();
+        sync_focus_path(tree, state, active_path, reason, ctx)
+    } else {
+        UpdateResult::empty()
+    }
+}
+
+fn validate_focus(
+    tree: &mut Tree,
+    root: NodeId,
+    state: &mut InputState,
+    ctx: &mut Context,
+) -> UpdateResult {
+    if state.focus_target.is_none() && state.focus_path.is_empty() {
+        return UpdateResult::empty();
+    }
+    let previous_target = state.focus_target;
+    let resolved = resolve_surviving_focus(
+        tree,
+        root,
+        state.focus_target,
+        &state.logical_focus_path,
+    );
+    let resolved_target = resolved.as_ref().map(|(id, _)| *id);
+    let reason = if resolved_target == previous_target {
+        state.focus_reason
+    } else {
+        FocusReason::Programmatic
+    };
+    set_focus_target(tree, state, resolved, reason, ctx)
+}
+
+fn apply_focus_request(
+    tree: &mut Tree,
+    root: NodeId,
+    state: &mut InputState,
+    request: PendingFocusRequest,
+    ctx: &mut Context,
+) -> UpdateResult {
+    match request {
+        PendingFocusRequest::Request(node_id) => {
+            if is_valid_focus_target(tree, root, node_id)
+                && let Some(path) = ancestor_path(tree, root, node_id)
+            {
+                set_focus_target(
+                    tree,
+                    state,
+                    Some((node_id, path)),
+                    FocusReason::Programmatic,
+                    ctx,
+                )
+            } else {
+                UpdateResult::empty()
+            }
+        }
+        PendingFocusRequest::Release(node_id) => {
+            if state.focus_target == Some(node_id) {
+                set_focus_target(tree, state, None, FocusReason::Programmatic, ctx)
+            } else {
+                UpdateResult::empty()
+            }
+        }
+    }
+}
+
+fn drain_pending_focus(
+    tree: &mut Tree,
+    root: NodeId,
+    state: &mut InputState,
+    ctx: &mut Context,
+) -> UpdateResult {
+    const MAX_FOCUS_STEPS: usize = 8;
+    let mut update = UpdateResult::empty();
+    for _ in 0..MAX_FOCUS_STEPS {
+        let Some(request) = ctx.take_pending_focus() else {
+            break;
+        };
+        update |= apply_focus_request(tree, root, state, request, ctx);
+    }
+    update
 }
 
 fn diff_and_notify_path(
@@ -559,10 +899,11 @@ fn deliver_direct(
 ) -> Option<InputResult> {
     let ids = ancestor_path(tree, root, id)?;
     let (bounds, local_event) = local_event_for_path(tree, &ids, event)?;
+    let mut node_ctx = ctx.for_focus_node(id);
     let response = tree
         .node_ref_mut(id)?
         .body_mut()
-        .input(bounds, &local_event, ctx);
+        .input(bounds, &local_event, &mut node_ctx);
     if !response.update.is_empty() {
         tree.invalidate_node(id, response.update);
     }
@@ -611,10 +952,11 @@ fn dispatch_normal_path(
             .node_ref_mut(*id)
             .expect("input callbacks cannot remove nodes")
             .body_mut();
+        let mut node_ctx = ctx.for_focus_node(*id);
         let response = if is_preview {
-            widget.preview_input(*bounds, event, ctx)
+            widget.preview_input(*bounds, event, &mut node_ctx)
         } else {
-            widget.input(*bounds, event, ctx)
+            widget.input(*bounds, event, &mut node_ctx)
         };
         result.update |= response.update;
         if response.update.contains(UpdateResult::RENDER) {

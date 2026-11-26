@@ -123,7 +123,12 @@ impl<M: Model + utils::MaybeSendSync + 'static> App<M> {
         // during it, including already-due times, belong to the next event-loop iteration.
         let ready = schedule.ready_windows(now);
         for id in ready {
-            if !self.poll_window(id, now).is_empty()
+            let mut update = self.poll_window(id, now);
+            if self.ui.has_pending_focus(id) {
+                update |= self.ui.sync_pointer_window(id, now);
+                self.ui.sync_window_platform(id);
+            }
+            if !update.is_empty()
                 && let Some(window) = self.ui.window(id)
             {
                 window.request_redraw();
@@ -247,7 +252,10 @@ impl<M: Model + utils::MaybeSendSync + 'static> Application for App<M> {
         self.ui.layout_window(id, now);
         let result = self.ui.input_window(id, &event, now);
         // Input may start a delayed animation before it changes any layout or drawing.
-        let update = polled_update | result.update | self.poll_window(id, now);
+        let mut update = polled_update | result.update | self.poll_window(id, now);
+        if self.ui.has_pending_focus(id) {
+            update |= self.ui.sync_pointer_window(id, now);
+        }
         if !update.is_empty()
             && let Some(window) = self.ui.window(id)
         {

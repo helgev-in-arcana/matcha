@@ -14,7 +14,8 @@ use crate::arena::Id as NodeId;
 use crate::context::Context;
 use crate::env::{EnvMask, FrameEnv};
 use crate::pass::input::{
-    InputState, input_subtree, sync_pointer_subtree, window_focus_lost_subtree,
+    InputState, input_subtree, sync_pointer_subtree, window_focus_gained_subtree,
+    window_focus_lost_subtree,
 };
 use crate::pass::layout::layout_subtree;
 use crate::pass::poll::{PollSummary, poll_subtree};
@@ -42,13 +43,17 @@ struct WindowedReconcile<'a> {
 
 impl ReconcileHost for WindowedReconcile<'_> {
     fn widget_context(&mut self, env: FrameEnv) -> Context<'_> {
-        let platform = self.scope_stack.last().map(|&id| {
-            self.windows
+        if let Some(&id) = self.scope_stack.last() {
+            let (platform, input) = self
+                .windows
                 .entry_mut(id)
                 .expect("active window scope must be registered")
-                .platform_mut()
-        });
-        Context::new(env, platform, self.shared)
+                .platform_and_input_mut();
+            Context::new(env, Some(platform), self.shared)
+                .with_focus_slot(Some(input.pending_focus_mut()))
+        } else {
+            Context::new(env, None, self.shared)
+        }
     }
 
     fn enter_window(
@@ -183,6 +188,18 @@ impl WindowedUi {
                 self.windows.sync_to_window(id);
                 return Some(flags);
             }
+            WindowEvent::Focus(true) => {
+                let flags = self
+                    .window_focus_gained(id, Instant::now())
+                    .unwrap_or_default();
+                if !flags.is_empty()
+                    && let Some(window) = self.windows.window(id)
+                {
+                    window.request_redraw();
+                }
+                self.windows.sync_to_window(id);
+                return Some(flags);
+            }
             _ => return Some(UpdateResult::empty()),
         };
         entry.window().request_redraw();
@@ -218,7 +235,7 @@ impl WindowedUi {
     pub fn poll_window(&mut self, id: WindowId, frame_time: Instant) -> Option<PollSummary> {
         let entry = self.windows.entry_mut(id)?;
         let content = self.tree.window_content(entry.node());
-        let (env, changed, platform, _) = entry.prepare_pass(frame_time);
+        let (env, changed, platform, input) = entry.prepare_pass(frame_time);
         let mut summary = poll_subtree(
             &mut self.tree,
             content,
@@ -226,6 +243,7 @@ impl WindowedUi {
             changed,
             platform,
             &mut self.shared,
+            input.pending_focus_mut(),
         );
         if changed.contains(EnvMask::VIEWPORT_SIZE)
             && self.tree.is_subtree_resized(content, env.bounds())
@@ -328,6 +346,32 @@ impl WindowedUi {
             &mut self.shared,
             input,
         ))
+    }
+
+    /// Restore retained logical focus when a window regains focus.
+    pub fn window_focus_gained(
+        &mut self,
+        id: WindowId,
+        frame_time: Instant,
+    ) -> Option<UpdateResult> {
+        let entry = self.windows.entry_mut(id)?;
+        let content = self.tree.window_content(entry.node());
+        let env = entry.frame_env(frame_time);
+        let (platform, input) = entry.platform_and_input_mut();
+        Some(window_focus_gained_subtree(
+            &mut self.tree,
+            content,
+            env,
+            platform,
+            &mut self.shared,
+            input,
+        ))
+    }
+
+    pub fn has_pending_focus(&mut self, id: WindowId) -> bool {
+        self.windows
+            .entry_mut(id)
+            .is_some_and(|entry| entry.platform_and_input_mut().1.has_pending_focus())
     }
 
     #[cfg(test)]

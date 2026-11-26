@@ -52,6 +52,7 @@ impl WindowEntry {
         &self.window
     }
 
+    #[cfg(test)]
     pub fn platform_mut(&mut self) -> &mut PlatformState {
         &mut self.platform
     }

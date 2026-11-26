@@ -14,8 +14,8 @@ use crate::context::Context;
 use crate::metrics::{Bounds, Constraints, Measured, Point};
 use crate::sizing::Sizing;
 use crate::widget::{
-    ChildLayout, ChildLink, Children, Draw, HitPolicy, InputResult, Lifecycle, PollInfo,
-    UpdateResult, View, Widget, WidgetEvent, WidgetPhase,
+    ChildLayout, ChildLink, Children, Draw, FocusPolicy, HitPolicy, InputResult, Lifecycle,
+    PollInfo, UpdateResult, View, Widget, WidgetEvent, WidgetPhase,
 };
 
 struct Mounted<W: Widget> {
@@ -128,6 +128,7 @@ pub trait AnyWidget: utils::MaybeSendSync {
     fn notify(&mut self, event: WidgetEvent, ctx: &mut Context) -> UpdateResult;
     fn poll(&mut self, info: PollInfo, ctx: &mut Context) -> Lifecycle;
     fn hit_policy(&self) -> HitPolicy;
+    fn focus_policy(&self) -> FocusPolicy;
     fn cursor(&self, bounds: Bounds, point: Point, ctx: &mut Context) -> Option<CursorIcon>;
     fn is_inside(&self, b: Bounds, p: Point, ctx: &mut Context) -> bool;
     fn sizing(&self) -> Sizing;
@@ -188,7 +189,9 @@ impl<W: Widget> AnyWidget for Mounted<W> {
         let mut declaration = Declaration::new(id, old_children, None, rec.can_poll());
         let mut result = {
             let mut ctx = rec.widget_context();
-            self.widget.update(view, &mut declaration.context(&mut ctx))
+            let mut node_ctx = ctx.for_focus_node(id);
+            self.widget
+                .update(view, &mut declaration.context(&mut node_ctx))
         };
         if self.finish_declaration(declaration, tree, rec) {
             result |= UpdateResult::LAYOUT;
@@ -219,6 +222,10 @@ impl<W: Widget> AnyWidget for Mounted<W> {
 
     fn hit_policy(&self) -> HitPolicy {
         self.widget.hit_policy()
+    }
+
+    fn focus_policy(&self) -> FocusPolicy {
+        self.widget.focus_policy()
     }
 
     fn cursor(&self, bounds: Bounds, point: Point, ctx: &mut Context) -> Option<CursorIcon> {

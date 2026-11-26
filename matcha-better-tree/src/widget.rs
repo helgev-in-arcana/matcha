@@ -245,6 +245,13 @@ pub trait Widget: Any + utils::MaybeSendSync {
         HitPolicy::PASSTHROUGH
     }
 
+    /// Keyboard focus and Tab-traversal policy for this widget.
+    ///
+    /// Defaults to [`FocusPolicy::NONE`].
+    fn focus_policy(&self) -> FocusPolicy {
+        FocusPolicy::NONE
+    }
+
     /// Declaratively choose a cursor icon for a widget-local point.
     ///
     /// The framework queries the active or hovered path from leaf to root, selecting the
@@ -483,6 +490,88 @@ impl Default for HitPolicy {
     }
 }
 
+/// Controls whether a widget can receive keyboard focus and participate in Tab traversal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FocusPolicy {
+    focusable: bool,
+    tab_stop: bool,
+}
+
+impl FocusPolicy {
+    /// Widget cannot receive focus and is skipped by Tab traversal.
+    pub const NONE: Self = Self::new(false, false);
+
+    /// Widget can receive focus (e.g. via pointer click or [`Context::request_focus`]),
+    /// but is skipped by Tab traversal.
+    pub const FOCUSABLE: Self = Self::new(true, false);
+
+    /// Widget can receive focus and participates in Tab / Shift+Tab traversal.
+    pub const TAB_STOP: Self = Self::new(true, true);
+
+    /// Construct a policy from its focusability and Tab-stop flags.
+    ///
+    /// Enforces the invariant that any Tab stop is also focusable (`focusable || tab_stop`).
+    #[must_use]
+    pub const fn new(focusable: bool, tab_stop: bool) -> Self {
+        Self {
+            focusable: focusable || tab_stop,
+            tab_stop,
+        }
+    }
+
+    /// Whether this widget can receive keyboard focus.
+    #[must_use]
+    pub const fn is_focusable(self) -> bool {
+        self.focusable
+    }
+
+    /// Whether this widget participates in Tab / Shift+Tab traversal.
+    #[must_use]
+    pub const fn is_tab_stop(self) -> bool {
+        self.tab_stop
+    }
+}
+
+impl Default for FocusPolicy {
+    fn default() -> Self {
+        Self::NONE
+    }
+}
+
+/// Relationship of keyboard focus to a widget.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FocusPresence {
+    /// Neither this widget nor any descendant holds focus.
+    #[default]
+    None,
+    /// A descendant of this widget holds focus, not this widget directly.
+    Descendant,
+    /// This widget itself holds focus directly.
+    Direct,
+}
+
+impl FocusPresence {
+    /// Returns `true` when this widget or any of its descendants holds focus.
+    #[must_use]
+    pub const fn is_within(self) -> bool {
+        !matches!(self, Self::None)
+    }
+
+    /// Returns `true` only when this widget itself holds focus directly.
+    #[must_use]
+    pub const fn is_direct(self) -> bool {
+        matches!(self, Self::Direct)
+    }
+}
+
+/// What caused a widget's focus state to change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FocusReason {
+    Pointer,
+    Keyboard,
+    Programmatic,
+}
+
 /// Relationship of the pointer (or pressed active target) to a widget.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PointerPresence {
@@ -516,6 +605,11 @@ pub enum WidgetEvent {
     HoverChanged(PointerPresence),
     /// This widget's active (pointer-pressed) presence changed.
     ActiveChanged(PointerPresence),
+    /// This widget's keyboard focus presence changed.
+    FocusChanged {
+        presence: FocusPresence,
+        reason: FocusReason,
+    },
     /// A previously held [`PointerCapture`] was forcibly revoked.
     CaptureLost,
 }

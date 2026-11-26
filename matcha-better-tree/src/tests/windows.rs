@@ -1116,3 +1116,105 @@ fn window_focus_loss_releases_capture_and_resets_cursor_for_that_window_only() {
         CursorIcon::Default
     );
 }
+
+#[test]
+fn window_focus_events_retain_and_restore_widget_focus() {
+    use matcha_window::event::device_event::{
+        ElementState, mouse_input::PhysicalMouseButton,
+    };
+
+    struct FocusView {
+        events: Arc<Mutex<Vec<WidgetEvent>>>,
+    }
+    struct FocusWidget {
+        events: Arc<Mutex<Vec<WidgetEvent>>>,
+    }
+    impl View for FocusView {
+        type ChildData = ();
+        fn build<'a>(&'a self, _: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
+            FocusWidget {
+                events: Arc::clone(&self.events),
+            }
+        }
+    }
+    impl Widget for FocusWidget {
+        type V = FocusView;
+        fn update<'a>(&mut self, _: &'a Self::V, _: &mut DeclContext<'a, '_>) -> UpdateResult {
+            UpdateResult::empty()
+        }
+        fn hit_policy(&self) -> HitPolicy {
+            HitPolicy::OPAQUE
+        }
+        fn focus_policy(&self) -> FocusPolicy {
+            FocusPolicy::TAB_STOP
+        }
+        fn notify(&mut self, event: WidgetEvent, _: &mut Context) -> UpdateResult {
+            self.events.lock().unwrap().push(event);
+            UpdateResult::RENDER
+        }
+        fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Measured {
+            Measured::exact(bounds())
+        }
+        fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}
+        fn render(&self, _: Bounds, _: &mut Context) -> Draw {
+            Draw::default()
+        }
+    }
+
+    let event_loop = HeadlessEventLoop::new();
+    let mut ui = WindowedUi::new();
+    let now = Instant::now();
+    let events = Arc::default();
+    let view = Window::new(FocusView {
+        events: Arc::clone(&events),
+    })
+    .with_config(config("focus-restore", Some(Apply::Init([100, 80].into()))));
+    update(&mut ui, &event_loop, &view);
+    let win = ui.window_ids()[0];
+    ui.layout_window(win, now);
+
+    let mut state = DeviceEventState::default();
+    let _ = state.process(DeviceEvent::stateless(DeviceEventData::MouseInput {
+        dragging_from_primary: None,
+        dragging_from_secondary: None,
+        dragging_from_middle: None,
+        event: Some(MouseInput::Moved {
+            position: [5.0, 5.0],
+        }),
+    }));
+    let press = state
+        .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
+            dragging_from_primary: None,
+            dragging_from_secondary: None,
+            dragging_from_middle: None,
+            event: Some(MouseInput::ButtonInput {
+                state: ElementState::Pressed(0),
+                button: PhysicalMouseButton::Left,
+            }),
+        }))
+        .unwrap();
+    let _ = ui.input_window(win, &press, now);
+    events.lock().unwrap().clear();
+
+    assert_eq!(
+        ui.window_event(win, &WindowEvent::Focus(false)),
+        Some(UpdateResult::RENDER)
+    );
+    assert!(events.lock().unwrap().contains(&WidgetEvent::FocusChanged {
+        presence: FocusPresence::None,
+        reason: FocusReason::Programmatic,
+    }));
+
+    events.lock().unwrap().clear();
+    assert_eq!(
+        ui.window_event(win, &WindowEvent::Focus(true)),
+        Some(UpdateResult::RENDER)
+    );
+    assert_eq!(
+        *events.lock().unwrap(),
+        vec![WidgetEvent::FocusChanged {
+            presence: FocusPresence::Direct,
+            reason: FocusReason::Pointer,
+        }]
+    );
+}
