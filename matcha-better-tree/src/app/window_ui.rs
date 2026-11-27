@@ -12,7 +12,7 @@ use crate::context::Context;
 use crate::dpi::{scale_device_event_to_logical, window_scale_factor};
 use crate::env::{EnvMask, FrameEnv};
 use crate::pass::input::{
-    InputState, input_subtree, sync_pointer_subtree, window_focus_gained_subtree,
+    InputState, input_subtree, sync_input_state_subtree, window_focus_gained_subtree,
     window_focus_lost_subtree,
 };
 use crate::pass::layout::layout_subtree;
@@ -314,14 +314,15 @@ impl WindowedUi {
         )
     }
 
-    /// Re-synchronize pointer hover/capture/cursor state after layout or tree changes.
-    pub fn sync_pointer_window(&mut self, id: WindowId, frame_time: Instant) -> UpdateResult {
+    /// Re-synchronize pointer hover/active/capture state, validate and flush focus, and
+    /// resolve declarative cursor and IME state after layout or tree changes.
+    pub fn sync_input_state_window(&mut self, id: WindowId, frame_time: Instant) -> UpdateResult {
         let Some((content, env, platform, input)) =
             prepare_window_pass(&mut self.windows, &mut self.tree, id, frame_time)
         else {
             return UpdateResult::empty();
         };
-        sync_pointer_subtree(
+        sync_input_state_subtree(
             &mut self.tree,
             content,
             env,
@@ -340,7 +341,7 @@ impl WindowedUi {
         {
             return UpdateResult::empty();
         }
-        self.sync_pointer_window(id, frame_time)
+        self.sync_input_state_window(id, frame_time)
     }
 
     #[cfg(test)]

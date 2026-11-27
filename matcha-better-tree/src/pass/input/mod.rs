@@ -64,14 +64,14 @@ pub fn input(
     input_subtree(tree, root, event, env, platform, shared, state)
 }
 
-/// Re-synchronize pointer hover, active, and capture state, validate and drain pending focus
-/// requests, and refresh declarative cursor and IME state after layout or tree updates.
-pub fn sync_pointer(tree: &mut Tree, env: FrameEnv, services: &mut Services) -> UpdateResult {
+/// Re-synchronize pointer hover, active, and capture state, validate and flush pending focus
+/// requests, and resolve declarative cursor and IME state after layout or tree changes.
+pub fn sync_input_state(tree: &mut Tree, env: FrameEnv, services: &mut Services) -> UpdateResult {
     let Some(root) = tree.root() else {
         return UpdateResult::empty();
     };
     let (platform, shared, state) = services.input_parts_mut();
-    sync_pointer_subtree(tree, root, env, platform, shared, state)
+    sync_input_state_subtree(tree, root, env, platform, shared, state)
 }
 
 /// Forcibly release all captures and reset hover/active/cursor state when the host window loses focus.
@@ -169,7 +169,7 @@ pub(crate) fn input_subtree(
     }
 }
 
-pub(crate) fn sync_pointer_subtree(
+pub(crate) fn sync_input_state_subtree(
     tree: &mut Tree,
     root: NodeId,
     env: FrameEnv,

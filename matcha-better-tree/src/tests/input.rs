@@ -1726,11 +1726,11 @@ fn capture_lifecycle_handles_exiting_removal_type_replacement_and_focus_loss() {
     let _ = input::input(&mut tree, &mouse_event(5.0, 5.0), env, &mut services);
     assert_eq!(services.cursor_icon(), CursorIcon::Grabbing);
 
-    // Omit key 2 -> becomes Exiting; sync_pointer fires CaptureLost + HoverChanged(None) and resets cursor.
+    // Omit key 2 -> becomes Exiting; sync_input_state fires CaptureLost + HoverChanged(None) and resets cursor.
     view.children.clear();
     tree.update(&view, env, &mut services);
     notes.lock().unwrap().clear();
-    let _ = input::sync_pointer(&mut tree, env, &mut services);
+    let _ = input::sync_input_state(&mut tree, env, &mut services);
     let events = notes.lock().unwrap().clone();
     assert!(events.contains(&(2, WidgetEvent::CaptureLost)));
     assert!(events.contains(&(2, WidgetEvent::HoverChanged(PointerPresence::None))));
@@ -1782,7 +1782,7 @@ fn capture_lifecycle_handles_exiting_removal_type_replacement_and_focus_loss() {
     let alt_notes = Arc::default();
     replace_tree.update(&AltView(Arc::clone(&alt_notes)), env, &mut services);
     layout::layout(&mut replace_tree, bounds(), env, &mut services);
-    let _ = input::sync_pointer(&mut replace_tree, env, &mut services);
+    let _ = input::sync_input_state(&mut replace_tree, env, &mut services);
     // Replacement widget must NEVER receive CaptureLost or HoverChanged(None) meant for the old widget.
     assert!(alt_notes.lock().unwrap().is_empty());
 
@@ -1816,7 +1816,7 @@ fn capture_lifecycle_handles_exiting_removal_type_replacement_and_focus_loss() {
 }
 
 #[test]
-fn sync_pointer_updates_hover_and_cursor_when_widget_moves_under_stationary_pointer() {
+fn sync_input_state_updates_hover_and_cursor_when_widget_moves_under_stationary_pointer() {
     let log = Arc::default();
     let notes = Arc::default();
     let moving = InputView::node(2, &log, vec![])
@@ -1837,11 +1837,11 @@ fn sync_pointer_updates_hover_and_cursor_when_widget_moves_under_stationary_poin
     assert!(notes.lock().unwrap().is_empty());
     assert_eq!(services.cursor_icon(), CursorIcon::Default);
 
-    // Widget moves under the stationary pointer -> sync_pointer hovers it and sets Pointer cursor.
+    // Widget moves under the stationary pointer -> sync_input_state hovers it and sets Pointer cursor.
     root.children[0].placement.affine = translation(0.0, 0.0, 0.0);
     tree.update(&root, env, &mut services);
     layout::layout(&mut tree, bounds(), env, &mut services);
-    let _ = input::sync_pointer(&mut tree, env, &mut services);
+    let _ = input::sync_input_state(&mut tree, env, &mut services);
     assert_eq!(
         *notes.lock().unwrap(),
         vec![
@@ -1851,12 +1851,12 @@ fn sync_pointer_updates_hover_and_cursor_when_widget_moves_under_stationary_poin
     );
     assert_eq!(services.cursor_icon(), CursorIcon::Pointer);
 
-    // Widget moves away -> sync_pointer clears hover and resets cursor to Default.
+    // Widget moves away -> sync_input_state clears hover and resets cursor to Default.
     notes.lock().unwrap().clear();
     root.children[0].placement.affine = translation(50.0, 0.0, 0.0);
     tree.update(&root, env, &mut services);
     layout::layout(&mut tree, bounds(), env, &mut services);
-    let _ = input::sync_pointer(&mut tree, env, &mut services);
+    let _ = input::sync_input_state(&mut tree, env, &mut services);
     assert_eq!(
         *notes.lock().unwrap(),
         vec![
@@ -1900,12 +1900,12 @@ fn left_during_exclusive_capture_then_exit_clears_ancestor_hover_without_spuriou
     let _ = input::input(&mut tree, &mouse_left_event(5.0, 5.0), env, &mut services);
     assert_eq!(services.cursor_icon(), CursorIcon::Grabbing);
 
-    // Child becomes Exiting; sync_pointer releases capture and clears hover across all ancestors
+    // Child becomes Exiting; sync_input_state releases capture and clears hover across all ancestors
     // (parent must go Descendant -> None, NEVER spurious Direct while pointer is outside).
     root.children[0].children.clear();
     tree.update(&root, env, &mut services);
     notes.lock().unwrap().clear();
-    let _ = input::sync_pointer(&mut tree, env, &mut services);
+    let _ = input::sync_input_state(&mut tree, env, &mut services);
     let events = notes.lock().unwrap().clone();
     assert!(events.contains(&(3, WidgetEvent::CaptureLost)));
     assert!(events.contains(&(3, WidgetEvent::HoverChanged(PointerPresence::None))));
@@ -2192,7 +2192,7 @@ fn context_focus_requests_work_in_input_poll_update_and_are_noop_in_layout_rende
     let mut services = Services::new();
     let env = FrameEnv::default();
 
-    // Calling request_focus on initial mount (View::build) takes effect on sync_pointer.
+    // Calling request_focus on initial mount (View::build) takes effect on sync_input_state.
     let build_notes = Arc::default();
     let mut build_tree = Tree::new();
     let mut build_services = Services::new();
@@ -2205,7 +2205,7 @@ fn context_focus_requests_work_in_input_poll_update_and_are_noop_in_layout_rende
         env,
         &mut build_services,
     );
-    let _ = input::sync_pointer(&mut build_tree, env, &mut build_services);
+    let _ = input::sync_input_state(&mut build_tree, env, &mut build_services);
     assert_eq!(
         *build_notes.lock().unwrap(),
         vec![(
@@ -2222,20 +2222,20 @@ fn context_focus_requests_work_in_input_poll_update_and_are_noop_in_layout_rende
     let root = tree.root().unwrap();
     measure_test(&mut tree, root, Constraints::default(), env, &mut services);
     layout::layout(&mut tree, bounds(), env, &mut services);
-    let _ = input::sync_pointer(&mut tree, env, &mut services);
+    let _ = input::sync_input_state(&mut tree, env, &mut services);
     assert!(notes.lock().unwrap().is_empty());
 
     view.phase = PhaseCall::RenderRequest;
     tree.update(&view, env, &mut services);
     layout::layout(&mut tree, bounds(), env, &mut services);
     render::render(&mut tree, env, &mut services).unwrap();
-    let _ = input::sync_pointer(&mut tree, env, &mut services);
+    let _ = input::sync_input_state(&mut tree, env, &mut services);
     assert!(notes.lock().unwrap().is_empty());
 
-    // Calling request_focus in update takes effect on sync_pointer with Programmatic reason.
+    // Calling request_focus in update takes effect on sync_input_state with Programmatic reason.
     view.phase = PhaseCall::UpdateRequest;
     tree.update(&view, env, &mut services);
-    let _ = input::sync_pointer(&mut tree, env, &mut services);
+    let _ = input::sync_input_state(&mut tree, env, &mut services);
     assert_eq!(
         *notes.lock().unwrap(),
         vec![(
@@ -2251,7 +2251,7 @@ fn context_focus_requests_work_in_input_poll_update_and_are_noop_in_layout_rende
     notes.lock().unwrap().clear();
     view.phase = PhaseCall::UpdateRelease;
     tree.update(&view, env, &mut services);
-    let _ = input::sync_pointer(&mut tree, env, &mut services);
+    let _ = input::sync_input_state(&mut tree, env, &mut services);
     assert_eq!(
         *notes.lock().unwrap(),
         vec![(
@@ -2263,12 +2263,12 @@ fn context_focus_requests_work_in_input_poll_update_and_are_noop_in_layout_rende
         )]
     );
 
-    // Calling request_focus in poll takes effect on sync_pointer.
+    // Calling request_focus in poll takes effect on sync_input_state.
     notes.lock().unwrap().clear();
     view.phase = PhaseCall::PollRequest;
     tree.update(&view, env, &mut services);
     let _ = poll::poll(&mut tree, env, &mut services);
-    let _ = input::sync_pointer(&mut tree, env, &mut services);
+    let _ = input::sync_input_state(&mut tree, env, &mut services);
     assert_eq!(
         *notes.lock().unwrap(),
         vec![(
@@ -2354,11 +2354,11 @@ fn focus_falls_back_to_parent_on_exit_removal_or_replacement_and_survives_ancest
         &mut services,
     );
 
-    // Omit leaf -> leaf becomes Exiting; sync_pointer falls back to focusable parent (2).
+    // Omit leaf -> leaf becomes Exiting; sync_input_state falls back to focusable parent (2).
     root.children[0].children.clear();
     tree.update(&root, env, &mut services);
     notes.lock().unwrap().clear();
-    let _ = input::sync_pointer(&mut tree, env, &mut services);
+    let _ = input::sync_input_state(&mut tree, env, &mut services);
     let focus_events: Vec<_> = notes
         .lock()
         .unwrap()
@@ -2500,7 +2500,7 @@ fn focus_falls_back_to_parent_on_exit_removal_or_replacement_and_survives_ancest
         &mut anc_services,
     );
     layout::layout(&mut anc_tree, bounds(), env, &mut anc_services);
-    let _ = input::sync_pointer(&mut anc_tree, env, &mut anc_services);
+    let _ = input::sync_input_state(&mut anc_tree, env, &mut anc_services);
     let anc_focus: Vec<_> = anc_notes
         .lock()
         .unwrap()
@@ -3101,7 +3101,7 @@ fn declarative_ime_follows_focused_widget_window_focus_and_transforms_local_area
     let env = FrameEnv::default();
 
     // Unfocused initially -> IME disabled.
-    let _ = input::sync_pointer(&mut tree, env, &mut services);
+    let _ = input::sync_input_state(&mut tree, env, &mut services);
     assert!(!services.is_ime_allowed());
     assert_eq!(services.ime_cursor_area(), None);
 
