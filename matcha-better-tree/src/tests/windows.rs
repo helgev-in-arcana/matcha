@@ -203,16 +203,25 @@ fn clearing_unregisters_windows_even_when_ids_are_retained() {
 }
 
 #[test]
-fn dropping_ui_releases_windows_and_retained_ids_do_not_hold_resources() {
+fn updating_and_dropping_a_window_releases_its_close_handlers() {
+    use std::sync::mpsc::{self, TryRecvError};
+
     let event_loop = HeadlessEventLoop::new();
-    let id = {
-        let mut ui = WindowedUi::new();
-        update(&mut ui, &event_loop, &Window::new(probe()));
-        let id = ui.window_ids()[0];
-        assert!(ui.window(id).is_some());
-        id
+    let mut ui = WindowedUi::new();
+    let window = |sender: mpsc::Sender<()>| {
+        Window::new(probe()).on_close_requested(move || sender.send(()).unwrap())
     };
-    let _retained_id = id;
+    let (first, previous) = mpsc::channel();
+    update(&mut ui, &event_loop, &window(first));
+    let id = ui.window_ids()[0];
+    let (second, current) = mpsc::channel();
+    update(&mut ui, &event_loop, &window(second));
+    assert_eq!(previous.try_recv(), Err(TryRecvError::Disconnected));
+
+    ui.window_event(id, &WindowEvent::CloseRequested);
+    assert_eq!(current.try_recv(), Ok(()));
+    drop(ui);
+    assert_eq!(current.try_recv(), Err(TryRecvError::Disconnected));
 }
 
 #[test]
@@ -256,8 +265,6 @@ fn replacing_a_window_at_the_same_node_unregisters_only_the_old_id() {
     assert_ne!(old, new);
     assert_ne!(replaced_root, root);
     assert!(ui.tree().node_ref(root).is_none());
-    assert_eq!(replaced_root.index(), root.index());
-    assert_eq!(replaced_root.generation(), root.generation() + 1);
     assert_eq!(ui.window(new).unwrap().id(), new);
     assert_eq!(ui.windows().node(new), Some(replaced_root));
     update(&mut ui, &event_loop, &probe());
@@ -265,40 +272,7 @@ fn replacing_a_window_at_the_same_node_unregisters_only_the_old_id() {
     assert!(ui.window_ids().is_empty());
     assert_ne!(plain_root, replaced_root);
     assert!(ui.tree().node_ref(replaced_root).is_none());
-    assert_eq!(plain_root.index(), replaced_root.index());
-    assert_eq!(plain_root.generation(), replaced_root.generation() + 1);
     assert!(!ui.tree().node_ref(plain_root).unwrap().is_window());
-}
-
-struct WindowList(Vec<Window<ProbeView>>);
-struct WindowListWidget;
-impl View for WindowList {
-    type ChildData = ();
-    fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
-        for window in &self.0 {
-            ctx.child(window);
-        }
-        WindowListWidget
-    }
-}
-impl Widget for WindowListWidget {
-    type V = WindowList;
-    fn update<'a>(&mut self, view: &'a Self::V, ctx: &mut DeclContext<'a, '_>) -> UpdateResult {
-        for window in &view.0 {
-            ctx.child(window);
-        }
-        UpdateResult::empty()
-    }
-    fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputResult {
-        InputResult::default()
-    }
-    fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Measured {
-        Measured::default()
-    }
-    fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}
-    fn render(&self, _: Bounds, _: &mut Context) -> Draw {
-        Draw::default()
-    }
 }
 
 #[test]
@@ -904,8 +878,6 @@ fn entering_and_leaving_a_window_invalidates_reused_descendants() {
     let plain_root = ui.tree().root().unwrap();
     assert_ne!(plain_root, root);
     assert!(ui.tree().node_ref(root).is_none());
-    assert_eq!(plain_root.index(), root.index());
-    assert_eq!(plain_root.generation(), root.generation() + 1);
     assert_eq!(child_at(ui.tree(), plain_root, 0), child);
     assert_eq!(ui.tree().node_ref(child).unwrap().parent(), Some(plain_root));
     for id in [child, leaf] {

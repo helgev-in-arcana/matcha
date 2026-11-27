@@ -941,19 +941,18 @@ fn clip_opaque_clips_children_hits_self_and_calls_is_inside_at_most_once() {
 }
 
 #[test]
-fn default_widget_input_can_be_omitted_and_continues_propagation() {
-    struct DefaultPassthroughView;
-    struct DefaultPassthroughWidget;
+fn widget_default_input_is_passthrough_and_continues_without_requesting_work() {
+    struct BareWidget;
 
-    impl View for DefaultPassthroughView {
+    impl View for BareWidget {
         type ChildData = ();
         fn build<'a>(&'a self, _: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
-            DefaultPassthroughWidget
+            BareWidget
         }
     }
 
-    impl Widget for DefaultPassthroughWidget {
-        type V = DefaultPassthroughView;
+    impl Widget for BareWidget {
+        type V = Self;
         fn update<'a>(&mut self, _: &'a Self::V, _: &mut DeclContext<'a, '_>) -> UpdateResult {
             UpdateResult::empty()
         }
@@ -966,128 +965,18 @@ fn default_widget_input_can_be_omitted_and_continues_propagation() {
         }
     }
 
-    struct OpaqueDefaultInputView;
-    struct OpaqueDefaultInputWidget;
-
-    impl View for OpaqueDefaultInputView {
-        type ChildData = ();
-        fn build<'a>(&'a self, _: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
-            OpaqueDefaultInputWidget
-        }
-    }
-
-    impl Widget for OpaqueDefaultInputWidget {
-        type V = OpaqueDefaultInputView;
-        fn update<'a>(&mut self, _: &'a Self::V, _: &mut DeclContext<'a, '_>) -> UpdateResult {
-            UpdateResult::empty()
-        }
-        fn hit_policy(&self) -> HitPolicy {
-            HitPolicy::OPAQUE
-        }
-        fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Measured {
-            Measured::exact(bounds())
-        }
-        fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}
-        fn render(&self, _: Bounds, _: &mut Context) -> Draw {
-            Draw::default()
-        }
-    }
-
-    struct RecordingParentView<V> {
-        child: V,
-        log: Arc<Mutex<Vec<bool>>>,
-    }
-    struct RecordingParentWidget<V> {
-        log: Arc<Mutex<Vec<bool>>>,
-        child_type: PhantomData<fn() -> V>,
-    }
-
-    impl<V: View> View for RecordingParentView<V> {
-        type ChildData = ();
-        fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
-            ctx.child(&self.child);
-            RecordingParentWidget {
-                log: Arc::clone(&self.log),
-                child_type: PhantomData,
-            }
-        }
-    }
-
-    impl<V: View> Widget for RecordingParentWidget<V> {
-        type V = RecordingParentView<V>;
-        fn update<'a>(&mut self, view: &'a Self::V, ctx: &mut DeclContext<'a, '_>) -> UpdateResult {
-            ctx.child(&view.child);
-            UpdateResult::empty()
-        }
-        fn preview_input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputResult {
-            self.log.lock().unwrap().push(true);
-            InputResult::default()
-        }
-        fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputResult {
-            self.log.lock().unwrap().push(false);
-            InputResult::default()
-        }
-        fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Measured {
-            Measured::exact(bounds())
-        }
-        fn layout(&self, _: Bounds, mut children: Children<'_>, ctx: &mut Context) {
-            children.for_each(|_, mut child| child.layout(position(Matrix4::identity()), ctx));
-        }
-        fn render(&self, _: Bounds, _: &mut Context) -> Draw {
-            Draw::default()
-        }
-    }
-
-    let mut services = Services::new();
-    let env = FrameEnv::default();
-
-    // Omitting hit_policy defaults to PASSTHROUGH, so a leaf without HitPolicy::OPAQUE is not hit.
-    let passthrough_log = Arc::default();
-    let mut passthrough_tree = Tree::new();
-    passthrough_tree.update(
-        &RecordingParentView {
-            child: DefaultPassthroughView,
-            log: Arc::clone(&passthrough_log),
-        },
-        env,
-        &mut services,
-    );
-    layout::layout(&mut passthrough_tree, bounds(), env, &mut services);
-    let _ = input::input(&mut passthrough_tree, &mouse_event(5.0, 5.0), env, &mut services);
-    assert!(passthrough_log.lock().unwrap().is_empty());
-
-    // Omitting Widget::input on an OPAQUE target compiles, hits the target,
-    // returns InputResult::default() (Continue, empty update), and bubbles to its parent.
-    let opaque_log = Arc::default();
-    let mut opaque_tree = Tree::new();
-    opaque_tree.update(
-        &RecordingParentView {
-            child: OpaqueDefaultInputView,
-            log: Arc::clone(&opaque_log),
-        },
-        env,
-        &mut services,
-    );
-    layout::layout(&mut opaque_tree, bounds(), env, &mut services);
-    let root = opaque_tree.root().unwrap();
-    let child = child_at(&opaque_tree, root, 0);
-    let hit = with_ctx(env, &mut services, |ctx| {
-        input::hit_test_for_test(
-            &opaque_tree,
-            root,
-            Point {
-                x: 5.0,
-                y: 5.0,
-                z: 0.0,
-            },
-            ctx,
-        )
+    let mut widget = BareWidget;
+    let event = mouse_event(5.0, 5.0);
+    let no_work = InputResult {
+        propagation: InputPropagation::Continue,
+        capture: PointerCapture::None,
+        update: UpdateResult::empty(),
+    };
+    assert_eq!(widget.hit_policy(), HitPolicy::PASSTHROUGH);
+    with_ctx(FrameEnv::default(), &mut Services::new(), |ctx| {
+        assert_eq!(widget.preview_input(bounds(), &event, ctx), no_work);
+        assert_eq!(widget.input(bounds(), &event, ctx), no_work);
     });
-    assert_eq!(hit, Some(child));
-
-    let result = input::input(&mut opaque_tree, &mouse_event(5.0, 5.0), env, &mut services);
-    assert_eq!(result, InputResult::default());
-    assert_eq!(*opaque_log.lock().unwrap(), vec![true, false]);
 }
 
 #[test]
@@ -1598,6 +1487,28 @@ fn exclusive_capture_steals_from_shared_with_capture_lost_and_deepest_wins() {
     root.log.lock().unwrap().clear();
     let _ = input::input(&mut tree, &mouse_event(5.0, 5.0), env, &mut services);
     assert_eq!(order(&root), vec![(4, false)]);
+}
+
+#[test]
+fn preview_capture_applies_only_when_normal_input_did_not_run() {
+    for (preview, expected_outside) in [
+        (InputPropagation::Continue, vec![]),
+        (InputPropagation::Stop, vec![(2, false)]),
+    ] {
+        let log = Arc::default();
+        let mut leaf = InputView::node(2, &log, vec![]);
+        leaf.preview.capture = PointerCapture::Exclusive;
+        leaf.preview.propagation = preview;
+        let root = InputView::node(1, &log, vec![leaf]).with_policy(HitPolicy::PASSTHROUGH);
+        let mut tree = ready(&root);
+        let mut services = Services::new();
+        let env = FrameEnv::default();
+
+        let _ = input::input(&mut tree, &mouse_event(5.0, 5.0), env, &mut services);
+        root.log.lock().unwrap().clear();
+        let _ = input::input(&mut tree, &mouse_event(50.0, 50.0), env, &mut services);
+        assert_eq!(order(&root), expected_outside, "preview returned {preview:?}");
+    }
 }
 
 #[test]

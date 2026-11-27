@@ -7,53 +7,7 @@ use crate::app::window_ui::WindowedUi;
 use crate::window::Window;
 use crate::window::config::{Apply, WindowConfig};
 
-struct LocalViewportProbe(Arc<Mutex<Observations>>);
-struct LocalViewportProbeWidget(Arc<Mutex<Observations>>);
-
-impl View for LocalViewportProbe {
-    type ChildData = ();
-
-    fn build<'a>(&'a self, _: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
-        LocalViewportProbeWidget(Arc::clone(&self.0))
-    }
-}
-
-impl Widget for LocalViewportProbeWidget {
-    type V = LocalViewportProbe;
-
-    fn update<'a>(&mut self, view: &'a Self::V, _: &mut DeclContext<'a, '_>) -> UpdateResult {
-        self.0 = Arc::clone(&view.0);
-        UpdateResult::empty()
-    }
-
-    fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputResult {
-        InputResult::default()
-    }
-
-    fn measure(&self, _: Constraints, _: Children<'_>, ctx: &mut Context) -> Measured {
-        record_scope(&self.0, "measure", ctx);
-        self.0.lock().unwrap().measure_calls += 1;
-        Measured::exact(Bounds {
-            x: ctx.viewport_size()[0],
-            ..bounds()
-        })
-    }
-
-    fn layout(&self, bounds: Bounds, _: Children<'_>, ctx: &mut Context) {
-        record_scope(&self.0, "layout", ctx);
-        let mut observations = self.0.lock().unwrap();
-        observations.layout_calls += 1;
-        observations.layout_bounds.push(bounds);
-    }
-
-    fn render(&self, _: Bounds, ctx: &mut Context) -> Draw {
-        record_scope(&self.0, "render", ctx);
-        self.0.lock().unwrap().render_calls += 1;
-        Draw::default()
-    }
-}
-
-struct LocalViewportParent(LocalViewportProbe);
+struct LocalViewportParent(ViewportWidthView);
 struct LocalViewportParentWidget;
 
 impl View for LocalViewportParent {
@@ -107,7 +61,7 @@ impl Widget for LocalViewportParentWidget {
 fn local_viewport_keys_child_geometry_inside_a_resized_window() {
     let observed = Arc::new(Mutex::new(Observations::default()));
     let view =
-        Window::new(LocalViewportParent(LocalViewportProbe(observed.clone()))).with_config(
+        Window::new(LocalViewportParent(ViewportWidthView(observed.clone()))).with_config(
             WindowConfig {
                 inner_size: Some(Apply::Init([100, 80].into())),
                 ..WindowConfig::default()

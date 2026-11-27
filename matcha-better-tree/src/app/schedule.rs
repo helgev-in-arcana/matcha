@@ -45,11 +45,6 @@ impl PollSchedule {
             .fold(NextPoll::Wait, NextPoll::merge)
             .into()
     }
-
-    #[cfg(test)]
-    pub fn is_empty(&self) -> bool {
-        self.requests.is_empty()
-    }
 }
 
 impl From<NextPoll> for ControlFlow {
@@ -97,14 +92,6 @@ impl SurfaceState {
         match self {
             Self::Suspended => ControlFlow::Wait,
             Self::Active(schedule) => schedule.control_flow(),
-        }
-    }
-
-    #[cfg(test)]
-    pub fn is_schedule_empty(&self) -> bool {
-        match self {
-            Self::Suspended => true,
-            Self::Active(schedule) => schedule.is_empty(),
         }
     }
 }

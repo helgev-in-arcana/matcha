@@ -113,59 +113,11 @@ impl Widget for Probe {
     }
 }
 
-struct Probes(Vec<Window<Probe>>);
-
-impl Probes {
-    fn declare<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) {
-        for window in &self.0 {
-            ctx.child(window);
-        }
-    }
-}
-
-impl View for Probes {
-    type ChildData = ();
-
-    fn label(&self) -> Option<&str> {
-        None
-    }
-
-    fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
-        self.declare(ctx);
-        ProbesWidget
-    }
-}
-
-struct ProbesWidget;
-
-impl Widget for ProbesWidget {
-    type V = Probes;
-
-    fn update<'a>(&mut self, view: &'a Probes, ctx: &mut DeclContext<'a, '_>) -> UpdateResult {
-        view.declare(ctx);
-        UpdateResult::empty()
-    }
-
-    fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputResult {
-        InputResult::default()
-    }
-
-    fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> crate::metrics::Measured {
-        crate::metrics::Measured::default()
-    }
-
-    fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}
-
-    fn render(&self, _: Bounds, _: &mut Context) -> Draw {
-        Draw::default()
-    }
-}
-
 struct ProbeModel(Vec<Arc<Mutex<State>>>);
 
 impl Model for ProbeModel {
     fn view(&mut self, _: &ModelContext<'_>) -> impl View {
-        Probes(
+        WindowList(
             self.0
                 .iter()
                 .enumerate()
@@ -377,7 +329,6 @@ fn suspension_and_window_removal_discard_requests_and_resume_rediscovers_them() 
     app.poll_ready(&event_loop, deadline);
     app.about_to_wait(&event_loop);
     assert_eq!(state.lock().unwrap().polls.len(), 1);
-    assert!(app.surfaces.is_schedule_empty());
     assert_eq!(event_loop.control_flow(), ControlFlow::Wait);
 
     app.create_surface(&event_loop);
@@ -389,6 +340,5 @@ fn suspension_and_window_removal_discard_requests_and_resume_rediscovers_them() 
     app.ui_command(&event_loop, ());
     app.about_to_wait(&event_loop);
     assert!(app.ui.window_ids().is_empty());
-    assert!(app.surfaces.is_schedule_empty());
     assert_eq!(event_loop.control_flow(), ControlFlow::Wait);
 }

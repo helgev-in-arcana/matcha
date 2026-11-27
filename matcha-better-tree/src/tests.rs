@@ -112,6 +112,52 @@ impl Widget for ProbeWidget {
     }
 }
 
+struct ViewportWidthView(Arc<Mutex<Observations>>);
+struct ViewportWidthWidget(Arc<Mutex<Observations>>);
+
+impl View for ViewportWidthView {
+    type ChildData = ();
+
+    fn build<'a>(&'a self, _: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
+        ViewportWidthWidget(Arc::clone(&self.0))
+    }
+}
+
+impl Widget for ViewportWidthWidget {
+    type V = ViewportWidthView;
+
+    fn update<'a>(&mut self, view: &'a Self::V, _: &mut DeclContext<'a, '_>) -> UpdateResult {
+        self.0 = Arc::clone(&view.0);
+        UpdateResult::empty()
+    }
+
+    fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputResult {
+        InputResult::default()
+    }
+
+    fn measure(&self, _: Constraints, _: Children<'_>, ctx: &mut Context) -> Measured {
+        record_scope(&self.0, "measure", ctx);
+        self.0.lock().unwrap().measure_calls += 1;
+        Measured::exact(Bounds {
+            x: ctx.viewport_size()[0],
+            ..bounds()
+        })
+    }
+
+    fn layout(&self, bounds: Bounds, _: Children<'_>, ctx: &mut Context) {
+        record_scope(&self.0, "layout", ctx);
+        let mut observations = self.0.lock().unwrap();
+        observations.layout_calls += 1;
+        observations.layout_bounds.push(bounds);
+    }
+
+    fn render(&self, _: Bounds, ctx: &mut Context) -> Draw {
+        record_scope(&self.0, "render", ctx);
+        self.0.lock().unwrap().render_calls += 1;
+        Draw::default()
+    }
+}
+
 struct ContainerView<V> {
     child: V,
     child_position: Position,
@@ -693,4 +739,45 @@ fn non_pointer_input_waits_for_a_separate_delivery_route() {
     );
     let observations = observations.lock().unwrap();
     assert!(observations.events.is_empty());
+}
+
+/// Declares each native window directly under a common root.
+pub(crate) struct WindowList<V: View>(pub Vec<crate::window::Window<V>>);
+
+impl<V: View> WindowList<V> {
+    fn declare<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) {
+        for window in &self.0 {
+            ctx.child(window);
+        }
+    }
+}
+
+impl<V: View> View for WindowList<V> {
+    type ChildData = ();
+
+    fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
+        self.declare(ctx);
+        WindowListWidget(PhantomData)
+    }
+}
+
+struct WindowListWidget<V>(PhantomData<fn() -> V>);
+
+impl<V: View> Widget for WindowListWidget<V> {
+    type V = WindowList<V>;
+
+    fn update<'a>(&mut self, view: &'a Self::V, ctx: &mut DeclContext<'a, '_>) -> UpdateResult {
+        view.declare(ctx);
+        UpdateResult::empty()
+    }
+
+    fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Measured {
+        Measured::default()
+    }
+
+    fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}
+
+    fn render(&self, _: Bounds, _: &mut Context) -> Draw {
+        Draw::default()
+    }
 }
