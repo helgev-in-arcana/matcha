@@ -20,10 +20,7 @@ pub fn window_scale_factor(window: &OsWindow) -> f64 {
 
 pub fn logical_size_from_physical(physical_size: [u32; 2], scale_factor: f64) -> [f32; 2] {
     let scale = normalize_scale_factor(scale_factor);
-    [
-        (f64::from(physical_size[0]) / scale) as f32,
-        (f64::from(physical_size[1]) / scale) as f32,
-    ]
+    physical_size.map(|pixels| (f64::from(pixels) / scale) as f32)
 }
 
 pub fn scale_ime_cursor_area(
@@ -32,10 +29,7 @@ pub fn scale_ime_cursor_area(
     scale_factor: f64,
 ) -> ([f32; 2], [f32; 2]) {
     let scale = normalize_scale_factor(scale_factor) as f32;
-    (
-        [position[0] * scale, position[1] * scale],
-        [size[0] * scale, size[1] * scale],
-    )
+    (position.map(|v| v * scale), size.map(|v| v * scale))
 }
 
 pub fn scale_device_event_to_logical(event: &DeviceEvent, scale_factor: f64) -> DeviceEvent {

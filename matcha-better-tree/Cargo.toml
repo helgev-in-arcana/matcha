@@ -16,7 +16,7 @@ plain-renderer = { workspace = true }
 wgpu = { workspace = true }
 
 # math
-nalgebra = { features = ["bytemuck"], workspace = true }
+nalgebra.workspace = true
 
 # other
 async-channel = { workspace = true }
@@ -39,7 +39,6 @@ cfg_aliases = { workspace = true }
 matcha-window = { path = "../matcha-window", default-features = false, features = ["headless"] }
 render-interface = { workspace = true, features = ["scene-builder"] }
 futures = { workspace = true }
-bytemuck = { workspace = true }
 
 [[example]]
 name = "poll_animation"

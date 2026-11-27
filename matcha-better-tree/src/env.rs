@@ -40,11 +40,7 @@ impl FrameEnv {
     }
 
     pub(crate) fn bounds(self) -> Bounds {
-        Bounds {
-            x: self.viewport_size[0],
-            y: self.viewport_size[1],
-            z: 0.0,
-        }
+        Bounds::xy(self.viewport_size[0], self.viewport_size[1])
     }
 }
 
