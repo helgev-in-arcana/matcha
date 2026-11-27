@@ -79,10 +79,13 @@ impl<'a> Context<'a> {
         self
     }
 
+    pub(crate) fn with_focus_node(mut self, node: NodeId) -> Self {
+        self.focus_node = Some(node);
+        self
+    }
+
     pub(crate) fn for_focus_node(&mut self, node: NodeId) -> Context<'_> {
-        let mut ctx = self.reborrow();
-        ctx.focus_node = Some(node);
-        ctx
+        self.reborrow().with_focus_node(node)
     }
 
     pub(crate) fn take_pending_focus(&mut self) -> Option<PendingFocusRequest> {

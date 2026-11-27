@@ -9,7 +9,7 @@ use crate::services::Services;
 use crate::window::config::WindowSpec;
 
 /// Host hooks supplied during reconciliation to handle window scopes and services.
-pub(crate) trait ReconcileHost {
+pub trait ReconcileHost {
     fn widget_context(&mut self, env: FrameEnv) -> Context<'_>;
 
     /// Enter a window declaration's scope, returning its child environment when live.
@@ -26,7 +26,7 @@ pub(crate) trait ReconcileHost {
     fn remove_window(&mut self, node: NodeId);
 }
 
-pub(crate) struct ReconcileCtx<'a> {
+pub struct ReconcileCtx<'a> {
     host: &'a mut dyn ReconcileHost,
     env: FrameEnv,
     can_poll: bool,
@@ -45,8 +45,8 @@ impl<'a> ReconcileCtx<'a> {
         self.host
     }
 
-    pub fn widget_context(&mut self) -> Context<'_> {
-        self.host.widget_context(self.env)
+    pub fn node_context(&mut self, node: NodeId) -> Context<'_> {
+        self.host.widget_context(self.env).with_focus_node(node)
     }
 
     pub fn can_poll(&self) -> bool {

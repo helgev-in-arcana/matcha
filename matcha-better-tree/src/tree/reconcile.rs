@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use super::Tree;
 use super::mount::{AnyView, AnyWidget};
-use super::node::UiKey;
+use super::node::{UiKey, UiNode};
 use crate::arena::Id as NodeId;
 use crate::context::Context;
 use crate::env::FrameEnv;
@@ -22,22 +22,26 @@ use host::{ReconcileCtx, ReconcileHost, StandaloneHost};
 // - Unkeyed siblings of the same type are matched by order of appearance. Reordering them moves
 //   their state with the position, not with the view; give them explicit keys to reorder.
 
+enum DeclarationMode {
+    Build(WidgetPhase),
+    Update,
+}
+
 /// Context-free reconciliation data, retained after the observed callback returns.
 pub(super) struct Declaration<'a, P> {
     current: NodeId,
     old_children: Vec<Candidate>,
     queued: Vec<QueuedView<'a, P>>,
-    // Only build may choose how its node first participates.
-    initial_phase: Option<WidgetPhase>,
+    mode: DeclarationMode,
     can_poll: bool,
     window: Option<WindowSpec<'a>>,
 }
 
 pub(crate) struct Candidate {
-    pub key: UiKey,
-    pub node: NodeId,
-    pub index: usize,
-    pub exiting: bool,
+    key: UiKey,
+    node: NodeId,
+    index: usize,
+    exiting: bool,
 }
 
 struct Reconciled {
@@ -55,24 +59,37 @@ struct QueuedView<'a, P> {
 }
 
 impl<'a, P> Declaration<'a, P> {
-    pub fn new(
-        current: NodeId,
-        old_children: Vec<Candidate>,
-        initial_phase: Option<WidgetPhase>,
-        can_poll: bool,
-    ) -> Self {
+    pub fn for_build(current: NodeId, old_children: Vec<Candidate>, can_poll: bool) -> Self {
         Self {
             current,
             old_children,
             queued: Vec::new(),
-            initial_phase,
+            mode: DeclarationMode::Build(WidgetPhase::Active),
             can_poll,
             window: None,
         }
     }
 
-    pub fn initial_phase(&self) -> Option<WidgetPhase> {
-        self.initial_phase
+    pub fn for_update(current: NodeId, old_children: Vec<Candidate>, can_poll: bool) -> Self {
+        Self {
+            current,
+            old_children,
+            queued: Vec::new(),
+            mode: DeclarationMode::Update,
+            can_poll,
+            window: None,
+        }
+    }
+
+    pub fn build_phase(&self) -> WidgetPhase {
+        match self.mode {
+            DeclarationMode::Build(phase) => phase,
+            DeclarationMode::Update => unreachable!("build_phase called on update declaration"),
+        }
+    }
+
+    fn is_update(&self) -> bool {
+        matches!(self.mode, DeclarationMode::Update)
     }
 
     pub fn is_window(&self) -> bool {
@@ -81,7 +98,7 @@ impl<'a, P> Declaration<'a, P> {
 
     pub fn context<'env>(
         &'env mut self,
-        context: &'env mut Context<'env>,
+        context: &'env mut Context<'_>,
     ) -> DeclContext<'a, 'env, P> {
         DeclContext {
             declaration: self,
@@ -113,7 +130,7 @@ impl<'a, P> Declaration<'a, P> {
         }
         // Only a surviving parent's ordinary child links can be kept until poll.
         // A replaced parent loses its typed links.
-        let can_exit = self.initial_phase.is_none() && rec.can_poll();
+        let can_exit = self.is_update() && rec.can_poll();
         self.reconcile_children(tree, rec, links, can_exit)
     }
 
@@ -175,7 +192,7 @@ impl<'a, P> Declaration<'a, P> {
             *links = declared;
         }
         active_changed |= tree.participating_ids(links).ne(previous_active);
-        if active_changed && self.initial_phase.is_none() {
+        if active_changed && matches!(self.mode, DeclarationMode::Update) {
             tree.node_ref_mut(self.current)
                 .expect("mounted parent")
                 .mark_active_children_changed();
@@ -233,7 +250,7 @@ impl<'a, 'env, P> DeclContext<'a, 'env, P> {
     /// Has no effect in `Widget::update`.
     pub fn start_inactive(&mut self) {
         if self.declaration.can_poll
-            && let Some(phase) = &mut self.declaration.initial_phase
+            && let DeclarationMode::Build(phase) = &mut self.declaration.mode
         {
             *phase = WidgetPhase::PendingEnter;
         }
@@ -329,6 +346,25 @@ impl Tree {
         }
     }
 
+    fn build_node(
+        &mut self,
+        parent: Option<NodeId>,
+        id: NodeId,
+        view: &dyn AnyView,
+        old_children: Vec<Candidate>,
+        rec: &mut ReconcileCtx<'_>,
+    ) -> UiNode {
+        let built = view.build_body(self, id, old_children, rec);
+        UiNode::new(
+            view.label().map(str::to_owned),
+            view.ui_key(),
+            parent,
+            built.kind,
+            built.phase,
+            built.body,
+        )
+    }
+
     fn build_new(
         &mut self,
         parent: Option<NodeId>,
@@ -338,7 +374,7 @@ impl Tree {
         let id = self.nodes.reserve();
         // Explicit two-phase allocation: the parent ID exists while children are built,
         // but a reserved node is not yet observable through get/get_mut.
-        let node = view.build_node(self, parent, id, Vec::new(), rec);
+        let node = self.build_node(parent, id, view, Vec::new(), rec);
         self.nodes
             .insert_reserved(id, node)
             .unwrap_or_else(|_| panic!("new node must fill its current reservation"));
@@ -417,7 +453,7 @@ impl Tree {
                     .expect("live surviving child")
                     .set_parent(Some(new_id));
             }
-            let node = view.build_node(self, parent, new_id, old_children, rec);
+            let node = self.build_node(parent, new_id, view, old_children, rec);
             let environment_changed = was_window || node.is_window();
             self.nodes
                 .insert_reserved(new_id, node)

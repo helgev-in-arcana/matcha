@@ -6,7 +6,7 @@ use matcha_window::event::device_event::DeviceEvent;
 use matcha_window::window::CursorIcon;
 
 use super::Tree;
-use super::node::{NodeKind, UiKey, UiNode};
+use super::node::{NodeKind, UiKey};
 use super::reconcile::host::ReconcileCtx;
 use super::reconcile::{Candidate, Declaration};
 use crate::arena::Id as NodeId;
@@ -47,17 +47,22 @@ impl<W: Widget> Mounted<W> {
     }
 }
 
+pub struct BuiltBody {
+    pub(super) kind: NodeKind,
+    pub(super) phase: WidgetPhase,
+    pub(super) body: Box<dyn AnyWidget>,
+}
+
 pub trait AnyView: Any {
     fn label(&self) -> Option<&str>;
     fn ui_key(&self) -> UiKey;
-    fn build_node(
+    fn build_body(
         &self,
         tree: &mut Tree,
-        parent: Option<NodeId>,
         id: NodeId,
         old_children: Vec<Candidate>,
         rec: &mut ReconcileCtx<'_>,
-    ) -> UiNode;
+    ) -> BuiltBody;
 }
 
 impl<V: View> AnyView for V {
@@ -72,26 +77,16 @@ impl<V: View> AnyView for V {
         }
     }
 
-    fn build_node(
+    fn build_body(
         &self,
         tree: &mut Tree,
-        parent: Option<NodeId>,
         id: NodeId,
         old_children: Vec<Candidate>,
         rec: &mut ReconcileCtx<'_>,
-    ) -> UiNode {
-        let label = View::label(self).map(str::to_owned);
-        let key = self.ui_key();
-        let mut declaration =
-            Declaration::new(id, old_children, Some(WidgetPhase::Active), rec.can_poll());
-        let widget = {
-            let mut ctx = rec.widget_context();
-            let mut node_ctx = ctx.for_focus_node(id);
-            self.build(&mut declaration.context(&mut node_ctx))
-        };
-        let phase = declaration
-            .initial_phase()
-            .expect("build supplies initial phase");
+    ) -> BuiltBody {
+        let mut declaration = Declaration::for_build(id, old_children, rec.can_poll());
+        let widget = self.build(&mut declaration.context(&mut rec.node_context(id)));
+        let phase = declaration.build_phase();
         let kind = if declaration.is_window() {
             NodeKind::Window
         } else {
@@ -103,7 +98,11 @@ impl<V: View> AnyView for V {
             z_order: Vec::new(),
         };
         mounted.finish_declaration(declaration, tree, rec);
-        UiNode::new(label, key, parent, kind, phase, Box::new(mounted))
+        BuiltBody {
+            kind,
+            phase,
+            body: Box::new(mounted),
+        }
     }
 }
 
@@ -188,13 +187,10 @@ impl<W: Widget> AnyWidget for Mounted<W> {
     ) -> Option<UpdateResult> {
         let view = (view as &dyn Any).downcast_ref::<W::V>()?;
         let old_children = tree.child_candidates(self);
-        let mut declaration = Declaration::new(id, old_children, None, rec.can_poll());
-        let mut result = {
-            let mut ctx = rec.widget_context();
-            let mut node_ctx = ctx.for_focus_node(id);
-            self.widget
-                .update(view, &mut declaration.context(&mut node_ctx))
-        };
+        let mut declaration = Declaration::for_update(id, old_children, rec.can_poll());
+        let mut result = self
+            .widget
+            .update(view, &mut declaration.context(&mut rec.node_context(id)));
         if self.finish_declaration(declaration, tree, rec) {
             result |= UpdateResult::LAYOUT;
         }

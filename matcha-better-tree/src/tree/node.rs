@@ -7,8 +7,8 @@ use nalgebra::{Matrix4, Vector4};
 use super::caches::{InvalidatedCaches, NodeCaches};
 use super::mount::AnyWidget;
 use crate::arena::Id as NodeId;
-use crate::env::EnvMask;
-use crate::metrics::{Bounds, Point, Position};
+use crate::env::{EnvMask, GeometryEnvironment};
+use crate::metrics::{Bounds, Constraints, Measured, Point, Position};
 use crate::widget::draw::Draw;
 use crate::widget::lifecycle::{PollInfo, UpdateResult, WidgetPhase};
 
@@ -218,12 +218,37 @@ impl UiNode {
             .is_some_and(|placement| self.caches.has_layout_for(placement.bounds()))
     }
 
+    #[cfg(test)]
     pub fn caches(&self) -> &NodeCaches {
         &self.caches
     }
 
-    pub fn caches_mut(&mut self) -> &mut NodeCaches {
-        &mut self.caches
+    pub fn cached_measure(
+        &self,
+        constraints: Constraints,
+        env: &GeometryEnvironment,
+    ) -> Option<(Measured, EnvMask)> {
+        self.caches.cached_measure(constraints, env)
+    }
+
+    pub fn store_measure(
+        &mut self,
+        constraints: Constraints,
+        env: GeometryEnvironment,
+        measured: Measured,
+        dependencies: EnvMask,
+        placed_children: bool,
+    ) -> EnvMask {
+        self.caches
+            .store_measure(constraints, env, measured, dependencies, placed_children)
+    }
+
+    pub fn cached_layout(&self, bounds: Bounds, env: &GeometryEnvironment) -> Option<EnvMask> {
+        self.caches.cached_layout(bounds, env)
+    }
+
+    pub fn store_layout(&mut self, bounds: Bounds, env: GeometryEnvironment, dependencies: EnvMask) {
+        self.caches.store_layout(bounds, env, dependencies);
     }
 
     pub fn invalidate(&mut self, flags: UpdateResult) {
