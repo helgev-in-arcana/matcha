@@ -7,7 +7,7 @@ use matcha_window::event::{device_event::DeviceEvent, window_event::WindowEvent}
 use matcha_window::window::{Window as OsWindow, WindowId};
 use web_time::Instant;
 
-use crate::widget::UpdateResult;
+use crate::widget::lifecycle::UpdateResult;
 use crate::window::config::WindowConfig;
 
 pub mod model;

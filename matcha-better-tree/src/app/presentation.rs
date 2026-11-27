@@ -61,9 +61,9 @@ impl Presentation {
 
         let view = window.surface().create_render_view(&frame.texture);
         let region = TextureRegion::whole(&view, window.render_format())?;
-        let logical_size = super::window_manager::logical_size_from_physical(
+        let logical_size = crate::dpi::logical_size_from_physical(
             region.size(),
-            super::window_manager::window_scale_factor(window),
+            crate::dpi::window_scale_factor(window),
         );
         self.renderer.render(
             scene,

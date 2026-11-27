@@ -3,7 +3,8 @@
 use crate::cache::Cache;
 use crate::env::{EnvMask, GeometryEnvironment};
 use crate::metrics::{Bounds, Constraints, Measured};
-use crate::widget::{Draw, UpdateResult};
+use crate::widget::draw::Draw;
+use crate::widget::lifecycle::UpdateResult;
 
 bitflags::bitflags! {
     #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]

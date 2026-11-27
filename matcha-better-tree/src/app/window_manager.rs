@@ -7,30 +7,11 @@ use matcha_window::window::{Window as OsWindow, WindowId};
 use web_time::Instant;
 
 use crate::arena::Id as NodeId;
+use crate::dpi::{logical_size_from_physical, window_scale_factor};
 use crate::env::{EnvMask, FrameEnv};
 use crate::pass::input::InputState;
 use crate::services::PlatformState;
 use crate::window::config::CloseHandler;
-
-pub(crate) fn normalize_scale_factor(scale_factor: f64) -> f64 {
-    if scale_factor.is_finite() && scale_factor > 0.0 {
-        scale_factor
-    } else {
-        1.0
-    }
-}
-
-pub(crate) fn window_scale_factor(window: &OsWindow) -> f64 {
-    normalize_scale_factor(window.dpi())
-}
-
-pub(crate) fn logical_size_from_physical(physical_size: [u32; 2], scale_factor: f64) -> [f32; 2] {
-    let scale = normalize_scale_factor(scale_factor);
-    [
-        (f64::from(physical_size[0]) / scale) as f32,
-        (f64::from(physical_size[1]) / scale) as f32,
-    ]
-}
 
 pub(crate) struct WindowEntry {
     node: NodeId,
@@ -209,23 +190,5 @@ impl WindowManager {
             .values()
             .find(|entry| entry.node == node)
             .map(|entry| &entry.window)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn scale_normalization_and_logical_size_conversion_handle_valid_and_invalid_scales() {
-        assert_eq!(normalize_scale_factor(1.0), 1.0);
-        assert_eq!(normalize_scale_factor(1.5), 1.5);
-        assert_eq!(normalize_scale_factor(2.0), 2.0);
-        for invalid in [0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-            assert_eq!(normalize_scale_factor(invalid), 1.0);
-            assert_eq!(logical_size_from_physical([100, 80], invalid), [100.0, 80.0]);
-        }
-        assert_eq!(logical_size_from_physical([300, 150], 1.5), [200.0, 100.0]);
-        assert_eq!(logical_size_from_physical([800, 600], 2.0), [400.0, 300.0]);
     }
 }

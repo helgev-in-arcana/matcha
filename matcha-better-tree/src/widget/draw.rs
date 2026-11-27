@@ -1,0 +1,40 @@
+//! Widget-local drawing definitions (`Draw`, `Color`, and `Mask`).
+
+use nalgebra::Matrix4;
+use smallvec::SmallVec;
+
+const COLOR_SMALLVEC: usize = 2;
+
+/// Own content is painted before children. Siblings paint in ascending z-index,
+/// with ties following the parent's child order.
+#[derive(Clone, Default)]
+pub struct Draw {
+    pub color: SmallVec<[Color; COLOR_SMALLVEC]>,
+    /// Coverage applied to this widget's colors and its entire descendant subtree.
+    /// Nested coverage multiplies. This is a visual mask, not a pointer hit-test shape.
+    pub mask: Option<Mask>,
+}
+
+#[derive(Clone)]
+pub struct Color {
+    pub mesh: render_interface::MeshSource,
+    pub texture: render_interface::TextureSource,
+    /// Object-local -> widget-local; ancestors' placement is composed during Scene assembly.
+    pub transform: Matrix4<f32>,
+    pub opacity: f32,
+    /// Coverage applied only to this Color, composed under any enclosing [`Draw::mask`].
+    /// `mask.transform` is mask-local -> widget-local, matching [`Draw::mask`].
+    pub mask: Option<Mask>,
+    /// Whether `texture` reads the phase-start snapshot.
+    /// Scene assembly opens a new `Phase` before this Color (when the current phase is non-empty)
+    /// and assigns a fresh `TextureId` on each Scene build while retaining this widget's `Draw` cache.
+    pub reads_backdrop: bool,
+}
+
+#[derive(Clone)]
+pub struct Mask {
+    pub mesh: render_interface::MeshSource,
+    pub mask: render_interface::MaskSource,
+    /// Mask-local -> widget-local. Parent masks contribute coverage, not another transform.
+    pub transform: Matrix4<f32>,
+}

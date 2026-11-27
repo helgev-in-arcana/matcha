@@ -3,12 +3,10 @@
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-use matcha_window::event::device_event::DeviceEvent;
-
 use crate::context::Context;
 use crate::metrics::{Bounds, Constraints, Measured, Point};
 use crate::tree::reconcile::DeclContext;
-use crate::widget::{Children, Draw, InputResult, UpdateResult, View, Widget};
+use crate::widget::{Children, Draw, UpdateResult, View, Widget};
 
 pub mod config;
 use config::{CloseHandler, WindowConfig, WindowSpec};
@@ -96,10 +94,6 @@ impl<V: View> Widget for WindowWidget<V> {
             &view.view,
         );
         UpdateResult::empty()
-    }
-
-    fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputResult {
-        InputResult::default()
     }
 
     fn is_inside(&self, _: Bounds, _: Point, _: &mut Context) -> bool {

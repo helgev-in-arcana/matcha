@@ -8,6 +8,9 @@ use std::sync::{Arc, OnceLock};
 use matcha_window::clipboard::Clipboard;
 use matcha_window::window::{CursorIcon, Window};
 
+use crate::dpi::{scale_ime_cursor_area, window_scale_factor};
+use crate::pass::input::InputState;
+
 #[derive(Default)]
 struct Synced<T> {
     current: T,
@@ -34,21 +37,6 @@ impl<T: Copy + PartialEq> Synced<T> {
     fn pushed(&self) -> T {
         self.pushed
     }
-}
-
-use super::app::window_manager::{normalize_scale_factor, window_scale_factor};
-use crate::pass::input::InputState;
-
-pub(crate) fn scale_ime_cursor_area(
-    position: [f32; 2],
-    size: [f32; 2],
-    scale_factor: f64,
-) -> ([f32; 2], [f32; 2]) {
-    let scale = normalize_scale_factor(scale_factor) as f32;
-    (
-        [position[0] * scale, position[1] * scale],
-        [size[0] * scale, size[1] * scale],
-    )
 }
 
 #[derive(Default)]

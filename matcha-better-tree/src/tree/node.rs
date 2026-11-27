@@ -9,7 +9,8 @@ use super::mount::AnyWidget;
 use crate::arena::Id as NodeId;
 use crate::env::EnvMask;
 use crate::metrics::{Bounds, Point, Position};
-use crate::widget::{Draw, PollInfo, UpdateResult, WidgetPhase};
+use crate::widget::draw::Draw;
+use crate::widget::lifecycle::{PollInfo, UpdateResult, WidgetPhase};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NodeKind {

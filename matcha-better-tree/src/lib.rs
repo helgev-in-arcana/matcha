@@ -5,6 +5,7 @@ mod arena;
 mod cache;
 pub mod component;
 pub mod context;
+mod dpi;
 pub mod env;
 pub mod metrics;
 pub mod pass;

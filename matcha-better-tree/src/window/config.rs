@@ -170,7 +170,7 @@ fn physical_size(size: Size, dpi: f64) -> [u32; 2] {
     match size {
         Size::Physical { width, height } => [width, height],
         Size::Logical { width, height } => {
-            let scale = crate::app::window_manager::normalize_scale_factor(dpi);
+            let scale = crate::dpi::normalize_scale_factor(dpi);
             [(width * scale).round() as u32, (height * scale).round() as u32]
         }
     }

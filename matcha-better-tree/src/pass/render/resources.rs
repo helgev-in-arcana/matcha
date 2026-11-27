@@ -7,7 +7,7 @@ use render_interface::{
 };
 
 use super::RenderError;
-use crate::widget::{Draw, Mask};
+use crate::widget::draw::{Draw, Mask};
 
 // Reuse aliases inside one Draw (e.g. a color and mask sharing a mesh, or colors sharing a mask).
 // Equal template IDs must describe equal content; ResourcePool checks descriptor/output-layout consistency.
