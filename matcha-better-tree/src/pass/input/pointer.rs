@@ -9,8 +9,8 @@ use matcha_window::window::CursorIcon;
 use smallvec::SmallVec;
 
 use super::routing::{
-    NormalDispatch, active_ancestor_path, deliver_direct, diff_and_notify_path,
-    dispatch_normal_path, hit_test_path, is_live_active_in_subtree, notify_if_present,
+    InputPhase, active_ancestor_path, deliver_direct, diff_and_notify_path, dispatch_normal_path,
+    hit_test_path, is_live_active_in_subtree, notify_if_present,
 };
 use crate::arena::Id as NodeId;
 use crate::context::Context;
@@ -18,7 +18,7 @@ use crate::env::FrameEnv;
 use crate::metrics::{Bounds, Point};
 use crate::services::{PlatformState, SharedServices};
 use crate::tree::Tree;
-use crate::widget::input::{InputPropagation, InputResult, PointerCapture, WidgetEvent};
+use crate::widget::input::{InputResult, PointerCapture, WidgetEvent};
 use crate::widget::lifecycle::UpdateResult;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -93,11 +93,16 @@ impl CaptureState {
     ) -> InputResult {
         let mut shared = self.holders().to_vec();
         sort_reverse_paint_order(tree, root, &mut shared);
-        let NormalDispatch {
-            mut result,
-            mut input_captures,
-            preview_captures,
-        } = dispatch_normal_path(tree, hit_path, event, ctx);
+        let mut input_captures = Vec::new();
+        let mut preview_captures = Vec::new();
+        let mut result =
+            dispatch_normal_path(tree, hit_path, event, ctx, |id, phase, lease| match phase {
+                InputPhase::Bubble => input_captures.push((id, lease)),
+                InputPhase::Preview if lease != PointerCapture::None => {
+                    preview_captures.push((id, lease))
+                }
+                InputPhase::Preview => {}
+            });
         let normal_count = input_captures.len();
         for &id in &shared {
             if !input_captures[..normal_count]
@@ -161,49 +166,49 @@ enum ButtonTransition {
 }
 
 #[derive(Clone, Copy)]
-struct PointerEvent<'a> {
+pub(super) struct PointerEvent<'a> {
     point: Point,
     button: Option<ButtonTransition>,
     raw: &'a DeviceEvent,
 }
 
 #[derive(Clone, Copy)]
-enum MouseAction {
+pub(super) enum MouseAction<'a> {
     Left,
-    Scroll(Point),
-    Pointer {
-        point: Point,
-        button: Option<ButtonTransition>,
-    },
+    Scroll(Point, &'a DeviceEvent),
+    Pointer(PointerEvent<'a>),
 }
 
-fn classify_mouse_event(
-    event: &DeviceEvent,
-    mouse_subevent: Option<MouseInput>,
-) -> Option<MouseAction> {
-    if matches!(mouse_subevent, Some(MouseInput::Left)) {
-        return Some(MouseAction::Left);
-    }
-    let [x, y] = event.mouse_position()?;
-    let point = Point { x, y, z: 0.0 };
-    if matches!(
-        mouse_subevent,
-        Some(MouseInput::Scroll { .. } | MouseInput::ScrollRaw { .. })
-    ) {
-        return Some(MouseAction::Scroll(point));
-    }
-    let button = match mouse_subevent {
-        Some(MouseInput::Click {
-            click_state: ElementState::Pressed(_),
+impl<'a> MouseAction<'a> {
+    pub fn classify(event: &'a DeviceEvent, mouse_subevent: Option<MouseInput>) -> Option<Self> {
+        if matches!(mouse_subevent, Some(MouseInput::Left)) {
+            return Some(MouseAction::Left);
+        }
+        let [x, y] = event.mouse_position()?;
+        let point = Point { x, y, z: 0.0 };
+        if matches!(
+            mouse_subevent,
+            Some(MouseInput::Scroll { .. } | MouseInput::ScrollRaw { .. })
+        ) {
+            return Some(MouseAction::Scroll(point, event));
+        }
+        let button = match mouse_subevent {
+            Some(MouseInput::Click {
+                click_state: ElementState::Pressed(_),
+                button,
+            }) => Some(ButtonTransition::Pressed(button)),
+            Some(MouseInput::Click {
+                click_state: ElementState::Released(_),
+                button,
+            }) => Some(ButtonTransition::Released(button)),
+            _ => None,
+        };
+        Some(MouseAction::Pointer(PointerEvent {
+            point,
             button,
-        }) => Some(ButtonTransition::Pressed(button)),
-        Some(MouseInput::Click {
-            click_state: ElementState::Released(_),
-            button,
-        }) => Some(ButtonTransition::Released(button)),
-        _ => None,
-    };
-    Some(MouseAction::Pointer { point, button })
+            raw: event,
+        }))
+    }
 }
 
 #[derive(Default)]
@@ -216,10 +221,6 @@ pub(super) struct PointerState {
 }
 
 impl PointerState {
-    pub fn has_mouse_action(event: &DeviceEvent, mouse_subevent: Option<MouseInput>) -> bool {
-        classify_mouse_event(event, mouse_subevent).is_some()
-    }
-
     fn record_button_pressed(&mut self, button: MouseLogicalButton) {
         if !self.pressed_buttons.contains(&button) {
             self.pressed_buttons.push(button);
@@ -353,15 +354,10 @@ impl PointerState {
         &mut self,
         tree: &mut Tree,
         root: NodeId,
-        event: &DeviceEvent,
-        mouse_subevent: Option<MouseInput>,
+        action: MouseAction<'_>,
         ctx: &mut Context,
         on_primary_press: impl FnOnce(&mut Tree, &[NodeId], &mut Context) -> UpdateResult,
     ) -> InputResult {
-        let Some(action) = classify_mouse_event(event, mouse_subevent) else {
-            return InputResult::default();
-        };
-
         match action {
             MouseAction::Left => {
                 self.mark_pointer_left();
@@ -372,34 +368,22 @@ impl PointerState {
                 };
                 InputResult {
                     update,
-                    propagation: InputPropagation::Continue,
-                    capture: PointerCapture::None,
+                    ..InputResult::default()
                 }
             }
-            MouseAction::Scroll(point) => {
+            MouseAction::Scroll(point, event) => {
                 // Scroll always routes through normal hit-testing and never touches capture leases.
-                let mut result = InputResult::default();
                 let ids = hit_test_path(tree, root, point, ctx);
-                if !ids.is_empty() {
-                    let dispatched = dispatch_normal_path(tree, &ids, event, ctx);
-                    result.update |= dispatched.result.update;
-                    result.propagation = dispatched.result.propagation;
-                }
-                result
+                dispatch_normal_path(tree, &ids, event, ctx, |_, _, _| {})
             }
-            MouseAction::Pointer { point, button } => {
-                self.position = PointerPosition::Inside(point);
-                let pointer_event = PointerEvent {
-                    point,
-                    button,
-                    raw: event,
-                };
+            MouseAction::Pointer(pointer_event) => {
+                self.position = PointerPosition::Inside(pointer_event.point);
                 let mut result = if let Some(cap_id) = self.capture.exclusive() {
                     self.handle_exclusive_capture(tree, root, cap_id, pointer_event, ctx)
                 } else {
                     self.handle_normal_pointer(tree, root, pointer_event, ctx, on_primary_press)
                 };
-                if let Some(ButtonTransition::Released(released)) = button
+                if let Some(ButtonTransition::Released(released)) = pointer_event.button
                     && self.record_button_released(released)
                 {
                     result.update |= self.sync_active_path(tree, &[], ctx);
@@ -488,7 +472,7 @@ impl PointerState {
         env: FrameEnv,
         platform: &mut PlatformState,
         services: &mut SharedServices,
-    ) -> CursorIcon {
+    ) {
         let icon = {
             let mut ctx = Context::new(env, Some(&*platform), services);
             match &self.capture {
@@ -518,7 +502,6 @@ impl PointerState {
             }
         };
         platform.set_cursor_icon(icon);
-        icon
     }
 }
 
@@ -552,43 +535,16 @@ fn sort_reverse_paint_order(tree: &Tree, root: NodeId, nodes: &mut [NodeId]) {
 }
 
 /// Map a root-local point down a root-to-node chain, yielding each node's local coordinates.
-fn local_points_along_path(
-    tree: &Tree,
-    nodes: &[NodeId],
+fn local_points_along_path<'a>(
+    tree: &'a Tree,
+    nodes: &'a [NodeId],
     root_point: Point,
-) -> Vec<(NodeId, Bounds, Point)> {
-    let mut point = root_point;
-    let mut mapped = Vec::with_capacity(nodes.len());
-    for &id in nodes {
-        let Some(node) = tree.node_ref(id) else {
-            break;
-        };
-        let Some(placement) = node.placement() else {
-            break;
-        };
-        let Some(local) = placement.local_point(point) else {
-            break;
-        };
-        point = local;
-        mapped.push((id, placement.bounds(), local));
-    }
-    mapped
-}
-
-/// Fold a root-local point down a root-to-node chain without intermediate allocations.
-fn local_point_for_path(
-    tree: &Tree,
-    nodes: &[NodeId],
-    root_point: Point,
-) -> Option<(Bounds, Point)> {
-    let mut point = root_point;
-    let mut last_bounds = None;
-    for &id in nodes {
+) -> impl Iterator<Item = (NodeId, Bounds, Point)> + 'a {
+    nodes.iter().scan(root_point, |point, &id| {
         let placement = tree.node_ref(id)?.placement()?;
-        point = placement.local_point(point)?;
-        last_bounds = Some(placement.bounds());
-    }
-    Some((last_bounds?, point))
+        *point = placement.local_point(*point)?;
+        Some((id, placement.bounds(), *point))
+    })
 }
 
 fn query_cursor_along_path(
@@ -598,8 +554,9 @@ fn query_cursor_along_path(
     ctx: &mut Context,
 ) -> Option<CursorIcon> {
     let mut scoped = ctx.unobserved();
-    let mapped = local_points_along_path(tree, nodes, root_point);
-    mapped.iter().rev().find_map(|&(id, bounds, point)| {
+    let mut mapped = Vec::with_capacity(nodes.len());
+    mapped.extend(local_points_along_path(tree, nodes, root_point));
+    mapped.into_iter().rev().find_map(|(id, bounds, point)| {
         let node = tree.node_ref(id)?;
         node.body().cursor(bounds, point, &mut scoped)
     })
@@ -613,7 +570,10 @@ fn query_cursor_for_node(
     ctx: &mut Context,
 ) -> Option<CursorIcon> {
     let path = active_ancestor_path(tree, root, id)?;
-    let (bounds, point) = local_point_for_path(tree, &path, root_point)?;
+    let (mapped, bounds, point) = local_points_along_path(tree, &path, root_point).last()?;
+    if mapped != id {
+        return None;
+    }
     let mut scoped = ctx.unobserved();
     tree.node_ref(id)?.body().cursor(bounds, point, &mut scoped)
 }

@@ -11,40 +11,36 @@ use crate::widget::input::{
 };
 use crate::widget::lifecycle::UpdateResult;
 
-/// Whether `id` is live, `Active`, and reachable from `root` without crossing a window boundary.
-pub(super) fn is_live_active_in_subtree(tree: &Tree, root: NodeId, id: NodeId) -> bool {
-    let mut current = Some(id);
-    while let Some(node_id) = current {
-        let Some(node) = tree.node_ref(node_id) else {
-            return false;
-        };
-        if !node.is_active() || node.is_window() {
-            return false;
-        }
-        if node_id == root {
-            return true;
-        }
-        current = node.parent();
-    }
-    false
-}
-
-/// Build the `root -> target` chain in a single upward walk, returning `None` if any node
-/// along the chain is missing, not `Active`, or a window boundary, or if `root` is not an ancestor.
-pub(super) fn active_ancestor_path(tree: &Tree, root: NodeId, target: NodeId) -> Option<Vec<NodeId>> {
-    let mut ids = Vec::new();
-    let mut current = Some(target);
-    while let Some(id) = current {
+/// Walk toward the root until a missing, inactive or window node ends the path.
+pub(super) fn active_ancestors(tree: &Tree, target: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+    let mut next = Some(target);
+    std::iter::from_fn(move || {
+        let id = next.take()?;
         let node = tree.node_ref(id)?;
         if !node.is_active() || node.is_window() {
             return None;
         }
-        ids.push(id);
+        next = node.parent();
+        Some(id)
+    })
+}
+
+pub(super) fn is_live_active_in_subtree(tree: &Tree, root: NodeId, id: NodeId) -> bool {
+    active_ancestors(tree, id).any(|ancestor| ancestor == root)
+}
+
+pub(super) fn active_ancestor_path(
+    tree: &Tree,
+    root: NodeId,
+    target: NodeId,
+) -> Option<Vec<NodeId>> {
+    let mut path = Vec::new();
+    for id in active_ancestors(tree, target) {
+        path.push(id);
         if id == root {
-            ids.reverse();
-            return Some(ids);
+            path.reverse();
+            return Some(path);
         }
-        current = node.parent();
     }
     None
 }
@@ -52,7 +48,12 @@ pub(super) fn active_ancestor_path(tree: &Tree, root: NodeId, target: NodeId) ->
 /// Reverse paint order: frontmost child's subtree first, then this widget itself,
 /// governed by each widget's [`HitPolicy`](crate::widget::HitPolicy).
 /// Assumes parent content is behind children.
-pub(super) fn hit_test(tree: &Tree, id: NodeId, point: Point, ctx: &mut Context) -> Option<NodeId> {
+fn hit_path_from_leaf(
+    tree: &Tree,
+    id: NodeId,
+    point: Point,
+    ctx: &mut Context,
+) -> Option<Vec<NodeId>> {
     let node = tree.node_ref(id)?;
     // Retiring widgets still paint, but the entire subtree stops receiving new input.
     if !node.is_active() || node.is_window() {
@@ -63,30 +64,29 @@ pub(super) fn hit_test(tree: &Tree, id: NodeId, point: Point, ctx: &mut Context)
     let point = placement.local_point(point)?;
     let policy = node.body().hit_policy();
 
-    let inside = if policy.clips_children() {
-        let inside = node.body().is_inside(placement.bounds(), point, &mut scoped);
-        if !inside {
-            return None;
-        }
-        Some(true)
-    } else {
-        None
-    };
-
-    for index in (0..node.child_count()).rev() {
-        let child = node.child_id_at_z_order_index(index);
-        if let Some(target) = hit_test(tree, child, point, &mut scoped) {
-            return Some(target);
-        }
-    }
-
-    if !policy.hits_self() {
+    if policy.clips_children()
+        && !node
+            .body()
+            .is_inside(placement.bounds(), point, &mut scoped)
+    {
         return None;
     }
 
-    let is_inside =
-        inside.unwrap_or_else(|| node.body().is_inside(placement.bounds(), point, &mut scoped));
-    is_inside.then_some(id)
+    for index in (0..node.child_count()).rev() {
+        let child = node.child_id_at_z_order_index(index);
+        if let Some(mut path) = hit_path_from_leaf(tree, child, point, &mut scoped) {
+            path.push(id);
+            return Some(path);
+        }
+    }
+
+    // A clipping widget already tested this point before visiting its children.
+    (policy.hits_self()
+        && (policy.clips_children()
+            || node
+                .body()
+                .is_inside(placement.bounds(), point, &mut scoped)))
+    .then(|| vec![id])
 }
 
 /// Hit-test `point` from `root` and return the resulting `root -> target` path (empty on miss).
@@ -96,9 +96,9 @@ pub(super) fn hit_test_path(
     point: Point,
     ctx: &mut Context,
 ) -> Vec<NodeId> {
-    hit_test(tree, root, point, ctx)
-        .and_then(|target| active_ancestor_path(tree, root, target))
-        .unwrap_or_default()
+    let mut path = hit_path_from_leaf(tree, root, point, ctx).unwrap_or_default();
+    path.reverse();
+    path
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -168,16 +168,18 @@ pub(super) fn diff_and_notify_path(
     let mut update = UpdateResult::empty();
     // Notify leaving nodes first (leaf -> root).
     for &id in old_path.iter().rev() {
-        let old = presence_in_path(old_path, id);
-        let new = presence_in_path(new_path, id);
-        if new != old && new == PathPresence::None {
+        if !new_path.contains(&id) {
             update |= notify_if_present(tree, id, make_event(PathPresence::None), ctx);
         }
     }
     // Notify entering or presence-changing nodes (root -> leaf).
     for &id in new_path {
         let old = presence_in_path(old_path, id);
-        let new = presence_in_path(new_path, id);
+        let new = if new_path.last() == Some(&id) {
+            PathPresence::Direct
+        } else {
+            PathPresence::Descendant
+        };
         if new != old {
             update |= notify_if_present(tree, id, make_event(new), ctx);
         }
@@ -221,11 +223,10 @@ pub(super) fn deliver_direct(
     Some(response)
 }
 
-#[derive(Default)]
-pub(super) struct NormalDispatch {
-    pub result: InputResult,
-    pub input_captures: Vec<(NodeId, PointerCapture)>,
-    pub preview_captures: Vec<(NodeId, PointerCapture)>,
+#[derive(Clone, Copy)]
+pub(super) enum InputPhase {
+    Preview,
+    Bubble,
 }
 
 /// Dispatch `preview_input` (root -> target) followed by `input` (target -> root) along `ids`.
@@ -234,15 +235,16 @@ pub(super) fn dispatch_normal_path(
     ids: &[NodeId],
     event: &DeviceEvent,
     ctx: &mut Context,
-) -> NormalDispatch {
+    mut on_delivery: impl FnMut(NodeId, InputPhase, PointerCapture),
+) -> InputResult {
     if ids.is_empty() {
-        return NormalDispatch::default();
+        return InputResult::default();
     }
     let mut local_event = event.clone();
     let mut path = Vec::with_capacity(ids.len());
     for &id in ids {
         let Some(placement) = tree.node_ref(id).and_then(|node| node.placement()) else {
-            return NormalDispatch::default();
+            return InputResult::default();
         };
         local_event = local_event.transform(placement.affine());
         path.push((id, placement.bounds(), local_event.clone()));
@@ -250,22 +252,20 @@ pub(super) fn dispatch_normal_path(
 
     let mut result = InputResult::default();
     let mut deepest_changed: Option<usize> = None;
-    let mut input_captures = Vec::new();
-    let mut preview_captures = Vec::new();
-
-    let preview = (0..path.len()).map(|index| (index, true));
-    let bubble = (0..path.len()).rev().map(|index| (index, false));
-    for (index, is_preview) in preview.chain(bubble) {
+    let preview = (0..path.len()).map(|index| (index, InputPhase::Preview));
+    let bubble = (0..path.len())
+        .rev()
+        .map(|index| (index, InputPhase::Bubble));
+    for (index, phase) in preview.chain(bubble) {
         let (id, bounds, event) = &path[index];
         let widget = tree
             .node_ref_mut(*id)
             .expect("input callbacks cannot remove nodes")
             .body_mut();
         let mut node_ctx = ctx.for_focus_node(*id);
-        let response = if is_preview {
-            widget.preview_input(*bounds, event, &mut node_ctx)
-        } else {
-            widget.input(*bounds, event, &mut node_ctx)
+        let response = match phase {
+            InputPhase::Preview => widget.preview_input(*bounds, event, &mut node_ctx),
+            InputPhase::Bubble => widget.input(*bounds, event, &mut node_ctx),
         };
         result.update |= response.update;
         if response.update.contains(UpdateResult::RENDER) {
@@ -274,13 +274,7 @@ pub(super) fn dispatch_normal_path(
         if response.update.contains(UpdateResult::LAYOUT) {
             deepest_changed = Some(deepest_changed.map_or(index, |old| old.max(index)));
         }
-        if is_preview {
-            if response.capture != PointerCapture::None {
-                preview_captures.push((*id, response.capture));
-            }
-        } else {
-            input_captures.push((*id, response.capture));
-        }
+        on_delivery(*id, phase, response.capture);
         if response.propagation == InputPropagation::Stop {
             result.propagation = InputPropagation::Stop;
             break;
@@ -293,9 +287,5 @@ pub(super) fn dispatch_normal_path(
         tree.invalidate_node(path[last].0, UpdateResult::LAYOUT);
     }
 
-    NormalDispatch {
-        result,
-        input_captures,
-        preview_captures,
-    }
+    result
 }

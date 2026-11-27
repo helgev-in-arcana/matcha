@@ -6,7 +6,8 @@ use matcha_window::event::device_event::{
 use nalgebra::{Matrix4, Vector4};
 
 use super::routing::{
-    active_ancestor_path, deliver_direct, diff_and_notify_path, dispatch_normal_path,
+    active_ancestor_path, active_ancestors, deliver_direct, diff_and_notify_path,
+    dispatch_normal_path,
 };
 use crate::arena::Id as NodeId;
 use crate::context::{Context, PendingFocusRequest};
@@ -26,15 +27,6 @@ struct LogicalFocus {
 }
 
 impl LogicalFocus {
-    fn new(path: Vec<NodeId>, reason: FocusReason) -> Self {
-        debug_assert!(!path.is_empty());
-        Self {
-            path,
-            reason,
-            is_composing: false,
-        }
-    }
-
     fn target(&self) -> NodeId {
         *self.path.last().expect("LogicalFocus path is non-empty")
     }
@@ -55,12 +47,9 @@ impl Default for FocusState {
 }
 
 impl FocusState {
-    fn active_path(&self) -> &[NodeId] {
-        if self.window_focused {
-            self.logical.as_ref().map_or(&[], |f| f.path.as_slice())
-        } else {
-            &[]
-        }
+    pub fn sync(&mut self, tree: &mut Tree, root: NodeId, ctx: &mut Context) -> UpdateResult {
+        let update = self.validate(tree, root, ctx);
+        update | self.drain_pending(tree, root, ctx)
     }
 
     fn set_target(
@@ -70,19 +59,17 @@ impl FocusState {
         reason: FocusReason,
         ctx: &mut Context,
     ) -> UpdateResult {
-        let new_target = new_path.as_ref().and_then(|p| p.last().copied());
-        let prev_composing = self.window_focused
-            && self
-                .logical
+        let previous = self.logical.take();
+        self.logical = new_path.map(|path| {
+            let is_composing = previous
                 .as_ref()
-                .is_some_and(|f| Some(f.target()) == new_target && f.is_composing);
-
-        let next = new_path.map(|path| {
-            let mut logical = LogicalFocus::new(path, reason);
-            logical.is_composing = prev_composing;
-            logical
+                .is_some_and(|old| old.is_composing && path.last() == Some(&old.target()));
+            LogicalFocus {
+                path,
+                reason,
+                is_composing,
+            }
         });
-        let previous = std::mem::replace(&mut self.logical, next);
 
         if !self.window_focused {
             return UpdateResult::empty();
@@ -101,7 +88,7 @@ impl FocusState {
         )
     }
 
-    pub fn validate(&mut self, tree: &mut Tree, root: NodeId, ctx: &mut Context) -> UpdateResult {
+    fn validate(&mut self, tree: &mut Tree, root: NodeId, ctx: &mut Context) -> UpdateResult {
         let Some(logical) = &self.logical else {
             return UpdateResult::empty();
         };
@@ -181,9 +168,10 @@ impl FocusState {
         key_input: Option<&KeyInput>,
         ctx: &mut Context,
     ) -> InputResult {
-        let mut result = InputResult::default();
-        result.update |= self.validate(tree, root, ctx);
-        result.update |= self.drain_pending(tree, root, ctx);
+        let mut result = InputResult {
+            update: self.sync(tree, root, ctx),
+            ..InputResult::default()
+        };
 
         if !self.window_focused {
             return result;
@@ -195,19 +183,17 @@ impl FocusState {
         }
 
         let root_only = [root];
-        let active = self.active_path();
-        let target_path = if active.is_empty() {
-            &root_only[..]
-        } else {
-            active
-        };
-        let dispatched = dispatch_normal_path(tree, target_path, event, ctx);
-        result.update |= dispatched.result.update;
-        result.propagation = dispatched.result.propagation;
+        let target_path = self
+            .logical
+            .as_ref()
+            .map_or(&root_only[..], |f| f.path.as_slice());
+        let dispatched = dispatch_normal_path(tree, target_path, event, ctx, |_, _, _| {});
+        result.update |= dispatched.update;
+        result.propagation = dispatched.propagation;
         result.update |= self.drain_pending(tree, root, ctx);
 
         let is_composing = self.logical.as_ref().is_some_and(|f| f.is_composing);
-        if dispatched.result.propagation == InputPropagation::Continue
+        if dispatched.propagation == InputPropagation::Continue
             && !is_composing
             && let Some(backward) = key_input.and_then(tab_direction)
         {
@@ -231,9 +217,10 @@ impl FocusState {
         ime_event: &ImeEvent,
         ctx: &mut Context,
     ) -> InputResult {
-        let mut result = InputResult::default();
-        result.update |= self.validate(tree, root, ctx);
-        result.update |= self.drain_pending(tree, root, ctx);
+        let mut result = InputResult {
+            update: self.sync(tree, root, ctx),
+            ..InputResult::default()
+        };
 
         if self.window_focused
             && let Some(logical) = &mut self.logical
@@ -288,23 +275,8 @@ impl FocusState {
         let mut update = if was_focused {
             self.validate(tree, root, ctx)
         } else if let Some(prev) = self.logical.take() {
-            let preserved_reason = prev.reason;
-            if let Some(path) = resolve_surviving_focus(tree, root, &prev.path) {
-                let notify = diff_and_notify_path(
-                    tree,
-                    &[],
-                    &path,
-                    |presence| WidgetEvent::FocusChanged {
-                        presence: presence.into_focus(),
-                        reason: preserved_reason,
-                    },
-                    ctx,
-                );
-                self.logical = Some(LogicalFocus::new(path, preserved_reason));
-                notify
-            } else {
-                UpdateResult::empty()
-            }
+            let path = resolve_surviving_focus(tree, root, &prev.path);
+            self.set_target(tree, path, prev.reason, ctx)
         } else {
             UpdateResult::empty()
         };
@@ -322,35 +294,35 @@ impl FocusState {
         platform: &mut PlatformState,
         services: &mut SharedServices,
     ) {
-        let resolved = if self.window_focused
-            && let Some(logical) = &self.logical
-        {
-            let focus_id = logical.target();
-            let owned_path;
-            let path = if path_still_matches(tree, root, &logical.path) {
-                Some(logical.path.as_slice())
-            } else {
-                owned_path = valid_focus_path(tree, root, focus_id);
-                owned_path.as_deref()
-            };
-            if let Some(path) = path
-                && let Some((bounds, world)) = compose_path_affine(tree, path)
-            {
-                let mut ctx = Context::new(env, Some(&*platform), services);
-                tree.node_ref(focus_id)
-                    .and_then(|node| node.body().ime(bounds, &mut ctx))
-                    .map(|config| {
-                        config
-                            .cursor_area
-                            .and_then(|rect| transform_rect_aabb(&world, rect.position, rect.size))
-                    })
-            } else {
-                None
-            }
+        let resolved = self
+            .logical
+            .as_ref()
+            .filter(|_| self.window_focused)
+            .and_then(|focus| {
+                let mut ctx = Context::new(env, Some(platform), services);
+                focus.window_ime(tree, root, &mut ctx)
+            });
+        platform.set_ime(resolved);
+    }
+}
+
+impl LogicalFocus {
+    fn window_ime(&self, tree: &Tree, root: NodeId, ctx: &mut Context) -> Option<WindowIme> {
+        let target = self.target();
+        let rebuilt;
+        let path = if path_still_matches(tree, root, &self.path) {
+            &self.path
         } else {
-            None
+            rebuilt = valid_focus_path(tree, root, target)?;
+            &rebuilt
         };
-        platform.set_ime(resolved.map(|cursor_area| WindowIme { cursor_area }));
+        let (bounds, world) = compose_path_affine(tree, path)?;
+        let config = tree.node_ref(target)?.body().ime(bounds, ctx)?;
+        Some(WindowIme {
+            cursor_area: config
+                .cursor_area
+                .and_then(|rect| transform_rect_aabb(&world, rect.position, rect.size)),
+        })
     }
 }
 
@@ -367,31 +339,16 @@ fn valid_focus_path(tree: &Tree, root: NodeId, id: NodeId) -> Option<Vec<NodeId>
 /// Zero-allocation fast-path verifying that a cached `root -> target` focus chain is still
 /// intact, active, non-window, and ends at a focusable widget.
 fn path_still_matches(tree: &Tree, root: NodeId, path: &[NodeId]) -> bool {
-    let Some((&first, rest)) = path.split_first() else {
+    let Some(&target) = path.last() else {
         return false;
     };
-    if first != root {
-        return false;
-    }
-    let Some(root_node) = tree.node_ref(first) else {
-        return false;
-    };
-    if !root_node.is_active() || root_node.is_window() {
-        return false;
-    }
-    let mut prev_id = first;
-    let mut last_node = root_node;
-    for &id in rest {
-        let Some(node) = tree.node_ref(id) else {
-            return false;
-        };
-        if !node.is_active() || node.is_window() || node.parent() != Some(prev_id) {
-            return false;
-        }
-        prev_id = id;
-        last_node = node;
-    }
-    last_node.body().focus_policy().is_focusable()
+    path.first() == Some(&root)
+        && active_ancestors(tree, target)
+            .take(path.len())
+            .eq(path.iter().rev().copied())
+        && tree
+            .node_ref(target)
+            .is_some_and(|node| node.body().focus_policy().is_focusable())
 }
 
 /// Validate the previous focus target and, if it is gone or no longer focusable, fall back

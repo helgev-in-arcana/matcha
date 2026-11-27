@@ -33,11 +33,6 @@ impl WindowEntry {
         &self.window
     }
 
-    #[cfg(test)]
-    pub fn platform_mut(&mut self) -> &mut PlatformState {
-        &mut self.platform
-    }
-
     pub fn set_close_handler(&mut self, handler: Option<Arc<CloseHandler>>) {
         self.on_close_requested = handler;
     }
@@ -52,7 +47,7 @@ impl WindowEntry {
         self.pending_changes |= changed;
     }
 
-    pub fn logical_viewport(&self) -> [f32; 2] {
+    fn logical_viewport(&self) -> [f32; 2] {
         logical_size_from_physical(self.window.inner_size(), window_scale_factor(&self.window))
     }
 
@@ -61,24 +56,22 @@ impl WindowEntry {
     }
 
     pub fn frame_env(&self, frame_time: Instant) -> FrameEnv {
-        FrameEnv::default()
-            .with_viewport_size(self.logical_viewport())
-            .with_frame_time(frame_time)
+        FrameEnv {
+            viewport_size: self.logical_viewport(),
+            frame_time,
+        }
     }
 
     /// Consume notifications and compare the actual inputs of the upcoming pass. A queued
     /// resize or scale notification may describe an older state than the live window.
-    pub fn prepare_pass(
-        &mut self,
-        frame_time: Instant,
-    ) -> (FrameEnv, EnvMask, &mut PlatformState, &mut InputState) {
+    pub fn begin_pass(&mut self, frame_time: Instant) -> (FrameEnv, EnvMask) {
         let env = self.frame_env(frame_time);
         let mut changes = std::mem::take(&mut self.pending_changes);
         if self.applied_viewport != env.viewport_size {
             changes |= EnvMask::VIEWPORT_SIZE;
             self.applied_viewport = env.viewport_size;
         }
-        (env, changes, &mut self.platform, &mut self.input)
+        (env, changes)
     }
 
     pub fn platform_and_input_mut(&mut self) -> (&mut PlatformState, &mut InputState) {
@@ -93,7 +86,6 @@ impl WindowEntry {
         self.platform.sync_to_window(&self.window);
     }
 
-    #[cfg(test)]
     pub fn platform(&self) -> &PlatformState {
         &self.platform
     }
