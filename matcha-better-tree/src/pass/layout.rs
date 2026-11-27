@@ -25,8 +25,27 @@ impl ChildLayout for ChildGeometry {
         constraints: Constraints,
         ctx: &mut Context,
     ) -> Measured {
-        let (measured, geometry) = measure_node(tree, id, constraints, ctx);
-        self.dependencies |= geometry.dependencies;
+        let node = tree.node_ref_mut(id).expect("live measured node");
+        let env = ctx.geometry_environment();
+        if let Some((measured, dependencies)) = node.cached_measure(constraints, &env) {
+            self.dependencies |= dependencies;
+            return measured;
+        }
+
+        let mut geometry = ChildGeometry::default();
+        let (measured, reads) = tree.with_body(id, |tree, body| {
+            ctx.observe_env_reads(|ctx| body.measure(constraints, tree, &mut geometry, ctx))
+        });
+        let node = tree
+            .node_ref_mut(id)
+            .expect("tree cannot be changed during measurement");
+        self.dependencies |= node.store_measure(
+            constraints,
+            env,
+            measured,
+            reads | geometry.dependencies,
+            geometry.placed,
+        );
         self.placed |= geometry.placed;
         measured
     }
@@ -90,39 +109,6 @@ pub(crate) fn layout_subtree(
     );
 }
 
-#[cfg(test)]
-pub(crate) fn measure_subtree(
-    tree: &mut Tree,
-    id: NodeId,
-    constraints: Constraints,
-    env: FrameEnv,
-    platform: &PlatformState,
-    services: &mut SharedServices,
-) -> Measured {
-    let mut ctx = Context::new(env, Some(platform), services);
-    measure_node(tree, id, constraints, &mut ctx).0
-}
-
-#[cfg(test)]
-pub(crate) fn measure_node_for_test(
-    tree: &mut Tree,
-    id: NodeId,
-    constraints: Constraints,
-    ctx: &mut Context,
-) -> Measured {
-    measure_node(tree, id, constraints, ctx).0
-}
-
-#[cfg(test)]
-pub(crate) fn layout_node_for_test(
-    tree: &mut Tree,
-    id: NodeId,
-    position: Position,
-    ctx: &mut Context,
-) {
-    layout_node(tree, id, position, ctx);
-}
-
 fn layout_node(tree: &mut Tree, id: NodeId, position: Position, ctx: &mut Context) -> EnvMask {
     let Some(node) = tree.node_ref_mut(id) else {
         return EnvMask::empty();
@@ -149,40 +135,4 @@ fn layout_node(tree: &mut Tree, id: NodeId, position: Position, ctx: &mut Contex
     let dependencies = reads | geometry.dependencies;
     node.store_layout(position.bounds, env, dependencies);
     dependencies
-}
-
-fn measure_node(
-    tree: &mut Tree,
-    id: NodeId,
-    constraints: Constraints,
-    ctx: &mut Context,
-) -> (Measured, ChildGeometry) {
-    let node = tree.node_ref_mut(id).expect("live measured node");
-    let env = ctx.geometry_environment();
-    if let Some((measured, dependencies)) = node.cached_measure(constraints, &env) {
-        return (
-            measured,
-            ChildGeometry {
-                dependencies,
-                placed: false,
-            },
-        );
-    }
-
-    let mut geometry = ChildGeometry::default();
-    let (measured, reads) = tree.with_body(id, |tree, body| {
-        ctx.observe_env_reads(|ctx| body.measure(constraints, tree, &mut geometry, ctx))
-    });
-    let node = tree
-        .node_ref_mut(id)
-        .expect("tree cannot be changed during measurement");
-    geometry.dependencies |= reads;
-    geometry.dependencies = node.store_measure(
-        constraints,
-        env,
-        measured,
-        geometry.dependencies,
-        geometry.placed,
-    );
-    (measured, geometry)
 }

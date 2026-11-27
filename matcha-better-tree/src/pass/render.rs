@@ -8,7 +8,7 @@ use crate::context::Context;
 use crate::env::FrameEnv;
 use crate::services::{PlatformState, Services, SharedServices};
 use crate::tree::Tree;
-use crate::widget::draw::Mask;
+use crate::widget::draw::{Draw, Mask};
 
 mod resources;
 
@@ -95,16 +95,31 @@ fn render_node(
     let world = parent_transform * placement.affine();
     let child_count = node.child_count();
 
-    let mut scoped = ctx.unobserved();
     let draw = node.cached_or_render(placement.bounds(), |widget, bounds| {
-        let (draw, reads) = scoped.observe_env_reads(|ctx| widget.render(bounds, ctx));
+        let (draw, reads) = ctx.observe_env_reads(|ctx| widget.render(bounds, ctx));
         resources::manage(draw).map(|draw| (draw, reads))
     })?;
 
-    let subtree_mask = match &draw.mask {
-        Some(mask) => Some(push_pixel_mask(scene, world, mask, parent_mask)?),
-        None => parent_mask,
-    };
+    let subtree_mask = append_draw(scene, draw, world, parent_mask)?;
+    // Render callbacks cannot change topology. Copy one ID after each short borrow
+    // instead of allocating a snapshot of the children for every rendered node.
+    for index in 0..child_count {
+        let child = tree
+            .node_ref(id)
+            .expect("live render tree")
+            .child_id_at_z_order_index(index);
+        render_node(tree, child, world, subtree_mask, ctx, scene)?;
+    }
+    Ok(())
+}
+
+fn append_draw(
+    scene: &mut Scene,
+    draw: &Draw,
+    world: Matrix4<f32>,
+    parent_mask: Option<PixelMaskIndex>,
+) -> Result<Option<PixelMaskIndex>, RenderError> {
+    let subtree_mask = extend_mask(scene, world, draw.mask.as_ref(), parent_mask)?;
     for color in &draw.color {
         if color.reads_backdrop
             && scene
@@ -114,10 +129,7 @@ fn render_node(
         {
             scene.phases.push(Phase::default());
         }
-        let color_mask = match &color.mask {
-            Some(mask) => Some(push_pixel_mask(scene, world, mask, subtree_mask)?),
-            None => subtree_mask,
-        };
+        let color_mask = extend_mask(scene, world, color.mask.as_ref(), subtree_mask)?;
         let mesh = scene.resources.share_mesh(&color.mesh)?;
         let texture = if color.reads_backdrop && !color.texture.is_per_object() {
             let fresh = resources::fresh_texture(&color.texture);
@@ -138,24 +150,18 @@ fn render_node(
                 opacity: color.opacity,
             });
     }
-    // Render callbacks cannot change topology. Copy one ID after each short borrow
-    // instead of allocating a snapshot of the children for every rendered node.
-    for index in 0..child_count {
-        let child = tree
-            .node_ref(id)
-            .expect("live render tree")
-            .child_id_at_z_order_index(index);
-        render_node(tree, child, world, subtree_mask, ctx, scene)?;
-    }
-    Ok(())
+    Ok(subtree_mask)
 }
 
-fn push_pixel_mask(
+fn extend_mask(
     scene: &mut Scene,
     world: Matrix4<f32>,
-    mask: &Mask,
+    mask: Option<&Mask>,
     parent: Option<PixelMaskIndex>,
-) -> Result<PixelMaskIndex, RenderError> {
+) -> Result<Option<PixelMaskIndex>, RenderError> {
+    let Some(mask) = mask else {
+        return Ok(parent);
+    };
     let mesh = scene.resources.share_mesh(&mask.mesh)?;
     let texture = scene.resources.share_mask(&mask.mask)?;
     let index = PixelMaskIndex(
@@ -167,5 +173,5 @@ fn push_pixel_mask(
         transform: world * mask.transform,
         parent,
     });
-    Ok(index)
+    Ok(Some(index))
 }
