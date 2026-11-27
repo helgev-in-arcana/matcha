@@ -10,7 +10,7 @@ pub(crate) type CloseHandler = dyn Fn();
 #[derive(Clone, Copy)]
 pub(crate) struct WindowSpec<'a> {
     pub config: &'a WindowConfig,
-    pub on_close_requested: &'a Option<Arc<CloseHandler>>,
+    pub on_close_requested: Option<&'a Arc<CloseHandler>>,
 }
 
 /// Declarative window settings. Optional fields use None for "leave unspecified"
@@ -91,21 +91,21 @@ impl Default for WindowConfig {
 }
 
 impl WindowConfig {
-    pub(crate) fn into_inner_config(
-        self,
+    pub(crate) fn to_inner_config(
+        &self,
         surface_config: wgpu::SurfaceConfiguration,
     ) -> matcha_window::window::WindowConfig {
         #[cfg(web)]
         return matcha_window::window::WindowConfig {
-            title: self.title,
+            title: self.title.clone(),
             inner_size: self.inner_size.map(Apply::into_value),
             surface_config,
-            canvas_id: self.canvas_id,
+            canvas_id: self.canvas_id.clone(),
         };
 
         #[cfg(not(web))]
         matcha_window::window::WindowConfig {
-            title: self.title,
+            title: self.title.clone(),
             inner_size: self.inner_size.map(Apply::into_value),
             surface_config,
             min_inner_size: self.min_inner_size.map(Apply::into_value),
@@ -210,7 +210,7 @@ mod tests {
             maximized: Apply::Init(true),
             ..WindowConfig::default()
         }
-        .into_inner_config(surface.clone());
+        .to_inner_config(surface.clone());
         assert_eq!(config.title, "test");
         assert_eq!(config.inner_size, Some([500, 400].into()));
         assert_eq!(config.surface_config, surface);

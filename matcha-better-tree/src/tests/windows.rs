@@ -17,9 +17,7 @@ pub(super) fn headless_factory(
     event_loop: &HeadlessEventLoop,
 ) -> impl FnMut(&WindowConfig) -> Result<OsWindow, WindowError> + '_ {
     |declaration| {
-        let config = declaration
-            .clone()
-            .into_inner_config(NativeConfig::default().surface_config);
+        let config = declaration.to_inner_config(NativeConfig::default().surface_config);
         OsWindow::new(&config, event_loop)
     }
 }

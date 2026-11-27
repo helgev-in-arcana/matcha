@@ -6,7 +6,7 @@ use matcha_window::window::{Window as OsWindow, WindowError, WindowId};
 use render_interface::Scene;
 use web_time::Instant;
 
-use super::window_manager::WindowManager;
+use super::window_manager::{WindowEntry, WindowManager};
 use crate::arena::Id as NodeId;
 use crate::context::Context;
 use crate::dpi::{scale_device_event_to_logical, window_scale_factor};
@@ -25,7 +25,7 @@ use crate::widget::{InputResult, UpdateResult, View};
 use crate::window::config::{WindowConfig, WindowSpec};
 
 #[derive(Default)]
-pub(crate) struct WindowedUi {
+pub struct WindowedUi {
     tree: Tree,
     windows: WindowManager,
     shared: SharedServices,
@@ -63,7 +63,7 @@ impl ReconcileHost for WindowedReconcile<'_> {
         if let Some(entry) = self.windows.entry_for_node_mut(node) {
             spec.config.apply_updates(entry.window());
             entry.window().request_redraw();
-            entry.set_close_handler(spec.on_close_requested.clone());
+            entry.set_close_handler(spec.on_close_requested.cloned());
             let id = entry.window().id();
             let env = entry.frame_env(frame_time);
             self.scope_stack.push(id);
@@ -73,14 +73,11 @@ impl ReconcileHost for WindowedReconcile<'_> {
         match (self.open_window)(spec.config) {
             Ok(window) => {
                 window.request_redraw();
-                let id = self
+                let entry = self
                     .windows
-                    .register(node, window, spec.on_close_requested.clone());
-                let env = self
-                    .windows
-                    .entry_mut(id)
-                    .expect("newly registered window")
-                    .frame_env(frame_time);
+                    .register(node, window, spec.on_close_requested.cloned());
+                let id = entry.window().id();
+                let env = entry.frame_env(frame_time);
                 self.scope_stack.push(id);
                 Some(env)
             }
@@ -136,14 +133,16 @@ impl WindowedUi {
         self.windows.window(id)
     }
 
-    pub fn live_windows_mut(
-        &mut self,
-    ) -> impl Iterator<Item = (&mut OsWindow, &mut PlatformState)> {
-        self.windows.live_windows_mut()
+    pub fn for_each_window_mut(&mut self, f: impl FnMut(&mut OsWindow)) {
+        self.windows.for_each_window_mut(f);
     }
 
     pub fn sync_window_platform(&mut self, id: WindowId) {
         self.windows.sync_to_window(id);
+    }
+
+    pub fn sync_all_platforms(&mut self) {
+        self.windows.sync_all_platforms();
     }
 
     /// Deliver a native window event. Unknown/deleted windows are ignored. Metric notifications
@@ -174,28 +173,33 @@ impl WindowedUi {
                     .invalidate_caches_from(node_id, UpdateResult::RENDER);
                 return Some(UpdateResult::RENDER);
             }
-            WindowEvent::Focus(false) => {
-                let flags = self
-                    .window_focus_lost(id, Instant::now())
-                    .unwrap_or_default();
-                if !flags.is_empty()
-                    && let Some(window) = self.windows.window(id)
-                {
-                    window.request_redraw();
+            WindowEvent::Focus(focused) => {
+                let content = self.tree.window_content(node_id);
+                let env = entry.frame_env(Instant::now());
+                let (platform, input) = entry.platform_and_input_mut();
+                let flags = if *focused {
+                    window_focus_gained_subtree(
+                        &mut self.tree,
+                        content,
+                        env,
+                        platform,
+                        &mut self.shared,
+                        input,
+                    )
+                } else {
+                    window_focus_lost_subtree(
+                        &mut self.tree,
+                        content,
+                        env,
+                        platform,
+                        &mut self.shared,
+                        input,
+                    )
+                };
+                if !flags.is_empty() {
+                    entry.window().request_redraw();
                 }
-                self.windows.sync_to_window(id);
-                return Some(flags);
-            }
-            WindowEvent::Focus(true) => {
-                let flags = self
-                    .window_focus_gained(id, Instant::now())
-                    .unwrap_or_default();
-                if !flags.is_empty()
-                    && let Some(window) = self.windows.window(id)
-                {
-                    window.request_redraw();
-                }
-                self.windows.sync_to_window(id);
+                entry.sync_platform();
                 return Some(flags);
             }
             _ => return Some(UpdateResult::empty()),
@@ -293,15 +297,12 @@ impl WindowedUi {
         event: &DeviceEvent,
         frame_time: Instant,
     ) -> InputResult {
-        let Some(scale_factor) = self.windows.window(id).map(window_scale_factor) else {
+        let Some(entry) = self.windows.entry_mut(id) else {
             return InputResult::default();
         };
+        let scale_factor = window_scale_factor(entry.window());
         let logical_event = scale_device_event_to_logical(event, scale_factor);
-        let Some((content, env, platform, input)) =
-            prepare_window_pass(&mut self.windows, &mut self.tree, id, frame_time)
-        else {
-            return InputResult::default();
-        };
+        let (content, env, platform, input) = prepare_window_entry(entry, &mut self.tree, frame_time);
         input_subtree(
             &mut self.tree,
             content,
@@ -330,46 +331,16 @@ impl WindowedUi {
         )
     }
 
-    /// Release captures, active/hover state, and cursor when a window loses focus.
-    pub fn window_focus_lost(&mut self, id: WindowId, frame_time: Instant) -> Option<UpdateResult> {
-        let entry = self.windows.entry_mut(id)?;
-        let content = self.tree.window_content(entry.node());
-        let env = entry.frame_env(frame_time);
-        let (platform, input) = entry.platform_and_input_mut();
-        Some(window_focus_lost_subtree(
-            &mut self.tree,
-            content,
-            env,
-            platform,
-            &mut self.shared,
-            input,
-        ))
-    }
-
-    /// Restore retained logical focus when a window regains focus.
-    pub fn window_focus_gained(
-        &mut self,
-        id: WindowId,
-        frame_time: Instant,
-    ) -> Option<UpdateResult> {
-        let entry = self.windows.entry_mut(id)?;
-        let content = self.tree.window_content(entry.node());
-        let env = entry.frame_env(frame_time);
-        let (platform, input) = entry.platform_and_input_mut();
-        Some(window_focus_gained_subtree(
-            &mut self.tree,
-            content,
-            env,
-            platform,
-            &mut self.shared,
-            input,
-        ))
-    }
-
-    pub fn has_pending_focus(&mut self, id: WindowId) -> bool {
-        self.windows
-            .entry_mut(id)
-            .is_some_and(|entry| entry.platform_and_input_mut().1.has_pending_focus())
+    /// Apply any pending programmatic focus request for `id`, returning the resulting update flags.
+    pub fn flush_pending_focus(&mut self, id: WindowId, frame_time: Instant) -> UpdateResult {
+        if !self
+            .windows
+            .entry(id)
+            .is_some_and(WindowEntry::has_pending_focus)
+        {
+            return UpdateResult::empty();
+        }
+        self.sync_pointer_window(id, frame_time)
     }
 
     #[cfg(test)]
@@ -419,6 +390,19 @@ impl WindowedUi {
     }
 }
 
+fn prepare_window_entry<'a>(
+    entry: &'a mut WindowEntry,
+    tree: &mut Tree,
+    frame_time: Instant,
+) -> (NodeId, FrameEnv, &'a mut PlatformState, &'a mut InputState) {
+    let content = tree.window_content(entry.node());
+    let (env, changed, platform, input) = entry.prepare_pass(frame_time);
+    if !changed.is_empty() {
+        tree.apply_env_changes_subtree(content, changed);
+    }
+    (content, env, platform, input)
+}
+
 fn prepare_window_pass<'a>(
     windows: &'a mut WindowManager,
     tree: &mut Tree,
@@ -426,10 +410,5 @@ fn prepare_window_pass<'a>(
     frame_time: Instant,
 ) -> Option<(NodeId, FrameEnv, &'a mut PlatformState, &'a mut InputState)> {
     let entry = windows.entry_mut(id)?;
-    let content = tree.window_content(entry.node());
-    let (env, changed, platform, input) = entry.prepare_pass(frame_time);
-    if !changed.is_empty() {
-        tree.apply_env_changes_subtree(content, changed);
-    }
-    Some((content, env, platform, input))
+    Some(prepare_window_entry(entry, tree, frame_time))
 }

@@ -72,7 +72,7 @@ impl<V: View> View for Window<V> {
         ctx.declare_window(
             WindowSpec {
                 config: &self.config,
-                on_close_requested: &self.on_close_requested,
+                on_close_requested: self.on_close_requested.as_ref(),
             },
             &self.view,
         );
@@ -89,7 +89,7 @@ impl<V: View> Widget for WindowWidget<V> {
         ctx.declare_window(
             WindowSpec {
                 config: &view.config,
-                on_close_requested: &view.on_close_requested,
+                on_close_requested: view.on_close_requested.as_ref(),
             },
             &view.view,
         );

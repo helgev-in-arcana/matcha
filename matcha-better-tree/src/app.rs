@@ -79,11 +79,9 @@ impl<M: Model + utils::MaybeSendSync + 'static> App<M> {
         }
         let ctx = ModelContext::new(&self.runtime, Some(request));
         let view = self.runtime.with_context(|| self.model.view(&ctx));
-        let surface_config = self.presentation.surface_config().clone();
+        let surface_config = self.presentation.surface_config();
         let mut open = |declaration: &WindowConfig| {
-            let config = declaration
-                .clone()
-                .into_inner_config(surface_config.clone());
+            let config = declaration.to_inner_config(surface_config.clone());
             OsWindow::new(&config, event_loop)
         };
         if let Err(error) = self.ui.try_update(&view, Instant::now(), &mut open) {
@@ -111,7 +109,6 @@ impl<M: Model + utils::MaybeSendSync + 'static> App<M> {
         if let Some(schedule) = self.surfaces.schedule_mut() {
             schedule.record(id, result.next_poll);
         }
-        self.ui.sync_window_platform(id);
         result.update
     }
 
@@ -124,15 +121,13 @@ impl<M: Model + utils::MaybeSendSync + 'static> App<M> {
         let ready = schedule.ready_windows(now);
         for id in ready {
             let mut update = self.poll_window(id, now);
-            if self.ui.has_pending_focus(id) {
-                update |= self.ui.sync_pointer_window(id, now);
-                self.ui.sync_window_platform(id);
-            }
+            update |= self.ui.flush_pending_focus(id, now);
             if !update.is_empty()
                 && let Some(window) = self.ui.window(id)
             {
                 window.request_redraw();
             }
+            self.ui.sync_window_platform(id);
         }
         self.set_poll_control_flow(event_loop);
     }
@@ -142,12 +137,13 @@ impl<M: Model + utils::MaybeSendSync + 'static> App<M> {
     }
 
     fn attach_surfaces(&mut self) {
-        for (window, platform) in self.ui.live_windows_mut() {
-            if let Err(error) = self.presentation.attach(window) {
+        let presentation = &self.presentation;
+        self.ui.for_each_window_mut(|window| {
+            if let Err(error) = presentation.attach(window) {
                 log::error!("Attaching surface for {:?}: {error}", window.id());
             }
-            platform.sync_to_window(window);
-        }
+        });
+        self.ui.sync_all_platforms();
     }
 }
 
@@ -173,9 +169,7 @@ impl<M: Model + utils::MaybeSendSync + 'static> Application for App<M> {
     fn destroy_surface(&mut self, event_loop: &impl EventLoop) {
         self.surfaces.suspend();
         self.set_poll_control_flow(event_loop);
-        for (window, _) in self.ui.live_windows_mut() {
-            window.destroy_surface();
-        }
+        self.ui.for_each_window_mut(OsWindow::destroy_surface);
     }
 
     fn suspended(&mut self, _: &impl EventLoop) {
@@ -253,9 +247,7 @@ impl<M: Model + utils::MaybeSendSync + 'static> Application for App<M> {
         let result = self.ui.input_window(id, &event, now);
         // Input may start a delayed animation before it changes any layout or drawing.
         let mut update = polled_update | result.update | self.poll_window(id, now);
-        if self.ui.has_pending_focus(id) {
-            update |= self.ui.sync_pointer_window(id, now);
-        }
+        update |= self.ui.flush_pending_focus(id, now);
         if !update.is_empty()
             && let Some(window) = self.ui.window(id)
         {

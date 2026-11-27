@@ -13,7 +13,7 @@ use crate::pass::input::InputState;
 use crate::services::platform::PlatformState;
 use crate::window::config::CloseHandler;
 
-pub(crate) struct WindowEntry {
+pub struct WindowEntry {
     node: NodeId,
     window: OsWindow,
     on_close_requested: Option<Arc<CloseHandler>>,
@@ -88,6 +88,10 @@ impl WindowEntry {
         (&mut self.platform, &mut self.input)
     }
 
+    pub fn has_pending_focus(&self) -> bool {
+        self.input.has_pending_focus()
+    }
+
     pub fn sync_platform(&mut self) {
         self.platform.sync_to_window(&self.window);
     }
@@ -99,7 +103,7 @@ impl WindowEntry {
 }
 
 #[derive(Default)]
-pub(crate) struct WindowManager {
+pub struct WindowManager {
     entries: HashMap<WindowId, WindowEntry>,
 }
 
@@ -109,14 +113,14 @@ impl WindowManager {
         node: NodeId,
         window: OsWindow,
         on_close_requested: Option<Arc<CloseHandler>>,
-    ) -> WindowId {
+    ) -> &mut WindowEntry {
         let id = window.id();
         debug_assert!(self.entry_for_node_mut(node).is_none());
         let applied_viewport =
             logical_size_from_physical(window.inner_size(), window_scale_factor(&window));
-        self.entries.insert(
-            id,
-            WindowEntry {
+        self.entries
+            .entry(id)
+            .insert_entry(WindowEntry {
                 node,
                 window,
                 on_close_requested,
@@ -124,9 +128,8 @@ impl WindowManager {
                 input: InputState::default(),
                 applied_viewport,
                 pending_changes: EnvMask::empty(),
-            },
-        );
-        id
+            })
+            .into_mut()
     }
 
     pub fn unregister(&mut self, id: WindowId) -> Option<NodeId> {
@@ -134,14 +137,11 @@ impl WindowManager {
     }
 
     pub fn remove_node(&mut self, node: NodeId) {
-        if let Some(id) = self
-            .entries
-            .values()
-            .find(|entry| entry.node == node)
-            .map(|entry| entry.window.id())
-        {
-            self.entries.remove(&id);
-        }
+        self.entries.retain(|_, entry| entry.node != node);
+    }
+
+    pub fn entry(&self, id: WindowId) -> Option<&WindowEntry> {
+        self.entries.get(&id)
     }
 
     pub fn entry_mut(&mut self, id: WindowId) -> Option<&mut WindowEntry> {
@@ -160,12 +160,10 @@ impl WindowManager {
         self.entries.get(&id).map(|entry| &entry.window)
     }
 
-    pub fn live_windows_mut(
-        &mut self,
-    ) -> impl Iterator<Item = (&mut OsWindow, &mut PlatformState)> {
-        self.entries
-            .values_mut()
-            .map(|entry| (&mut entry.window, &mut entry.platform))
+    pub fn for_each_window_mut(&mut self, mut f: impl FnMut(&mut OsWindow)) {
+        for entry in self.entries.values_mut() {
+            f(&mut entry.window);
+        }
     }
 
     pub fn sync_to_window(&mut self, id: WindowId) {
@@ -174,14 +172,15 @@ impl WindowManager {
         }
     }
 
-    #[cfg(test)]
-    pub fn node(&self, id: WindowId) -> Option<NodeId> {
-        self.entries.get(&id).map(WindowEntry::node)
+    pub fn sync_all_platforms(&mut self) {
+        for entry in self.entries.values_mut() {
+            entry.sync_platform();
+        }
     }
 
     #[cfg(test)]
-    pub fn entry(&self, id: WindowId) -> Option<&WindowEntry> {
-        self.entries.get(&id)
+    pub fn node(&self, id: WindowId) -> Option<NodeId> {
+        self.entries.get(&id).map(WindowEntry::node)
     }
 
     #[cfg(test)]
