@@ -10,7 +10,7 @@ use crate::arena::Id as NodeId;
 use crate::dpi::{logical_size_from_physical, window_scale_factor};
 use crate::env::{EnvMask, FrameEnv};
 use crate::pass::input::InputState;
-use crate::services::platform::PlatformState;
+use crate::services::PlatformState;
 use crate::window::config::CloseHandler;
 
 pub struct WindowEntry {

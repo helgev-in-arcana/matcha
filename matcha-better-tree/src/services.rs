@@ -1,16 +1,57 @@
 //! Standalone application services facade and internal platform/shared-service primitives.
 
-pub(crate) mod platform;
+mod platform;
 
-pub(crate) use platform::{PlatformState, SharedServices};
+pub(crate) use platform::{PlatformState, WindowIme};
 
-use std::any::Any;
-use std::sync::Arc;
+use std::any::{Any, TypeId};
+use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
 
 use matcha_window::clipboard::Clipboard;
 use matcha_window::window::{CursorIcon, Window};
 
 use crate::pass::input::InputState;
+
+#[derive(Default)]
+pub(crate) struct SharedServices {
+    clipboard: OnceLock<Clipboard>,
+    resources: HashMap<TypeId, Arc<dyn Any + Send + Sync>>,
+}
+
+impl SharedServices {
+    pub fn clipboard(&self) -> &Clipboard {
+        self.clipboard.get_or_init(Clipboard::new)
+    }
+
+    pub fn insert_resource<R: Any + Send + Sync>(&mut self, resource: R) -> Arc<R> {
+        let arc = Arc::new(resource);
+        self.resources.insert(
+            TypeId::of::<R>(),
+            Arc::clone(&arc) as Arc<dyn Any + Send + Sync>,
+        );
+        arc
+    }
+
+    pub fn resource<R: Any + Send + Sync>(&self) -> Option<Arc<R>> {
+        self.resources
+            .get(&TypeId::of::<R>())
+            .and_then(|entry| Arc::clone(entry).downcast::<R>().ok())
+    }
+
+    pub fn get_or_init_resource<R: Any + Send + Sync>(
+        &mut self,
+        init: impl FnOnce() -> R,
+    ) -> Arc<R> {
+        let entry = self
+            .resources
+            .entry(TypeId::of::<R>())
+            .or_insert_with(|| Arc::new(init()));
+        Arc::clone(entry)
+            .downcast::<R>()
+            .expect("resource entry matches TypeId::of::<R>()")
+    }
+}
 
 /// Persistent application services passed into [`Tree`](crate::tree::Tree) passes.
 /// Reuse the same `Services` across frames to retain clipboard handles, shared resources,

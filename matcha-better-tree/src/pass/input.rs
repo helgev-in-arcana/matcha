@@ -12,10 +12,9 @@ use focus::FocusState;
 use pointer::PointerState;
 
 use crate::arena::Id as NodeId;
-use crate::context::{Context, FocusRequestSlot};
+use crate::context::{Context, PendingFocusRequest};
 use crate::env::FrameEnv;
-use crate::services::Services;
-use crate::services::platform::{PlatformState, SharedServices};
+use crate::services::{PlatformState, Services, SharedServices};
 use crate::tree::Tree;
 use crate::widget::input::InputResult;
 use crate::widget::lifecycle::UpdateResult;
@@ -25,16 +24,16 @@ use crate::widget::lifecycle::UpdateResult;
 pub(crate) struct InputState {
     pointer: PointerState,
     focus: FocusState,
-    pending_focus: FocusRequestSlot,
+    pending_focus: Option<PendingFocusRequest>,
 }
 
 impl InputState {
-    pub fn pending_focus_mut(&mut self) -> &mut FocusRequestSlot {
+    pub fn pending_focus_mut(&mut self) -> &mut Option<PendingFocusRequest> {
         &mut self.pending_focus
     }
 
     pub fn has_pending_focus(&self) -> bool {
-        self.pending_focus.is_pending()
+        self.pending_focus.is_some()
     }
 }
 
@@ -42,7 +41,7 @@ fn with_focus_context<R>(
     env: FrameEnv,
     platform: &PlatformState,
     services: &mut SharedServices,
-    pending_focus: &mut FocusRequestSlot,
+    pending_focus: &mut Option<PendingFocusRequest>,
     f: impl FnOnce(&mut Context<'_>) -> R,
 ) -> R {
     let mut ctx = Context::new(env, Some(platform), services).with_focus_slot(pending_focus);

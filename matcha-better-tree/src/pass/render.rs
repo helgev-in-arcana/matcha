@@ -6,8 +6,7 @@ use render_interface::{Object, Phase, PixelMask, PixelMaskIndex, Scene};
 use crate::arena::Id as NodeId;
 use crate::context::Context;
 use crate::env::FrameEnv;
-use crate::services::Services;
-use crate::services::platform::{PlatformState, SharedServices};
+use crate::services::{PlatformState, Services, SharedServices};
 use crate::tree::Tree;
 use crate::widget::draw::Mask;
 

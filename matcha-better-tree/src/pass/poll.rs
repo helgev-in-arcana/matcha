@@ -1,10 +1,9 @@
 //! Mutable widget work before measurement, layout, and rendering.
 
 use crate::arena::Id as NodeId;
-use crate::context::{Context, FocusRequestSlot};
+use crate::context::{Context, PendingFocusRequest};
 use crate::env::{EnvMask, FrameEnv};
-use crate::services::Services;
-use crate::services::platform::{PlatformState, SharedServices};
+use crate::services::{PlatformState, Services, SharedServices};
 use crate::tree::Tree;
 use crate::tree::caches::InvalidatedCaches;
 use crate::widget::lifecycle::{Lifecycle, NextPoll, UpdateResult};
@@ -43,7 +42,7 @@ pub(crate) fn poll_subtree(
     changed: EnvMask,
     platform: &PlatformState,
     services: &mut SharedServices,
-    pending_focus: &mut FocusRequestSlot,
+    pending_focus: &mut Option<PendingFocusRequest>,
 ) -> PollSummary {
     let mut ctx = Context::new(env, Some(platform), services).with_focus_slot(pending_focus);
     // The tree root (or a window's single content root) is always declared.

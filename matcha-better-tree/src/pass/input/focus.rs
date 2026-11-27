@@ -12,7 +12,7 @@ use crate::arena::Id as NodeId;
 use crate::context::{Context, PendingFocusRequest};
 use crate::env::FrameEnv;
 use crate::metrics::Bounds;
-use crate::services::platform::{PlatformState, SharedServices};
+use crate::services::{PlatformState, SharedServices, WindowIme};
 use crate::tree::Tree;
 use crate::widget::input::{FocusReason, InputPropagation, InputResult, WidgetEvent};
 use crate::widget::lifecycle::UpdateResult;
@@ -350,11 +350,7 @@ impl FocusState {
         } else {
             None
         };
-
-        match resolved {
-            Some(area) => platform.set_ime_state(true, area),
-            None => platform.set_ime_state(false, None),
-        }
+        platform.set_ime(resolved.map(|cursor_area| WindowIme { cursor_area }));
     }
 }
 

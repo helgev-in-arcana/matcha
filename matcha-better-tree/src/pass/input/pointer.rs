@@ -16,7 +16,7 @@ use crate::arena::Id as NodeId;
 use crate::context::Context;
 use crate::env::FrameEnv;
 use crate::metrics::{Bounds, Point};
-use crate::services::platform::{PlatformState, SharedServices};
+use crate::services::{PlatformState, SharedServices};
 use crate::tree::Tree;
 use crate::widget::input::{InputPropagation, InputResult, PointerCapture, WidgetEvent};
 use crate::widget::lifecycle::UpdateResult;
