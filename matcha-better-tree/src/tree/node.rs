@@ -208,7 +208,7 @@ impl UiNode {
             .placement
             .is_none_or(|old| old.bounds() != position.bounds)
         {
-            self.caches.invalidate_render();
+            self.caches.invalidate(UpdateResult::RENDER);
         }
         self.placement = Some(Placement::new(position, self.placement));
     }

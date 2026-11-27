@@ -1,6 +1,5 @@
 //! Per-node measurement, layout, and render caches and environment invalidation tracking.
 
-use crate::cache::Cache;
 use crate::env::{EnvMask, GeometryEnvironment};
 use crate::metrics::{Bounds, Constraints, Measured};
 use crate::widget::draw::Draw;
@@ -27,11 +26,23 @@ impl InvalidatedCaches {
     }
 }
 
+struct GeometryInputs<T> {
+    input: T,
+    env: GeometryEnvironment,
+    reads: EnvMask,
+}
+
+impl<T: PartialEq> GeometryInputs<T> {
+    fn matches(&self, input: T, env: &GeometryEnvironment) -> bool {
+        self.input == input && self.env.matches(env, self.reads)
+    }
+}
+
 #[derive(Default)]
 pub struct NodeCaches {
-    measure: Cache<(Constraints, GeometryEnvironment), (Measured, EnvMask)>,
-    layout: Cache<(Bounds, GeometryEnvironment), EnvMask>,
-    render: Cache<(), (Draw, EnvMask)>,
+    measure: Option<(GeometryInputs<Constraints>, Measured)>,
+    layout: Option<GeometryInputs<Bounds>>,
+    render: Option<(Draw, EnvMask)>,
 }
 
 impl NodeCaches {
@@ -40,11 +51,10 @@ impl NodeCaches {
         constraints: Constraints,
         env: &GeometryEnvironment,
     ) -> Option<(Measured, EnvMask)> {
-        self.measure
-            .get_if(|(stored_constraints, stored_env), (_, reads)| {
-                *stored_constraints == constraints && stored_env.matches(env, *reads)
-            })
-            .copied()
+        let (inputs, measured) = self.measure.as_ref()?;
+        inputs
+            .matches(constraints, env)
+            .then_some((*measured, inputs.reads))
     }
 
     pub fn store_measure(
@@ -58,23 +68,23 @@ impl NodeCaches {
         if placed_children {
             // Measurement wrote descendant placement. After a metric change the parent can
             // replay layout and measurement in a different order, or omit either call.
-            let metrics = EnvMask::VIEWPORT_SIZE;
-            dependencies |= metrics;
-            if let Some(layout_dependencies) = self.layout.value_mut() {
-                *layout_dependencies |= metrics;
+            dependencies |= EnvMask::VIEWPORT_SIZE;
+            if let Some(layout) = &mut self.layout {
+                layout.reads |= EnvMask::VIEWPORT_SIZE;
             }
         }
-        self.measure
-            .store((constraints, env), (measured, dependencies));
+        let inputs = GeometryInputs {
+            input: constraints,
+            env,
+            reads: dependencies,
+        };
+        self.measure = Some((inputs, measured));
         dependencies
     }
 
     pub fn cached_layout(&self, bounds: Bounds, env: &GeometryEnvironment) -> Option<EnvMask> {
-        self.layout
-            .get_if(|(stored_bounds, stored_env), reads| {
-                *stored_bounds == bounds && stored_env.matches(env, *reads)
-            })
-            .copied()
+        let inputs = self.layout.as_ref()?;
+        inputs.matches(bounds, env).then_some(inputs.reads)
     }
 
     pub fn store_layout(
@@ -83,36 +93,38 @@ impl NodeCaches {
         env: GeometryEnvironment,
         dependencies: EnvMask,
     ) {
-        self.layout.store((bounds, env), dependencies);
+        self.layout = Some(GeometryInputs {
+            input: bounds,
+            env,
+            reads: dependencies,
+        });
     }
 
     pub fn has_layout_for(&self, bounds: Bounds) -> bool {
         self.layout
-            .key()
-            .is_some_and(|(laid_out_bounds, _)| *laid_out_bounds == bounds)
+            .as_ref()
+            .is_some_and(|layout| layout.input == bounds)
     }
 
     pub fn cached_or_render<E>(
         &mut self,
         render: impl FnOnce() -> Result<(Draw, EnvMask), E>,
     ) -> Result<&Draw, E> {
-        self.render
-            .get_or_try_insert_with((), false, render)
-            .map(|(draw, _)| draw)
+        let (draw, _) = match &mut self.render {
+            Some(cached) => cached,
+            empty @ None => empty.insert(render()?),
+        };
+        Ok(draw)
     }
 
     pub fn invalidate(&mut self, flags: UpdateResult) {
         if flags.contains(UpdateResult::LAYOUT) {
-            self.measure.invalidate();
-            self.layout.invalidate();
+            self.measure = None;
+            self.layout = None;
         }
         if flags.contains(UpdateResult::RENDER) {
-            self.render.invalidate();
+            self.render = None;
         }
-    }
-
-    pub fn invalidate_render(&mut self) {
-        self.render.invalidate();
     }
 
     /// Each entry records the environment used to compute that particular result.
@@ -122,20 +134,26 @@ impl NodeCaches {
         }
         if self
             .measure
-            .invalidate_if(|(_, reads)| reads.intersects(changed))
+            .take_if(|(inputs, _)| inputs.reads.intersects(changed))
+            .is_some()
         {
             affected.insert(InvalidatedCaches::MEASURE);
         }
         // A child's current placement can survive a more recent parent layout that did not
         // place it. Reopen the layout path even when that parent observed no dependency.
-        if self.layout.invalidate_if(|reads| {
-            affected.contains(InvalidatedCaches::LAYOUT) || reads.intersects(changed)
-        }) {
+        if self
+            .layout
+            .take_if(|layout| {
+                affected.contains(InvalidatedCaches::LAYOUT) || layout.reads.intersects(changed)
+            })
+            .is_some()
+        {
             affected.insert(InvalidatedCaches::LAYOUT);
         }
         if self
             .render
-            .invalidate_if(|(_, reads)| reads.intersects(changed))
+            .take_if(|(_, reads)| reads.intersects(changed))
+            .is_some()
         {
             affected.insert(InvalidatedCaches::RENDER);
         }
@@ -143,36 +161,31 @@ impl NodeCaches {
 
     #[cfg(test)]
     pub fn has_measure(&self) -> bool {
-        self.measure.value().is_some()
+        self.measure.is_some()
     }
 
     #[cfg(test)]
     pub fn has_layout(&self) -> bool {
-        self.layout.value().is_some()
+        self.layout.is_some()
     }
 
     #[cfg(test)]
     pub fn has_render(&self) -> bool {
-        self.render.get(&()).is_some()
+        self.render.is_some()
     }
 
     #[cfg(test)]
     pub fn measure_deps(&self) -> Option<EnvMask> {
-        self.measure.value().map(|(_, deps)| *deps)
+        self.measure.as_ref().map(|(inputs, _)| inputs.reads)
     }
 
     #[cfg(test)]
     pub fn layout_deps(&self) -> Option<EnvMask> {
-        self.layout.value().copied()
-    }
-
-    #[cfg(test)]
-    pub fn render_draw(&self) -> Option<&Draw> {
-        self.render.get(&()).map(|(draw, _)| draw)
+        self.layout.as_ref().map(|inputs| inputs.reads)
     }
 
     #[cfg(test)]
     pub fn render_deps(&self) -> Option<EnvMask> {
-        self.render.get(&()).map(|(_, deps)| *deps)
+        self.render.as_ref().map(|(_, deps)| *deps)
     }
 }

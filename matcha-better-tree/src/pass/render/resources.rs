@@ -1,5 +1,4 @@
-//! Prepare submitted IDs for the cached Draw, independently of generic cache storage.
-//! Future caller-managed resources can bypass remapping here while using the same Scene writer.
+//! Validate and remap widget resource IDs before publishing a cached Draw.
 use std::collections::HashMap;
 
 use render_interface::{

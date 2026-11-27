@@ -514,7 +514,6 @@ fn failed_resource_preparation_does_not_publish_cache_or_dependencies() {
     let root = tree.root().unwrap();
     {
         let caches = tree.node_ref(root).unwrap().caches();
-        assert!(caches.render_draw().is_some());
         assert_eq!(caches.render_deps(), Some(EnvMask::FRAME_TIME));
     }
 
@@ -530,7 +529,6 @@ fn failed_resource_preparation_does_not_publish_cache_or_dependencies() {
             Err(RenderError::Resource(_))
         ));
         let caches = tree.node_ref(root).unwrap().caches();
-        assert!(caches.render_draw().is_none());
         assert_eq!(caches.render_deps(), None);
     }
     view.draw.color.pop();

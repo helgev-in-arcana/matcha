@@ -7,14 +7,19 @@
 //!
 //! [Polling](pass::poll) visits children before parents and drives entry, exit, and the
 //! next wake time. Pending children can wake the host before they participate in layout.
-//! Exiting children remain visible until they finish and no longer receive ordinary input.
+//! Exiting children still participate in layout and drawing and are excluded from hit testing.
 //!
 //! Parents [measure and place](pass::layout) their children in logical pixels.
 //! Geometry depends on the constraints or bounds and the environment read by the
-//! callback, including child results it used. Moving a widget preserves its local
-//! geometry and drawing when its bounds stay the same. [Rendering](pass::render)
-//! requires current layout and paints siblings in stable z-order. [Pointer hit
-//! testing](pass::input) visits that order in reverse.
+//! callback, including child results it used. Changing only the placement transform
+//! preserves local layout and drawing. [Rendering](pass::render) requires current
+//! layout, caches successfully prepared draws, and paints siblings in stable z-order.
+//! Returned scenes retain their resources after the tree clears its caches.
+//!
+//! [Pointer hit testing](pass::input) visits siblings in reverse paint order.
+//! Events travel down the target path for preview and back up for ordinary input
+//! until propagation stops. When a widget receives both callbacks, its ordinary
+//! input response determines its capture request.
 //!
 //! A standalone tree uses caller-owned [`Services`](services::Services).
 //! [`App`](app::App) also drives the model and its declared windows. Windows share
@@ -24,7 +29,6 @@
 
 pub mod app;
 mod arena;
-mod cache;
 pub mod component;
 pub mod context;
 mod dpi;
