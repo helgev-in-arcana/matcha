@@ -9,14 +9,13 @@ use crate::tree::reconcile::DeclContext;
 use crate::widget::{Children, Draw, UpdateResult, View, Widget};
 
 pub mod config;
-use config::{CloseHandler, WindowConfig, WindowSpec};
+use config::{WindowConfig, WindowSpec};
 
 /// Declares an independent native window, with content in the same UI tree.
 pub struct Window<V: View> {
     label: Option<String>,
     key: Option<u64>,
-    config: WindowConfig,
-    on_close_requested: Option<Arc<CloseHandler>>,
+    spec: WindowSpec,
     view: V,
 }
 
@@ -25,8 +24,7 @@ impl<V: View> Window<V> {
         Self {
             label: None,
             key: None,
-            config: WindowConfig::default(),
-            on_close_requested: None,
+            spec: WindowSpec::default(),
             view,
         }
     }
@@ -42,7 +40,7 @@ impl<V: View> Window<V> {
     }
 
     pub fn with_config(mut self, config: WindowConfig) -> Self {
-        self.config = config;
+        self.spec.config = config;
         self
     }
 
@@ -52,18 +50,8 @@ impl<V: View> Window<V> {
         mut self,
         callback: impl Fn() + utils::MaybeSendSync + 'static,
     ) -> Self {
-        self.on_close_requested = Some(Arc::new(callback));
+        self.spec.on_close_requested = Some(Arc::new(callback));
         self
-    }
-
-    fn declare<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) {
-        ctx.declare_window(
-            WindowSpec {
-                config: &self.config,
-                on_close_requested: self.on_close_requested.as_ref(),
-            },
-            &self.view,
-        );
     }
 }
 
@@ -79,7 +67,7 @@ impl<V: View> View for Window<V> {
     }
 
     fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
-        self.declare(ctx);
+        ctx.declare_window(&self.spec, &self.view);
         WindowWidget::<V>(PhantomData)
     }
 }
@@ -90,7 +78,7 @@ impl<V: View> Widget for WindowWidget<V> {
     type V = Window<V>;
 
     fn update<'a>(&mut self, view: &'a Self::V, ctx: &mut DeclContext<'a, '_>) -> UpdateResult {
-        view.declare(ctx);
+        ctx.declare_window(&view.spec, &view.view);
         UpdateResult::empty()
     }
 

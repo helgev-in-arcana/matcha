@@ -7,10 +7,10 @@ pub(crate) type CloseHandler = dyn Fn() + Send + Sync;
 #[cfg(web)]
 pub(crate) type CloseHandler = dyn Fn();
 
-#[derive(Clone, Copy)]
-pub(crate) struct WindowSpec<'a> {
-    pub config: &'a WindowConfig,
-    pub on_close_requested: Option<&'a Arc<CloseHandler>>,
+#[derive(Default)]
+pub(crate) struct WindowSpec {
+    pub config: WindowConfig,
+    pub on_close_requested: Option<Arc<CloseHandler>>,
 }
 
 /// Declarative window settings. Optional fields use None for "leave unspecified"
@@ -53,15 +53,6 @@ impl<T> Apply<T> {
     pub fn into_value(self) -> T {
         match self {
             Self::Always(value) | Self::Init(value) => value,
-        }
-    }
-}
-
-impl<T: Copy> Apply<T> {
-    fn update_value(self) -> Option<T> {
-        match self {
-            Self::Always(value) => Some(value),
-            Self::Init(_) => None,
         }
     }
 }
@@ -125,44 +116,38 @@ impl WindowConfig {
     }
 
     pub(crate) fn apply_updates(&self, window: &OsWindow) {
+        fn apply<T>(setting: impl Into<Option<Apply<T>>>, set: impl FnOnce(T)) {
+            if let Some(Apply::Always(value)) = setting.into() {
+                set(value);
+            }
+        }
+
         window.set_title(&self.title);
-        if let Some(size) = self.inner_size.and_then(Apply::update_value) {
+        apply(self.inner_size, |size| {
             let [width, height] = physical_size(size, window.dpi());
             window.request_inner_size(width, height);
-        }
-        if let Some(value) = self.min_inner_size.and_then(Apply::update_value) {
-            window.set_min_inner_size(Some(value));
-        }
-        if let Some(value) = self.max_inner_size.and_then(Apply::update_value) {
-            window.set_max_inner_size(Some(value));
-        }
-        if let Some(value) = self.resize_increments.and_then(Apply::update_value) {
-            window.set_resize_increments(Some(value));
-        }
-        if let Some(value) = self.position.and_then(Apply::update_value) {
-            window.set_outer_position(value);
-        }
-        if let Some(value) = self.resizable.update_value() {
-            window.set_resizable(value);
-        }
-        if let Some(value) = self.maximized.update_value() {
-            window.set_maximized(value);
-        }
-        if let Some(value) = self.fullscreen.and_then(Apply::update_value) {
-            window.set_fullscreen(Some(value));
-        }
-        if let Some(value) = self.visible.update_value() {
-            window.set_visible(value);
-        }
-        if let Some(value) = self.decorations.update_value() {
-            window.set_decorations(value);
-        }
-        if let Some(value) = self.preferred_theme.and_then(Apply::update_value) {
-            window.set_theme(Some(value));
-        }
-        if let Some(value) = self.enabled_buttons.update_value() {
-            window.set_enabled_buttons(value);
-        }
+        });
+        apply(self.min_inner_size, |size| {
+            window.set_min_inner_size(Some(size))
+        });
+        apply(self.max_inner_size, |size| {
+            window.set_max_inner_size(Some(size))
+        });
+        apply(self.resize_increments, |size| {
+            window.set_resize_increments(Some(size))
+        });
+        apply(self.position, |position| {
+            window.set_outer_position(position)
+        });
+        apply(self.resizable, |resizable| window.set_resizable(resizable));
+        apply(self.maximized, |maximized| window.set_maximized(maximized));
+        apply(self.fullscreen, |mode| window.set_fullscreen(Some(mode)));
+        apply(self.visible, |visible| window.set_visible(visible));
+        apply(self.decorations, |enabled| window.set_decorations(enabled));
+        apply(self.preferred_theme, |theme| window.set_theme(Some(theme)));
+        apply(self.enabled_buttons, |buttons| {
+            window.set_enabled_buttons(buttons)
+        });
     }
 }
 

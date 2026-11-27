@@ -13,7 +13,7 @@ use crate::env::FrameEnv;
 use crate::services::Services;
 use crate::widget::{ChildLink, DynView, UpdateResult, View, WidgetPhase};
 use crate::window::config::WindowSpec;
-use host::{ReconcileCtx, ReconcileHost, StandaloneHost};
+use host::{ReconcileCtx, ReconcileHost};
 
 // Matching contract (optimisation contract: violating it never corrupts the tree, it only makes
 // state follow the wrong view):
@@ -22,19 +22,12 @@ use host::{ReconcileCtx, ReconcileHost, StandaloneHost};
 // - Unkeyed siblings of the same type are matched by order of appearance. Reordering them moves
 //   their state with the position, not with the view; give them explicit keys to reorder.
 
-enum DeclarationMode {
-    Build(WidgetPhase),
-    Update,
-}
-
 /// Context-free reconciliation data, retained after the observed callback returns.
 pub(super) struct Declaration<'a, P> {
     current: NodeId,
     old_children: Vec<Candidate>,
     queued: Vec<QueuedView<'a, P>>,
-    mode: DeclarationMode,
-    can_poll: bool,
-    window: Option<WindowSpec<'a>>,
+    window: Option<&'a WindowSpec>,
 }
 
 pub(crate) struct Candidate {
@@ -57,38 +50,14 @@ struct QueuedView<'a, P> {
     z_index: i32,
 }
 
-impl<'a, P> Declaration<'a, P> {
-    pub fn for_build(current: NodeId, old_children: Vec<Candidate>, can_poll: bool) -> Self {
+impl<'a, P: PartialEq> Declaration<'a, P> {
+    pub fn new(current: NodeId, old_children: Vec<Candidate>) -> Self {
         Self {
             current,
             old_children,
             queued: Vec::new(),
-            mode: DeclarationMode::Build(WidgetPhase::Active),
-            can_poll,
             window: None,
         }
-    }
-
-    pub fn for_update(current: NodeId, old_children: Vec<Candidate>, can_poll: bool) -> Self {
-        Self {
-            current,
-            old_children,
-            queued: Vec::new(),
-            mode: DeclarationMode::Update,
-            can_poll,
-            window: None,
-        }
-    }
-
-    pub fn build_phase(&self) -> WidgetPhase {
-        match self.mode {
-            DeclarationMode::Build(phase) => phase,
-            DeclarationMode::Update => unreachable!("build_phase called on update declaration"),
-        }
-    }
-
-    fn is_update(&self) -> bool {
-        matches!(self.mode, DeclarationMode::Update)
     }
 
     pub fn is_window(&self) -> bool {
@@ -97,25 +66,48 @@ impl<'a, P> Declaration<'a, P> {
 
     pub fn context<'env>(
         &'env mut self,
-        context: &'env mut Context<'_>,
+        context: Context<'env>,
+        initial_phase: Option<&'env mut WidgetPhase>,
     ) -> DeclContext<'a, 'env, P> {
         DeclContext {
             declaration: self,
-            context: context.reborrow(),
+            context,
+            initial_phase,
         }
     }
 
-    /// Reconcile declared children and retiring links. Only participating children affect
-    /// the parent's layout, even though every retained child receives its declaration updates.
-    pub fn finish(
+    pub fn build_children(self, tree: &mut Tree, rec: &mut ReconcileCtx<'_>) -> Vec<ChildLink<P>> {
+        let mut links = Vec::new();
+        self.finish(tree, rec, &mut links);
+        links
+    }
+
+    pub fn update_children(
+        self,
+        tree: &mut Tree,
+        rec: &mut ReconcileCtx<'_>,
+        links: &mut Vec<ChildLink<P>>,
+    ) -> bool {
+        let parent = self.current;
+        let previous_active: Vec<_> = tree.participating_ids(links).collect();
+        let layout_changed = self.finish(tree, rec, links);
+        let membership_changed = tree.participating_ids(links).ne(previous_active);
+        if membership_changed {
+            tree.node_ref_mut(parent)
+                .expect("mounted parent")
+                .mark_active_children_changed();
+        }
+        layout_changed || membership_changed
+    }
+
+    /// Only participating children affect the parent's layout, even though every retained
+    /// child receives its declaration updates.
+    fn finish(
         mut self,
         tree: &mut Tree,
         rec: &mut ReconcileCtx<'_>,
         links: &mut Vec<ChildLink<P>>,
-    ) -> bool
-    where
-        P: PartialEq,
-    {
+    ) -> bool {
         if let Some(spec) = self.window {
             if let Some(mut scope) = rec.enter_window(self.current, spec) {
                 return self.reconcile_children(tree, &mut scope.context(), links, false);
@@ -127,9 +119,9 @@ impl<'a, P> Declaration<'a, P> {
             }
             return self.reconcile_children(tree, rec, links, false);
         }
-        // Only a surviving parent's ordinary child links can be kept until poll.
-        // A replaced parent loses its typed links.
-        let can_exit = self.is_update() && rec.can_poll();
+        // Retirees need their old parent properties. A newly built or replaced parent
+        // has no links of its own, even when it inherits matching candidates.
+        let can_exit = !links.is_empty() && rec.can_poll();
         self.reconcile_children(tree, rec, links, can_exit)
     }
 
@@ -139,11 +131,7 @@ impl<'a, P> Declaration<'a, P> {
         rec: &mut ReconcileCtx<'_>,
         links: &mut Vec<ChildLink<P>>,
         can_exit: bool,
-    ) -> bool
-    where
-        P: PartialEq,
-    {
-        let previous_active: Vec<_> = tree.participating_ids(links).collect();
+    ) -> bool {
         let mut retained_exits = false;
         let mut layout_changed = false;
         for old in self.old_children {
@@ -186,13 +174,7 @@ impl<'a, P> Declaration<'a, P> {
         } else {
             *links = declared;
         }
-        let active_changed = tree.participating_ids(links).ne(previous_active);
-        if active_changed && matches!(self.mode, DeclarationMode::Update) {
-            tree.node_ref_mut(self.current)
-                .expect("mounted parent")
-                .mark_active_children_changed();
-        }
-        active_changed || layout_changed
+        layout_changed
     }
 
     // Anchor each run of retirees before its nearest surviving old successor, or at the
@@ -224,6 +206,7 @@ impl<'a, P> Declaration<'a, P> {
 pub struct DeclContext<'a, 'env, P = ()> {
     declaration: &'env mut Declaration<'a, P>,
     context: Context<'env>,
+    initial_phase: Option<&'env mut WidgetPhase>,
 }
 
 impl<'a, 'env, P> DeclContext<'a, 'env, P> {
@@ -235,9 +218,7 @@ impl<'a, 'env, P> DeclContext<'a, 'env, P> {
     /// or input until it returns [`Lifecycle::Enter`](crate::widget::Lifecycle::Enter).
     /// Has no effect in `Widget::update`.
     pub fn start_inactive(&mut self) {
-        if self.declaration.can_poll
-            && let DeclarationMode::Build(phase) = &mut self.declaration.mode
-        {
+        if let Some(phase) = self.initial_phase.as_deref_mut() {
             *phase = WidgetPhase::PendingEnter;
         }
     }
@@ -300,7 +281,7 @@ impl<'a> DeclContext<'a, '_> {
         self.child_dyn_with(view, ());
     }
 
-    pub(crate) fn declare_window<V: View>(&mut self, spec: WindowSpec<'a>, content: &'a V) {
+    pub(crate) fn declare_window<V: View>(&mut self, spec: &'a WindowSpec, content: &'a V) {
         self.declaration.window = Some(spec);
         self.child(content);
     }
@@ -311,8 +292,7 @@ impl Tree {
     /// Standalone trees cannot open native windows; use [`crate::app::App`] for windowed apps.
     /// Call [`crate::pass::poll::poll`] before the next layout, render, or input pass to resolve widget entry and exit.
     pub fn update<V: View>(&mut self, view: &V, env: FrameEnv, services: &mut Services) {
-        let mut host = StandaloneHost { services };
-        self.reconcile_with(view, env, true, &mut host);
+        self.reconcile_with(view, env, true, services);
     }
 
     pub(crate) fn reconcile_with<V: View>(
@@ -344,7 +324,7 @@ impl Tree {
         for child in &old_children {
             self.node_ref_mut(child.node)
                 .expect("live surviving child")
-                .set_parent(Some(id));
+                .reparent(id);
         }
         let built = view.build_body(self, id, old_children, rec);
         let node = UiNode::new(

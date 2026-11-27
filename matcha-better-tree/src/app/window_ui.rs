@@ -57,16 +57,16 @@ impl ReconcileHost for WindowedReconcile<'_> {
     fn enter_window(
         &mut self,
         node: NodeId,
-        spec: WindowSpec<'_>,
+        spec: &WindowSpec,
         frame_time: Instant,
     ) -> Option<FrameEnv> {
         let entry = if let Some(entry) = self.windows.entry_for_node_mut(node) {
             spec.config.apply_updates(entry.window());
             entry.window().request_redraw();
-            entry.set_close_handler(spec.on_close_requested.cloned());
+            entry.set_close_handler(spec.on_close_requested.clone());
             entry
         } else {
-            let window = match (self.open_window)(spec.config) {
+            let window = match (self.open_window)(&spec.config) {
                 Ok(window) => window,
                 Err(error) => {
                     self.first_error.get_or_insert(error);
@@ -75,7 +75,7 @@ impl ReconcileHost for WindowedReconcile<'_> {
             };
             window.request_redraw();
             self.windows
-                .register(node, window, spec.on_close_requested.cloned())
+                .register(node, window, spec.on_close_requested.clone())
         };
         self.scope_stack.push(entry.window().id());
         Some(entry.frame_env(frame_time))
