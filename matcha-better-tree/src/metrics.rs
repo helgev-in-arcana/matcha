@@ -165,8 +165,6 @@ pub struct Measured {
     pub preferred: Bounds,
     /// Largest size this widget can meaningfully use.
     pub max: Bounds,
-    /// Reserved for baseline alignment (`None` until implemented).
-    pub baseline: Option<f32>,
 }
 
 impl Measured {
@@ -176,7 +174,6 @@ impl Measured {
             min: bounds,
             preferred: bounds,
             max: bounds,
-            baseline: None,
         }
     }
 
@@ -194,7 +191,6 @@ impl Measured {
             min,
             preferred,
             max,
-            baseline: None,
         }
     }
 }
