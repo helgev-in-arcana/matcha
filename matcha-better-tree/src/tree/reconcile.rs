@@ -47,7 +47,6 @@ pub(crate) struct Candidate {
 struct Reconciled {
     node: NodeId,
     layout_changed: bool,
-    replaced: bool,
 }
 
 struct QueuedView<'a, P> {
@@ -160,25 +159,21 @@ impl<'a, P> Declaration<'a, P> {
         }
 
         let mut declared = Vec::with_capacity(self.queued.len());
-        let mut active_changed = false;
-        let mut replacements = Vec::new();
         for child in self.queued {
             let node = match child.existing {
                 Some(old) => {
                     let change = tree.update_node(old.node, child.view, rec);
-                    if change.node != old.node {
-                        replacements.push((old.node, change.node));
-                    }
-                    if tree.participates(change.node) {
-                        layout_changed |= change.layout_changed
-                            || links
-                                .get(old.index)
-                                .is_some_and(|link| link.data != child.data);
-                        active_changed |= change.replaced;
+                    // A surviving parent's old link anchors retirees even if its target was
+                    // replaced. A newly built parent inherits candidates but has no old links.
+                    if let Some(link) = links.get_mut(old.index) {
+                        link.node = change.node;
+                        if tree.participates(change.node) {
+                            layout_changed |= change.layout_changed || link.data != child.data;
+                        }
                     }
                     change.node
                 }
-                None => tree.build_new(Some(self.current), child.view, rec),
+                None => tree.mount_node(Some(self.current), child.view, Vec::new(), rec),
             };
             declared.push(ChildLink {
                 node,
@@ -187,11 +182,11 @@ impl<'a, P> Declaration<'a, P> {
             });
         }
         if retained_exits {
-            Self::merge_exiting(tree, links, declared, &replacements);
+            Self::merge_exiting(tree, links, declared);
         } else {
             *links = declared;
         }
-        active_changed |= tree.participating_ids(links).ne(previous_active);
+        let active_changed = tree.participating_ids(links).ne(previous_active);
         if active_changed && matches!(self.mode, DeclarationMode::Update) {
             tree.node_ref_mut(self.current)
                 .expect("mounted parent")
@@ -202,24 +197,15 @@ impl<'a, P> Declaration<'a, P> {
 
     // Anchor each run of retirees before its nearest surviving old successor, or at the
     // end if none remains. Declared siblings always follow their new declaration order.
-    fn merge_exiting(
-        tree: &Tree,
-        links: &mut Vec<ChildLink<P>>,
-        declared: Vec<ChildLink<P>>,
-        replacements: &[(NodeId, NodeId)],
-    ) {
+    fn merge_exiting(tree: &Tree, links: &mut Vec<ChildLink<P>>, declared: Vec<ChildLink<P>>) {
         let mut before = HashMap::new();
         let mut run = Vec::new();
         for old in links.drain(..) {
-            let resolved = replacements
-                .iter()
-                .find_map(|&(old_id, new_id)| (old_id == old.node).then_some(new_id))
-                .unwrap_or(old.node);
-            if let Some(node) = tree.node_ref(resolved) {
+            if let Some(node) = tree.node_ref(old.node) {
                 if node.is_exiting() {
                     run.push(old);
                 } else if !run.is_empty() {
-                    before.insert(resolved, std::mem::take(&mut run));
+                    before.insert(old.node, std::mem::take(&mut run));
                 }
             }
         }
@@ -342,42 +328,36 @@ impl Tree {
             self.root = Some(change.node);
         } else {
             self.nodes.clear();
-            self.root = Some(self.build_new(None, view, &mut rec));
+            self.root = Some(self.mount_node(None, view, Vec::new(), &mut rec));
         }
     }
 
-    fn build_node(
+    fn mount_node(
         &mut self,
         parent: Option<NodeId>,
-        id: NodeId,
         view: &dyn AnyView,
         old_children: Vec<Candidate>,
         rec: &mut ReconcileCtx<'_>,
-    ) -> UiNode {
+    ) -> NodeId {
+        // Descendants can use the parent's ID while its body is still being built.
+        let id = self.nodes.reserve();
+        for child in &old_children {
+            self.node_ref_mut(child.node)
+                .expect("live surviving child")
+                .set_parent(Some(id));
+        }
         let built = view.build_body(self, id, old_children, rec);
-        UiNode::new(
+        let node = UiNode::new(
             view.label().map(str::to_owned),
             view.ui_key(),
             parent,
             built.kind,
             built.phase,
             built.body,
-        )
-    }
-
-    fn build_new(
-        &mut self,
-        parent: Option<NodeId>,
-        view: &dyn AnyView,
-        rec: &mut ReconcileCtx<'_>,
-    ) -> NodeId {
-        let id = self.nodes.reserve();
-        // Explicit two-phase allocation: the parent ID exists while children are built,
-        // but a reserved node is not yet observable through get/get_mut.
-        let node = self.build_node(parent, id, view, Vec::new(), rec);
+        );
         self.nodes
             .insert_reserved(id, node)
-            .unwrap_or_else(|_| panic!("new node must fill its current reservation"));
+            .unwrap_or_else(|_| panic!("mounted node must fill its current reservation"));
         id
     }
 
@@ -421,7 +401,6 @@ impl Tree {
             Reconciled {
                 node: id,
                 layout_changed: result.contains(UpdateResult::LAYOUT) && !was_window,
-                replaced: false,
             }
         } else {
             if was_window {
@@ -447,24 +426,14 @@ impl Tree {
                 .remove(id)
                 .expect("live replacement node")
                 .parent();
-            let new_id = self.nodes.reserve();
-            for child in &old_children {
-                self.node_ref_mut(child.node)
-                    .expect("live surviving child")
-                    .set_parent(Some(new_id));
-            }
-            let node = self.build_node(parent, new_id, view, old_children, rec);
-            let environment_changed = was_window || node.is_window();
-            self.nodes
-                .insert_reserved(new_id, node)
-                .unwrap_or_else(|_| panic!("replacement node must fill its current reservation"));
-            if environment_changed {
+            let new_id = self.mount_node(parent, view, old_children, rec);
+            let replacement = self.node_ref(new_id).expect("mounted replacement");
+            if was_window || replacement.is_window() {
                 self.invalidate_caches_from(new_id, UpdateResult::LAYOUT | UpdateResult::RENDER);
             }
             Reconciled {
                 node: new_id,
                 layout_changed: true,
-                replaced: true,
             }
         }
     }

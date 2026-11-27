@@ -72,39 +72,17 @@ impl<T> Arena<T> {
 
     /// Fill a current reservation. On a stale ID or wrong slot state, return the value unchanged.
     pub fn insert_reserved(&mut self, id: Id, value: T) -> Result<(), T> {
-        match self.slots.get_mut(id.index) {
-            Some(slot @ Slot::Reserved { .. }) => {
-                let Slot::Reserved { generation } = slot else {
-                    unreachable!()
-                };
-                if *generation != id.generation {
-                    return Err(value);
-                }
-                *slot = Slot::Occupied {
-                    value,
-                    generation: id.generation,
-                };
-                Ok(())
-            }
-            _ => Err(value),
-        }
-    }
-
-    /// Release only a current reservation. Never removes an occupied value.
-    #[cfg(test)]
-    pub fn cancel_reserved(&mut self, id: Id) -> bool {
         let Some(slot) = self.slots.get_mut(id.index) else {
-            return false;
+            return Err(value);
         };
         if !matches!(slot, Slot::Reserved { generation } if *generation == id.generation) {
-            return false;
+            return Err(value);
         }
-        *slot = Slot::Free {
-            next: self.first_free,
+        *slot = Slot::Occupied {
+            value,
             generation: id.generation,
         };
-        self.first_free = Some(id.index);
-        true
+        Ok(())
     }
 
     pub fn get(&self, id: Id) -> Option<&T> {
@@ -121,7 +99,7 @@ impl<T> Arena<T> {
         }
     }
 
-    /// Remove only an occupied value. Reservations must be cancelled explicitly.
+    /// Remove only an occupied value.
     pub fn remove(&mut self, id: Id) -> Option<T> {
         let slot = self.slots.get_mut(id.index)?;
         if !matches!(slot, Slot::Occupied { generation, .. } if *generation == id.generation) {
@@ -177,20 +155,11 @@ impl<T> Arena<T> {
     }
 
     /// Mutably iterate live values, excluding free and reserved slots.
-    pub fn iter_mut(&mut self) -> impl Iterator<Item = (Id, &mut T)> {
-        self.slots
-            .iter_mut()
-            .enumerate()
-            .filter_map(|(index, slot)| match slot {
-                Slot::Occupied { value, generation } => Some((
-                    Id {
-                        index,
-                        generation: *generation,
-                    },
-                    value,
-                )),
-                _ => None,
-            })
+    pub fn values_mut(&mut self) -> impl Iterator<Item = &mut T> {
+        self.slots.iter_mut().filter_map(|slot| match slot {
+            Slot::Occupied { value, .. } => Some(value),
+            _ => None,
+        })
     }
 }
 
