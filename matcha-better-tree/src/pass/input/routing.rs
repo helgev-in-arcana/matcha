@@ -224,7 +224,6 @@ pub(super) fn deliver_direct(
 #[derive(Default)]
 pub(super) struct NormalDispatch {
     pub result: InputResult,
-    pub delivered_input: Vec<NodeId>,
     pub input_captures: Vec<(NodeId, PointerCapture)>,
     pub preview_captures: Vec<(NodeId, PointerCapture)>,
 }
@@ -236,6 +235,9 @@ pub(super) fn dispatch_normal_path(
     event: &DeviceEvent,
     ctx: &mut Context,
 ) -> NormalDispatch {
+    if ids.is_empty() {
+        return NormalDispatch::default();
+    }
     let mut local_event = event.clone();
     let mut path = Vec::with_capacity(ids.len());
     for &id in ids {
@@ -248,7 +250,6 @@ pub(super) fn dispatch_normal_path(
 
     let mut result = InputResult::default();
     let mut deepest_changed: Option<usize> = None;
-    let mut delivered_input = Vec::new();
     let mut input_captures = Vec::new();
     let mut preview_captures = Vec::new();
 
@@ -278,7 +279,6 @@ pub(super) fn dispatch_normal_path(
                 preview_captures.push((*id, response.capture));
             }
         } else {
-            delivered_input.push(*id);
             input_captures.push((*id, response.capture));
         }
         if response.propagation == InputPropagation::Stop {
@@ -295,7 +295,6 @@ pub(super) fn dispatch_normal_path(
 
     NormalDispatch {
         result,
-        delivered_input,
         input_captures,
         preview_captures,
     }

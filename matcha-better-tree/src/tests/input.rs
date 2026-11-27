@@ -1507,7 +1507,11 @@ fn preview_capture_applies_only_when_normal_input_did_not_run() {
         let _ = input::input(&mut tree, &mouse_event(5.0, 5.0), env, &mut services);
         root.log.lock().unwrap().clear();
         let _ = input::input(&mut tree, &mouse_event(50.0, 50.0), env, &mut services);
-        assert_eq!(order(&root), expected_outside, "preview returned {preview:?}");
+        assert_eq!(
+            order(&root),
+            expected_outside,
+            "preview returned {preview:?}"
+        );
     }
 }
 

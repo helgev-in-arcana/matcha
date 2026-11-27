@@ -1,6 +1,6 @@
 //! Pointer, hover/active, capture state machine, mouse dispatch, and declarative cursor resolution.
 
-use std::cmp::Ordering;
+use std::cmp::Reverse;
 
 use matcha_window::event::device_event::{
     DeviceEvent, ElementState, MouseInput, MouseLogicalButton,
@@ -46,107 +46,111 @@ impl PointerPosition {
     }
 }
 
-#[derive(Default)]
 enum CaptureState {
-    #[default]
-    None,
     Exclusive(NodeId),
-    /// Invariant: non-empty, unique `NodeId`s.
+    /// Unique holders. An empty list means nothing is captured.
     Shared(Vec<NodeId>),
 }
 
+impl Default for CaptureState {
+    fn default() -> Self {
+        Self::Shared(Vec::new())
+    }
+}
+
 impl CaptureState {
-    fn is_none(&self) -> bool {
-        matches!(self, Self::None)
+    fn holders(&self) -> &[NodeId] {
+        match self {
+            Self::Exclusive(id) => std::slice::from_ref(id),
+            Self::Shared(ids) => ids,
+        }
     }
 
     fn exclusive(&self) -> Option<NodeId> {
         match *self {
             Self::Exclusive(id) => Some(id),
-            Self::None | Self::Shared(_) => None,
+            Self::Shared(_) => None,
         }
     }
 
-    fn shared_slice(&self) -> &[NodeId] {
+    fn retain(&mut self, mut keep: impl FnMut(NodeId) -> bool) {
         match self {
-            Self::Shared(ids) => ids,
-            Self::None | Self::Exclusive(_) => &[],
+            Self::Shared(ids) => ids.retain(|&id| keep(id)),
+            Self::Exclusive(id) if !keep(*id) => *self = Self::default(),
+            Self::Exclusive(_) => {}
         }
     }
 
-    fn add_shared(&mut self, id: NodeId) {
-        match self {
-            Self::None => *self = Self::Shared(vec![id]),
-            Self::Shared(ids) => {
-                if !ids.contains(&id) {
-                    ids.push(id);
+    /// Normal input wins over preview, even when it releases a lease. Shared holders
+    /// outside the normal delivery receive direct input before any preview-only requests.
+    fn dispatch_with_shared_captures(
+        &mut self,
+        tree: &mut Tree,
+        root: NodeId,
+        hit_path: &[NodeId],
+        event: &DeviceEvent,
+        ctx: &mut Context,
+    ) -> InputResult {
+        let mut shared = self.holders().to_vec();
+        sort_reverse_paint_order(tree, root, &mut shared);
+        let NormalDispatch {
+            mut result,
+            mut input_captures,
+            preview_captures,
+        } = dispatch_normal_path(tree, hit_path, event, ctx);
+        let normal_count = input_captures.len();
+        for &id in &shared {
+            if !input_captures[..normal_count]
+                .iter()
+                .any(|&(delivered, _)| delivered == id)
+                && let Some(response) = deliver_direct(tree, root, id, event, ctx)
+            {
+                result.update |= response.update;
+                input_captures.push((id, response.capture));
+            }
+        }
+        for (id, capture) in preview_captures.into_iter().rev() {
+            if !input_captures.iter().any(|&(delivered, _)| delivered == id) {
+                input_captures.push((id, capture));
+            }
+        }
+        result.update |= self.apply_responses(tree, &shared, &input_captures, ctx);
+        result
+    }
+
+    fn apply_responses(
+        &mut self,
+        tree: &mut Tree,
+        shared_before: &[NodeId],
+        responses: &[(NodeId, PointerCapture)],
+        ctx: &mut Context,
+    ) -> UpdateResult {
+        if let Some(&(winner, _)) = responses
+            .iter()
+            .find(|&&(_, capture)| capture == PointerCapture::Exclusive)
+        {
+            let mut update = UpdateResult::empty();
+            for &id in shared_before {
+                if id != winner && !responses.contains(&(id, PointerCapture::None)) {
+                    update |= notify_if_present(tree, id, WidgetEvent::CaptureLost, ctx);
                 }
             }
-            Self::Exclusive(_) => {
-                unreachable!("shared capture added while exclusive capture is active")
+            *self = Self::Exclusive(winner);
+            return update;
+        }
+
+        let Self::Shared(holders) = self else {
+            unreachable!("normal dispatch runs without exclusive capture");
+        };
+        for &(id, capture) in responses {
+            match capture {
+                PointerCapture::Shared if !holders.contains(&id) => holders.push(id),
+                PointerCapture::Shared => {}
+                PointerCapture::None => holders.retain(|&holder| holder != id),
+                PointerCapture::Exclusive => unreachable!("exclusive winner handled above"),
             }
         }
-    }
-
-    fn remove_shared(&mut self, id: NodeId) {
-        if let Self::Shared(ids) = self {
-            ids.retain(|&existing| existing != id);
-            if ids.is_empty() {
-                *self = Self::None;
-            }
-        }
-    }
-
-    fn set_exclusive(&mut self, id: NodeId) {
-        *self = Self::Exclusive(id);
-    }
-
-    fn downgrade_exclusive_to_shared(&mut self, id: NodeId) {
-        *self = Self::Shared(vec![id]);
-    }
-
-    fn clear_exclusive(&mut self) {
-        if matches!(self, Self::Exclusive(_)) {
-            *self = Self::None;
-        }
-    }
-
-    fn drain_all(&mut self) -> SmallVec<[NodeId; 4]> {
-        match std::mem::take(self) {
-            Self::None => SmallVec::new(),
-            Self::Exclusive(id) => SmallVec::from_elem(id, 1),
-            Self::Shared(ids) => SmallVec::from_vec(ids),
-        }
-    }
-
-    fn prune(&mut self, tree: &Tree, root: NodeId) -> SmallVec<[NodeId; 4]> {
-        match self {
-            Self::None => SmallVec::new(),
-            Self::Exclusive(cap_id) => {
-                let cap_id = *cap_id;
-                if is_live_active_in_subtree(tree, root, cap_id) {
-                    SmallVec::new()
-                } else {
-                    *self = Self::None;
-                    SmallVec::from_elem(cap_id, 1)
-                }
-            }
-            Self::Shared(ids) => {
-                let mut dropped = SmallVec::new();
-                ids.retain(|&cap_id| {
-                    if is_live_active_in_subtree(tree, root, cap_id) {
-                        true
-                    } else {
-                        dropped.push(cap_id);
-                        false
-                    }
-                });
-                if ids.is_empty() {
-                    *self = Self::None;
-                }
-                dropped
-            }
-        }
+        UpdateResult::empty()
     }
 }
 
@@ -230,7 +234,7 @@ impl PointerState {
     fn mark_pointer_left(&mut self) {
         self.position = match self.position {
             PointerPosition::Inside(point) | PointerPosition::OutsideLastKnown(point)
-                if !self.capture.is_none() =>
+                if !self.capture.holders().is_empty() =>
             {
                 PointerPosition::OutsideLastKnown(point)
             }
@@ -239,7 +243,9 @@ impl PointerState {
     }
 
     pub fn clear_outside_position_if_idle(&mut self) {
-        if matches!(self.position, PointerPosition::OutsideLastKnown(_)) && self.capture.is_none() {
+        if matches!(self.position, PointerPosition::OutsideLastKnown(_))
+            && self.capture.holders().is_empty()
+        {
             self.position = PointerPosition::Unknown;
         }
     }
@@ -307,9 +313,13 @@ impl PointerState {
         ctx: &mut Context,
     ) -> UpdateResult {
         let mut update = UpdateResult::empty();
-        for cap_id in self.capture.prune(tree, root) {
-            update |= notify_if_present(tree, cap_id, WidgetEvent::CaptureLost, ctx);
-        }
+        self.capture.retain(|id| {
+            let active = is_live_active_in_subtree(tree, root, id);
+            if !active {
+                update |= notify_if_present(tree, id, WidgetEvent::CaptureLost, ctx);
+            }
+            active
+        });
         if !self.active_path.is_empty()
             && !self
                 .active_path
@@ -419,11 +429,11 @@ impl PointerState {
         }
         if let Some(response) = deliver_direct(tree, root, cap_id, event.raw, ctx) {
             result.update |= response.update;
-            match response.capture {
-                PointerCapture::Exclusive => {}
-                PointerCapture::Shared => self.capture.downgrade_exclusive_to_shared(cap_id),
-                PointerCapture::None => self.capture.clear_exclusive(),
-            }
+            self.capture = match response.capture {
+                PointerCapture::Exclusive => CaptureState::Exclusive(cap_id),
+                PointerCapture::Shared => CaptureState::Shared(vec![cap_id]),
+                PointerCapture::None => CaptureState::default(),
+            };
         }
         if self.capture.exclusive().is_none() {
             let hit_path = hit_test_path(tree, root, event.point, ctx);
@@ -440,89 +450,28 @@ impl PointerState {
         ctx: &mut Context,
         on_primary_press: impl FnOnce(&mut Tree, &[NodeId], &mut Context) -> UpdateResult,
     ) -> InputResult {
-        let mut result = InputResult::default();
         let hit_path = hit_test_path(tree, root, event.point, ctx);
-
-        result.update |= self.sync_hover_path(tree, &hit_path, ctx);
-
+        let mut update = self.sync_hover_path(tree, &hit_path, ctx);
         if let Some(ButtonTransition::Pressed(pressed)) = event.button {
             self.record_button_pressed(pressed);
             if self.active_path.is_empty() && !hit_path.is_empty() {
-                result.update |= self.sync_active_path(tree, &hit_path, ctx);
+                update |= self.sync_active_path(tree, &hit_path, ctx);
             }
             if pressed == MouseLogicalButton::Primary {
-                result.update |= on_primary_press(tree, &hit_path, ctx);
+                update |= on_primary_press(tree, &hit_path, ctx);
             }
         }
 
-        let mut shared_before = self.capture.shared_slice().to_vec();
-        sort_reverse_paint_order(tree, root, &mut shared_before);
-
-        let dispatched = if hit_path.is_empty() {
-            NormalDispatch::default()
-        } else {
-            dispatch_normal_path(tree, &hit_path, event.raw, ctx)
-        };
-        result.update |= dispatched.result.update;
-        result.propagation = dispatched.result.propagation;
-
-        let (shared_update, shared_responses) = dispatch_undelivered_shared_captures(
-            tree,
-            root,
-            &shared_before,
-            &dispatched.delivered_input,
-            event.raw,
-            ctx,
-        );
-        result.update |= shared_update;
-
-        let capture_responses = merge_capture_responses(
-            dispatched.input_captures,
-            shared_responses,
-            dispatched.preview_captures,
-        );
-        result.update |= self.apply_capture_updates(tree, &shared_before, &capture_responses, ctx);
+        let mut result = self
+            .capture
+            .dispatch_with_shared_captures(tree, root, &hit_path, event.raw, ctx);
+        result.update |= update;
         result
-    }
-
-    fn apply_capture_updates(
-        &mut self,
-        tree: &mut Tree,
-        shared_before: &[NodeId],
-        responses: &[(NodeId, PointerCapture)],
-        ctx: &mut Context,
-    ) -> UpdateResult {
-        let mut update = UpdateResult::empty();
-
-        if let Some(&(winner, _)) = responses
-            .iter()
-            .find(|&&(_, capture)| capture == PointerCapture::Exclusive)
-        {
-            for &old_cap in shared_before {
-                let voluntarily_released = responses
-                    .iter()
-                    .any(|&(id, capture)| id == old_cap && capture == PointerCapture::None);
-                if old_cap != winner && !voluntarily_released {
-                    update |= notify_if_present(tree, old_cap, WidgetEvent::CaptureLost, ctx);
-                }
-            }
-            self.capture.set_exclusive(winner);
-            return update;
-        }
-
-        for &(id, capture) in responses {
-            match capture {
-                PointerCapture::Shared => self.capture.add_shared(id),
-                PointerCapture::None => self.capture.remove_shared(id),
-                PointerCapture::Exclusive => unreachable!("handled above"),
-            }
-        }
-        update
     }
 
     pub fn clear_on_window_focus_lost(&mut self, tree: &mut Tree, ctx: &mut Context) -> UpdateResult {
         let mut update = UpdateResult::empty();
-        for cap_id in self.capture.drain_all() {
+        for &cap_id in std::mem::take(&mut self.capture).holders() {
             update |= notify_if_present(tree, cap_id, WidgetEvent::CaptureLost, ctx);
         }
         self.pressed_buttons.clear();
@@ -551,18 +500,14 @@ impl PointerState {
                         query_cursor_along_path(tree, &path, pos, &mut ctx)
                     })
                     .unwrap_or(CursorIcon::Default),
-                CaptureState::None | CaptureState::Shared(_) => {
+                CaptureState::Shared(holders) => {
                     let hover_icon = self.position.inside().and_then(|pos| {
                         query_cursor_along_path(tree, &self.hover_path, pos, &mut ctx)
                     });
                     hover_icon
                         .or_else(|| {
-                            let shared_slice = self.capture.shared_slice();
-                            if shared_slice.is_empty() {
-                                return None;
-                            }
                             let pos = self.position.last_known()?;
-                            let mut shared = shared_slice.to_vec();
+                            let mut shared = holders.clone();
                             sort_reverse_paint_order(tree, root, &mut shared);
                             shared.into_iter().find_map(|cap_id| {
                                 query_cursor_for_node(tree, root, cap_id, pos, &mut ctx)
@@ -575,50 +520,6 @@ impl PointerState {
         platform.set_cursor_icon(icon);
         icon
     }
-}
-
-/// Combine capture responses without duplicates: normal `input()` (deepest-first),
-/// then direct `Shared` `input()` responses, then preview-only fallback for nodes
-/// whose `input()` did not run on this event.
-fn merge_capture_responses(
-    mut input_captures: Vec<(NodeId, PointerCapture)>,
-    shared_responses: Vec<(NodeId, PointerCapture)>,
-    preview_captures: Vec<(NodeId, PointerCapture)>,
-) -> Vec<(NodeId, PointerCapture)> {
-    input_captures.extend(shared_responses);
-    for (id, capture) in preview_captures.into_iter().rev() {
-        if !input_captures.iter().any(|&(seen, _)| seen == id) {
-            input_captures.push((id, capture));
-        }
-    }
-    input_captures
-}
-
-/// Deliver directly to snapshotted `Shared` capture holders that did not already receive
-/// `input()` during normal path dispatch (Option 1 deduplication).
-///
-/// Kept isolated as a single function so changing to a separate unconditional capture phase
-/// or callback later is a localized edit.
-fn dispatch_undelivered_shared_captures(
-    tree: &mut Tree,
-    root: NodeId,
-    shared_snapshot: &[NodeId],
-    delivered_input: &[NodeId],
-    event: &DeviceEvent,
-    ctx: &mut Context,
-) -> (UpdateResult, Vec<(NodeId, PointerCapture)>) {
-    let mut update = UpdateResult::empty();
-    let mut responses = Vec::new();
-    for &cap_id in shared_snapshot {
-        if delivered_input.contains(&cap_id) {
-            continue;
-        }
-        if let Some(response) = deliver_direct(tree, root, cap_id, event, ctx) {
-            update |= response.update;
-            responses.push((cap_id, response.capture));
-        }
-    }
-    (update, responses)
 }
 
 fn z_order_path(tree: &Tree, root: NodeId, id: NodeId) -> SmallVec<[usize; 8]> {
@@ -642,33 +543,12 @@ fn z_order_path(tree: &Tree, root: NodeId, id: NodeId) -> SmallVec<[usize; 8]> {
     path
 }
 
-#[derive(PartialEq, Eq)]
-struct ReversePaintKey(SmallVec<[usize; 8]>);
-
-impl Ord for ReversePaintKey {
-    fn cmp(&self, other: &Self) -> Ordering {
-        for (za, zb) in self.0.iter().zip(other.0.iter()) {
-            match zb.cmp(za) {
-                Ordering::Equal => continue,
-                non_eq => return non_eq,
-            }
-        }
-        // Descendant is painted in front of its ancestor.
-        other.0.len().cmp(&self.0.len())
-    }
-}
-
-impl PartialOrd for ReversePaintKey {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
 fn sort_reverse_paint_order(tree: &Tree, root: NodeId, nodes: &mut [NodeId]) {
     if nodes.len() <= 1 {
         return;
     }
-    nodes.sort_by_cached_key(|&id| ReversePaintKey(z_order_path(tree, root, id)));
+    // Opposite of lexicographic path order puts descendants ahead of their ancestors.
+    nodes.sort_by_cached_key(|&id| Reverse(z_order_path(tree, root, id)));
 }
 
 /// Map a root-local point down a root-to-node chain, yielding each node's local coordinates.
