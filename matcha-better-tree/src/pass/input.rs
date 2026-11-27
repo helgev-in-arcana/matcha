@@ -12,22 +12,16 @@ use nalgebra::{Matrix4, Vector4};
 use smallvec::SmallVec;
 
 use crate::arena::Id as NodeId;
-use crate::context::Context;
+use crate::context::{Context, FocusRequestSlot, PendingFocusRequest};
 use crate::env::FrameEnv;
 use crate::metrics::{Bounds, Point};
-use crate::services::{PlatformState, Services, SharedServices};
+use crate::services::Services;
+use crate::services::platform::{PlatformState, SharedServices};
 use crate::tree::Tree;
 use crate::widget::{
     FocusPresence, FocusReason, InputPropagation, InputResult, PointerCapture, PointerPresence,
     UpdateResult, WidgetEvent,
 };
-
-/// Programmatic focus request recorded via [`Context::request_focus`] / [`Context::release_focus`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PendingFocusRequest {
-    Request(NodeId),
-    Release(NodeId),
-}
 
 /// Retained pointer and focus state scoped per window (or per standalone [`Services`]).
 pub(crate) struct InputState {
@@ -60,7 +54,7 @@ pub(crate) struct InputState {
     /// Whether an active IME composition is currently in progress.
     is_composing: bool,
     /// Deferred programmatic focus request from `update`/`poll`/`input`/`notify` (last wins).
-    pending_focus: Option<PendingFocusRequest>,
+    pending_focus: FocusRequestSlot,
 }
 
 impl Default for InputState {
@@ -79,18 +73,18 @@ impl Default for InputState {
             logical_focus_path: Vec::new(),
             focus_reason: FocusReason::Programmatic,
             is_composing: false,
-            pending_focus: None,
+            pending_focus: FocusRequestSlot::default(),
         }
     }
 }
 
 impl InputState {
-    pub(crate) fn pending_focus_mut(&mut self) -> &mut Option<PendingFocusRequest> {
+    pub(crate) fn pending_focus_mut(&mut self) -> &mut FocusRequestSlot {
         &mut self.pending_focus
     }
 
     pub(crate) fn has_pending_focus(&self) -> bool {
-        self.pending_focus.is_some()
+        self.pending_focus.is_pending()
     }
 
     fn has_captures(&self) -> bool {
@@ -211,10 +205,10 @@ fn input_keyboard_subtree(
     state: &mut InputState,
 ) -> InputResult {
     let mut result = InputResult::default();
-    let mut pending_focus = state.pending_focus.take();
+    let mut pending_focus = std::mem::take(&mut state.pending_focus);
     {
         let mut ctx = Context::new(env, Some(platform), services)
-            .with_focus_slot(Some(&mut pending_focus));
+            .with_focus_slot(&mut pending_focus);
         result.update |= validate_focus(tree, root, state, &mut ctx);
         result.update |= drain_pending_focus(tree, root, state, &mut ctx);
 
@@ -270,10 +264,10 @@ fn input_ime_subtree(
     state: &mut InputState,
 ) -> InputResult {
     let mut result = InputResult::default();
-    let mut pending_focus = state.pending_focus.take();
+    let mut pending_focus = std::mem::take(&mut state.pending_focus);
     {
         let mut ctx = Context::new(env, Some(platform), services)
-            .with_focus_slot(Some(&mut pending_focus));
+            .with_focus_slot(&mut pending_focus);
         result.update |= validate_focus(tree, root, state, &mut ctx);
         result.update |= drain_pending_focus(tree, root, state, &mut ctx);
 
@@ -312,10 +306,10 @@ fn input_mouse_subtree(
     // MouseInput::Left leaves the viewport: clear hover (unless exclusive capture holds),
     // keep active captures for off-window drags, and refresh cursor.
     if matches!(mouse_subevent, Some(MouseInput::Left)) {
-        let mut pending_focus = state.pending_focus.take();
+        let mut pending_focus = std::mem::take(&mut state.pending_focus);
         let update = {
             let mut ctx = Context::new(env, Some(platform), services)
-                .with_focus_slot(Some(&mut pending_focus));
+                .with_focus_slot(&mut pending_focus);
             let mut update = prune_captures_and_active(tree, root, state, &mut ctx);
             update |= validate_focus(tree, root, state, &mut ctx);
             update |= drain_pending_focus(tree, root, state, &mut ctx);
@@ -350,10 +344,10 @@ fn input_mouse_subtree(
         Some(MouseInput::Scroll { .. } | MouseInput::ScrollRaw { .. })
     ) {
         let mut result = InputResult::default();
-        let mut pending_focus = state.pending_focus.take();
+        let mut pending_focus = std::mem::take(&mut state.pending_focus);
         {
             let mut ctx = Context::new(env, Some(platform), services)
-                .with_focus_slot(Some(&mut pending_focus));
+                .with_focus_slot(&mut pending_focus);
             result.update |= prune_captures_and_active(tree, root, state, &mut ctx);
             result.update |= validate_focus(tree, root, state, &mut ctx);
             result.update |= drain_pending_focus(tree, root, state, &mut ctx);
@@ -390,10 +384,10 @@ fn input_mouse_subtree(
     };
 
     let mut result = InputResult::default();
-    let mut pending_focus = state.pending_focus.take();
+    let mut pending_focus = std::mem::take(&mut state.pending_focus);
     {
         let mut ctx = Context::new(env, Some(platform), services)
-            .with_focus_slot(Some(&mut pending_focus));
+            .with_focus_slot(&mut pending_focus);
         result.update |= prune_captures_and_active(tree, root, state, &mut ctx);
         result.update |= validate_focus(tree, root, state, &mut ctx);
         result.update |= drain_pending_focus(tree, root, state, &mut ctx);
@@ -517,10 +511,10 @@ pub(crate) fn sync_pointer_subtree(
     services: &mut SharedServices,
     state: &mut InputState,
 ) -> UpdateResult {
-    let mut pending_focus = state.pending_focus.take();
+    let mut pending_focus = std::mem::take(&mut state.pending_focus);
     let update = {
         let mut ctx = Context::new(env, Some(platform), services)
-            .with_focus_slot(Some(&mut pending_focus));
+            .with_focus_slot(&mut pending_focus);
         let mut update = prune_captures_and_active(tree, root, state, &mut ctx);
         update |= validate_focus(tree, root, state, &mut ctx);
         update |= drain_pending_focus(tree, root, state, &mut ctx);
@@ -552,10 +546,10 @@ pub(crate) fn window_focus_lost_subtree(
     services: &mut SharedServices,
     state: &mut InputState,
 ) -> UpdateResult {
-    let mut pending_focus = state.pending_focus.take();
+    let mut pending_focus = std::mem::take(&mut state.pending_focus);
     let update = {
         let mut ctx = Context::new(env, Some(platform), services)
-            .with_focus_slot(Some(&mut pending_focus));
+            .with_focus_slot(&mut pending_focus);
         let mut update = UpdateResult::empty();
 
         if let Some(cap_id) = state.exclusive_capture.take() {
@@ -593,10 +587,10 @@ pub(crate) fn window_focus_gained_subtree(
     services: &mut SharedServices,
     state: &mut InputState,
 ) -> UpdateResult {
-    let mut pending_focus = state.pending_focus.take();
+    let mut pending_focus = std::mem::take(&mut state.pending_focus);
     let update = {
         let mut ctx = Context::new(env, Some(platform), services)
-            .with_focus_slot(Some(&mut pending_focus));
+            .with_focus_slot(&mut pending_focus);
         state.window_focused = true;
         let preserved_reason = state.focus_reason;
         let resolved =
@@ -1485,18 +1479,8 @@ fn resolve_ime(
     };
 
     match resolved {
-        Some(Some((pos, size))) => {
-            platform.set_ime_allowed(true);
-            platform.set_ime_cursor_area(pos, size);
-        }
-        Some(None) => {
-            platform.set_ime_allowed(true);
-            platform.clear_ime_cursor_area();
-        }
-        None => {
-            platform.set_ime_allowed(false);
-            platform.clear_ime_cursor_area();
-        }
+        Some(area) => platform.set_ime_state(true, area),
+        None => platform.set_ime_state(false, None),
     }
 }
 

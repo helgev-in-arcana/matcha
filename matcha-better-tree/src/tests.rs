@@ -210,7 +210,7 @@ fn child_at(tree: &Tree, parent: NodeId, index: usize) -> NodeId {
 }
 
 fn with_ctx<R>(env: FrameEnv, services: &mut Services, f: impl FnOnce(&mut Context<'_>) -> R) -> R {
-    let (platform, shared) = services.parts_mut();
+    let (platform, shared) = services.parts();
     let mut ctx = Context::new(env, Some(platform), shared);
     f(&mut ctx)
 }

@@ -3119,7 +3119,7 @@ fn declarative_ime_follows_focused_widget_window_focus_and_transforms_local_area
     );
     // Verify DPI physical scaling in PlatformState (2x DPI => physical [236, 172], [40, 36]).
     assert_eq!(
-        services.parts_mut().0.take_ime_cursor_area_push(true, 2.0),
+        services.platform_mut().take_ime_cursor_area_push(true, 2.0),
         Some(([236.0, 172.0], [40.0, 36.0]))
     );
 

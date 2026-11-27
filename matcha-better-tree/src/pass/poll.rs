@@ -1,13 +1,13 @@
 //! Mutable widget work before measurement, layout, and rendering.
 
 use crate::arena::Id as NodeId;
-use crate::context::Context;
+use crate::context::{Context, FocusRequestSlot};
 use crate::env::{EnvMask, FrameEnv};
-use crate::pass::input::PendingFocusRequest;
-use crate::services::{PlatformState, Services, SharedServices};
+use crate::services::Services;
+use crate::services::platform::{PlatformState, SharedServices};
 use crate::tree::Tree;
 use crate::tree::caches::InvalidatedCaches;
-use crate::widget::{Lifecycle, NextPoll, UpdateResult};
+use crate::widget::lifecycle::{Lifecycle, NextPoll, UpdateResult};
 
 /// Cache invalidation and wake requests remaining after a full tree or Window poll.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -41,11 +41,11 @@ pub(crate) fn poll_subtree(
     root: NodeId,
     env: FrameEnv,
     changed: EnvMask,
-    platform: &mut PlatformState,
+    platform: &PlatformState,
     services: &mut SharedServices,
-    pending_focus: &mut Option<PendingFocusRequest>,
+    pending_focus: &mut FocusRequestSlot,
 ) -> PollSummary {
-    let mut ctx = Context::new(env, Some(platform), services).with_focus_slot(Some(pending_focus));
+    let mut ctx = Context::new(env, Some(platform), services).with_focus_slot(pending_focus);
     // The tree root (or a window's single content root) is always declared.
     let (lifecycle, env_update) = poll_node(tree, root, &mut ctx, changed);
     let mut result = match lifecycle {

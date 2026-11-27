@@ -1,5 +1,4 @@
-//! Application services shared across passes (clipboard, typed resources) and
-//! per-scope OS platform state (cursor icon, IME settings).
+//! Per-scope OS platform state (cursor icon, IME settings) and shared application services.
 
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
@@ -9,7 +8,6 @@ use matcha_window::clipboard::Clipboard;
 use matcha_window::window::{CursorIcon, Window};
 
 use crate::dpi::{scale_ime_cursor_area, window_scale_factor};
-use crate::pass::input::InputState;
 
 #[derive(Default)]
 struct Synced<T> {
@@ -40,7 +38,7 @@ impl<T: Copy + PartialEq> Synced<T> {
 }
 
 #[derive(Default)]
-pub(crate) struct PlatformState {
+pub struct PlatformState {
     cursor_icon: Synced<CursorIcon>,
     ime_allowed: Synced<bool>,
     // Logical IME cursor area authored by widgets.
@@ -62,23 +60,26 @@ impl PlatformState {
         self.ime_allowed.get()
     }
 
-    pub fn set_ime_allowed(&mut self, allowed: bool) {
+    pub fn set_ime_state(&mut self, allowed: bool, cursor_area: Option<([f32; 2], [f32; 2])>) {
         self.ime_allowed.set(allowed);
+        self.ime_cursor_area = if allowed { cursor_area } else { None };
     }
 
     pub fn ime_cursor_area(&self) -> Option<([f32; 2], [f32; 2])> {
         self.ime_cursor_area
     }
 
+    #[cfg(test)]
+    pub fn set_ime_allowed(&mut self, allowed: bool) {
+        self.ime_allowed.set(allowed);
+    }
+
+    #[cfg(test)]
     pub fn set_ime_cursor_area(&mut self, position: [f32; 2], size: [f32; 2]) {
         self.ime_cursor_area = Some((position, size));
     }
 
-    pub fn clear_ime_cursor_area(&mut self) {
-        self.ime_cursor_area = None;
-    }
-
-    pub(crate) fn take_ime_cursor_area_push(
+    pub fn take_ime_cursor_area_push(
         &mut self,
         allowed_changed: bool,
         scale_factor: f64,
@@ -130,7 +131,7 @@ impl PlatformState {
 }
 
 #[derive(Default)]
-pub(crate) struct SharedServices {
+pub struct SharedServices {
     clipboard: OnceLock<Clipboard>,
     resources: HashMap<TypeId, Arc<dyn Any + Send + Sync>>,
 }
@@ -166,73 +167,6 @@ impl SharedServices {
         Arc::clone(entry)
             .downcast::<R>()
             .expect("resource entry matches TypeId::of::<R>()")
-    }
-}
-
-/// Persistent application services passed into [`Tree`](crate::tree::Tree) passes.
-/// Reuse the same `Services` across frames to retain clipboard handles, shared resources,
-/// and standalone cursor/IME/pointer state.
-#[derive(Default)]
-pub struct Services {
-    platform: PlatformState,
-    shared: SharedServices,
-    input: InputState,
-}
-
-impl Services {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn clipboard(&self) -> &Clipboard {
-        self.shared.clipboard()
-    }
-
-    pub fn insert_resource<R: Any + Send + Sync>(&mut self, resource: R) -> Arc<R> {
-        self.shared.insert_resource(resource)
-    }
-
-    pub fn resource<R: Any + Send + Sync>(&self) -> Option<Arc<R>> {
-        self.shared.resource()
-    }
-
-    pub fn get_or_init_resource<R: Any + Send + Sync>(
-        &mut self,
-        init: impl FnOnce() -> R,
-    ) -> Arc<R> {
-        self.shared.get_or_init_resource(init)
-    }
-
-    pub fn cursor_icon(&self) -> CursorIcon {
-        self.platform.cursor_icon()
-    }
-
-    pub fn is_ime_allowed(&self) -> bool {
-        self.platform.is_ime_allowed()
-    }
-
-    pub fn ime_cursor_area(&self) -> Option<([f32; 2], [f32; 2])> {
-        self.platform.ime_cursor_area()
-    }
-
-    /// Flush standalone cursor and IME state changes to an externally managed OS window.
-    pub fn sync_to_window(&mut self, window: &Window) {
-        self.platform.sync_to_window(window);
-    }
-
-    pub(crate) fn parts_mut(&mut self) -> (&mut PlatformState, &mut SharedServices) {
-        (&mut self.platform, &mut self.shared)
-    }
-
-    pub(crate) fn input_parts_mut(
-        &mut self,
-    ) -> (&mut PlatformState, &mut SharedServices, &mut InputState) {
-        (&mut self.platform, &mut self.shared, &mut self.input)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn platform(&self) -> &PlatformState {
-        &self.platform
     }
 }
 

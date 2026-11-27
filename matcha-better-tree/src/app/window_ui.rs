@@ -18,7 +18,7 @@ use crate::pass::input::{
 use crate::pass::layout::layout_subtree;
 use crate::pass::poll::{PollSummary, poll_subtree};
 use crate::pass::render::{RenderError, render_subtree};
-use crate::services::{PlatformState, SharedServices};
+use crate::services::platform::{PlatformState, SharedServices};
 use crate::tree::Tree;
 use crate::tree::reconcile::host::ReconcileHost;
 use crate::widget::{InputResult, UpdateResult, View};
@@ -48,7 +48,7 @@ impl ReconcileHost for WindowedReconcile<'_> {
                 .expect("active window scope must be registered")
                 .platform_and_input_mut();
             Context::new(env, Some(platform), self.shared)
-                .with_focus_slot(Some(input.pending_focus_mut()))
+                .with_focus_slot(input.pending_focus_mut())
         } else {
             Context::new(env, None, self.shared)
         }
@@ -405,9 +405,9 @@ impl WindowedUi {
         constraints: crate::metrics::Constraints,
         frame_time: Instant,
     ) -> crate::metrics::Measured {
-        let entry = self.windows.entry_mut(id).expect("registered window");
+        let entry = self.windows.entry(id).expect("registered window");
         let env = entry.frame_env(frame_time);
-        let platform = entry.platform_mut();
+        let platform = entry.platform();
         crate::pass::layout::measure_subtree(
             &mut self.tree,
             node,

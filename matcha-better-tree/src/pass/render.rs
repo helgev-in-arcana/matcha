@@ -6,9 +6,10 @@ use render_interface::{Object, Phase, PixelMask, PixelMaskIndex, Scene};
 use crate::arena::Id as NodeId;
 use crate::context::Context;
 use crate::env::FrameEnv;
-use crate::services::{PlatformState, Services, SharedServices};
+use crate::services::Services;
+use crate::services::platform::{PlatformState, SharedServices};
 use crate::tree::Tree;
-use crate::widget::Mask;
+use crate::widget::draw::Mask;
 
 mod resources;
 
@@ -37,7 +38,7 @@ pub fn render(
     let Some(root) = tree.root() else {
         return Ok(Scene::default());
     };
-    let (platform, shared) = services.parts_mut();
+    let (platform, shared) = services.parts();
     render_subtree(tree, root, env, platform, shared)
 }
 
@@ -45,7 +46,7 @@ pub(crate) fn render_subtree(
     tree: &mut Tree,
     root: NodeId,
     env: FrameEnv,
-    platform: &mut PlatformState,
+    platform: &PlatformState,
     services: &mut SharedServices,
 ) -> Result<Scene, RenderError> {
     check_render_layout(tree, root)?;

@@ -121,7 +121,7 @@ fn getters_share_the_callback_recorder_across_reborrows_and_isolate_nested_scope
     let env = FrameEnv::default()
         .with_viewport_size([120.0, 80.0])
         .with_frame_time(time);
-    let (platform, shared) = services.parts_mut();
+    let (platform, shared) = services.parts();
     let mut parent = Context::new(env, Some(platform), shared);
     let (viewport, reads) = parent.observe_env_reads(|ctx| ctx.viewport_size());
     assert_eq!(viewport, [120.0, 80.0]);
@@ -161,7 +161,7 @@ fn observation_keeps_parent_state_after_unwind_and_returns_reads_with_error_resu
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
     let mut services = Services::new();
-    let (platform, shared) = services.parts_mut();
+    let (platform, shared) = services.parts();
     let mut context = Context::new(FrameEnv::default(), Some(platform), shared);
     let ((), reads) = context.observe_env_reads(|parent| {
         let failure = catch_unwind(AssertUnwindSafe(|| {

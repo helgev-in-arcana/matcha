@@ -90,7 +90,7 @@ pub(super) struct StandaloneHost<'a> {
 impl ReconcileHost for StandaloneHost<'_> {
     fn widget_context(&mut self, env: FrameEnv) -> Context<'_> {
         let (platform, shared, input) = self.services.input_parts_mut();
-        Context::new(env, Some(platform), shared).with_focus_slot(Some(input.pending_focus_mut()))
+        Context::new(env, Some(platform), shared).with_focus_slot(input.pending_focus_mut())
     }
 
     fn enter_window(&mut self, _: NodeId, _: WindowSpec<'_>, _: Instant) -> Option<FrameEnv> {

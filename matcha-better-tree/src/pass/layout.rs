@@ -6,7 +6,8 @@ use crate::arena::Id as NodeId;
 use crate::context::Context;
 use crate::env::{EnvMask, FrameEnv};
 use crate::metrics::{Bounds, Constraints, Measured, Point, Position};
-use crate::services::{PlatformState, Services, SharedServices};
+use crate::services::Services;
+use crate::services::platform::{PlatformState, SharedServices};
 use crate::tree::Tree;
 use crate::widget::ChildLayout;
 
@@ -66,7 +67,7 @@ pub fn layout(tree: &mut Tree, bounds: Bounds, env: FrameEnv, services: &mut Ser
     let Some(root) = tree.root() else {
         return;
     };
-    let (platform, shared) = services.parts_mut();
+    let (platform, shared) = services.parts();
     layout_subtree(tree, root, bounds, env, platform, shared);
 }
 
@@ -75,7 +76,7 @@ pub(crate) fn layout_subtree(
     root: NodeId,
     bounds: Bounds,
     env: FrameEnv,
-    platform: &mut PlatformState,
+    platform: &PlatformState,
     services: &mut SharedServices,
 ) {
     let mut ctx = Context::new(env, Some(platform), services);
@@ -96,7 +97,7 @@ pub(crate) fn measure_subtree(
     id: NodeId,
     constraints: Constraints,
     env: FrameEnv,
-    platform: &mut PlatformState,
+    platform: &PlatformState,
     services: &mut SharedServices,
 ) -> Measured {
     let mut ctx = Context::new(env, Some(platform), services);
