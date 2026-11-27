@@ -72,15 +72,12 @@ impl WindowEntry {
         &mut self,
         frame_time: Instant,
     ) -> (FrameEnv, EnvMask, &mut PlatformState, &mut InputState) {
-        let viewport = self.logical_viewport();
+        let env = self.frame_env(frame_time);
         let mut changes = std::mem::take(&mut self.pending_changes);
-        if self.applied_viewport != viewport {
+        if self.applied_viewport != env.viewport_size {
             changes |= EnvMask::VIEWPORT_SIZE;
-            self.applied_viewport = viewport;
+            self.applied_viewport = env.viewport_size;
         }
-        let env = FrameEnv::default()
-            .with_viewport_size(viewport)
-            .with_frame_time(frame_time);
         (env, changes, &mut self.platform, &mut self.input)
     }
 

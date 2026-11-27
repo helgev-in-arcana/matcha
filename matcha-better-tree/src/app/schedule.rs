@@ -1,4 +1,4 @@
-//! Active surface gating and per-window widget poll scheduling.
+//! Pending widget polls for active windows.
 
 use std::collections::HashMap;
 
@@ -53,45 +53,6 @@ impl From<NextPoll> for ControlFlow {
             NextPoll::Wait => Self::Wait,
             NextPoll::Poll => Self::Poll,
             NextPoll::WaitUntil(deadline) => Self::WaitUntil(deadline),
-        }
-    }
-}
-
-pub(super) enum SurfaceState {
-    Suspended,
-    Active(PollSchedule),
-}
-
-impl SurfaceState {
-    pub fn is_active(&self) -> bool {
-        matches!(self, Self::Active(_))
-    }
-
-    /// Transitions to Active if Suspended. Returns true if resuming from suspension.
-    pub fn activate(&mut self) -> bool {
-        if self.is_active() {
-            false
-        } else {
-            *self = Self::Active(PollSchedule::default());
-            true
-        }
-    }
-
-    pub fn suspend(&mut self) {
-        *self = Self::Suspended;
-    }
-
-    pub fn schedule_mut(&mut self) -> Option<&mut PollSchedule> {
-        match self {
-            Self::Suspended => None,
-            Self::Active(schedule) => Some(schedule),
-        }
-    }
-
-    pub fn control_flow(&self) -> ControlFlow {
-        match self {
-            Self::Suspended => ControlFlow::Wait,
-            Self::Active(schedule) => schedule.control_flow(),
         }
     }
 }

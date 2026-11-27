@@ -55,6 +55,16 @@ impl<V: View> Window<V> {
         self.on_close_requested = Some(Arc::new(callback));
         self
     }
+
+    fn declare<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) {
+        ctx.declare_window(
+            WindowSpec {
+                config: &self.config,
+                on_close_requested: self.on_close_requested.as_ref(),
+            },
+            &self.view,
+        );
+    }
 }
 
 impl<V: View> View for Window<V> {
@@ -69,13 +79,7 @@ impl<V: View> View for Window<V> {
     }
 
     fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
-        ctx.declare_window(
-            WindowSpec {
-                config: &self.config,
-                on_close_requested: self.on_close_requested.as_ref(),
-            },
-            &self.view,
-        );
+        self.declare(ctx);
         WindowWidget::<V>(PhantomData)
     }
 }
@@ -86,13 +90,7 @@ impl<V: View> Widget for WindowWidget<V> {
     type V = Window<V>;
 
     fn update<'a>(&mut self, view: &'a Self::V, ctx: &mut DeclContext<'a, '_>) -> UpdateResult {
-        ctx.declare_window(
-            WindowSpec {
-                config: &view.config,
-                on_close_requested: view.on_close_requested.as_ref(),
-            },
-            &view.view,
-        );
+        view.declare(ctx);
         UpdateResult::empty()
     }
 

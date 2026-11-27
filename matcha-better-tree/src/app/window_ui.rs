@@ -60,32 +60,25 @@ impl ReconcileHost for WindowedReconcile<'_> {
         spec: WindowSpec<'_>,
         frame_time: Instant,
     ) -> Option<FrameEnv> {
-        if let Some(entry) = self.windows.entry_for_node_mut(node) {
+        let entry = if let Some(entry) = self.windows.entry_for_node_mut(node) {
             spec.config.apply_updates(entry.window());
             entry.window().request_redraw();
             entry.set_close_handler(spec.on_close_requested.cloned());
-            let id = entry.window().id();
-            let env = entry.frame_env(frame_time);
-            self.scope_stack.push(id);
-            return Some(env);
-        }
-
-        match (self.open_window)(spec.config) {
-            Ok(window) => {
-                window.request_redraw();
-                let entry = self
-                    .windows
-                    .register(node, window, spec.on_close_requested.cloned());
-                let id = entry.window().id();
-                let env = entry.frame_env(frame_time);
-                self.scope_stack.push(id);
-                Some(env)
-            }
-            Err(error) => {
-                self.first_error.get_or_insert(error);
-                None
-            }
-        }
+            entry
+        } else {
+            let window = match (self.open_window)(spec.config) {
+                Ok(window) => window,
+                Err(error) => {
+                    self.first_error.get_or_insert(error);
+                    return None;
+                }
+            };
+            window.request_redraw();
+            self.windows
+                .register(node, window, spec.on_close_requested.cloned())
+        };
+        self.scope_stack.push(entry.window().id());
+        Some(entry.frame_env(frame_time))
     }
 
     fn leave_window(&mut self) {
@@ -177,25 +170,19 @@ impl WindowedUi {
                 let content = self.tree.window_content(node_id);
                 let env = entry.frame_env(Instant::now());
                 let (platform, input) = entry.platform_and_input_mut();
-                let flags = if *focused {
-                    window_focus_gained_subtree(
-                        &mut self.tree,
-                        content,
-                        env,
-                        platform,
-                        &mut self.shared,
-                        input,
-                    )
+                let on_focus_change = if *focused {
+                    window_focus_gained_subtree
                 } else {
-                    window_focus_lost_subtree(
-                        &mut self.tree,
-                        content,
-                        env,
-                        platform,
-                        &mut self.shared,
-                        input,
-                    )
+                    window_focus_lost_subtree
                 };
+                let flags = on_focus_change(
+                    &mut self.tree,
+                    content,
+                    env,
+                    platform,
+                    &mut self.shared,
+                    input,
+                );
                 if !flags.is_empty() {
                     entry.window().request_redraw();
                 }
@@ -332,16 +319,26 @@ impl WindowedUi {
         )
     }
 
-    /// Apply any pending programmatic focus request for `id`, returning the resulting update flags.
-    pub fn flush_pending_focus(&mut self, id: WindowId, frame_time: Instant) -> UpdateResult {
-        if !self
+    /// Flush focus requests raised by input or polling before scheduling redraw and syncing the OS.
+    pub fn finish_window_update(
+        &mut self,
+        id: WindowId,
+        frame_time: Instant,
+        mut update: UpdateResult,
+    ) {
+        if self
             .windows
             .entry(id)
             .is_some_and(WindowEntry::has_pending_focus)
         {
-            return UpdateResult::empty();
+            update |= self.sync_input_state_window(id, frame_time);
         }
-        self.sync_input_state_window(id, frame_time)
+        if let Some(entry) = self.windows.entry_mut(id) {
+            if !update.is_empty() {
+                entry.window().request_redraw();
+            }
+            entry.sync_platform();
+        }
     }
 
     #[cfg(test)]

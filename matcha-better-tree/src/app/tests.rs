@@ -9,8 +9,8 @@ use matcha_window::headless_interface::{HeadlessEventLoop, HeadlessEventLoopProx
 use super::App;
 use super::model::{Model, ModelContext, ViewUpdateHandle};
 use crate::context::Context;
-use crate::tests::WindowList;
 use crate::metrics::{Bounds, Constraints};
+use crate::tests::WindowList;
 use crate::tree::reconcile::DeclContext;
 use crate::widget::{Children, Draw, HitPolicy, InputResult, UpdateResult, View, Widget};
 use crate::window::Window;
