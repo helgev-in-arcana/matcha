@@ -47,10 +47,6 @@ struct Button {
 impl View for Button {
     type ChildData = ();
 
-    fn label(&self) -> Option<&str> {
-        None
-    }
-
     fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
         ctx.context()
             .insert_resource(self.observed.clone())

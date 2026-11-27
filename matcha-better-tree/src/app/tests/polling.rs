@@ -41,10 +41,6 @@ struct Probe(Arc<Mutex<State>>);
 impl View for Probe {
     type ChildData = ();
 
-    fn label(&self) -> Option<&str> {
-        None
-    }
-
     fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
         let mut state = self.0.lock().unwrap();
         if state.expire_timer_during_build {

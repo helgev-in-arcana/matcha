@@ -25,9 +25,6 @@ impl<V: View> Branch<V> {
 
 impl<V: View> View for Branch<V> {
     type ChildData = ();
-    fn label(&self) -> Option<&str> {
-        None
-    }
     fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
         if self.enter_at.is_some() {
             ctx.start_inactive();
@@ -75,9 +72,6 @@ impl<V: View> Widget for BranchWidget<V> {
             next_poll,
             update: UpdateResult::empty(),
         }
-    }
-    fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputResult {
-        InputResult::default()
     }
     fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> crate::metrics::Measured {
         crate::metrics::Measured::default()

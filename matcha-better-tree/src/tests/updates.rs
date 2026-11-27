@@ -45,9 +45,6 @@ struct NodeWidget {
 
 impl View for NodeView {
     type ChildData = ();
-    fn label(&self) -> Option<&str> {
-        None
-    }
     fn key(&self) -> Option<u64> {
         Some(self.key)
     }
@@ -74,9 +71,6 @@ impl Widget for NodeWidget {
         } else {
             UpdateResult::empty()
         }
-    }
-    fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputResult {
-        InputResult::default()
     }
     fn measure(
         &self,
@@ -108,10 +102,7 @@ impl Widget for NodeWidget {
         });
     }
     fn render(&self, _: Bounds, _: &mut Context) -> Draw {
-        Draw {
-            color: SmallVec::new(),
-            mask: None,
-        }
+        Draw::default()
     }
 }
 
@@ -379,9 +370,6 @@ struct AlternateWidget(f32);
 
 impl View for AlternateView {
     type ChildData = ();
-    fn label(&self) -> Option<&str> {
-        None
-    }
     fn key(&self) -> Option<u64> {
         Some(self.key)
     }
@@ -401,9 +389,6 @@ impl Widget for AlternateWidget {
             UpdateResult::empty()
         }
     }
-    fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputResult {
-        InputResult::default()
-    }
     fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Measured {
         Measured::exact(Bounds {
             x: self.0,
@@ -412,10 +397,7 @@ impl Widget for AlternateWidget {
     }
     fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}
     fn render(&self, _: Bounds, _: &mut Context) -> Draw {
-        Draw {
-            color: SmallVec::new(),
-            mask: None,
-        }
+        Draw::default()
     }
 }
 
@@ -478,18 +460,7 @@ impl Widget for DynHostWidget {
         Measured::exact(Bounds::xy(total, 10.0))
     }
 
-    fn layout(&self, _: Bounds, mut children: Children<'_>, ctx: &mut Context) {
-        children.for_each(|_, mut child| {
-            let bounds = child.measure_size(Constraints::default(), ctx);
-            child.layout(
-                Position {
-                    bounds,
-                    affine: Matrix4::identity(),
-                },
-                ctx,
-            );
-        });
-    }
+    fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}
 
     fn render(&self, _: Bounds, _: &mut Context) -> Draw {
         Draw::default()

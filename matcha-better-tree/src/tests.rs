@@ -2,10 +2,10 @@ use std::marker::PhantomData;
 use std::sync::{Arc, Mutex};
 
 use matcha_window::event::device_event::{
-    DeviceEvent, DeviceEventData, DeviceEventState, Modifiers, MouseInput,
+    DeviceEvent, DeviceEventData, DeviceEventState, ElementState, Modifiers, MouseInput,
+    mouse_input::PhysicalMouseButton,
 };
 use nalgebra::{Matrix4, Vector3, Vector4};
-use smallvec::SmallVec;
 
 use crate::arena::Id as NodeId;
 use crate::context::Context;
@@ -53,23 +53,20 @@ fn record_scope(observations: &Arc<Mutex<Observations>>, stage: &'static str, ct
         .push((stage, ctx.viewport_size()));
 }
 
+#[derive(Clone)]
 struct ProbeView(Arc<Mutex<Observations>>);
-struct ProbeWidget(Arc<Mutex<Observations>>);
 
 impl View for ProbeView {
     type ChildData = ();
-    fn label(&self) -> Option<&str> {
-        None
-    }
 
     fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
         record_scope(&self.0, "build", ctx.context());
-        ProbeWidget(Arc::clone(&self.0))
+        self.clone()
     }
 }
 
-impl Widget for ProbeWidget {
-    type V = ProbeView;
+impl Widget for ProbeView {
+    type V = Self;
 
     fn update<'a>(&mut self, view: &'a Self::V, ctx: &mut DeclContext<'a, '_>) -> UpdateResult {
         self.0 = Arc::clone(&view.0);
@@ -87,8 +84,6 @@ impl Widget for ProbeWidget {
         HitPolicy::OPAQUE
     }
 
-    // Use Widget's default Bounds-based hit test.
-
     fn measure(&self, _: Constraints, _: Children<'_>, ctx: &mut Context) -> Measured {
         record_scope(&self.0, "measure", ctx);
         self.0.lock().unwrap().measure_calls += 1;
@@ -105,34 +100,27 @@ impl Widget for ProbeWidget {
     fn render(&self, _: Bounds, ctx: &mut Context) -> Draw {
         record_scope(&self.0, "render", ctx);
         self.0.lock().unwrap().render_calls += 1;
-        Draw {
-            color: SmallVec::new(),
-            mask: None,
-        }
+        Draw::default()
     }
 }
 
+#[derive(Clone)]
 struct ViewportWidthView(Arc<Mutex<Observations>>);
-struct ViewportWidthWidget(Arc<Mutex<Observations>>);
 
 impl View for ViewportWidthView {
     type ChildData = ();
 
     fn build<'a>(&'a self, _: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
-        ViewportWidthWidget(Arc::clone(&self.0))
+        self.clone()
     }
 }
 
-impl Widget for ViewportWidthWidget {
-    type V = ViewportWidthView;
+impl Widget for ViewportWidthView {
+    type V = Self;
 
     fn update<'a>(&mut self, view: &'a Self::V, _: &mut DeclContext<'a, '_>) -> UpdateResult {
         self.0 = Arc::clone(&view.0);
         UpdateResult::empty()
-    }
-
-    fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputResult {
-        InputResult::default()
     }
 
     fn measure(&self, _: Constraints, _: Children<'_>, ctx: &mut Context) -> Measured {
@@ -169,9 +157,6 @@ struct ContainerWidget<V> {
 
 impl<V: View> View for ContainerView<V> {
     type ChildData = Position;
-    fn label(&self) -> Option<&str> {
-        None
-    }
     fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_, Position>) -> impl Widget<V = Self> {
         ctx.child_with(&self.child, self.child_position);
         ContainerWidget::<V> {
@@ -192,10 +177,6 @@ impl<V: View> Widget for ContainerWidget<V> {
         UpdateResult::empty()
     }
 
-    fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputResult {
-        InputResult::default()
-    }
-
     fn measure(
         &self,
         constraints: Constraints,
@@ -212,10 +193,7 @@ impl<V: View> Widget for ContainerWidget<V> {
     }
 
     fn render(&self, _: Bounds, _: &mut Context) -> Draw {
-        Draw {
-            color: SmallVec::new(),
-            mask: None,
-        }
+        Draw::default()
     }
 }
 
@@ -248,11 +226,7 @@ fn quarter_turn() -> Matrix4<f32> {
 }
 
 fn child_at(tree: &Tree, parent: NodeId, index: usize) -> NodeId {
-    tree.node_ref(parent)
-        .unwrap()
-        .child_ids()
-        .nth(index)
-        .unwrap()
+    tree.node_ref(parent).unwrap().child_id(index)
 }
 
 fn with_ctx<R>(env: FrameEnv, services: &mut Services, f: impl FnOnce(&mut Context<'_>) -> R) -> R {
@@ -279,7 +253,7 @@ fn measure_full_test(
     services: &mut Services,
 ) -> Measured {
     with_ctx(env, services, |ctx| {
-        layout::measure_node_for_test(tree, id, constraints, ctx)
+        ChildGeometry::default().measure(tree, id, constraints, ctx)
     })
 }
 
@@ -291,13 +265,13 @@ fn layout_node_test(
     services: &mut Services,
 ) {
     with_ctx(env, services, |ctx| {
-        layout::layout_node_for_test(tree, id, pos, ctx);
+        ChildGeometry::default().layout(tree, id, pos, ctx);
     });
 }
 
 macro_rules! child_access {
     ($tree:expr, $id:expr) => {
-        Child::new_for_test($tree, $id, &mut ChildGeometry::default())
+        Child::new($tree, $id, &mut ChildGeometry::default())
     };
 }
 
@@ -319,6 +293,29 @@ fn setup<V: View>(child: V) -> (Tree, NodeId, NodeId) {
         .set_placement(position(Matrix4::identity()));
     let child = child_at(&tree, root, 0);
     (tree, root, child)
+}
+
+fn mouse_click_event(
+    x: f32,
+    y: f32,
+    button: PhysicalMouseButton,
+    state: ElementState,
+) -> DeviceEvent {
+    mouse_input_at(x, y, MouseInput::ButtonInput { state, button })
+}
+
+fn mouse_input_at(x: f32, y: f32, input: MouseInput) -> DeviceEvent {
+    let event = |input| {
+        DeviceEvent::stateless(DeviceEventData::MouseInput {
+            dragging_from_primary: None,
+            dragging_from_secondary: None,
+            dragging_from_middle: None,
+            event: Some(input),
+        })
+    };
+    let mut machine = DeviceEventState::default();
+    let _ = machine.process(event(MouseInput::Moved { position: [x, y] }));
+    machine.process(event(input)).unwrap()
 }
 
 fn mouse_event(x: f32, y: f32) -> DeviceEvent {
@@ -725,7 +722,7 @@ fn nested_input_preserves_raw_event_and_delivers_local_mouse_position() {
 }
 
 #[test]
-fn non_pointer_input_waits_for_a_separate_delivery_route() {
+fn unfocused_child_does_not_receive_modifier_events() {
     let observations = Arc::default();
     let (mut tree, _, child) = setup(ProbeView(Arc::clone(&observations)));
     let mut services = Services::new();

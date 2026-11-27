@@ -54,9 +54,6 @@ struct LeafWidget {
 impl View for Leaf {
     type ChildData = ();
 
-    fn label(&self) -> Option<&str> {
-        None
-    }
     fn key(&self) -> Option<u64> {
         Some(self.key)
     }
@@ -92,10 +89,6 @@ impl Widget for LeafWidget {
     fn render(&self, _: Bounds, _: &mut Context) -> Draw {
         self.log.lock().unwrap().renders += 1;
         Draw::default()
-    }
-
-    fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputResult {
-        InputResult::default()
     }
 }
 
@@ -138,10 +131,6 @@ struct RowWidget<V, P> {
 
 impl<V: View, P: Allocation> View for Row<V, P> {
     type ChildData = P;
-
-    fn label(&self) -> Option<&str> {
-        None
-    }
 
     fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_, P>) -> impl Widget<V = Self> {
         self.declare(ctx);
@@ -206,9 +195,6 @@ impl<V: View, P: Allocation> Widget for RowWidget<V, P> {
     fn render(&self, _: Bounds, _: &mut Context) -> Draw {
         self.log.lock().unwrap().renders += 1;
         Draw::default()
-    }
-    fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputResult {
-        InputResult::default()
     }
 }
 
@@ -321,12 +307,8 @@ fn replacing_parent_type_redeclares_the_properties_of_a_retained_child() {
 fn child_sizing_reads_widget_hints_and_layout_update_invalidates_parent() {
     use crate::sizing::{Length, Sizing};
 
+    #[derive(Clone)]
     struct HintedLeaf {
-        key: u64,
-        sizing: Sizing,
-        log: Arc<Mutex<Measurements>>,
-    }
-    struct HintedWidget {
         sizing: Sizing,
         log: Arc<Mutex<Measurements>>,
     }
@@ -334,20 +316,13 @@ fn child_sizing_reads_widget_hints_and_layout_update_invalidates_parent() {
     impl View for HintedLeaf {
         type ChildData = ();
 
-        fn key(&self) -> Option<u64> {
-            Some(self.key)
-        }
-
         fn build<'a>(&'a self, _: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
             self.log.lock().unwrap().builds += 1;
-            HintedWidget {
-                sizing: self.sizing,
-                log: Arc::clone(&self.log),
-            }
+            self.clone()
         }
     }
 
-    impl Widget for HintedWidget {
+    impl Widget for HintedLeaf {
         type V = HintedLeaf;
 
         fn update<'a>(&mut self, view: &'a Self::V, _: &mut DeclContext<'a, '_>) -> UpdateResult {
@@ -373,10 +348,6 @@ fn child_sizing_reads_widget_hints_and_layout_update_invalidates_parent() {
 
         fn render(&self, _: Bounds, _: &mut Context) -> Draw {
             Draw::default()
-        }
-
-        fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputResult {
-            InputResult::default()
         }
     }
 
@@ -436,17 +407,12 @@ fn child_sizing_reads_widget_hints_and_layout_update_invalidates_parent() {
         fn render(&self, _: Bounds, _: &mut Context) -> Draw {
             Draw::default()
         }
-
-        fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputResult {
-            InputResult::default()
-        }
     }
 
     let log = Arc::default();
     let seen_grow = Arc::new(Mutex::new(Vec::new()));
     let view = |grow| SizingReaderParent {
         child: HintedLeaf {
-            key: 1,
             sizing: Sizing::default().width(Length::Px(30.0)).grow(grow),
             log: Arc::clone(&log),
         },

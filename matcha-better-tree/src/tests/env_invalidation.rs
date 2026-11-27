@@ -12,6 +12,16 @@ const FIRST: Constraints = Constraints {
     z: [0.0, 0.0],
 };
 
+fn placed_width(ui: &WindowedUi, id: NodeId) -> f32 {
+    ui.tree()
+        .node_ref(id)
+        .unwrap()
+        .placement()
+        .unwrap()
+        .bounds()
+        .x
+}
+
 #[derive(Clone)]
 enum TwoPass {
     Parent(Box<Self>),
@@ -20,10 +30,6 @@ enum TwoPass {
 
 impl View for TwoPass {
     type ChildData = ();
-
-    fn label(&self) -> Option<&str> {
-        None
-    }
 
     fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
         if let Self::Parent(child) = self {
@@ -42,10 +48,6 @@ impl Widget for TwoPass {
         }
         self.clone_from(view);
         UpdateResult::LAYOUT
-    }
-
-    fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputResult {
-        InputResult::default()
     }
 
     fn measure(&self, constraints: Constraints, _: Children<'_>, ctx: &mut Context) -> Measured {
@@ -111,16 +113,7 @@ fn resize_refreshes_layout_using_an_earlier_measurement_including_a_cache_hit() 
         }
         ui.layout_window(id, now);
         assert_eq!(*calls.lock().unwrap(), [FIRST, Constraints::default()]);
-        assert_eq!(
-            ui.tree()
-                .node_ref(leaf)
-                .unwrap()
-                .placement()
-                .unwrap()
-                .bounds()
-                .x,
-            100.0
-        );
+        assert_eq!(placed_width(&ui, leaf), 100.0);
         assert_eq!(
             ui.tree().node_ref(leaf).unwrap().caches().measure_deps(),
             Some(EnvMask::empty())
@@ -135,16 +128,7 @@ fn resize_refreshes_layout_using_an_earlier_measurement_including_a_cache_hit() 
         let update = ui.poll_window(id, now).unwrap().update;
         assert!(update.contains(UpdateResult::LAYOUT));
         ui.layout_window(id, now);
-        assert_eq!(
-            ui.tree()
-                .node_ref(leaf)
-                .unwrap()
-                .placement()
-                .unwrap()
-                .bounds()
-                .x,
-            160.0
-        );
+        assert_eq!(placed_width(&ui, leaf), 160.0);
         assert_eq!(
             *calls.lock().unwrap(),
             [FIRST, Constraints::default(), FIRST, Constraints::default()]
@@ -173,10 +157,6 @@ impl PlacementOrder {
 impl View for PlacementOrder {
     type ChildData = ();
 
-    fn label(&self) -> Option<&str> {
-        None
-    }
-
     fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
         self.declare(ctx);
         self.clone()
@@ -190,10 +170,6 @@ impl Widget for PlacementOrder {
         view.declare(ctx);
         self.clone_from(view);
         UpdateResult::LAYOUT
-    }
-
-    fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputResult {
-        InputResult::default()
     }
 
     fn measure(&self, _: Constraints, mut children: Children<'_>, ctx: &mut Context) -> Measured {
@@ -264,16 +240,7 @@ fn resize_replays_placement_when_measure_and_layout_previously_overwrote_each_ot
         let _ = ui.poll_window(id, now);
         ui.layout_window(id, now);
         ui.render_window(id, now).unwrap();
-        assert_eq!(
-            ui.tree()
-                .node_ref(leaf)
-                .unwrap()
-                .placement()
-                .unwrap()
-                .bounds()
-                .x,
-            before_resize
-        );
+        assert_eq!(placed_width(&ui, leaf), before_resize);
 
         ui.window(id).unwrap().request_inner_size(160, 80);
         ui.window_event(
@@ -286,15 +253,6 @@ fn resize_replays_placement_when_measure_and_layout_previously_overwrote_each_ot
         let _ = ui.poll_window(id, now);
         ui.layout_window(id, now);
         ui.render_window(id, now).unwrap();
-        assert_eq!(
-            ui.tree()
-                .node_ref(leaf)
-                .unwrap()
-                .placement()
-                .unwrap()
-                .bounds()
-                .x,
-            after_resize
-        );
+        assert_eq!(placed_width(&ui, leaf), after_resize);
     }
 }

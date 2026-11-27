@@ -24,7 +24,6 @@ use crate::tree::Tree;
 use crate::tree::mount::AnyView;
 use crate::tree::reconcile::DeclContext;
 
-#[derive(PartialEq)]
 pub(crate) struct ChildLink<P> {
     pub node: NodeId,
     pub data: P,
@@ -97,14 +96,7 @@ impl<'a, P> Children<'a, P> {
             if !self.tree.participates(link.node) {
                 continue;
             }
-            visit(
-                &link.data,
-                Child {
-                    tree: self.tree,
-                    id: link.node,
-                    layout: self.layout,
-                },
-            );
+            visit(&link.data, Child::new(self.tree, link.node, self.layout));
         }
     }
 }
@@ -116,7 +108,11 @@ pub struct Child<'a> {
     layout: &'a mut dyn ChildLayout,
 }
 
-impl Child<'_> {
+impl<'a> Child<'a> {
+    pub(crate) fn new(tree: &'a mut Tree, id: NodeId, layout: &'a mut dyn ChildLayout) -> Self {
+        Self { tree, id, layout }
+    }
+
     pub fn measure(&mut self, constraints: Constraints, ctx: &mut Context) -> Measured {
         self.layout.measure(self.tree, self.id, constraints, ctx)
     }
@@ -144,15 +140,6 @@ impl Child<'_> {
     /// the child has no placement or the point cannot be mapped into its coordinates.
     pub fn is_inside(&mut self, point: Point, ctx: &mut Context) -> Option<bool> {
         self.layout.is_inside(self.tree, self.id, point, ctx)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn new_for_test<'a>(
-        tree: &'a mut Tree,
-        id: NodeId,
-        layout: &'a mut dyn ChildLayout,
-    ) -> Child<'a> {
-        Child { tree, id, layout }
     }
 }
 

@@ -104,10 +104,6 @@ fn measured_range_round_trips_through_measure_cache() {
             UpdateResult::empty()
         }
 
-        fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputResult {
-            InputResult::default()
-        }
-
         fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Measured {
             *self.0.lock().unwrap() += 1;
             Measured::new(

@@ -293,7 +293,7 @@ fn child_shape_queries_contribute_to_the_callers_cached_result() {
     let mut geometry = ChildGeometry::default();
     let query = |tree: &mut Tree, services: &mut Services, geometry: &mut ChildGeometry| {
         with_ctx(env, services, |ctx| {
-            Child::new_for_test(tree, leaf, geometry).is_inside(Point::default(), ctx)
+            Child::new(tree, leaf, geometry).is_inside(Point::default(), ctx)
         })
     };
     // The query can depend on the child's previous placement even when it has none yet.

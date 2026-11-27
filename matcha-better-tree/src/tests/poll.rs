@@ -93,10 +93,6 @@ impl Widget for PollWidget {
         }
     }
 
-    fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputResult {
-        InputResult::default()
-    }
-
     fn measure(
         &self,
         constraints: Constraints,

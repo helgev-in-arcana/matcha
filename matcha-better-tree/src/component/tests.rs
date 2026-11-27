@@ -6,7 +6,7 @@ use futures::executor::LocalPool;
 use futures::future::RemoteHandle;
 use futures::task::LocalSpawnExt;
 use matcha_window::adapter::Adapter;
-use matcha_window::event::{device_event::DeviceEvent, window_event::WindowEvent};
+use matcha_window::event::window_event::WindowEvent;
 use matcha_window::headless_interface::{HeadlessEventLoop, HeadlessEventLoopProxy};
 
 use gpu_utils::gpu::{Gpu, GpuDescriptor};
@@ -17,16 +17,13 @@ use crate::app::model::{Model, ModelContext};
 use crate::context::Context;
 use crate::metrics::{Bounds, Constraints};
 use crate::tree::reconcile::DeclContext;
-use crate::widget::{Children, Draw, InputResult, UpdateResult, View, Widget};
+use crate::widget::{Children, Draw, UpdateResult, View, Widget};
 use crate::window::Window;
 
 struct Empty;
 
 impl View for Empty {
     type ChildData = ();
-    fn label(&self) -> Option<&str> {
-        None
-    }
     fn build<'a>(&'a self, _: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
         Empty
     }
@@ -36,9 +33,6 @@ impl Widget for Empty {
     type V = Self;
     fn update<'a>(&mut self, _: &'a Self, _: &mut DeclContext<'a, '_>) -> UpdateResult {
         UpdateResult::empty()
-    }
-    fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputResult {
-        InputResult::default()
     }
     fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> crate::metrics::Measured {
         crate::metrics::Measured::default()
