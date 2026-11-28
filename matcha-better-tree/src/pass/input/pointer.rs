@@ -3,7 +3,7 @@
 use std::cmp::Reverse;
 
 use matcha_window::event::device_event::{
-    DeviceEvent, ElementState, MouseInput, MouseLogicalButton,
+    DeviceEvent, ElementState, MouseInput, MouseLogicalButton, MouseRay,
 };
 use matcha_window::window::CursorIcon;
 use smallvec::SmallVec;
@@ -15,7 +15,7 @@ use super::routing::{
 use crate::arena::Id as NodeId;
 use crate::context::Context;
 use crate::env::FrameEnv;
-use crate::metrics::{Bounds, Point};
+use crate::metrics::Bounds;
 use crate::services::{PlatformState, SharedServices};
 use crate::tree::Tree;
 use crate::widget::input::{InputResult, PointerCapture, WidgetEvent};
@@ -25,22 +25,22 @@ use crate::widget::lifecycle::UpdateResult;
 enum PointerPosition {
     #[default]
     Unknown,
-    Inside(Point),
+    Inside(MouseRay),
     /// Retained across `MouseInput::Left` only while a capture is active.
-    OutsideLastKnown(Point),
+    OutsideLastKnown(MouseRay),
 }
 
 impl PointerPosition {
-    fn inside(self) -> Option<Point> {
+    fn inside(self) -> Option<MouseRay> {
         match self {
-            Self::Inside(point) => Some(point),
+            Self::Inside(ray) => Some(ray),
             Self::Unknown | Self::OutsideLastKnown(_) => None,
         }
     }
 
-    fn last_known(self) -> Option<Point> {
+    fn last_known(self) -> Option<MouseRay> {
         match self {
-            Self::Inside(point) | Self::OutsideLastKnown(point) => Some(point),
+            Self::Inside(ray) | Self::OutsideLastKnown(ray) => Some(ray),
             Self::Unknown => None,
         }
     }
@@ -167,7 +167,7 @@ enum ButtonTransition {
 
 #[derive(Clone, Copy)]
 pub(super) struct PointerEvent<'a> {
-    point: Point,
+    ray: MouseRay,
     button: Option<ButtonTransition>,
     raw: &'a DeviceEvent,
 }
@@ -175,7 +175,7 @@ pub(super) struct PointerEvent<'a> {
 #[derive(Clone, Copy)]
 pub(super) enum MouseAction<'a> {
     Left,
-    Scroll(Point, &'a DeviceEvent),
+    Scroll(MouseRay, &'a DeviceEvent),
     Pointer(PointerEvent<'a>),
 }
 
@@ -184,13 +184,12 @@ impl<'a> MouseAction<'a> {
         if matches!(mouse_subevent, Some(MouseInput::Left)) {
             return Some(MouseAction::Left);
         }
-        let [x, y] = event.mouse_position()?;
-        let point = Point { x, y, z: 0.0 };
+        let ray = event.mouse_ray()?;
         if matches!(
             mouse_subevent,
             Some(MouseInput::Scroll { .. } | MouseInput::ScrollRaw { .. })
         ) {
-            return Some(MouseAction::Scroll(point, event));
+            return Some(MouseAction::Scroll(ray, event));
         }
         let button = match mouse_subevent {
             Some(MouseInput::Click {
@@ -204,7 +203,7 @@ impl<'a> MouseAction<'a> {
             _ => None,
         };
         Some(MouseAction::Pointer(PointerEvent {
-            point,
+            ray,
             button,
             raw: event,
         }))
@@ -234,10 +233,10 @@ impl PointerState {
 
     fn mark_pointer_left(&mut self) {
         self.position = match self.position {
-            PointerPosition::Inside(point) | PointerPosition::OutsideLastKnown(point)
+            PointerPosition::Inside(ray) | PointerPosition::OutsideLastKnown(ray)
                 if !self.capture.holders().is_empty() =>
             {
-                PointerPosition::OutsideLastKnown(point)
+                PointerPosition::OutsideLastKnown(ray)
             }
             _ => PointerPosition::Unknown,
         };
@@ -371,13 +370,13 @@ impl PointerState {
                     ..InputResult::default()
                 }
             }
-            MouseAction::Scroll(point, event) => {
+            MouseAction::Scroll(ray, event) => {
                 // Scroll always routes through normal hit-testing and never touches capture leases.
-                let ids = hit_test_path(tree, root, point, ctx);
+                let ids = hit_test_path(tree, root, ray, ctx);
                 dispatch_normal_path(tree, &ids, event, ctx, |_, _, _| {})
             }
             MouseAction::Pointer(pointer_event) => {
-                self.position = PointerPosition::Inside(pointer_event.point);
+                self.position = PointerPosition::Inside(pointer_event.ray);
                 let mut result = if let Some(cap_id) = self.capture.exclusive() {
                     self.handle_exclusive_capture(tree, root, cap_id, pointer_event, ctx)
                 } else {
@@ -420,7 +419,7 @@ impl PointerState {
             };
         }
         if self.capture.exclusive().is_none() {
-            let hit_path = hit_test_path(tree, root, event.point, ctx);
+            let hit_path = hit_test_path(tree, root, event.ray, ctx);
             result.update |= self.sync_hover_path(tree, &hit_path, ctx);
         }
         result
@@ -434,7 +433,7 @@ impl PointerState {
         ctx: &mut Context,
         on_primary_press: impl FnOnce(&mut Tree, &[NodeId], &mut Context) -> UpdateResult,
     ) -> InputResult {
-        let hit_path = hit_test_path(tree, root, event.point, ctx);
+        let hit_path = hit_test_path(tree, root, event.ray, ctx);
         let mut update = self.sync_hover_path(tree, &hit_path, ctx);
         if let Some(ButtonTransition::Pressed(pressed)) = event.button {
             self.record_button_pressed(pressed);
@@ -535,31 +534,31 @@ fn sort_reverse_paint_order(tree: &Tree, root: NodeId, nodes: &mut [NodeId]) {
     nodes.sort_by_cached_key(|&id| Reverse(z_order_path(tree, root, id)));
 }
 
-/// Map a root-local point down a root-to-node chain, yielding each node's local coordinates.
-fn local_points_along_path<'a>(
+/// Map a root-local ray down a root-to-node chain, yielding each node's local coordinates.
+fn local_rays_along_path<'a>(
     tree: &'a Tree,
     nodes: &'a [NodeId],
-    root_point: Point,
-) -> impl Iterator<Item = (NodeId, Bounds, Point)> + 'a {
-    nodes.iter().scan(root_point, |point, &id| {
+    root_ray: MouseRay,
+) -> impl Iterator<Item = (NodeId, Bounds, MouseRay)> + 'a {
+    nodes.iter().scan(root_ray, |ray, &id| {
         let placement = tree.node_ref(id)?.placement()?;
-        *point = placement.local_point(*point)?;
-        Some((id, placement.bounds(), *point))
+        *ray = placement.local_ray(*ray)?;
+        Some((id, placement.bounds(), *ray))
     })
 }
 
 fn query_cursor_along_path(
     tree: &Tree,
     nodes: &[NodeId],
-    root_point: Point,
+    root_ray: MouseRay,
     ctx: &mut Context,
 ) -> Option<CursorIcon> {
     let mut scoped = ctx.unobserved();
     let mut mapped = Vec::with_capacity(nodes.len());
-    mapped.extend(local_points_along_path(tree, nodes, root_point));
-    mapped.into_iter().rev().find_map(|(id, bounds, point)| {
+    mapped.extend(local_rays_along_path(tree, nodes, root_ray));
+    mapped.into_iter().rev().find_map(|(id, bounds, ray)| {
         let node = tree.node_ref(id)?;
-        node.body().cursor(bounds, point, &mut scoped)
+        node.body().cursor(bounds, ray, &mut scoped)
     })
 }
 
@@ -567,14 +566,14 @@ fn query_cursor_for_node(
     tree: &Tree,
     root: NodeId,
     id: NodeId,
-    root_point: Point,
+    root_ray: MouseRay,
     ctx: &mut Context,
 ) -> Option<CursorIcon> {
     let path = active_ancestor_path(tree, root, id)?;
-    let (mapped, bounds, point) = local_points_along_path(tree, &path, root_point).last()?;
+    let (mapped, bounds, ray) = local_rays_along_path(tree, &path, root_ray).last()?;
     if mapped != id {
         return None;
     }
     let mut scoped = ctx.unobserved();
-    tree.node_ref(id)?.body().cursor(bounds, point, &mut scoped)
+    tree.node_ref(id)?.body().cursor(bounds, ray, &mut scoped)
 }

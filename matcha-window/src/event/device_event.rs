@@ -6,6 +6,7 @@ mod ime;
 mod key_input;
 mod key_state;
 pub mod mouse_input;
+mod mouse_ray;
 mod mouse_state;
 
 use std::path::PathBuf;
@@ -21,6 +22,7 @@ pub use ime::ImeEvent;
 pub use key_input::{Code, Key, KeyInput, Location, Modifiers, NamedKey};
 pub use key_state::KeyboardState;
 pub use mouse_input::{MouseInput, MouseLogicalButton};
+pub use mouse_ray::MouseRay;
 /// Configuration for the mouse state machine.
 /// Pass to [`DeviceEventState::new`] to customise combo / long-press timings.
 pub use mouse_state::{MousePrimaryButton, MouseStateConfig};
@@ -121,13 +123,10 @@ impl DeviceEventState {
             _ => return None,
         };
 
-        Some(DeviceEvent {
-            raw: updated_data.clone(),
-            mouse_viewport_position: self.mouse.position(),
-            left_multiplied_transform: nalgebra::Matrix4::identity(),
-            left_multiplied_transform_inv: Some(nalgebra::Matrix4::identity()),
-            relative: updated_data,
-        })
+        Some(DeviceEvent::from_viewport(
+            updated_data,
+            self.mouse.position(),
+        ))
     }
 
     /// Detect long presses for all mouse buttons.
@@ -136,13 +135,7 @@ impl DeviceEventState {
         self.mouse
             .long_pressing_detection()
             .into_iter()
-            .map(|data| DeviceEvent {
-                raw: data.clone(),
-                mouse_viewport_position: self.mouse.position(),
-                left_multiplied_transform: nalgebra::Matrix4::identity(),
-                left_multiplied_transform_inv: Some(nalgebra::Matrix4::identity()),
-                relative: data,
-            })
+            .map(|data| DeviceEvent::from_viewport(data, self.mouse.position()))
             .collect()
     }
 }
@@ -158,20 +151,25 @@ pub struct DeviceEvent {
     raw: DeviceEventData,
     // current mouse viewport position
     mouse_viewport_position: [f32; 2],
-    // accumulated left-multiplied transform for coordinate conversion
-    left_multiplied_transform: nalgebra::Matrix4<f32>,
-    left_multiplied_transform_inv: Option<nalgebra::Matrix4<f32>>,
-    // event data transformed into the local coordinate system
+    mouse_ray: Option<MouseRay>,
+    // Keep the 3D origins through intervening widgets whose XY plane the ray misses.
+    drag_rays: [Option<MouseRay>; 3],
     relative: DeviceEventData,
 }
 
 impl DeviceEvent {
     pub fn stateless(data: DeviceEventData) -> Self {
+        Self::from_viewport(data, [0.0, 0.0])
+    }
+
+    fn from_viewport(data: DeviceEventData, position: [f32; 2]) -> Self {
         Self {
             raw: data.clone(),
-            mouse_viewport_position: [0.0, 0.0],
-            left_multiplied_transform: nalgebra::Matrix4::identity(),
-            left_multiplied_transform_inv: Some(nalgebra::Matrix4::identity()),
+            mouse_viewport_position: position,
+            mouse_ray: Some(MouseRay::from_screen(position)),
+            drag_rays: data
+                .drag_points()
+                .map(|point| point.map(MouseRay::from_screen)),
             relative: data,
         }
     }
@@ -179,14 +177,44 @@ impl DeviceEvent {
     /// Apply a child widget's affine transform to produce a new event in that widget's
     /// local coordinate space.
     pub fn transform(&self, child_affine: nalgebra::Matrix4<f32>) -> Self {
-        let mut new = self.clone();
-        new.left_multiplied_transform = self.left_multiplied_transform * child_affine;
-        new.left_multiplied_transform_inv = new.left_multiplied_transform.try_inverse();
-        new
+        self.to_local(child_affine.try_inverse().as_ref())
     }
 
-    /// Override the relative event data (useful for custom hit-testing).
+    /// Enter a child using its cached parent-to-local affine. A singular placement
+    /// has no inverse and yields an event without local pointer geometry.
+    pub fn to_local(&self, parent_to_local: Option<&nalgebra::Matrix4<f32>>) -> Self {
+        let to_child = |ray: MouseRay| ray.transformed(parent_to_local?);
+        let mut child = self.clone();
+        child.mouse_ray = self.mouse_ray.and_then(to_child);
+        child.drag_rays = self.drag_rays.map(|ray| ray.and_then(to_child));
+        if let DeviceEventData::MouseInput {
+            dragging_from_primary,
+            dragging_from_secondary,
+            dragging_from_middle,
+            ..
+        } = &mut child.relative
+        {
+            [
+                *dragging_from_primary,
+                *dragging_from_secondary,
+                *dragging_from_middle,
+            ] = child
+                .drag_rays
+                .map(|ray| ray.and_then(|ray| ray.intersect_xy()));
+        }
+        child
+    }
+
+    /// Override the relative event data. New 2D drag anchors start at z=0
+    /// along local +Z; unmodified anchors keep their original rays.
     pub fn with_custom_relative(mut self, relative: DeviceEventData) -> Self {
+        let previous = self.relative.drag_points();
+        let points = relative.drag_points();
+        for (i, ray) in self.drag_rays.iter_mut().enumerate() {
+            if points[i] != previous[i] || !matches!(relative, DeviceEventData::MouseInput { .. }) {
+                *ray = points[i].map(MouseRay::from_screen);
+            }
+        }
         self.relative = relative;
         self
     }
@@ -194,17 +222,14 @@ impl DeviceEvent {
 
 /// Getters
 impl DeviceEvent {
-    /// Returns the mouse position in the local coordinate space, or `None` if the
-    /// transform is not invertible.
+    /// The mouse ray in local coordinates, or `None` after a singular transform.
+    pub fn mouse_ray(&self) -> Option<MouseRay> {
+        self.mouse_ray
+    }
+
+    /// The mouse ray's forward intersection with the receiving widget's XY plane.
     pub fn mouse_position(&self) -> Option<[f32; 2]> {
-        let relative_position = self.left_multiplied_transform_inv?
-            * nalgebra::Vector4::new(
-                self.mouse_viewport_position[0],
-                self.mouse_viewport_position[1],
-                0.0,
-                1.0,
-            );
-        Some([relative_position.x, relative_position.y])
+        self.mouse_ray?.intersect_xy()
     }
 
     /// Returns the raw (untransformed) event data.
@@ -217,7 +242,10 @@ impl DeviceEvent {
         self.mouse_viewport_position
     }
 
-    /// Returns the event data in the local coordinate space.
+    /// The delivered payload. Drag origins intersect this widget's XY plane.
+    /// Low-level move and wheel subevents retain the host's position or delta
+    /// (logical window units in better-tree); use `mouse_position()` or `mouse_ray()`
+    /// for the current pointer in widget coordinates.
     pub fn event(&self) -> &DeviceEventData {
         &self.relative
     }
@@ -433,30 +461,27 @@ impl DeviceEvent {
         }
     }
 
+    /// The first active drag's starting ray in the receiving coordinate system.
+    /// Buttons take priority in primary, secondary, then middle order.
+    pub fn drag_start_ray(&self) -> Option<(MouseRay, MouseLogicalButton)> {
+        let buttons = [
+            MouseLogicalButton::Primary,
+            MouseLogicalButton::Secondary,
+            MouseLogicalButton::Middle,
+        ];
+        self.drag_rays
+            .into_iter()
+            .zip(buttons)
+            .find_map(|(ray, button)| ray.map(|ray| (ray, button)))
+    }
+
+    /// Run `f` with the drag's starting point on the receiving widget's XY plane.
     pub fn on_drag<F, R>(&self, f: F) -> Option<R>
     where
         F: FnOnce([f32; 2], MouseLogicalButton) -> R,
     {
-        match &self.relative {
-            DeviceEventData::MouseInput {
-                dragging_from_primary,
-                dragging_from_secondary,
-                dragging_from_middle,
-                ..
-            } => {
-                if let Some(pos) = dragging_from_primary {
-                    return Some(f(*pos, MouseLogicalButton::Primary));
-                }
-                if let Some(pos) = dragging_from_secondary {
-                    return Some(f(*pos, MouseLogicalButton::Secondary));
-                }
-                if let Some(pos) = dragging_from_middle {
-                    return Some(f(*pos, MouseLogicalButton::Middle));
-                }
-                None
-            }
-            _ => None,
-        }
+        let (ray, button) = self.drag_start_ray()?;
+        Some(f(ray.intersect_xy()?, button))
     }
 }
 
@@ -562,4 +587,22 @@ pub enum DeviceEventData {
     },
     /// Not implemented yet.
     Touch,
+}
+
+impl DeviceEventData {
+    fn drag_points(&self) -> [Option<[f32; 2]>; 3] {
+        match self {
+            Self::MouseInput {
+                dragging_from_primary,
+                dragging_from_secondary,
+                dragging_from_middle,
+                ..
+            } => [
+                *dragging_from_primary,
+                *dragging_from_secondary,
+                *dragging_from_middle,
+            ],
+            _ => [None; 3],
+        }
+    }
 }

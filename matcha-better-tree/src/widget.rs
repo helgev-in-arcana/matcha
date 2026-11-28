@@ -10,6 +10,7 @@ pub use input::{
     InputResult, PointerCapture, PointerPresence, WidgetEvent,
 };
 pub use lifecycle::{Lifecycle, NextPoll, PollInfo, UpdateResult, WidgetPhase};
+pub use matcha_window::event::device_event::MouseRay;
 
 use std::any::Any;
 use std::marker::PhantomData;
@@ -19,7 +20,7 @@ use matcha_window::window::CursorIcon;
 
 use crate::arena::Id as NodeId;
 use crate::context::{BuildContext, Context};
-use crate::metrics::{Bounds, Constraints, Measured, Point, Position};
+use crate::metrics::{Bounds, Constraints, Measured, Position};
 use crate::sizing::Sizing;
 use crate::tree::Tree;
 use crate::tree::mount::AnyView;
@@ -42,11 +43,11 @@ pub(crate) trait ChildLayout: 'static {
         ctx: &mut Context,
     ) -> Measured;
     fn layout(&mut self, tree: &mut Tree, id: NodeId, position: Position, ctx: &mut Context);
-    fn is_inside(
+    fn hit_test(
         &mut self,
         tree: &mut Tree,
         id: NodeId,
-        point: Point,
+        ray: MouseRay,
         ctx: &mut Context,
     ) -> Option<bool>;
 }
@@ -160,10 +161,12 @@ impl<'a, Phase> Child<'a, Phase> {
             .sizing()
     }
 
-    /// Test the child's own shape in parent-local coordinates. Returns `None` when
-    /// the child has no placement or the point cannot be mapped into its coordinates.
-    pub fn is_inside(&mut self, point: Point, ctx: &mut Context) -> Option<bool> {
-        self.layout.is_inside(self.tree, self.id, point, ctx)
+    /// Test the child's own shape against a parent-local ray using its last placement.
+    /// This calls [`Widget::hit_test`] independently of [`HitPolicy`]. An exiting
+    /// child returns `Some(false)`. A missing placement or unusable transform or ray
+    /// yields `None`.
+    pub fn hit_test(&mut self, ray: MouseRay, ctx: &mut Context) -> Option<bool> {
+        self.layout.hit_test(self.tree, self.id, ray, ctx)
     }
 }
 
@@ -278,12 +281,13 @@ pub trait Widget: Any + utils::MaybeSendSync {
         FocusPolicy::NONE
     }
 
-    /// Declaratively choose a cursor icon for a widget-local point.
+    /// Choose a cursor icon for the widget-local mouse ray. For 2D regions,
+    /// [`MouseRay::intersect_xy`] returns the position on this widget's plane.
     ///
     /// The framework queries the active or hovered path from leaf to root, selecting the
     /// first `Some(icon)` and falling back to [`CursorIcon::Default`].
-    fn cursor(&self, bounds: Bounds, point: Point, ctx: &mut Context) -> Option<CursorIcon> {
-        let _ = (bounds, point, ctx);
+    fn cursor(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context) -> Option<CursorIcon> {
+        let _ = (bounds, ray, ctx);
         None
     }
 
@@ -296,18 +300,21 @@ pub trait Widget: Any + utils::MaybeSendSync {
         None
     }
 
-    /// Test a point in this widget's local coordinates. The framework applies the relative
-    /// affine's inverse before calling this method. Test only this widget's own shape.
+    /// Test this widget's own shape against a local mouse ray. The default shape is
+    /// the rectangle from the origin to `(bounds.x, bounds.y)` on the XY plane,
+    /// with inclusive edges. A volumetric widget can intersect the ray with its
+    /// geometry here. [`Child::hit_test`] uses this same shape during measurement and layout.
     ///
     /// During pointer hit-testing, this method is consulted according to [`Widget::hit_policy`]
     /// (at most once per node, and not at all for [`HitPolicy::PASSTHROUGH`]): when
     /// [`HitPolicy::clips_children`] is true, returning `false` prunes descendants; when
     /// [`HitPolicy::hits_self`] is true, returning `true` allows this widget to be selected
     /// if no descendant is hit.
-    fn is_inside(&self, b: Bounds, p: Point, ctx: &mut Context) -> bool {
-        let _ = ctx;
-
-        (0.0 <= p.x && p.x <= b.x) && (0.0 <= p.y && p.y <= b.y) && (0.0 <= p.z && p.z <= b.z)
+    fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context) -> bool {
+        bounds.z >= 0.0
+            && ray.intersect_xy().is_some_and(|[x, y]| {
+                (0.0..=bounds.x).contains(&x) && (0.0..=bounds.y).contains(&y)
+            })
     }
 
     /// Intrinsic and flex sizing hints inspected by container layouts via [`Child::sizing`].

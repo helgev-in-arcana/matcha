@@ -8,11 +8,11 @@ use ::image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
 use matcha_better_tree::{
     context::{BuildContext, Context},
     env::FrameEnv,
-    metrics::{Bounds, Constraints, Measured, Point},
+    metrics::{Bounds, Constraints, Measured},
     pass::{layout::layout, poll::poll, render::render},
     services::Services,
     tree::Tree,
-    widget::{Children, Draw, InputResult, MeasureChildren, UpdateResult, View, Widget},
+    widget::{Children, Draw, InputResult, MeasureChildren, MouseRay, UpdateResult, View, Widget},
 };
 use matcha_better_tree_widgets::{
     AlignItems, ColorRect, Column, Container, DynView, Image, JustifyContent, Length, ObjectFit,
@@ -134,7 +134,7 @@ impl Widget for WrappableWidget {
         InputResult::default()
     }
 
-    fn is_inside(&self, _: Bounds, _: Point, _: &mut Context) -> bool {
+    fn hit_test(&self, _: Bounds, _: MouseRay, _: &mut Context) -> bool {
         false
     }
 

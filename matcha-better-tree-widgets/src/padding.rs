@@ -3,11 +3,11 @@
 use std::marker::PhantomData;
 
 use matcha_better_tree::context::{BuildContext, Context};
-use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Point, Position};
+use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::sizing::Sizing;
 use matcha_better_tree::tree::reconcile::DeclContext;
 use matcha_better_tree::widget::{
-    Children, Draw, InputResult, MeasureChildren, UpdateResult, View, Widget,
+    Children, Draw, InputResult, MeasureChildren, MouseRay, UpdateResult, View, Widget,
 };
 use matcha_window::event::device_event::DeviceEvent;
 use nalgebra::{Matrix4, Vector3};
@@ -96,7 +96,7 @@ impl<V: View> Widget for PaddingWidget<V> {
         InputResult::default()
     }
 
-    fn is_inside(&self, _: Bounds, _: Point, _: &mut Context) -> bool {
+    fn hit_test(&self, _: Bounds, _: MouseRay, _: &mut Context) -> bool {
         false
     }
 

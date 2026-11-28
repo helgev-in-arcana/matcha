@@ -1,10 +1,10 @@
 //! Fixed-size rectangular fill with optional square borders.
 
 use matcha_better_tree::context::{BuildContext, Context};
-use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Point};
+use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::sizing::Sizing;
 use matcha_better_tree::widget::{
-    Children, Draw, InputResult, MeasureChildren, UpdateResult, View, Widget,
+    Children, Draw, InputResult, MeasureChildren, MouseRay, UpdateResult, View, Widget,
 };
 use matcha_window::event::device_event::DeviceEvent;
 use render_interface::{
@@ -104,7 +104,7 @@ impl Widget for RectWidget {
         InputResult::default()
     }
 
-    fn is_inside(&self, _: Bounds, _: Point, _: &mut Context) -> bool {
+    fn hit_test(&self, _: Bounds, _: MouseRay, _: &mut Context) -> bool {
         false
     }
 

@@ -11,8 +11,9 @@ use super::reconcile::host::ReconcileCtx;
 use super::reconcile::{Candidate, DeclContext};
 use crate::arena::Id as NodeId;
 use crate::context::{BuildContext, Context};
-use crate::metrics::{Bounds, Constraints, Measured, Point};
+use crate::metrics::{Bounds, Constraints, Measured};
 use crate::sizing::Sizing;
+use crate::widget::MouseRay;
 use crate::widget::{
     ChildLayout, ChildLink, Children, Draw, FocusPolicy, HitPolicy, ImeConfig, InputResult,
     Lifecycle, MeasureChildren, PollInfo, UpdateResult, View, Widget, WidgetEvent, WidgetPhase,
@@ -119,9 +120,9 @@ pub trait AnyWidget: utils::MaybeSendSync {
     fn poll(&mut self, info: PollInfo, ctx: &mut Context) -> Lifecycle;
     fn hit_policy(&self) -> HitPolicy;
     fn focus_policy(&self) -> FocusPolicy;
-    fn cursor(&self, bounds: Bounds, point: Point, ctx: &mut Context) -> Option<CursorIcon>;
+    fn cursor(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context) -> Option<CursorIcon>;
     fn ime(&self, bounds: Bounds, ctx: &mut Context) -> Option<ImeConfig>;
-    fn is_inside(&self, b: Bounds, p: Point, ctx: &mut Context) -> bool;
+    fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context) -> bool;
     fn sizing(&self) -> Sizing;
     fn measure(
         &self,
@@ -215,16 +216,16 @@ impl<W: Widget> AnyWidget for Mounted<W> {
         self.widget.focus_policy()
     }
 
-    fn cursor(&self, bounds: Bounds, point: Point, ctx: &mut Context) -> Option<CursorIcon> {
-        self.widget.cursor(bounds, point, ctx)
+    fn cursor(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context) -> Option<CursorIcon> {
+        self.widget.cursor(bounds, ray, ctx)
     }
 
     fn ime(&self, bounds: Bounds, ctx: &mut Context) -> Option<ImeConfig> {
         self.widget.ime(bounds, ctx)
     }
 
-    fn is_inside(&self, b: Bounds, p: Point, ctx: &mut Context) -> bool {
-        self.widget.is_inside(b, p, ctx)
+    fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context) -> bool {
+        self.widget.hit_test(bounds, ray, ctx)
     }
 
     fn sizing(&self) -> Sizing {

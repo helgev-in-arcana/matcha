@@ -19,7 +19,11 @@
 //! layout, caches successfully prepared draws, and paints siblings in stable z-order.
 //! Returned scenes retain their resources after the tree clears its caches.
 //!
-//! [Pointer hit testing](pass::input) visits siblings in reverse paint order.
+//! [Pointer hit testing](pass::input) maps a [mouse ray](widget::MouseRay) into each
+//! widget's local coordinates and visits siblings in reverse paint order. The default
+//! [hit test](widget::Widget::hit_test) uses the intersection with the local XY plane.
+//! Parents can query an individual child's shape through [`Child::hit_test`](widget::Child::hit_test)
+//! with a ray in the parent's coordinates.
 //! Events travel down the target path for preview and back up for ordinary input
 //! until propagation stops. When a widget receives both callbacks, its ordinary
 //! input response determines its capture request.

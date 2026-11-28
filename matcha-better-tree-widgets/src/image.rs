@@ -5,9 +5,9 @@ use std::sync::{Arc, OnceLock};
 use ::image::{DynamicImage, RgbaImage, imageops::FilterType};
 use matcha_better_tree::{
     context::{BuildContext, Context},
-    metrics::{Bounds, Constraints, Measured, Point},
+    metrics::{Bounds, Constraints, Measured},
     sizing::Sizing,
-    widget::{Children, Draw, InputResult, MeasureChildren, UpdateResult, View, Widget},
+    widget::{Children, Draw, InputResult, MeasureChildren, MouseRay, UpdateResult, View, Widget},
 };
 use matcha_window::event::device_event::DeviceEvent;
 use render_interface::{PrepareOutputLayout, TextureDescriptor, TextureSource, upload_texture};
@@ -149,7 +149,7 @@ impl Widget for ImageWidget {
         InputResult::default()
     }
 
-    fn is_inside(&self, _: Bounds, _: Point, _: &mut Context) -> bool {
+    fn hit_test(&self, _: Bounds, _: MouseRay, _: &mut Context) -> bool {
         false
     }
 

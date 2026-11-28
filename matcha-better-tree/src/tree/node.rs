@@ -2,13 +2,14 @@
 
 use std::any::TypeId;
 
-use nalgebra::{Matrix4, Vector4};
+use nalgebra::Matrix4;
 
 use super::caches::NodeCaches;
 use super::mount::AnyWidget;
 use crate::arena::Id as NodeId;
 use crate::env::EnvMask;
-use crate::metrics::{Bounds, Point, Position};
+use crate::metrics::{Bounds, Position};
+use crate::widget::MouseRay;
 use crate::widget::draw::Draw;
 use crate::widget::lifecycle::{PollInfo, UpdateResult, WidgetPhase};
 
@@ -59,22 +60,12 @@ impl Placement {
         self.position.affine
     }
 
-    /// Map a parent-local point only when this placement has usable local coordinates.
-    pub fn local_point(self, point: Point) -> Option<Point> {
-        let local = self.affine_inverse? * Vector4::new(point.x, point.y, point.z, 1.0);
-        [local.x, local.y, local.z]
-            .iter()
-            .all(|value| value.is_finite())
-            .then_some(Point {
-                x: local.x,
-                y: local.y,
-                z: local.z,
-            })
+    pub fn local_ray(&self, ray: MouseRay) -> Option<MouseRay> {
+        ray.transformed(self.affine_inverse()?)
     }
 
-    #[cfg(test)]
-    pub fn affine_inverse(self) -> Option<Matrix4<f32>> {
-        self.affine_inverse
+    pub fn affine_inverse(&self) -> Option<&Matrix4<f32>> {
+        self.affine_inverse.as_ref()
     }
 }
 

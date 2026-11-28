@@ -189,8 +189,9 @@ pub(crate) fn window_focus_changed_subtree(
 pub(crate) fn hit_test_for_test(
     tree: &Tree,
     id: NodeId,
-    point: crate::metrics::Point,
+    position: [f32; 2],
     ctx: &mut Context,
 ) -> Option<NodeId> {
-    routing::hit_test_path(tree, id, point, ctx).last().copied()
+    let ray = crate::widget::MouseRay::from_screen(position);
+    routing::hit_test_path(tree, id, ray, ctx).last().copied()
 }

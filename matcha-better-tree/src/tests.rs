@@ -5,12 +5,12 @@ use matcha_window::event::device_event::{
     DeviceEvent, DeviceEventData, DeviceEventState, ElementState, Modifiers, MouseInput,
     mouse_input::PhysicalMouseButton,
 };
-use nalgebra::{Matrix4, Vector3, Vector4};
+use nalgebra::{Matrix4, Point3, Vector3, Vector4};
 
 use crate::arena::Id as NodeId;
 use crate::context::{BuildContext, Context};
 use crate::env::{EnvMask, FrameEnv};
-use crate::metrics::{Bounds, Constraints, Measured, Point, Position};
+use crate::metrics::{Bounds, Constraints, Measured, Position};
 use crate::pass::layout::ChildGeometry;
 use crate::pass::poll::PollSummary;
 use crate::pass::render::RenderError;
@@ -328,7 +328,7 @@ fn mouse_event(x: f32, y: f32) -> DeviceEvent {
 }
 
 #[test]
-fn hit_test_maps_affine_points_to_default_local_bounds() {
+fn child_hit_test_maps_parent_rays_to_the_local_xy_plane() {
     let (mut tree, _, child) = setup(ProbeView(Arc::default()));
     let mut services = Services::new();
     for affine in [
@@ -343,23 +343,21 @@ fn hit_test_maps_affine_points_to_default_local_bounds() {
         with_ctx(FrameEnv::default(), &mut services, |ctx| {
             child_access!(&mut tree, child).layout(position(affine), ctx);
         });
-        for (local, expected) in [
-            (Vector4::new(2.0, 3.0, 4.0, 1.0), true),
-            (Vector4::new(11.0, 3.0, 4.0, 1.0), false),
-            (Vector4::new(2.0, 3.0, 11.0, 1.0), false),
+        let oblique = Vector3::new(1.0, 0.0, 1.0);
+        for (origin, direction, expected) in [
+            (Point3::new(2.0, 3.0, -4.0), oblique, true), // Intersects at (6, 3).
+            (Point3::new(8.0, 3.0, -4.0), oblique, false), // Intersects at (12, 3).
+            (Point3::new(2.0, 3.0, 4.0), Vector3::z(), false), // Plane behind origin.
+            (Point3::new(2.0, 3.0, -4.0), Vector3::x(), false), // Parallel to plane.
         ] {
-            let parent = affine * local;
-            let inside = with_ctx(FrameEnv::default(), &mut services, |ctx| {
-                child_access!(&mut tree, child).is_inside(
-                    Point {
-                        x: parent.x,
-                        y: parent.y,
-                        z: parent.z,
-                    },
-                    ctx,
-                )
+            let parent_ray = MouseRay {
+                origin: affine.transform_point(&origin),
+                direction: affine.transform_vector(&direction),
+            };
+            let hit = with_ctx(FrameEnv::default(), &mut services, |ctx| {
+                child_access!(&mut tree, child).hit_test(parent_ray, ctx)
             });
-            assert_eq!(inside, Some(expected), "affine={affine:?}, local={local:?}");
+            assert_eq!(hit, Some(expected), "{affine:?}, {parent_ray:?}");
         }
     }
 }
@@ -373,22 +371,11 @@ fn translated_hit_test_includes_local_bounds_edges() {
     with_ctx(FrameEnv::default(), &mut services, |ctx| {
         child_access!(&mut tree, child).layout(position(translation(100.0, 20.0, 7.0)), ctx);
     });
-    for point in [
-        Point {
-            x: 100.0,
-            y: 20.0,
-            z: 7.0,
-        },
-        Point {
-            x: 110.0,
-            y: 30.0,
-            z: 17.0,
-        },
-    ] {
-        let inside = with_ctx(FrameEnv::default(), &mut services, |ctx| {
-            child_access!(&mut tree, child).is_inside(point, ctx)
+    for position in [[100.0, 20.0], [110.0, 30.0]] {
+        let hit = with_ctx(FrameEnv::default(), &mut services, |ctx| {
+            child_access!(&mut tree, child).hit_test(MouseRay::from_screen(position), ctx)
         });
-        assert_eq!(inside, Some(true));
+        assert_eq!(hit, Some(true));
     }
 }
 
@@ -397,11 +384,11 @@ fn hit_test_uses_updated_affine_and_bounds() {
     let observations = Arc::default();
     let (mut tree, _, child) = setup(ProbeView(Arc::clone(&observations)));
     let mut services = Services::new();
-    let point = |x| Point { x, y: 5.0, z: 5.0 };
+    let ray = |x| MouseRay::from_screen([x, 5.0]);
     with_ctx(FrameEnv::default(), &mut services, |ctx| {
         child_access!(&mut tree, child).layout(position(translation(100.0, 0.0, 0.0)), ctx);
         assert_eq!(
-            child_access!(&mut tree, child).is_inside(point(105.0), ctx),
+            child_access!(&mut tree, child).hit_test(ray(105.0), ctx),
             Some(true)
         );
     });
@@ -422,15 +409,15 @@ fn hit_test_uses_updated_affine_and_bounds() {
     );
     with_ctx(FrameEnv::default(), &mut services, |ctx| {
         assert_eq!(
-            child_access!(&mut tree, child).is_inside(point(105.0), ctx),
+            child_access!(&mut tree, child).hit_test(ray(105.0), ctx),
             Some(false)
         );
         assert_eq!(
-            child_access!(&mut tree, child).is_inside(point(205.0), ctx),
+            child_access!(&mut tree, child).hit_test(ray(205.0), ctx),
             Some(true)
         );
         assert_eq!(
-            child_access!(&mut tree, child).is_inside(point(215.0), ctx),
+            child_access!(&mut tree, child).hit_test(ray(215.0), ctx),
             Some(false)
         );
     });
@@ -439,7 +426,7 @@ fn hit_test_uses_updated_affine_and_bounds() {
         child_access!(&mut tree, child).layout(updated, ctx);
         child_access!(&mut tree, child).layout(updated, ctx);
         assert_eq!(
-            child_access!(&mut tree, child).is_inside(point(215.0), ctx),
+            child_access!(&mut tree, child).hit_test(ray(215.0), ctx),
             Some(true)
         );
     });
@@ -462,17 +449,10 @@ fn invalidating_layout_preserves_placement_and_recomputes_same_bounds() {
         .caches_mut()
         .invalidate(UpdateResult::LAYOUT);
 
-    let inside = with_ctx(FrameEnv::default(), &mut services, |ctx| {
-        child_access!(&mut tree, child).is_inside(
-            Point {
-                x: 105.0,
-                y: 5.0,
-                z: 0.0,
-            },
-            ctx,
-        )
+    let hit = with_ctx(FrameEnv::default(), &mut services, |ctx| {
+        child_access!(&mut tree, child).hit_test(MouseRay::from_screen([105.0, 5.0]), ctx)
     });
-    assert_eq!(inside, Some(true));
+    assert_eq!(hit, Some(true));
     let _ = input::input(
         &mut tree,
         &mouse_event(105.0, 5.0),
@@ -504,31 +484,11 @@ fn moving_container_reuses_descendant_layout() {
     });
     assert_eq!(observations.lock().unwrap().layout_calls, 1);
     let hit_215 = with_ctx(FrameEnv::default(), &mut services, |ctx| {
-        input::hit_test_for_test(
-            &tree,
-            root,
-            Point {
-                x: 215.0,
-                y: 5.0,
-                z: 0.0,
-            },
-            ctx,
-        )
-        .is_some()
+        input::hit_test_for_test(&tree, root, [215.0, 5.0], ctx).is_some()
     });
     assert!(hit_215);
     let hit_115 = with_ctx(FrameEnv::default(), &mut services, |ctx| {
-        input::hit_test_for_test(
-            &tree,
-            root,
-            Point {
-                x: 115.0,
-                y: 5.0,
-                z: 0.0,
-            },
-            ctx,
-        )
-        .is_some()
+        input::hit_test_for_test(&tree, root, [115.0, 5.0], ctx).is_some()
     });
     assert!(!hit_115);
     let _ = input::input(
@@ -547,17 +507,13 @@ fn moving_container_reuses_descendant_layout() {
 fn singular_hit_test_returns_none_and_recovers_after_layout() {
     let (mut tree, _, child) = setup(ProbeView(Arc::default()));
     let mut services = Services::new();
-    let point = Point {
-        x: 5.0,
-        y: 5.0,
-        z: 5.0,
-    };
+    let ray = MouseRay::from_screen([5.0, 5.0]);
     with_ctx(FrameEnv::default(), &mut services, |ctx| {
         child_access!(&mut tree, child).layout(position(Matrix4::new_scaling(0.0)), ctx);
-        assert_eq!(child_access!(&mut tree, child).is_inside(point, ctx), None);
+        assert_eq!(child_access!(&mut tree, child).hit_test(ray, ctx), None);
         child_access!(&mut tree, child).layout(position(Matrix4::identity()), ctx);
         assert_eq!(
-            child_access!(&mut tree, child).is_inside(point, ctx),
+            child_access!(&mut tree, child).hit_test(ray, ctx),
             Some(true)
         );
     });
@@ -567,45 +523,21 @@ fn singular_hit_test_returns_none_and_recovers_after_layout() {
 fn child_and_tree_hit_tests_reject_unusable_local_coordinates() {
     let (mut tree, _, child) = setup(ProbeView(Arc::default()));
     let mut services = Services::new();
-    for (affine, point) in [
-        (
-            Matrix4::identity(),
-            Point {
-                x: f32::NAN,
-                y: 1.0,
-                z: 0.0,
-            },
-        ),
-        (
-            Matrix4::identity(),
-            Point {
-                x: 1.0,
-                y: f32::INFINITY,
-                z: 0.0,
-            },
-        ),
+    for (affine, screen_position) in [
+        (Matrix4::identity(), [f32::NAN, 1.0]),
+        (Matrix4::identity(), [1.0, f32::INFINITY]),
         // Finite parent coordinates can still overflow during the inverse transform.
-        (
-            translation(-f32::MAX, 0.0, 0.0),
-            Point {
-                x: f32::MAX,
-                y: 1.0,
-                z: 0.0,
-            },
-        ),
-        (
-            Matrix4::new_scaling(0.0),
-            Point {
-                x: 1.0,
-                y: 1.0,
-                z: 0.0,
-            },
-        ),
+        (translation(-f32::MAX, 0.0, 0.0), [f32::MAX, 1.0]),
+        (Matrix4::new_scaling(0.0), [1.0, 1.0]),
     ] {
         with_ctx(FrameEnv::default(), &mut services, |ctx| {
             child_access!(&mut tree, child).layout(position(affine), ctx);
-            assert_eq!(child_access!(&mut tree, child).is_inside(point, ctx), None);
-            assert_eq!(input::hit_test_for_test(&tree, child, point, ctx), None);
+            let ray = MouseRay::from_screen(screen_position);
+            assert_eq!(child_access!(&mut tree, child).hit_test(ray, ctx), None);
+            assert_eq!(
+                input::hit_test_for_test(&tree, child, screen_position, ctx),
+                None
+            );
         });
     }
 }
@@ -616,16 +548,12 @@ fn unplaced_and_removed_children_do_not_receive_input() {
     let (mut tree, _, child) = setup(ProbeView(Arc::clone(&observations)));
     let mut services = Services::new();
     let event = mouse_event(5.0, 5.0);
-    let point = Point {
-        x: 5.0,
-        y: 5.0,
-        z: 0.0,
-    };
+    let ray = MouseRay::from_screen([5.0, 5.0]);
     {
-        let inside = with_ctx(FrameEnv::default(), &mut services, |ctx| {
-            child_access!(&mut tree, child).is_inside(point, ctx)
+        let hit = with_ctx(FrameEnv::default(), &mut services, |ctx| {
+            child_access!(&mut tree, child).hit_test(ray, ctx)
         });
-        assert_eq!(inside, None);
+        assert_eq!(hit, None);
         let _ = input::input(&mut tree, &event, FrameEnv::default(), &mut services);
         with_ctx(FrameEnv::default(), &mut services, |ctx| {
             child_access!(&mut tree, child).layout(position(Matrix4::identity()), ctx);
@@ -660,32 +588,12 @@ fn nested_hit_test_applies_each_relative_transform_once() {
     });
     // Leaf-local (2, 3) -> container-local (14, 14) -> root-local (86, 64).
     let hit_inside = with_ctx(FrameEnv::default(), &mut services, |ctx| {
-        input::hit_test_for_test(
-            &tree,
-            root,
-            Point {
-                x: 86.0,
-                y: 64.0,
-                z: 0.0,
-            },
-            ctx,
-        )
-        .is_some()
+        input::hit_test_for_test(&tree, root, [86.0, 64.0], ctx).is_some()
     });
     assert!(hit_inside);
     // Leaf-local (12, 3) is outside the leaf's bounds.
     let hit_outside = with_ctx(FrameEnv::default(), &mut services, |ctx| {
-        input::hit_test_for_test(
-            &tree,
-            root,
-            Point {
-                x: 86.0,
-                y: 84.0,
-                z: 0.0,
-            },
-            ctx,
-        )
-        .is_some()
+        input::hit_test_for_test(&tree, root, [86.0, 84.0], ctx).is_some()
     });
     assert!(!hit_outside);
 }

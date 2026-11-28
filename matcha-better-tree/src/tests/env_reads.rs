@@ -76,7 +76,7 @@ impl Widget for ReadWidget {
     fn hit_policy(&self) -> HitPolicy {
         HitPolicy::OPAQUE
     }
-    fn is_inside(&self, _: Bounds, _: Point, ctx: &mut Context) -> bool {
+    fn hit_test(&self, _: Bounds, _: MouseRay, ctx: &mut Context) -> bool {
         read(EnvMask::all(), ctx);
         true
     }
@@ -293,7 +293,8 @@ fn child_shape_queries_contribute_to_the_callers_cached_result() {
     let mut geometry = ChildGeometry::default();
     let query = |tree: &mut Tree, services: &mut Services, geometry: &mut ChildGeometry| {
         with_ctx(env, services, |ctx| {
-            Child::<Measuring>::new(tree, leaf, geometry).is_inside(Point::default(), ctx)
+            Child::<Measuring>::new(tree, leaf, geometry)
+                .hit_test(MouseRay::from_screen([0.0, 0.0]), ctx)
         })
     };
     // The query can depend on the child's previous placement even when it has none yet.
@@ -301,8 +302,13 @@ fn child_shape_queries_contribute_to_the_callers_cached_result() {
     assert_eq!(geometry.dependencies, EnvMask::VIEWPORT_SIZE);
     layout::layout(&mut tree, bounds(), env, &mut services);
     assert_eq!(query(&mut tree, &mut services, &mut geometry), Some(true));
-    // ReadWidget::is_inside also reads frame_time; both affect the caller's result.
+    // ReadWidget::hit_test also reads frame_time; both affect the caller's result.
     assert_eq!(geometry.dependencies, EnvMask::all());
+
+    tree.node_ref_mut(leaf).unwrap().mark_exiting();
+    let mut geometry = ChildGeometry::default();
+    assert_eq!(query(&mut tree, &mut services, &mut geometry), Some(false));
+    assert_eq!(geometry.dependencies, EnvMask::VIEWPORT_SIZE);
 }
 
 #[test]

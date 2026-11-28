@@ -4,8 +4,9 @@ use matcha_window::event::device_event::DeviceEvent;
 
 use crate::arena::Id as NodeId;
 use crate::context::Context;
-use crate::metrics::{Bounds, Point};
+use crate::metrics::Bounds;
 use crate::tree::Tree;
+use crate::widget::MouseRay;
 use crate::widget::input::{
     FocusPresence, InputPropagation, InputResult, PointerCapture, PointerPresence, WidgetEvent,
 };
@@ -51,7 +52,7 @@ pub(super) fn active_ancestor_path(
 fn hit_path_from_leaf(
     tree: &Tree,
     id: NodeId,
-    point: Point,
+    ray: MouseRay,
     ctx: &mut Context,
 ) -> Option<Vec<NodeId>> {
     let node = tree.node_ref(id)?;
@@ -61,21 +62,17 @@ fn hit_path_from_leaf(
     }
     let mut scoped = ctx.unobserved();
     let placement = node.placement()?;
-    let point = placement.local_point(point)?;
+    let ray = placement.local_ray(ray)?;
     let policy = node.body().hit_policy();
 
-    if policy.clips_children()
-        && !node
-            .body()
-            .is_inside(placement.bounds(), point, &mut scoped)
-    {
+    if policy.clips_children() && !node.body().hit_test(placement.bounds(), ray, &mut scoped) {
         return None;
     }
 
     let body = node.body();
     for index in (0..body.child_count()).rev() {
         let child = body.child_id_at_z_order_index(index);
-        if let Some(mut path) = hit_path_from_leaf(tree, child, point, &mut scoped) {
+        if let Some(mut path) = hit_path_from_leaf(tree, child, ray, &mut scoped) {
             path.push(id);
             return Some(path);
         }
@@ -83,21 +80,18 @@ fn hit_path_from_leaf(
 
     // A clipping widget already tested this point before visiting its children.
     (policy.hits_self()
-        && (policy.clips_children()
-            || node
-                .body()
-                .is_inside(placement.bounds(), point, &mut scoped)))
+        && (policy.clips_children() || node.body().hit_test(placement.bounds(), ray, &mut scoped)))
     .then(|| vec![id])
 }
 
-/// Hit-test `point` from `root` and return the resulting `root -> target` path (empty on miss).
+/// Hit-test `ray` from `root` and return the resulting `root -> target` path (empty on miss).
 pub(super) fn hit_test_path(
     tree: &Tree,
     root: NodeId,
-    point: Point,
+    ray: MouseRay,
     ctx: &mut Context,
 ) -> Vec<NodeId> {
-    let mut path = hit_path_from_leaf(tree, root, point, ctx).unwrap_or_default();
+    let mut path = hit_path_from_leaf(tree, root, ray, ctx).unwrap_or_default();
     path.reverse();
     path
 }
@@ -197,7 +191,7 @@ pub(super) fn local_event_for_path(
     let mut last_bounds = None;
     for &id in ids {
         let placement = tree.node_ref(id)?.placement()?;
-        local_event = local_event.transform(placement.affine());
+        local_event = local_event.to_local(placement.affine_inverse());
         last_bounds = Some(placement.bounds());
     }
     Some((last_bounds?, local_event))
@@ -247,7 +241,7 @@ pub(super) fn dispatch_normal_path(
         let Some(placement) = tree.node_ref(id).and_then(|node| node.placement()) else {
             return InputResult::default();
         };
-        local_event = local_event.transform(placement.affine());
+        local_event = local_event.to_local(placement.affine_inverse());
         path.push((id, placement.bounds(), local_event.clone()));
     }
 

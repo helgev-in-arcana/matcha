@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use matcha_window::event::device_event::{
-    Code, ElementState, ImeEvent, Key, KeyInput, KeyboardState, Location, NamedKey,
+    Code, ElementState, ImeEvent, Key, KeyInput, KeyboardState, Location, MouseRay, NamedKey,
     mouse_input::{PhysicalMouseButton, ScrollDelta},
 };
 use matcha_window::window::CursorIcon;
@@ -31,8 +31,8 @@ struct InputView {
     hit_self: bool,
     retain_on_exit: bool,
     cursor: Option<CursorIcon>,
-    cursor_points: Arc<Mutex<Vec<(u64, Point)>>>,
-    is_inside_calls: Arc<AtomicUsize>,
+    cursor_points: Arc<Mutex<Vec<(u64, [f32; 2])>>>,
+    hit_test_calls: Arc<AtomicUsize>,
     notifications: Arc<Mutex<Vec<(u64, WidgetEvent)>>>,
     on_input: Option<Arc<dyn Fn(&DeviceEvent, &mut Context) -> InputResult + Send + Sync>>,
     log: Arc<Mutex<Vec<Delivery>>>,
@@ -56,7 +56,7 @@ impl InputView {
             retain_on_exit: false,
             cursor: None,
             cursor_points: Arc::default(),
-            is_inside_calls: Arc::new(AtomicUsize::new(0)),
+            hit_test_calls: Arc::new(AtomicUsize::new(0)),
             notifications: Arc::default(),
             on_input: None,
             log: Arc::clone(log),
@@ -114,12 +114,12 @@ impl InputView {
         self
     }
 
-    fn is_inside_count(&self) -> usize {
-        self.is_inside_calls.load(Ordering::Relaxed)
+    fn hit_test_count(&self) -> usize {
+        self.hit_test_calls.load(Ordering::Relaxed)
     }
 
-    fn reset_is_inside_count(&self) {
-        self.is_inside_calls.store(0, Ordering::Relaxed);
+    fn reset_hit_test_count(&self) {
+        self.hit_test_calls.store(0, Ordering::Relaxed);
     }
 }
 
@@ -212,19 +212,24 @@ impl Widget for InputWidget {
     fn focus_policy(&self) -> FocusPolicy {
         self.view.focus_policy
     }
-    fn cursor(&self, _: Bounds, p: Point, _: &mut Context) -> Option<CursorIcon> {
-        self.view.cursor_points.lock().unwrap().push((self.view.key, p));
+    fn cursor(&self, _: Bounds, ray: MouseRay, _: &mut Context) -> Option<CursorIcon> {
+        let point = ray.intersect_xy()?;
+        self.view
+            .cursor_points
+            .lock()
+            .unwrap()
+            .push((self.view.key, point));
         self.view.cursor
     }
     fn ime(&self, _: Bounds, _: &mut Context) -> Option<ImeConfig> {
         self.view.ime
     }
-    fn is_inside(&self, b: Bounds, p: Point, _: &mut Context) -> bool {
-        self.view.is_inside_calls.fetch_add(1, Ordering::Relaxed);
+    fn hit_test(&self, b: Bounds, ray: MouseRay, _: &mut Context) -> bool {
+        self.view.hit_test_calls.fetch_add(1, Ordering::Relaxed);
         self.view.hit_self
-            && (0.0..=b.x).contains(&p.x)
-            && (0.0..=b.y).contains(&p.y)
-            && (0.0..=b.z).contains(&p.z)
+            && ray.intersect_xy().is_some_and(|[x, y]| {
+                (0.0..=b.x).contains(&x) && (0.0..=b.y).contains(&y)
+            })
     }
     fn measure(
         &self,
@@ -481,6 +486,130 @@ fn overflowing_child_is_targeted_and_each_phase_gets_local_coordinates() {
     assert_eq!(points, vec![125.0, 25.0, 5.0, 5.0, 25.0, 125.0]);
 }
 
+fn quarter_turn_about_y() -> Matrix4<f32> {
+    // Exact axes keep a parallel ray exactly parallel.
+    Matrix4::from_columns(&[-Vector4::z(), Vector4::y(), Vector4::x(), Vector4::w()])
+}
+
+#[test]
+fn ray_reaches_a_flat_child_through_an_edge_on_parent_at_depth() {
+    let log = Arc::default();
+    // Rotate the parent's XY plane edge-on and rotate its child's plane back to face the screen.
+    let turn = quarter_turn_about_y();
+    let mut child = InputView::node(3, &log, vec![]).with_cursor(CursorIcon::Text);
+    child.placement = Position {
+        bounds: Bounds::xy(10.0, 10.0),
+        affine: turn.transpose(),
+    };
+    let mut parent = InputView::node(2, &log, vec![child]).with_policy(HitPolicy::PASSTHROUGH);
+    parent.placement.affine = translation(10.0, 0.0, 8.0) * turn;
+    let mut view = InputView::node(1, &log, vec![parent]).with_policy(HitPolicy::PASSTHROUGH);
+    let mut tree = ready(&view);
+    let mut services = Services::new();
+    let env = FrameEnv::default();
+    let event = mouse_event(13.0, 5.0);
+    let _ = input::input(&mut tree, &event, env, &mut services);
+    let positions: Vec<_> = log
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|e| !e.preview)
+        .map(|e| (e.key, e.mouse))
+        .collect();
+    assert_eq!(
+        positions,
+        [(3, Some([3.0, 5.0])), (2, None), (1, Some([13.0, 5.0]))]
+    );
+    assert_eq!(services.cursor_icon(), CursorIcon::Text);
+
+    // Move the same child behind the origin. A line would still intersect it, a ray does not.
+    view.children[0].placement.affine = translation(10.0, 0.0, -8.0) * turn;
+    tree.update(&view, env, &mut services);
+    layout::layout(&mut tree, bounds(), env, &mut services);
+    log.lock().unwrap().clear();
+    let _ = input::input(&mut tree, &event, env, &mut services);
+    assert!(log.lock().unwrap().is_empty());
+    assert_eq!(services.cursor_icon(), CursorIcon::Default);
+}
+
+#[test]
+fn a_widget_can_hit_a_custom_3d_surface_and_keep_its_local_ray_during_capture() {
+    #[derive(Clone, Default)]
+    struct SideFace(Arc<Mutex<Vec<MouseRay>>>);
+
+    impl View for SideFace {
+        type ChildData = ();
+        fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
+            self.clone()
+        }
+    }
+    impl Widget for SideFace {
+        type V = Self;
+        fn update(&mut self, _: &Self, _: &mut Context) -> UpdateResult {
+            UpdateResult::empty()
+        }
+        fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
+            Measured::exact(bounds())
+        }
+        fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}
+        fn render(&self, _: Bounds, _: &mut Context) -> Draw {
+            Draw::default()
+        }
+        fn hit_policy(&self) -> HitPolicy {
+            HitPolicy::OPAQUE
+        }
+        fn hit_test(&self, b: Bounds, ray: MouseRay, _: &mut Context) -> bool {
+            // This widget draws on its local YZ face. Screen rays are parallel to its XY plane.
+            if ray.direction.x == 0.0 {
+                return false;
+            }
+            let t = -ray.origin.x / ray.direction.x;
+            let p = ray.origin + t * ray.direction;
+            t >= 0.0 && (0.0..=b.y).contains(&p.y) && (0.0..=b.z).contains(&p.z)
+        }
+        fn input(&mut self, _: Bounds, event: &DeviceEvent, _: &mut Context) -> InputResult {
+            assert_eq!(event.mouse_position(), None);
+            self.0.lock().unwrap().push(event.mouse_ray().unwrap());
+            InputResult {
+                capture: PointerCapture::Exclusive,
+                ..InputResult::default()
+            }
+        }
+    }
+    let face = SideFace::default();
+    let view = ContainerView {
+        child: face.clone(),
+        child_position: position(translation(20.0, 0.0, 5.0) * quarter_turn_about_y()),
+    };
+    let mut tree = Tree::new();
+    let mut services = Services::new();
+    let env = FrameEnv::default();
+    tree.update(&view, env, &mut services);
+    layout::layout(&mut tree, bounds(), env, &mut services);
+    let root = tree.root().unwrap();
+    let face_id = child_at(&tree, root, 0);
+    for (x, hits_face) in [(24.0, true), (100.0, false)] {
+        let position = [x, 2.0];
+        with_ctx(env, &mut services, |ctx| {
+            let mut geometry = ChildGeometry::default();
+            let direct = Child::<Placing>::new(&mut tree, face_id, &mut geometry)
+                .hit_test(MouseRay::from_screen(position), ctx);
+            assert_eq!(direct, Some(hits_face));
+            assert_eq!(
+                input::hit_test_for_test(&tree, root, position, ctx),
+                hits_face.then_some(face_id)
+            );
+        });
+        let _ = input::input(&mut tree, &mouse_event(x, 2.0), env, &mut services);
+    }
+    let rays = face.0.lock().unwrap();
+    assert_eq!(rays.len(), 2);
+    assert_eq!(rays[0].origin, nalgebra::Point3::new(5.0, 2.0, 4.0));
+    assert_eq!(rays[1].origin, nalgebra::Point3::new(5.0, 2.0, 80.0));
+    assert_eq!(rays[0].direction, -Vector3::x());
+    assert_eq!(rays[1].direction, -Vector3::x());
+}
+
 #[test]
 fn overlapping_siblings_follow_declaration_order_even_after_slot_preserving_reorder() {
     let log = Arc::default();
@@ -725,9 +854,18 @@ fn hit_policy_controls_clipping_and_self_hits_independently() {
         {
             let back = &view.children[0];
             let front = &view.children[1];
+            // A parent's shape query tests the front widget itself, even under PASSTHROUGH
+            // or when its overflowing child would receive the pointer.
+            let front_id = find(&tree, front.key);
+            with_ctx(env, &mut services, |ctx| {
+                let mut geometry = ChildGeometry::default();
+                let direct = Child::<Measuring>::new(&mut tree, front_id, &mut geometry)
+                    .hit_test(MouseRay::from_screen([x, y]), ctx);
+                assert_eq!(direct, Some(x <= 10.0));
+            });
             view.log.lock().unwrap().clear();
             for node in [back, front, &front.children[0], &front.children[1]] {
-                node.reset_is_inside_count();
+                node.reset_hit_test_count();
             }
             let _ = input::input(&mut tree, &mouse_event(x, y), env, &mut services);
             let deliveries = if target == 4 || target == 5 {
@@ -743,14 +881,14 @@ fn hit_policy_controls_clipping_and_self_hits_independently() {
                 vec![(1, true), (target, true), (target, false), (1, false)]
             };
             assert_eq!(order(&view), deliveries, "{policy:?} at ({x}, {y})");
-            assert_eq!(view.is_inside_count(), 0, "passthrough root");
-            assert_eq!(front.is_inside_count(), front_checks);
-            assert_eq!(back.is_inside_count(), usize::from(target == 2));
+            assert_eq!(view.hit_test_count(), 0, "passthrough root");
+            assert_eq!(front.hit_test_count(), front_checks);
+            assert_eq!(back.hit_test_count(), usize::from(target == 2));
             if target == 4 {
-                assert_eq!(front.children[0].is_inside_count(), 1);
+                assert_eq!(front.children[0].hit_test_count(), 1);
             }
             if x == 20.0 && policy.clips_children() {
-                assert_eq!(front.children[1].is_inside_count(), 0);
+                assert_eq!(front.children[1].hit_test_count(), 0);
             }
         }
     }
@@ -833,14 +971,7 @@ fn cursor_resolves_leaf_to_root_with_local_coordinates_and_defaults_on_none_or_m
     assert_eq!(services.cursor_icon(), CursorIcon::Text);
     assert_eq!(
         *cursor_points.lock().unwrap(),
-        vec![(
-            3,
-            Point {
-                x: 2.0,
-                y: 3.0,
-                z: 0.0
-            }
-        )]
+        vec![(3, [2.0, 3.0])]
     );
 
     // Leaf returning None falls back to parent's Pointer (with parent-local point).
@@ -849,24 +980,7 @@ fn cursor_resolves_leaf_to_root_with_local_coordinates_and_defaults_on_none_or_m
     assert_eq!(services.cursor_icon(), CursorIcon::Pointer);
     assert_eq!(
         *cursor_points.lock().unwrap(),
-        vec![
-            (
-                4,
-                Point {
-                    x: 2.0,
-                    y: 2.0,
-                    z: 0.0
-                }
-            ),
-            (
-                2,
-                Point {
-                    x: 7.0,
-                    y: 2.0,
-                    z: 0.0
-                }
-            ),
-        ]
+        vec![(4, [2.0, 2.0]), (2, [7.0, 2.0])]
     );
 
     // Path where every widget returns None falls back to CursorIcon::Default.

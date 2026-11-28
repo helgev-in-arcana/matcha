@@ -4,10 +4,12 @@ use std::marker::PhantomData;
 
 use matcha_better_tree::{
     context::{BuildContext, Context},
-    metrics::{Bounds, Constraints, Measured, Point, Position},
+    metrics::{Bounds, Constraints, Measured, Position},
     sizing::{AlignItems, Sizing},
     tree::reconcile::DeclContext,
-    widget::{Children, Draw, DynView, InputResult, MeasureChildren, UpdateResult, View, Widget},
+    widget::{
+        Children, Draw, DynView, InputResult, MeasureChildren, MouseRay, UpdateResult, View, Widget,
+    },
 };
 use matcha_window::event::device_event::DeviceEvent;
 use nalgebra::{Matrix4, Vector3};
@@ -103,7 +105,7 @@ impl<V: View> Widget for ContainerWidget<V> {
         InputResult::default()
     }
 
-    fn is_inside(&self, _: Bounds, _: Point, _: &mut Context) -> bool {
+    fn hit_test(&self, _: Bounds, _: MouseRay, _: &mut Context) -> bool {
         false
     }
 
@@ -344,7 +346,7 @@ impl<V: StackViewAccess> Widget for StackWidget<V> {
         InputResult::default()
     }
 
-    fn is_inside(&self, _: Bounds, _: Point, _: &mut Context) -> bool {
+    fn hit_test(&self, _: Bounds, _: MouseRay, _: &mut Context) -> bool {
         false
     }
 

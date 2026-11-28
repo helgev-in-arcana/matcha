@@ -1,0 +1,106 @@
+use nalgebra::{Matrix4, Point3, Vector3};
+
+/// A mouse half-line in the receiving coordinate system, with points
+/// `origin + t * direction` for `t >= 0`. Its direction need not be a unit vector.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MouseRay {
+    pub origin: Point3<f32>,
+    pub direction: Vector3<f32>,
+}
+
+impl MouseRay {
+    /// Start at the mouse position on the screen plane and point into the screen.
+    pub fn from_screen([x, y]: [f32; 2]) -> Self {
+        Self {
+            origin: Point3::new(x, y, 0.0),
+            direction: Vector3::z(),
+        }
+    }
+
+    /// Map the ray by a source-to-destination affine. Translating the origin
+    /// leaves the direction unchanged; non-uniform scale preserves the same `t`.
+    pub fn transformed(&self, affine: &Matrix4<f32>) -> Option<Self> {
+        let origin = affine.transform_point(&self.origin);
+        let direction = affine.transform_vector(&self.direction);
+        (origin
+            .coords
+            .iter()
+            .chain(direction.iter())
+            .all(|v| v.is_finite())
+            && direction != Vector3::zeros())
+        .then_some(Self { origin, direction })
+    }
+
+    /// Intersect the forward ray with the local XY plane (z = 0).
+    /// Parallel rays, including coplanar rays, have no unique intersection.
+    pub fn intersect_xy(&self) -> Option<[f32; 2]> {
+        if self.direction.z == 0.0 || !self.direction.z.is_finite() {
+            return None;
+        }
+        let t = -self.origin.z / self.direction.z;
+        if t < 0.0 || !t.is_finite() {
+            return None;
+        }
+        let x = self.origin.x + t * self.direction.x;
+        let y = self.origin.y + t * self.direction.y;
+        (x.is_finite() && y.is_finite()).then_some([x, y])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::event::device_event::{DeviceEvent, DeviceEventData, MouseLogicalButton};
+
+    #[test]
+    fn nested_coordinates_keep_drag_and_current_rays_through_an_edge_on_parent() {
+        let raw = DeviceEventData::MouseInput {
+            dragging_from_primary: Some([105., 10.]),
+            dragging_from_secondary: Some([106., 10.]),
+            dragging_from_middle: None,
+            event: None,
+        };
+        let event = DeviceEvent::from_viewport(raw.clone(), [115., 10.]);
+        // Parent local X maps into screen depth. A child rotates back to face the screen.
+        let turn = Matrix4::new(
+            0., 0., 1., 100., 0., 1., 0., 0., -1., 0., 0., 0., 0., 0., 0., 1.,
+        );
+        let parent = event.transform(turn);
+        assert_eq!(parent.mouse_position(), None);
+        assert_eq!(parent.on_drag(|_, _| ()), None);
+        let (ray, button) = parent.drag_start_ray().unwrap();
+        assert_eq!(ray.direction, -Vector3::x());
+        assert_eq!(button, MouseLogicalButton::Primary);
+        let child_to_screen = Matrix4::new_translation(&Vector3::new(100., 0., 3.));
+        let child = parent.transform(turn.try_inverse().unwrap() * child_to_screen);
+        assert_eq!(child.mouse_position(), Some([15., 10.]));
+        assert_eq!(child.on_drag(|point, _| point), Some([5., 10.]));
+        assert_eq!(
+            child.event().drag_points(),
+            [Some([5., 10.]), Some([6., 10.]), None]
+        );
+        assert_eq!(child.raw_event(), &raw);
+        assert!(child.transform(Matrix4::zeros()).mouse_ray().is_none());
+    }
+
+    #[test]
+    fn intersection_respects_the_forward_half_line_and_direction_under_scale() {
+        let ray = MouseRay {
+            origin: Point3::new(1., 2., -2.),
+            direction: Vector3::new(1., 0., 1.),
+        };
+        let scaled = ray
+            .transformed(&Matrix4::new_nonuniform_scaling(&Vector3::new(2., 1., 3.)))
+            .unwrap();
+        assert_eq!(scaled.direction, Vector3::new(2., 0., 3.));
+        assert_eq!(scaled.intersect_xy(), Some([6., 2.]));
+        assert_eq!(
+            MouseRay {
+                direction: -ray.direction,
+                ..ray
+            }
+            .intersect_xy(),
+            None
+        );
+    }
+}

@@ -4,7 +4,7 @@ use super::lifecycle::UpdateResult;
 
 /// Controls how pointer hit-testing evaluates a widget and its descendants.
 ///
-/// Target resolution uses `HitPolicy` together with [`super::Widget::is_inside`] to select one
+/// Target resolution uses `HitPolicy` together with [`super::Widget::hit_test`] to select one
 /// target node before event dispatch. Once a target is chosen, [`super::Widget::preview_input`]
 /// and [`super::Widget::input`] still traverse every ancestor along the root-to-target path,
 /// regardless of an ancestor's `HitPolicy`.
@@ -22,14 +22,14 @@ impl HitPolicy {
     pub const PASSTHROUGH: Self = Self::new(false, false);
 
     /// Do not clip descendants; hit this widget itself when no descendant is hit and
-    /// [`super::Widget::is_inside`] returns `true`.
+    /// [`super::Widget::hit_test`] returns `true`.
     pub const OPAQUE: Self = Self::new(false, true);
 
-    /// Clip descendants to [`super::Widget::is_inside`], and do not hit this widget itself.
+    /// Clip descendants to [`super::Widget::hit_test`], and do not hit this widget itself.
     pub const CLIP_PASSTHROUGH: Self = Self::new(true, false);
 
-    /// Clip descendants to [`super::Widget::is_inside`], and hit this widget itself when no
-    /// descendant is hit and [`super::Widget::is_inside`] returns `true`.
+    /// Clip descendants to [`super::Widget::hit_test`], and hit this widget itself when no
+    /// descendant is hit and [`super::Widget::hit_test`] returns `true`.
     pub const CLIP_OPAQUE: Self = Self::new(true, true);
 
     /// Construct a policy from its child-clipping and self-hit flags.
@@ -41,7 +41,7 @@ impl HitPolicy {
         }
     }
 
-    /// Whether descendants are skipped when [`super::Widget::is_inside`] returns `false`.
+    /// Whether descendants are skipped when [`super::Widget::hit_test`] returns `false`.
     #[must_use]
     pub const fn clips_children(self) -> bool {
         self.clip_children

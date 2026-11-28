@@ -39,10 +39,10 @@ pub fn scale_device_event_to_logical(event: &DeviceEvent, scale_factor: f64) -> 
     }
     let inv_scale = 1.0 / scale;
     let scale_point = |[x, y]: [f32; 2]| [x * inv_scale, y * inv_scale];
-    let scaled_event = event.transform(Matrix4::new_nonuniform_scaling(&Vector3::new(
-        scale, scale, 1.0,
-    )));
-    match event.event() {
+    let physical_to_logical =
+        Matrix4::new_nonuniform_scaling(&Vector3::new(inv_scale, inv_scale, 1.0));
+    let scaled_event = event.to_local(Some(&physical_to_logical));
+    match *scaled_event.event() {
         DeviceEventData::MouseInput {
             dragging_from_primary,
             dragging_from_secondary,
@@ -64,9 +64,9 @@ pub fn scale_device_event_to_logical(event: &DeviceEvent, scale_factor: f64) -> 
                 other => other,
             });
             scaled_event.with_custom_relative(DeviceEventData::MouseInput {
-                dragging_from_primary: dragging_from_primary.map(scale_point),
-                dragging_from_secondary: dragging_from_secondary.map(scale_point),
-                dragging_from_middle: dragging_from_middle.map(scale_point),
+                dragging_from_primary,
+                dragging_from_secondary,
+                dragging_from_middle,
                 event: scaled_mouse_input,
             })
         }
@@ -78,7 +78,7 @@ pub fn scale_device_event_to_logical(event: &DeviceEvent, scale_factor: f64) -> 
 mod tests {
     use super::*;
     use matcha_window::event::device_event::{
-        DeviceEventState, ElementState, mouse_input::PhysicalMouseButton,
+        DeviceEventState, ElementState, MouseLogicalButton, mouse_input::PhysicalMouseButton,
     };
 
     #[test]
@@ -88,7 +88,10 @@ mod tests {
         assert_eq!(normalize_scale_factor(2.0), 2.0);
         for invalid in [0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             assert_eq!(normalize_scale_factor(invalid), 1.0);
-            assert_eq!(logical_size_from_physical([100, 80], invalid), [100.0, 80.0]);
+            assert_eq!(
+                logical_size_from_physical([100, 80], invalid),
+                [100.0, 80.0]
+            );
         }
         assert_eq!(logical_size_from_physical([300, 150], 1.5), [200.0, 100.0]);
         assert_eq!(logical_size_from_physical([800, 600], 2.0), [400.0, 300.0]);
@@ -150,6 +153,13 @@ mod tests {
                 dragging_from_middle: None,
                 event: None,
             }
+        );
+        let fractional = scale_device_event_to_logical(&dragged, 1.25)
+            .transform(Matrix4::new_translation(&Vector3::new(10.0, 20.0, 0.0)));
+        assert_eq!(fractional.mouse_position(), Some([230.0, 140.0]));
+        assert_eq!(
+            fractional.on_drag(|origin, button| (origin, button)),
+            Some(([70.0, 20.0], MouseLogicalButton::Primary)),
         );
 
         let moved = DeviceEvent::stateless(DeviceEventData::MouseInput {

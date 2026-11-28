@@ -4,9 +4,9 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 
 use crate::context::{BuildContext, Context};
-use crate::metrics::{Bounds, Constraints, Measured, Point};
+use crate::metrics::{Bounds, Constraints, Measured};
 use crate::tree::reconcile::DeclContext;
-use crate::widget::{Children, Draw, MeasureChildren, UpdateResult, View, Widget};
+use crate::widget::{Children, Draw, MeasureChildren, MouseRay, UpdateResult, View, Widget};
 
 pub mod config;
 use config::{WindowConfig, WindowSpec};
@@ -84,7 +84,7 @@ impl<V: View> Widget for WindowWidget<V> {
         UpdateResult::empty()
     }
 
-    fn is_inside(&self, _: Bounds, _: Point, _: &mut Context) -> bool {
+    fn hit_test(&self, _: Bounds, _: MouseRay, _: &mut Context) -> bool {
         false
     }
 

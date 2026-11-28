@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use matcha_window::event::device_event::MouseRay;
 use matcha_window::event::window_event::WindowEvent;
 use matcha_window::headless_interface::HeadlessEventLoop;
 use matcha_window::window::{
@@ -892,7 +893,7 @@ fn declarative_cursor_resolution_is_isolated_per_window() {
         fn hit_policy(&self) -> HitPolicy {
             HitPolicy::OPAQUE
         }
-        fn cursor(&self, _: Bounds, _: Point, _: &mut Context) -> Option<CursorIcon> {
+        fn cursor(&self, _: Bounds, _: MouseRay, _: &mut Context) -> Option<CursorIcon> {
             self.icon
         }
         fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
@@ -986,7 +987,7 @@ fn window_focus_loss_releases_capture_and_resets_cursor_for_that_window_only() {
         fn hit_policy(&self) -> HitPolicy {
             HitPolicy::OPAQUE
         }
-        fn cursor(&self, _: Bounds, _: Point, _: &mut Context) -> Option<CursorIcon> {
+        fn cursor(&self, _: Bounds, _: MouseRay, _: &mut Context) -> Option<CursorIcon> {
             Some(self.icon)
         }
         fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputResult {

@@ -5,10 +5,10 @@ use nalgebra::Matrix4;
 use crate::arena::Id as NodeId;
 use crate::context::Context;
 use crate::env::{EnvMask, FrameEnv};
-use crate::metrics::{Bounds, Constraints, Measured, Point, Position};
+use crate::metrics::{Bounds, Constraints, Measured, Position};
 use crate::services::{PlatformState, Services, SharedServices};
 use crate::tree::Tree;
-use crate::widget::ChildLayout;
+use crate::widget::{ChildLayout, MouseRay};
 
 /// Environment dependencies of child geometry consumed by one widget callback.
 #[derive(Default)]
@@ -50,13 +50,11 @@ impl ChildLayout for ChildGeometry {
         self.dependencies |= layout_node(tree, id, position, ctx);
     }
 
-    /// Test the child's own shape in parent-local coordinates. Returns `None` when
-    /// the child has no placement or the point cannot be mapped into its coordinates.
-    fn is_inside(
+    fn hit_test(
         &mut self,
         tree: &mut Tree,
         id: NodeId,
-        point: Point,
+        ray: MouseRay,
         ctx: &mut Context,
     ) -> Option<bool> {
         // Placement can reflect an earlier layout, even if no child callback runs here.
@@ -66,11 +64,11 @@ impl ChildLayout for ChildGeometry {
             return Some(false);
         }
         let placement = node.placement()?;
-        let point = placement.local_point(point)?;
-        let (inside, reads) =
-            ctx.observe_env_reads(|ctx| node.body().is_inside(placement.bounds(), point, ctx));
+        let local_ray = placement.local_ray(ray)?;
+        let (hit, reads) =
+            ctx.observe_env_reads(|ctx| node.body().hit_test(placement.bounds(), local_ray, ctx));
         self.dependencies |= reads;
-        Some(inside)
+        Some(hit)
     }
 }
 
