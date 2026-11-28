@@ -54,10 +54,13 @@ impl View for PollView {
         Some(self.name)
     }
 
-    fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
+    fn children<'a>(&'a self, ctx: &mut DeclContext<'a>) {
         for child in &self.children {
             ctx.child_with_z_index(child, (), child.z_index);
         }
+    }
+
+    fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
         PollWidget {
             name: self.name,
             width: self.state.lock().unwrap().width,
@@ -70,10 +73,7 @@ impl View for PollView {
 impl Widget for PollWidget {
     type V = PollView;
 
-    fn update<'a>(&mut self, view: &'a Self::V, ctx: &mut DeclContext<'a, '_>) -> UpdateResult {
-        for child in &view.children {
-            ctx.child_with_z_index(child, (), child.z_index);
-        }
+    fn update(&mut self, _: &Self::V, _: &mut Context) -> UpdateResult {
         UpdateResult::empty()
     }
 

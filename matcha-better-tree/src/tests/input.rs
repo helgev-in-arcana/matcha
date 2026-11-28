@@ -121,15 +121,6 @@ impl InputView {
     fn reset_is_inside_count(&self) {
         self.is_inside_calls.store(0, Ordering::Relaxed);
     }
-
-    fn declare<'a>(&'a self, ctx: &mut DeclContext<'a, '_, Position>) {
-        for child in &self.children {
-            match child.z_index {
-                Some(z) => ctx.child_with_z_index(child, child.placement, z),
-                None => ctx.child_with(child, child.placement),
-            }
-        }
-    }
 }
 
 struct InputWidget {
@@ -145,8 +136,16 @@ impl View for InputView {
     fn key(&self) -> Option<u64> {
         Some(self.key)
     }
-    fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_, Position>) -> impl Widget<V = Self> {
-        self.declare(ctx);
+    fn children<'a>(&'a self, ctx: &mut DeclContext<'a, Position>) {
+        for child in &self.children {
+            match child.z_index {
+                Some(z) => ctx.child_with_z_index(child, child.placement, z),
+                None => ctx.child_with(child, child.placement),
+            }
+        }
+    }
+
+    fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
         InputWidget {
             view: self.clone(),
             width: 10.0,
@@ -177,13 +176,8 @@ impl InputWidget {
 
 impl Widget for InputWidget {
     type V = InputView;
-    fn update<'a>(
-        &mut self,
-        view: &'a Self::V,
-        ctx: &mut DeclContext<'a, '_, Position>,
-    ) -> UpdateResult {
+    fn update(&mut self, view: &Self::V, _: &mut Context) -> UpdateResult {
         self.view = view.clone();
-        view.declare(ctx);
         UpdateResult::empty()
     }
     fn poll(&mut self, info: PollInfo, _: &mut Context) -> Lifecycle {
@@ -768,14 +762,14 @@ fn widget_default_input_is_passthrough_and_continues_without_requesting_work() {
 
     impl View for BareWidget {
         type ChildData = ();
-        fn build<'a>(&'a self, _: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
+        fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
             BareWidget
         }
     }
 
     impl Widget for BareWidget {
         type V = Self;
-        fn update<'a>(&mut self, _: &'a Self::V, _: &mut DeclContext<'a, '_>) -> UpdateResult {
+        fn update(&mut self, _: &Self::V, _: &mut Context) -> UpdateResult {
             UpdateResult::empty()
         }
         fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
@@ -1522,13 +1516,13 @@ fn capture_lifecycle_handles_exiting_removal_type_replacement_and_focus_loss() {
         fn key(&self) -> Option<u64> {
             Some(99)
         }
-        fn build<'a>(&'a self, _: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
+        fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
             AltWidget(Arc::clone(&self.0))
         }
     }
     impl Widget for AltWidget {
         type V = AltView;
-        fn update<'a>(&mut self, _: &'a Self::V, _: &mut DeclContext<'a, '_>) -> UpdateResult {
+        fn update(&mut self, _: &Self::V, _: &mut Context) -> UpdateResult {
             UpdateResult::empty()
         }
         fn notify(&mut self, event: WidgetEvent, _: &mut Context) -> UpdateResult {
@@ -1852,7 +1846,7 @@ fn context_focus_requests_work_in_input_poll_update_and_are_noop_in_layout_rende
         fn key(&self) -> Option<u64> {
             Some(self.key)
         }
-        fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
+        fn build(&self, ctx: &mut BuildContext) -> impl Widget<V = Self> {
             if self.phase == PhaseCall::BuildRequest {
                 ctx.context().request_focus();
             }
@@ -1861,11 +1855,11 @@ fn context_focus_requests_work_in_input_poll_update_and_are_noop_in_layout_rende
     }
     impl Widget for ReqWidget {
         type V = ReqView;
-        fn update<'a>(&mut self, view: &'a Self::V, ctx: &mut DeclContext<'a, '_>) -> UpdateResult {
+        fn update(&mut self, view: &Self::V, ctx: &mut Context) -> UpdateResult {
             self.view = view.clone();
             match self.view.phase {
-                PhaseCall::UpdateRequest => ctx.context().request_focus(),
-                PhaseCall::UpdateRelease => ctx.context().release_focus(),
+                PhaseCall::UpdateRequest => ctx.request_focus(),
+                PhaseCall::UpdateRelease => ctx.release_focus(),
                 _ => {}
             }
             UpdateResult::LAYOUT | UpdateResult::RENDER
@@ -2055,7 +2049,7 @@ fn reentrant_focus_requests_in_notify_drain_cleanly_and_respect_cycle_bound() {
     impl View for ReentrantView {
         type ChildData = ();
 
-        fn build<'a>(&'a self, _: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
+        fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
             ReentrantWidget { view: self.clone() }
         }
     }
@@ -2063,7 +2057,7 @@ fn reentrant_focus_requests_in_notify_drain_cleanly_and_respect_cycle_bound() {
     impl Widget for ReentrantWidget {
         type V = ReentrantView;
 
-        fn update<'a>(&mut self, view: &'a Self::V, _: &mut DeclContext<'a, '_>) -> UpdateResult {
+        fn update(&mut self, view: &Self::V, _: &mut Context) -> UpdateResult {
             self.view = view.clone();
             UpdateResult::empty()
         }
@@ -2233,15 +2227,17 @@ fn focus_falls_back_to_parent_on_exit_removal_or_replacement_and_survives_ancest
         fn key(&self) -> Option<u64> {
             Some(10)
         }
-        fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
+        fn children<'a>(&'a self, ctx: &mut DeclContext<'a>) {
             ctx.child(&self.child);
+        }
+
+        fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
             WrapperWidget::<MARK>(Arc::clone(&self.notes))
         }
     }
     impl<const MARK: u64> Widget for WrapperWidget<MARK> {
         type V = Wrapper<MARK>;
-        fn update<'a>(&mut self, view: &'a Self::V, ctx: &mut DeclContext<'a, '_>) -> UpdateResult {
-            ctx.child(&view.child);
+        fn update(&mut self, _: &Self::V, _: &mut Context) -> UpdateResult {
             UpdateResult::empty()
         }
         fn notify(&mut self, event: WidgetEvent, _: &mut Context) -> UpdateResult {

@@ -8,7 +8,7 @@ use matcha_window::event::device_event::{
 use nalgebra::{Matrix4, Vector3, Vector4};
 
 use crate::arena::Id as NodeId;
-use crate::context::Context;
+use crate::context::{BuildContext, Context};
 use crate::env::{EnvMask, FrameEnv};
 use crate::metrics::{Bounds, Constraints, Measured, Point, Position};
 use crate::pass::layout::ChildGeometry;
@@ -59,7 +59,7 @@ struct ProbeView(Arc<Mutex<Observations>>);
 impl View for ProbeView {
     type ChildData = ();
 
-    fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
+    fn build(&self, ctx: &mut BuildContext) -> impl Widget<V = Self> {
         record_scope(&self.0, "build", ctx.context());
         self.clone()
     }
@@ -68,9 +68,9 @@ impl View for ProbeView {
 impl Widget for ProbeView {
     type V = Self;
 
-    fn update<'a>(&mut self, view: &'a Self::V, ctx: &mut DeclContext<'a, '_>) -> UpdateResult {
+    fn update(&mut self, view: &Self::V, ctx: &mut Context) -> UpdateResult {
         self.0 = Arc::clone(&view.0);
-        record_scope(&self.0, "update", ctx.context());
+        record_scope(&self.0, "update", ctx);
         UpdateResult::empty()
     }
 
@@ -110,7 +110,7 @@ struct ViewportWidthView(Arc<Mutex<Observations>>);
 impl View for ViewportWidthView {
     type ChildData = ();
 
-    fn build<'a>(&'a self, _: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
+    fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
         self.clone()
     }
 }
@@ -118,7 +118,7 @@ impl View for ViewportWidthView {
 impl Widget for ViewportWidthView {
     type V = Self;
 
-    fn update<'a>(&mut self, view: &'a Self::V, _: &mut DeclContext<'a, '_>) -> UpdateResult {
+    fn update(&mut self, view: &Self::V, _: &mut Context) -> UpdateResult {
         self.0 = Arc::clone(&view.0);
         UpdateResult::empty()
     }
@@ -157,8 +157,11 @@ struct ContainerWidget<V> {
 
 impl<V: View> View for ContainerView<V> {
     type ChildData = Position;
-    fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_, Position>) -> impl Widget<V = Self> {
+    fn children<'a>(&'a self, ctx: &mut DeclContext<'a, Position>) {
         ctx.child_with(&self.child, self.child_position);
+    }
+
+    fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
         ContainerWidget::<V> {
             view_type: PhantomData,
         }
@@ -168,12 +171,7 @@ impl<V: View> View for ContainerView<V> {
 impl<V: View> Widget for ContainerWidget<V> {
     type V = ContainerView<V>;
 
-    fn update<'a>(
-        &mut self,
-        view: &'a Self::V,
-        ctx: &mut DeclContext<'a, '_, Position>,
-    ) -> UpdateResult {
-        ctx.child_with(&view.child, view.child_position);
+    fn update(&mut self, _: &Self::V, _: &mut Context) -> UpdateResult {
         UpdateResult::empty()
     }
 
@@ -742,19 +740,16 @@ fn unfocused_child_does_not_receive_modifier_events() {
 /// Declares each native window directly under a common root.
 pub(crate) struct WindowList<V: View>(pub Vec<crate::window::Window<V>>);
 
-impl<V: View> WindowList<V> {
-    fn declare<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) {
+impl<V: View> View for WindowList<V> {
+    type ChildData = ();
+
+    fn children<'a>(&'a self, ctx: &mut DeclContext<'a>) {
         for window in &self.0 {
             ctx.child(window);
         }
     }
-}
 
-impl<V: View> View for WindowList<V> {
-    type ChildData = ();
-
-    fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
-        self.declare(ctx);
+    fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
         WindowListWidget(PhantomData)
     }
 }
@@ -764,8 +759,7 @@ struct WindowListWidget<V>(PhantomData<fn() -> V>);
 impl<V: View> Widget for WindowListWidget<V> {
     type V = WindowList<V>;
 
-    fn update<'a>(&mut self, view: &'a Self::V, ctx: &mut DeclContext<'a, '_>) -> UpdateResult {
-        view.declare(ctx);
+    fn update(&mut self, _: &Self::V, _: &mut Context) -> UpdateResult {
         UpdateResult::empty()
     }
 

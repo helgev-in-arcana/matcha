@@ -8,10 +8,9 @@ use super::Tree;
 use super::mount::{AnyView, AnyWidget};
 use super::node::{UiKey, UiNode};
 use crate::arena::Id as NodeId;
-use crate::context::Context;
 use crate::env::FrameEnv;
 use crate::services::Services;
-use crate::widget::{ChildLink, DynView, UpdateResult, View, WidgetPhase};
+use crate::widget::{ChildLink, DynView, UpdateResult, View};
 use crate::window::config::WindowSpec;
 use host::{ReconcileCtx, ReconcileHost};
 
@@ -22,8 +21,9 @@ use host::{ReconcileCtx, ReconcileHost};
 // - Unkeyed siblings of the same type are matched by order of appearance. Reordering them moves
 //   their state with the position, not with the view; give them explicit keys to reorder.
 
-/// Context-free reconciliation data, retained after the observed callback returns.
-pub(super) struct Declaration<'a, P> {
+/// Direct children declared by a parent in [`View::children`]. Borrowed views
+/// live through this reconciliation. Each child carries its parent's data and z-index.
+pub struct DeclContext<'a, P = ()> {
     current: NodeId,
     old_children: Vec<Candidate>,
     queued: Vec<QueuedView<'a, P>>,
@@ -50,39 +50,37 @@ struct QueuedView<'a, P> {
     z_index: i32,
 }
 
-impl<'a, P: PartialEq> Declaration<'a, P> {
-    pub fn new(current: NodeId, old_children: Vec<Candidate>) -> Self {
-        Self {
+impl<'a, P: PartialEq> DeclContext<'a, P> {
+    pub(super) fn from_view(
+        view: &'a impl View<ChildData = P>,
+        current: NodeId,
+        old_children: Vec<Candidate>,
+    ) -> Self {
+        let mut children = Self {
             current,
             old_children,
             queued: Vec::new(),
             window: None,
-        }
+        };
+        view.children(&mut children);
+        children
     }
 
-    pub fn is_window(&self) -> bool {
+    pub(super) fn is_window(&self) -> bool {
         self.window.is_some()
     }
 
-    pub fn context<'env>(
-        &'env mut self,
-        context: Context<'env>,
-        initial_phase: Option<&'env mut WidgetPhase>,
-    ) -> DeclContext<'a, 'env, P> {
-        DeclContext {
-            declaration: self,
-            context,
-            initial_phase,
-        }
-    }
-
-    pub fn build_children(self, tree: &mut Tree, rec: &mut ReconcileCtx<'_>) -> Vec<ChildLink<P>> {
+    pub(super) fn build_children(
+        self,
+        tree: &mut Tree,
+        rec: &mut ReconcileCtx<'_>,
+    ) -> Vec<ChildLink<P>> {
         let mut links = Vec::new();
         self.finish(tree, rec, &mut links);
         links
     }
 
-    pub fn update_children(
+    pub(super) fn update_children(
         self,
         tree: &mut Tree,
         rec: &mut ReconcileCtx<'_>,
@@ -201,28 +199,7 @@ impl<'a, P: PartialEq> Declaration<'a, P> {
     }
 }
 
-/// Declared views live for `'a`, independently of the callback's service borrow (`'env`).
-/// Only declaration data survives the callback; its observed Context cannot escape.
-pub struct DeclContext<'a, 'env, P = ()> {
-    declaration: &'env mut Declaration<'a, P>,
-    context: Context<'env>,
-    initial_phase: Option<&'env mut WidgetPhase>,
-}
-
-impl<'a, 'env, P> DeclContext<'a, 'env, P> {
-    pub fn context(&mut self) -> &mut Context<'env> {
-        &mut self.context
-    }
-
-    /// Build this widget in `PendingEnter`: it can poll but takes no part in layout, drawing,
-    /// or input until it returns [`Lifecycle::Enter`](crate::widget::Lifecycle::Enter).
-    /// Has no effect in `Widget::update`.
-    pub fn start_inactive(&mut self) {
-        if let Some(phase) = self.initial_phase.as_deref_mut() {
-            *phase = WidgetPhase::PendingEnter;
-        }
-    }
-
+impl<'a, P> DeclContext<'a, P> {
     /// Declare a child and the properties this parent uses for its measurement and layout.
     /// A change to the ordered child links invalidates this parent's measure and layout caches.
     pub fn child_with<V: View>(&mut self, view: &'a V, data: P) {
@@ -250,17 +227,16 @@ impl<'a, 'env, P> DeclContext<'a, 'env, P> {
 
     fn push_child(&mut self, view: &'a dyn AnyView, data: P, z_index: i32) {
         let key = view.ui_key();
-        let declaration = &mut *self.declaration;
         debug_assert!(
-            matches!(key, UiKey::Type(_)) || declaration.queued.iter().all(|q| q.key != key),
+            matches!(key, UiKey::Type(_)) || self.queued.iter().all(|q| q.key != key),
             "explicit key {key:?} is used by more than one sibling"
         );
-        let existing = declaration
+        let existing = self
             .old_children
             .iter()
             .rposition(|old| old.key == key && (!old.exiting || matches!(key, UiKey::Key(_))))
-            .map(|index| declaration.old_children.remove(index));
-        declaration.queued.push(QueuedView {
+            .map(|index| self.old_children.remove(index));
+        self.queued.push(QueuedView {
             key,
             existing,
             view,
@@ -270,7 +246,7 @@ impl<'a, 'env, P> DeclContext<'a, 'env, P> {
     }
 }
 
-impl<'a> DeclContext<'a, '_> {
+impl<'a> DeclContext<'a> {
     /// Declare a child of a parent whose child properties are unit.
     pub fn child<V: View>(&mut self, view: &'a V) {
         self.child_with(view, ());
@@ -282,7 +258,7 @@ impl<'a> DeclContext<'a, '_> {
     }
 
     pub(crate) fn declare_window<V: View>(&mut self, spec: &'a WindowSpec, content: &'a V) {
-        self.declaration.window = Some(spec);
+        self.window = Some(spec);
         self.child(content);
     }
 }

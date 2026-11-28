@@ -4,10 +4,9 @@ use std::sync::{Arc, OnceLock};
 
 use ::image::{DynamicImage, RgbaImage, imageops::FilterType};
 use matcha_better_tree::{
-    context::Context,
+    context::{BuildContext, Context},
     metrics::{Bounds, Constraints, Measured, Point},
     sizing::Sizing,
-    tree::reconcile::DeclContext,
     widget::{Children, Draw, InputResult, MeasureChildren, UpdateResult, View, Widget},
 };
 use matcha_window::event::device_event::DeviceEvent;
@@ -100,7 +99,7 @@ impl View for Image {
         self.key
     }
 
-    fn build<'a>(&'a self, _: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
+    fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
         ImageWidget {
             bytes: Arc::clone(&self.bytes),
             size: self.size,
@@ -123,7 +122,7 @@ struct ImageWidget {
 impl Widget for ImageWidget {
     type V = Image;
 
-    fn update<'a>(&mut self, view: &'a Image, _: &mut DeclContext<'a, '_>) -> UpdateResult {
+    fn update(&mut self, view: &Image, _: &mut Context) -> UpdateResult {
         let mut update = UpdateResult::empty();
         if !Arc::ptr_eq(&self.bytes, &view.bytes) {
             self.bytes = Arc::clone(&view.bytes);

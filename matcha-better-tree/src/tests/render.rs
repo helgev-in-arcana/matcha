@@ -44,10 +44,13 @@ impl View for RenderTestView {
         Some(self.key)
     }
 
-    fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_, Matrix4<f32>>) -> impl Widget<V = Self> {
+    fn children<'a>(&'a self, ctx: &mut DeclContext<'a, Matrix4<f32>>) {
         for (child, affine) in &self.children {
             ctx.child_with(child, *affine);
         }
+    }
+
+    fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
         RenderTestWidget {
             draw: self.draw.clone(),
             render_calls: Arc::clone(&self.render_calls),
@@ -58,14 +61,7 @@ impl View for RenderTestView {
 impl Widget for RenderTestWidget {
     type V = RenderTestView;
 
-    fn update<'a>(
-        &mut self,
-        view: &'a Self::V,
-        ctx: &mut DeclContext<'a, '_, Matrix4<f32>>,
-    ) -> UpdateResult {
-        for (child, affine) in &view.children {
-            ctx.child_with(child, *affine);
-        }
+    fn update(&mut self, view: &Self::V, _: &mut Context) -> UpdateResult {
         self.draw = view.draw.clone();
         UpdateResult::RENDER
     }

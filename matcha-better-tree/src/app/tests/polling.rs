@@ -41,7 +41,7 @@ struct Probe(Arc<Mutex<State>>);
 impl View for Probe {
     type ChildData = ();
 
-    fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
+    fn build(&self, ctx: &mut BuildContext) -> impl Widget<V = Self> {
         let mut state = self.0.lock().unwrap();
         if state.expire_timer_during_build {
             let deadline = ctx.context().frame_time() + Duration::from_nanos(1);
@@ -58,7 +58,7 @@ impl View for Probe {
 impl Widget for Probe {
     type V = Self;
 
-    fn update<'a>(&mut self, view: &'a Self, _: &mut DeclContext<'a, '_>) -> UpdateResult {
+    fn update(&mut self, view: &Self, _: &mut Context) -> UpdateResult {
         self.clone_from(view);
         UpdateResult::empty()
     }

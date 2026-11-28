@@ -8,9 +8,9 @@ use matcha_window::window::CursorIcon;
 use super::Tree;
 use super::node::{NodeKind, UiKey};
 use super::reconcile::host::ReconcileCtx;
-use super::reconcile::{Candidate, Declaration};
+use super::reconcile::{Candidate, DeclContext};
 use crate::arena::Id as NodeId;
-use crate::context::Context;
+use crate::context::{BuildContext, Context};
 use crate::metrics::{Bounds, Constraints, Measured, Point};
 use crate::sizing::Sizing;
 use crate::widget::{
@@ -73,10 +73,10 @@ impl<V: View> AnyView for V {
         old_children: Vec<Candidate>,
         rec: &mut ReconcileCtx<'_>,
     ) -> BuiltBody {
-        let mut declaration = Declaration::new(id, old_children);
         let mut phase = WidgetPhase::Active;
         let initial_phase = rec.can_poll().then_some(&mut phase);
-        let widget = self.build(&mut declaration.context(rec.node_context(id), initial_phase));
+        let widget = self.build(&mut BuildContext::new(rec.node_context(id), initial_phase));
+        let declaration = DeclContext::from_view(self, id, old_children);
         let kind = if declaration.is_window() {
             NodeKind::Window
         } else {
@@ -177,10 +177,8 @@ impl<W: Widget> AnyWidget for Mounted<W> {
     ) -> Option<UpdateResult> {
         let view = (view as &dyn Any).downcast_ref::<W::V>()?;
         let old_children = tree.child_candidates(self);
-        let mut declaration = Declaration::new(id, old_children);
-        let mut result = self
-            .widget
-            .update(view, &mut declaration.context(rec.node_context(id), None));
+        let mut result = self.widget.update(view, &mut rec.node_context(id));
+        let declaration = DeclContext::from_view(view, id, old_children);
         if declaration.update_children(tree, rec, &mut self.children) {
             result |= UpdateResult::LAYOUT;
         }

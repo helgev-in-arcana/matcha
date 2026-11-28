@@ -14,9 +14,8 @@ use gpu_utils::gpu::{Gpu, GpuDescriptor};
 use super::{Component, ComponentPod, EmitError, EventSender, TryEmitError};
 use crate::app::App;
 use crate::app::model::{Model, ModelContext};
-use crate::context::Context;
+use crate::context::{BuildContext, Context};
 use crate::metrics::{Bounds, Constraints};
-use crate::tree::reconcile::DeclContext;
 use crate::widget::{Children, Draw, MeasureChildren, UpdateResult, View, Widget};
 use crate::window::Window;
 
@@ -24,14 +23,14 @@ struct Empty;
 
 impl View for Empty {
     type ChildData = ();
-    fn build<'a>(&'a self, _: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
+    fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
         Empty
     }
 }
 
 impl Widget for Empty {
     type V = Self;
-    fn update<'a>(&mut self, _: &'a Self, _: &mut DeclContext<'a, '_>) -> UpdateResult {
+    fn update(&mut self, _: &Self, _: &mut Context) -> UpdateResult {
         UpdateResult::empty()
     }
     fn measure(

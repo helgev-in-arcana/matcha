@@ -47,10 +47,13 @@ impl View for ReadView {
     fn key(&self) -> Option<u64> {
         Some(self.key)
     }
-    fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
+    fn children<'a>(&'a self, ctx: &mut DeclContext<'a>) {
         for child in &self.children {
             ctx.child(child);
         }
+    }
+
+    fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
         ReadWidget {
             reads: self.reads,
             draw: self.draw.clone(),
@@ -60,11 +63,8 @@ impl View for ReadView {
 
 impl Widget for ReadWidget {
     type V = ReadView;
-    fn update<'a>(&mut self, view: &'a ReadView, ctx: &mut DeclContext<'a, '_>) -> UpdateResult {
+    fn update(&mut self, view: &ReadView, _: &mut Context) -> UpdateResult {
         self.reads = view.reads;
-        for child in &view.children {
-            ctx.child(child);
-        }
         self.draw = view.draw.clone();
         // Changing which getters this fixture reads must not change cache policy.
         view.update_result

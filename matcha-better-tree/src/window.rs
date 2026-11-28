@@ -3,7 +3,7 @@
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-use crate::context::Context;
+use crate::context::{BuildContext, Context};
 use crate::metrics::{Bounds, Constraints, Measured, Point};
 use crate::tree::reconcile::DeclContext;
 use crate::widget::{Children, Draw, MeasureChildren, UpdateResult, View, Widget};
@@ -66,9 +66,12 @@ impl<V: View> View for Window<V> {
         self.key
     }
 
-    fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
-        ctx.declare_window(&self.spec, &self.view);
+    fn build(&self, _: &mut BuildContext<'_>) -> impl Widget<V = Self> {
         WindowWidget::<V>(PhantomData)
+    }
+
+    fn children<'a>(&'a self, children: &mut DeclContext<'a>) {
+        children.declare_window(&self.spec, &self.view);
     }
 }
 
@@ -77,8 +80,7 @@ struct WindowWidget<V: View>(PhantomData<fn() -> V>);
 impl<V: View> Widget for WindowWidget<V> {
     type V = Window<V>;
 
-    fn update<'a>(&mut self, view: &'a Self::V, ctx: &mut DeclContext<'a, '_>) -> UpdateResult {
-        ctx.declare_window(&view.spec, &view.view);
+    fn update(&mut self, _: &Self::V, _: &mut Context<'_>) -> UpdateResult {
         UpdateResult::empty()
     }
 

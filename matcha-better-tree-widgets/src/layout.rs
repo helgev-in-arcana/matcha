@@ -3,7 +3,7 @@
 use std::marker::PhantomData;
 
 use matcha_better_tree::{
-    context::Context,
+    context::{BuildContext, Context},
     metrics::{Bounds, Constraints, Measured, Point, Position},
     sizing::{AlignItems, Sizing},
     tree::reconcile::DeclContext,
@@ -67,8 +67,11 @@ impl<V: View> View for Container<V> {
         self.key
     }
 
-    fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
+    fn children<'a>(&'a self, ctx: &mut DeclContext<'a>) {
         ctx.child(&self.child);
+    }
+
+    fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
         ContainerWidget {
             sizing: self.sizing,
             child_type: PhantomData::<fn() -> V>,
@@ -84,8 +87,7 @@ struct ContainerWidget<V> {
 impl<V: View> Widget for ContainerWidget<V> {
     type V = Container<V>;
 
-    fn update<'a>(&mut self, view: &'a Self::V, ctx: &mut DeclContext<'a, '_>) -> UpdateResult {
-        ctx.child(&view.child);
+    fn update(&mut self, view: &Self::V, _: &mut Context) -> UpdateResult {
         if self.sizing == view.sizing {
             return UpdateResult::empty();
         }
@@ -286,10 +288,13 @@ macro_rules! stack_widget {
                 self.key
             }
 
-            fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
+            fn children<'a>(&'a self, ctx: &mut DeclContext<'a>) {
                 for child in &self.children {
                     ctx.child_dyn(child);
                 }
+            }
+
+            fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
                 StackWidget::<Self> {
                     axis: $axis,
                     config: self.config,
@@ -299,10 +304,6 @@ macro_rules! stack_widget {
         }
 
         impl StackViewAccess for $name {
-            fn children(&self) -> &[DynView] {
-                &self.children
-            }
-
             fn config(&self) -> StackConfig {
                 self.config
             }
@@ -311,7 +312,6 @@ macro_rules! stack_widget {
 }
 
 trait StackViewAccess: View<ChildData = ()> {
-    fn children(&self) -> &[DynView];
     fn config(&self) -> StackConfig;
 }
 
@@ -327,10 +327,7 @@ struct StackWidget<V> {
 impl<V: StackViewAccess> Widget for StackWidget<V> {
     type V = V;
 
-    fn update<'a>(&mut self, view: &'a Self::V, ctx: &mut DeclContext<'a, '_>) -> UpdateResult {
-        for child in view.children() {
-            ctx.child_dyn(child);
-        }
+    fn update(&mut self, view: &Self::V, _: &mut Context) -> UpdateResult {
         let next = view.config();
         if self.config == next {
             return UpdateResult::empty();

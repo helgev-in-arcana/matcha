@@ -4,9 +4,8 @@
 use std::time::Duration;
 
 use matcha_better_tree::app::model::{Model, ModelContext};
-use matcha_better_tree::context::Context;
+use matcha_better_tree::context::{BuildContext, Context};
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
-use matcha_better_tree::tree::reconcile::DeclContext;
 use matcha_better_tree::widget::{
     Children, Color, Draw, Lifecycle, MeasureChildren, NextPoll, PollInfo, UpdateResult, View,
     Widget, WidgetPhase,
@@ -43,7 +42,7 @@ impl View for MovingSquare {
         Some("moving square")
     }
 
-    fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
+    fn build(&self, ctx: &mut BuildContext) -> impl Widget<V = Self> {
         Square {
             start: ctx.context().frame_time(),
             frame: 0,
@@ -59,7 +58,7 @@ struct Square {
 impl Widget for Square {
     type V = MovingSquare;
 
-    fn update<'a>(&mut self, _: &'a MovingSquare, _: &mut DeclContext<'a, '_>) -> UpdateResult {
+    fn update(&mut self, _: &MovingSquare, _: &mut Context) -> UpdateResult {
         UpdateResult::empty()
     }
 

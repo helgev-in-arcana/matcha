@@ -6,12 +6,12 @@ use std::sync::{
 
 use ::image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
 use matcha_better_tree::{
-    context::Context,
+    context::{BuildContext, Context},
     env::FrameEnv,
     metrics::{Bounds, Constraints, Measured, Point},
     pass::{layout::layout, poll::poll, render::render},
     services::Services,
-    tree::{Tree, reconcile::DeclContext},
+    tree::Tree,
     widget::{Children, Draw, InputResult, MeasureChildren, UpdateResult, View, Widget},
 };
 use matcha_better_tree_widgets::{
@@ -96,7 +96,7 @@ impl View for WrappableBox {
         Some(self.key)
     }
 
-    fn build<'a>(&'a self, _: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
+    fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
         self.log.builds.fetch_add(1, Ordering::Relaxed);
         WrappableWidget {
             min_w: self.min_w,
@@ -111,7 +111,7 @@ impl View for WrappableBox {
 impl Widget for WrappableWidget {
     type V = WrappableBox;
 
-    fn update<'a>(&mut self, view: &'a Self::V, _: &mut DeclContext<'a, '_>) -> UpdateResult {
+    fn update(&mut self, view: &Self::V, _: &mut Context) -> UpdateResult {
         if self.min_w == view.min_w
             && self.pref_w == view.pref_w
             && self.line_height == view.line_height

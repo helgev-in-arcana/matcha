@@ -43,12 +43,6 @@ impl Item {
             children: vec![],
         }
     }
-
-    fn declare<'a>(&'a self, ctx: &mut DeclContext<'a, '_, Slot>) {
-        for (offset, child) in &self.children {
-            ctx.child_with(child, Slot(*offset));
-        }
-    }
 }
 
 struct ItemWidget {
@@ -65,12 +59,17 @@ impl View for Item {
     fn key(&self) -> Option<u64> {
         Some(self.key)
     }
-    fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_, Slot>) -> impl Widget<V = Self> {
+    fn children<'a>(&'a self, ctx: &mut DeclContext<'a, Slot>) {
+        for (offset, child) in &self.children {
+            ctx.child_with(child, Slot(*offset));
+        }
+    }
+
+    fn build(&self, ctx: &mut BuildContext) -> impl Widget<V = Self> {
         self.trace.lock().unwrap().builds += 1;
         if self.enter_at.is_some() {
             ctx.start_inactive();
         }
-        self.declare(ctx);
         ItemWidget {
             trace: self.trace.clone(),
             enter_at: self.enter_at,
@@ -90,10 +89,9 @@ impl Drop for ItemWidget {
 impl Widget for ItemWidget {
     type V = Item;
 
-    fn update<'a>(&mut self, view: &'a Item, ctx: &mut DeclContext<'a, '_, Slot>) -> UpdateResult {
+    fn update(&mut self, _: &Item, _: &mut Context) -> UpdateResult {
         // A declaration revives an exiting item even if no Active poll runs before its next exit.
         self.exit_at = None;
-        view.declare(ctx);
         UpdateResult::empty()
     }
 

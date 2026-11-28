@@ -1,9 +1,8 @@
 //! Fixed-size rectangular fill with optional square borders.
 
-use matcha_better_tree::context::Context;
+use matcha_better_tree::context::{BuildContext, Context};
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Point};
 use matcha_better_tree::sizing::Sizing;
-use matcha_better_tree::tree::reconcile::DeclContext;
 use matcha_better_tree::widget::{
     Children, Draw, InputResult, MeasureChildren, UpdateResult, View, Widget,
 };
@@ -64,7 +63,7 @@ impl View for ColorRect {
         self.key
     }
 
-    fn build<'a>(&'a self, _: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
+    fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
         self.rect
     }
 }
@@ -81,7 +80,7 @@ struct RectWidget {
 impl Widget for RectWidget {
     type V = ColorRect;
 
-    fn update<'a>(&mut self, view: &'a ColorRect, _: &mut DeclContext<'a, '_>) -> UpdateResult {
+    fn update(&mut self, view: &ColorRect, _: &mut Context) -> UpdateResult {
         let next = view.rect;
         let mut flags = UpdateResult::empty();
         if self.size != next.size || self.sizing != next.sizing {

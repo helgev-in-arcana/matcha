@@ -8,7 +8,7 @@ use matcha_window::headless_interface::{HeadlessEventLoop, HeadlessEventLoopProx
 
 use super::App;
 use super::model::{Model, ModelContext, ViewUpdateHandle};
-use crate::context::Context;
+use crate::context::{BuildContext, Context};
 use crate::metrics::{Bounds, Constraints};
 use crate::tests::WindowList;
 use crate::tree::reconcile::DeclContext;
@@ -49,7 +49,7 @@ struct Button {
 impl View for Button {
     type ChildData = ();
 
-    fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
+    fn build(&self, ctx: &mut BuildContext) -> impl Widget<V = Self> {
         ctx.context()
             .insert_resource(self.observed.clone())
             .send(Observed::Built(self.value))
@@ -61,10 +61,9 @@ impl View for Button {
 impl Widget for Button {
     type V = Self;
 
-    fn update<'a>(&mut self, view: &'a Self, ctx: &mut DeclContext<'a, '_>) -> UpdateResult {
+    fn update(&mut self, view: &Self, ctx: &mut Context) -> UpdateResult {
         self.clone_from(view);
-        ctx.context()
-            .resource::<mpsc::Sender<Observed>>()
+        ctx.resource::<mpsc::Sender<Observed>>()
             .expect("app preserves resources across passes")
             .send(Observed::Updated(self.value))
             .unwrap();

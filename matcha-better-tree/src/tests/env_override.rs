@@ -13,8 +13,11 @@ struct LocalViewportParentWidget;
 impl View for LocalViewportParent {
     type ChildData = ();
 
-    fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
+    fn children<'a>(&'a self, ctx: &mut DeclContext<'a>) {
         ctx.child(&self.0);
+    }
+
+    fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
         LocalViewportParentWidget
     }
 }
@@ -22,8 +25,7 @@ impl View for LocalViewportParent {
 impl Widget for LocalViewportParentWidget {
     type V = LocalViewportParent;
 
-    fn update<'a>(&mut self, view: &'a Self::V, ctx: &mut DeclContext<'a, '_>) -> UpdateResult {
-        ctx.child(&view.0);
+    fn update(&mut self, _: &Self::V, _: &mut Context) -> UpdateResult {
         UpdateResult::empty()
     }
 

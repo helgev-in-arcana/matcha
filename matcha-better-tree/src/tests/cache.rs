@@ -91,7 +91,7 @@ fn measured_range_round_trips_through_measure_cache() {
     impl View for RangeView {
         type ChildData = ();
 
-        fn build<'a>(&'a self, _: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
+        fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
             RangeWidget(Arc::clone(&self.0))
         }
     }
@@ -99,7 +99,7 @@ fn measured_range_round_trips_through_measure_cache() {
     impl Widget for RangeWidget {
         type V = RangeView;
 
-        fn update<'a>(&mut self, view: &'a Self::V, _: &mut DeclContext<'a, '_>) -> UpdateResult {
+        fn update(&mut self, view: &Self::V, _: &mut Context) -> UpdateResult {
             self.0 = Arc::clone(&view.0);
             UpdateResult::empty()
         }

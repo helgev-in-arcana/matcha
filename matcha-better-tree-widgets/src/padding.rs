@@ -2,7 +2,7 @@
 
 use std::marker::PhantomData;
 
-use matcha_better_tree::context::Context;
+use matcha_better_tree::context::{BuildContext, Context};
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Point, Position};
 use matcha_better_tree::sizing::Sizing;
 use matcha_better_tree::tree::reconcile::DeclContext;
@@ -47,8 +47,11 @@ impl<V: View> View for Padding<V> {
         self.key
     }
 
-    fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
+    fn children<'a>(&'a self, ctx: &mut DeclContext<'a>) {
         ctx.child(&self.child);
+    }
+
+    fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
         PaddingWidget {
             sides: self.sides,
             sizing: self.sizing,
@@ -76,8 +79,7 @@ impl<V> PaddingWidget<V> {
 impl<V: View> Widget for PaddingWidget<V> {
     type V = Padding<V>;
 
-    fn update<'a>(&mut self, view: &'a Self::V, ctx: &mut DeclContext<'a, '_>) -> UpdateResult {
-        ctx.child(&view.child);
+    fn update(&mut self, view: &Self::V, _: &mut Context) -> UpdateResult {
         if self.sides == view.sides && self.sizing == view.sizing {
             return UpdateResult::empty();
         }

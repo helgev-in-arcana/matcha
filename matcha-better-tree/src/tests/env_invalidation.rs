@@ -31,10 +31,13 @@ enum TwoPass {
 impl View for TwoPass {
     type ChildData = ();
 
-    fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
+    fn children<'a>(&'a self, ctx: &mut DeclContext<'a>) {
         if let Self::Parent(child) = self {
             ctx.child(child.as_ref());
         }
+    }
+
+    fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
         self.clone()
     }
 }
@@ -42,10 +45,7 @@ impl View for TwoPass {
 impl Widget for TwoPass {
     type V = Self;
 
-    fn update<'a>(&mut self, view: &'a Self, ctx: &mut DeclContext<'a, '_>) -> UpdateResult {
-        if let Self::Parent(child) = view {
-            ctx.child(child.as_ref());
-        }
+    fn update(&mut self, view: &Self, _: &mut Context) -> UpdateResult {
         self.clone_from(view);
         UpdateResult::LAYOUT
     }

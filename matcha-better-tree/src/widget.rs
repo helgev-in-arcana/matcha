@@ -18,7 +18,7 @@ use matcha_window::event::device_event::DeviceEvent;
 use matcha_window::window::CursorIcon;
 
 use crate::arena::Id as NodeId;
-use crate::context::Context;
+use crate::context::{BuildContext, Context};
 use crate::metrics::{Bounds, Constraints, Measured, Point, Position};
 use crate::sizing::Sizing;
 use crate::tree::Tree;
@@ -188,8 +188,11 @@ pub trait View: Any {
         None
     }
 
-    fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_, Self::ChildData>)
-    -> impl Widget<V = Self>;
+    fn build(&self, ctx: &mut BuildContext<'_>) -> impl Widget<V = Self>;
+
+    /// Declare this view's complete list of children in sibling order.
+    /// Reconciliation calls this once after building or updating the widget.
+    fn children<'a>(&'a self, _children: &mut DeclContext<'a, Self::ChildData>) {}
 }
 
 /// Type-erased owned [`View`] declaration, preserving the inner view's concrete type and key
@@ -209,15 +212,12 @@ impl DynView {
 pub trait Widget: Any + utils::MaybeSendSync {
     type V: View;
 
-    /// Update this widget and declare every child, even when returning empty flags.
+    /// Update this widget's retained state. The framework calls [`View::children`]
+    /// for the current declaration even when this method returns empty flags.
     /// Report LAYOUT for changes affecting measurement/child layout, RENDER for changes to
     /// this widget's drawing, or LAYOUT | RENDER for both. Descendant layout caches are retained until
     /// their own update or Constraints/Bounds keys require work.
-    fn update<'a>(
-        &mut self,
-        view: &'a Self::V,
-        ctx: &mut DeclContext<'a, '_, <Self::V as View>::ChildData>,
-    ) -> UpdateResult;
+    fn update(&mut self, view: &Self::V, ctx: &mut Context<'_>) -> UpdateResult;
 
     /// Advance local state before measurement, layout, and rendering.
     /// Every retained widget in the current window is polled, children first, even while

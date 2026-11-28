@@ -8,6 +8,35 @@ use web_time::Instant;
 use crate::arena::Id as NodeId;
 use crate::env::{EnvMask, FrameEnv, GeometryEnvironment};
 use crate::services::{PlatformState, SharedServices};
+use crate::widget::WidgetPhase;
+
+/// Services and initial participation for a newly built widget.
+pub struct BuildContext<'a> {
+    context: Context<'a>,
+    initial_phase: Option<&'a mut WidgetPhase>,
+}
+
+impl<'a> BuildContext<'a> {
+    pub(crate) fn new(context: Context<'a>, initial_phase: Option<&'a mut WidgetPhase>) -> Self {
+        Self {
+            context,
+            initial_phase,
+        }
+    }
+
+    pub fn context(&mut self) -> &mut Context<'a> {
+        &mut self.context
+    }
+
+    /// Start in `PendingEnter` until this widget's poll returns
+    /// [`Lifecycle::Enter`](crate::widget::Lifecycle::Enter).
+    /// Applies inside a window or a standalone tree, where the host polls widgets.
+    pub fn start_inactive(&mut self) {
+        if let Some(phase) = self.initial_phase.as_deref_mut() {
+            *phase = WidgetPhase::PendingEnter;
+        }
+    }
+}
 
 /// Programmatic focus request recorded via [`Context::request_focus`] / [`Context::release_focus`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -325,20 +325,17 @@ fn platform_getters_default_outside_window_scope_and_reflect_declarative_ime() {
         windows: Vec<Window<ImeProbe>>,
     }
 
-    impl ImeProbe {
-        fn declare<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) {
-            (self.inspect)(ctx.context());
+    impl View for ImeProbe {
+        type ChildData = ();
+
+        fn children<'a>(&'a self, ctx: &mut DeclContext<'a>) {
             for window in &self.windows {
                 ctx.child(window);
             }
         }
-    }
 
-    impl View for ImeProbe {
-        type ChildData = ();
-
-        fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
-            self.declare(ctx);
+        fn build(&self, ctx: &mut BuildContext) -> impl Widget<V = Self> {
+            (self.inspect)(ctx.context());
             ImeProbeWidget { ime: self.ime }
         }
     }
@@ -349,9 +346,9 @@ fn platform_getters_default_outside_window_scope_and_reflect_declarative_ime() {
     impl Widget for ImeProbeWidget {
         type V = ImeProbe;
 
-        fn update<'a>(&mut self, view: &'a Self::V, ctx: &mut DeclContext<'a, '_>) -> UpdateResult {
+        fn update(&mut self, view: &Self::V, ctx: &mut Context) -> UpdateResult {
             self.ime = view.ime;
-            view.declare(ctx);
+            (view.inspect)(ctx);
             UpdateResult::empty()
         }
         fn hit_policy(&self) -> HitPolicy {
@@ -442,7 +439,7 @@ fn nested_windows_share_application_resources() {
     struct ServiceProbe(std::sync::mpsc::Sender<Arc<String>>);
     impl View for ServiceProbe {
         type ChildData = ();
-        fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
+        fn build(&self, ctx: &mut BuildContext) -> impl Widget<V = Self> {
             self.0
                 .send(ctx.context().resource::<String>().unwrap())
                 .unwrap();
@@ -452,7 +449,7 @@ fn nested_windows_share_application_resources() {
     struct ServiceWidget;
     impl Widget for ServiceWidget {
         type V = ServiceProbe;
-        fn update<'a>(&mut self, _: &'a Self::V, _: &mut DeclContext<'a, '_>) -> UpdateResult {
+        fn update(&mut self, _: &Self::V, _: &mut Context) -> UpdateResult {
             UpdateResult::empty()
         }
         fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
@@ -882,13 +879,13 @@ fn declarative_cursor_resolution_is_isolated_per_window() {
     }
     impl View for CursorView {
         type ChildData = ();
-        fn build<'a>(&'a self, _: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
+        fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
             CursorWidget { icon: self.icon }
         }
     }
     impl Widget for CursorWidget {
         type V = CursorView;
-        fn update<'a>(&mut self, view: &'a Self::V, _: &mut DeclContext<'a, '_>) -> UpdateResult {
+        fn update(&mut self, view: &Self::V, _: &mut Context) -> UpdateResult {
             self.icon = view.icon;
             UpdateResult::empty()
         }
@@ -973,7 +970,7 @@ fn window_focus_loss_releases_capture_and_resets_cursor_for_that_window_only() {
     }
     impl View for CaptureView {
         type ChildData = ();
-        fn build<'a>(&'a self, _: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
+        fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
             CaptureWidget {
                 icon: self.icon,
                 events: Arc::clone(&self.events),
@@ -982,7 +979,7 @@ fn window_focus_loss_releases_capture_and_resets_cursor_for_that_window_only() {
     }
     impl Widget for CaptureWidget {
         type V = CaptureView;
-        fn update<'a>(&mut self, view: &'a Self::V, _: &mut DeclContext<'a, '_>) -> UpdateResult {
+        fn update(&mut self, view: &Self::V, _: &mut Context) -> UpdateResult {
             self.icon = view.icon;
             UpdateResult::empty()
         }
@@ -1056,7 +1053,7 @@ fn window_focus_events_retain_and_restore_widget_focus() {
     }
     impl View for FocusView {
         type ChildData = ();
-        fn build<'a>(&'a self, _: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
+        fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
             FocusWidget {
                 events: Arc::clone(&self.events),
             }
@@ -1064,7 +1061,7 @@ fn window_focus_events_retain_and_restore_widget_focus() {
     }
     impl Widget for FocusWidget {
         type V = FocusView;
-        fn update<'a>(&mut self, _: &'a Self::V, _: &mut DeclContext<'a, '_>) -> UpdateResult {
+        fn update(&mut self, _: &Self::V, _: &mut Context) -> UpdateResult {
             UpdateResult::empty()
         }
         fn hit_policy(&self) -> HitPolicy {

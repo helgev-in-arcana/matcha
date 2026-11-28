@@ -4,6 +4,7 @@ use super::*;
 struct Calls {
     builds: usize,
     updates: usize,
+    child_declarations: usize,
     measures: usize,
     layouts: usize,
 }
@@ -27,15 +28,6 @@ impl NodeView {
             calls: Arc::default(),
         }
     }
-
-    fn declare_children<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) {
-        for child in &self.children {
-            ctx.child(child);
-        }
-        if let Some(child) = &self.alternate_child {
-            ctx.child(child);
-        }
-    }
 }
 
 struct NodeWidget {
@@ -48,9 +40,18 @@ impl View for NodeView {
     fn key(&self) -> Option<u64> {
         Some(self.key)
     }
-    fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
+    fn children<'a>(&'a self, ctx: &mut DeclContext<'a>) {
+        self.calls.lock().unwrap().child_declarations += 1;
+        for child in &self.children {
+            ctx.child(child);
+        }
+        if let Some(child) = &self.alternate_child {
+            ctx.child(child);
+        }
+    }
+
+    fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
         self.calls.lock().unwrap().builds += 1;
-        self.declare_children(ctx);
         NodeWidget {
             width: self.width,
             calls: Arc::clone(&self.calls),
@@ -60,12 +61,11 @@ impl View for NodeView {
 
 impl Widget for NodeWidget {
     type V = NodeView;
-    fn update<'a>(&mut self, view: &'a Self::V, ctx: &mut DeclContext<'a, '_>) -> UpdateResult {
+    fn update(&mut self, view: &Self::V, _: &mut Context) -> UpdateResult {
         self.calls.lock().unwrap().updates += 1;
         let changed = self.width != view.width;
         self.width = view.width;
         // Deliberately report only local changes: the framework must detect child changes.
-        view.declare_children(ctx);
         if changed {
             UpdateResult::LAYOUT
         } else {
@@ -141,12 +141,16 @@ fn assert_cached(tree: &Tree, id: NodeId, expected: bool) {
 fn unchanged_update_reuses_caches_but_still_updates_descendants() {
     let view = NodeView::new(0, 0.0, vec![NodeView::new(1, 10.0, vec![])]);
     let (mut tree, _, child) = setup(view.clone());
+    for node in [&view, &view.children[0]] {
+        assert_eq!(node.calls.lock().unwrap().child_declarations, 1);
+    }
     warm(&mut tree, child);
     refresh(&mut tree, &view);
     assert_eq!(warm(&mut tree, child).x, 10.0);
     for view in [&view, &view.children[0]] {
         let calls = view.calls.lock().unwrap();
         assert_eq!(calls.updates, 1);
+        assert_eq!(calls.child_declarations, 2);
         assert_eq!(calls.measures, 1);
         assert_eq!(calls.layouts, 1);
     }
@@ -375,14 +379,14 @@ impl View for AlternateView {
     fn key(&self) -> Option<u64> {
         Some(self.key)
     }
-    fn build<'a>(&'a self, _: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
+    fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
         AlternateWidget(self.width)
     }
 }
 
 impl Widget for AlternateWidget {
     type V = AlternateView;
-    fn update<'a>(&mut self, view: &'a Self::V, _: &mut DeclContext<'a, '_>) -> UpdateResult {
+    fn update(&mut self, view: &Self::V, _: &mut Context) -> UpdateResult {
         let changed = self.0 != view.width;
         self.0 = view.width;
         if changed {
@@ -433,10 +437,13 @@ struct DynHostWidget;
 impl View for DynHost {
     type ChildData = ();
 
-    fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
+    fn children<'a>(&'a self, ctx: &mut DeclContext<'a>) {
         for child in &self.0 {
             ctx.child_dyn(child);
         }
+    }
+
+    fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
         DynHostWidget
     }
 }
@@ -444,10 +451,7 @@ impl View for DynHost {
 impl Widget for DynHostWidget {
     type V = DynHost;
 
-    fn update<'a>(&mut self, view: &'a Self::V, ctx: &mut DeclContext<'a, '_>) -> UpdateResult {
-        for child in &view.0 {
-            ctx.child_dyn(child);
-        }
+    fn update(&mut self, _: &Self::V, _: &mut Context) -> UpdateResult {
         UpdateResult::empty()
     }
 

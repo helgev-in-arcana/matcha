@@ -3,7 +3,7 @@
 //! explicit frame times, so the example needs neither a window nor a timer.
 use std::time::Duration;
 
-use matcha_better_tree::context::Context;
+use matcha_better_tree::context::{BuildContext, Context};
 use matcha_better_tree::env::FrameEnv;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::pass::{layout, poll, render};
@@ -34,7 +34,7 @@ impl View for Notice {
         Some(1)
     }
 
-    fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
+    fn build(&self, ctx: &mut BuildContext) -> impl Widget<V = Self> {
         ctx.start_inactive();
         NoticeWidget {
             enter_at: ctx.context().frame_time() + DELAY,
@@ -46,7 +46,7 @@ impl View for Notice {
 impl Widget for NoticeWidget {
     type V = Notice;
 
-    fn update<'a>(&mut self, _: &'a Notice, _: &mut DeclContext<'a, '_>) -> UpdateResult {
+    fn update(&mut self, _: &Notice, _: &mut Context) -> UpdateResult {
         // Re-declaration cancels any previous exit, even if no poll runs before the next omission.
         self.exit_at = None;
         UpdateResult::empty()
@@ -82,22 +82,19 @@ impl Widget for NoticeWidget {
 struct Page(Option<Notice>);
 struct PageWidget;
 
-impl Page {
-    fn declare<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) {
-        if let Some(notice) = &self.0 {
-            ctx.child(notice);
-        }
-    }
-}
-
 impl View for Page {
     type ChildData = ();
 
     fn label(&self) -> Option<&str> {
         Some("page")
     }
-    fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
-        self.declare(ctx);
+    fn children<'a>(&'a self, ctx: &mut DeclContext<'a>) {
+        if let Some(notice) = &self.0 {
+            ctx.child(notice);
+        }
+    }
+
+    fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
         PageWidget
     }
 }
@@ -105,8 +102,7 @@ impl View for Page {
 impl Widget for PageWidget {
     type V = Page;
 
-    fn update<'a>(&mut self, page: &'a Page, ctx: &mut DeclContext<'a, '_>) -> UpdateResult {
-        page.declare(ctx);
+    fn update(&mut self, _: &Page, _: &mut Context) -> UpdateResult {
         UpdateResult::empty()
     }
     fn poll(&mut self, info: PollInfo, _: &mut Context) -> Lifecycle {

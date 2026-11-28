@@ -153,9 +153,8 @@ fn oversized_translucent_borders_cover_each_point_once_inside_the_box() {
 
 #[test]
 fn a_replacement_and_its_exiting_predecessor_both_get_their_measured_space() {
-    use matcha_better_tree::context::Context;
+    use matcha_better_tree::context::{BuildContext, Context};
     use matcha_better_tree::metrics::Constraints;
-    use matcha_better_tree::tree::reconcile::DeclContext;
     use matcha_better_tree::widget::{
         Children, Draw, InputResult, Lifecycle, MeasureChildren, PollInfo, UpdateResult, Widget,
     };
@@ -173,13 +172,13 @@ fn a_replacement_and_its_exiting_predecessor_both_get_their_measured_space() {
         fn key(&self) -> Option<u64> {
             Some(self.key)
         }
-        fn build<'a>(&'a self, _: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
+        fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
             self.clone()
         }
     }
     impl Widget for Retained {
         type V = Self;
-        fn update<'a>(&mut self, _: &'a Self, _: &mut DeclContext<'a, '_>) -> UpdateResult {
+        fn update(&mut self, _: &Self, _: &mut Context) -> UpdateResult {
             UpdateResult::empty()
         }
         fn poll(&mut self, _: PollInfo, _: &mut Context) -> Lifecycle {

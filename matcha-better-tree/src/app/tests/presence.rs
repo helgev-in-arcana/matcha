@@ -15,21 +15,18 @@ struct Branch<V> {
     layout_counts: Option<Arc<Mutex<Vec<usize>>>>,
 }
 
-impl<V: View> Branch<V> {
-    fn declare<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) {
+impl<V: View> View for Branch<V> {
+    type ChildData = ();
+    fn children<'a>(&'a self, ctx: &mut DeclContext<'a>) {
         if let Some(child) = &self.child {
             ctx.child(child);
         }
     }
-}
 
-impl<V: View> View for Branch<V> {
-    type ChildData = ();
-    fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
+    fn build(&self, ctx: &mut BuildContext) -> impl Widget<V = Self> {
         if self.enter_at.is_some() {
             ctx.start_inactive();
         }
-        self.declare(ctx);
         BranchWidget::<V> {
             enter_at: self.enter_at,
             exit_at: self.exit_at,
@@ -49,8 +46,7 @@ struct BranchWidget<V> {
 impl<V: View> Widget for BranchWidget<V> {
     type V = Branch<V>;
 
-    fn update<'a>(&mut self, view: &'a Branch<V>, ctx: &mut DeclContext<'a, '_>) -> UpdateResult {
-        view.declare(ctx);
+    fn update(&mut self, _: &Branch<V>, _: &mut Context) -> UpdateResult {
         UpdateResult::empty()
     }
     fn poll(&mut self, info: PollInfo, ctx: &mut Context) -> Lifecycle {

@@ -58,7 +58,7 @@ impl View for Leaf {
         Some(self.key)
     }
 
-    fn build<'a>(&'a self, _: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
+    fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
         self.log.lock().unwrap().builds += 1;
         LeafWidget {
             width: self.natural_width,
@@ -70,7 +70,7 @@ impl View for Leaf {
 impl Widget for LeafWidget {
     type V = Leaf;
 
-    fn update<'a>(&mut self, _: &'a Leaf, _: &mut DeclContext<'a, '_>) -> UpdateResult {
+    fn update(&mut self, _: &Leaf, _: &mut Context) -> UpdateResult {
         UpdateResult::empty()
     }
 
@@ -116,14 +116,6 @@ impl<V, P> Row<V, P> {
     }
 }
 
-impl<V: View, P: Allocation> Row<V, P> {
-    fn declare<'a>(&'a self, ctx: &mut DeclContext<'a, '_, P>) {
-        for (label, child) in &self.slots {
-            ctx.child_with(child, P::from_label(label));
-        }
-    }
-}
-
 struct RowWidget<V, P> {
     log: Arc<Mutex<RowLog>>,
     view_type: PhantomData<fn() -> Row<V, P>>,
@@ -132,8 +124,13 @@ struct RowWidget<V, P> {
 impl<V: View, P: Allocation> View for Row<V, P> {
     type ChildData = P;
 
-    fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_, P>) -> impl Widget<V = Self> {
-        self.declare(ctx);
+    fn children<'a>(&'a self, ctx: &mut DeclContext<'a, P>) {
+        for (label, child) in &self.slots {
+            ctx.child_with(child, P::from_label(label));
+        }
+    }
+
+    fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
         RowWidget::<V, P> {
             log: self.log.clone(),
             view_type: PhantomData,
@@ -144,8 +141,7 @@ impl<V: View, P: Allocation> View for Row<V, P> {
 impl<V: View, P: Allocation> Widget for RowWidget<V, P> {
     type V = Row<V, P>;
 
-    fn update<'a>(&mut self, view: &'a Self::V, ctx: &mut DeclContext<'a, '_, P>) -> UpdateResult {
-        view.declare(ctx);
+    fn update(&mut self, _: &Self::V, _: &mut Context) -> UpdateResult {
         UpdateResult::empty()
     }
 
@@ -316,7 +312,7 @@ fn child_sizing_reads_widget_hints_and_layout_update_invalidates_parent() {
     impl View for HintedLeaf {
         type ChildData = ();
 
-        fn build<'a>(&'a self, _: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
+        fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
             self.log.lock().unwrap().builds += 1;
             self.clone()
         }
@@ -325,7 +321,7 @@ fn child_sizing_reads_widget_hints_and_layout_update_invalidates_parent() {
     impl Widget for HintedLeaf {
         type V = HintedLeaf;
 
-        fn update<'a>(&mut self, view: &'a Self::V, _: &mut DeclContext<'a, '_>) -> UpdateResult {
+        fn update(&mut self, view: &Self::V, _: &mut Context) -> UpdateResult {
             if self.sizing == view.sizing {
                 return UpdateResult::empty();
             }
@@ -362,8 +358,11 @@ fn child_sizing_reads_widget_hints_and_layout_update_invalidates_parent() {
     impl View for SizingReaderParent {
         type ChildData = ();
 
-        fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
+        fn children<'a>(&'a self, ctx: &mut DeclContext<'a>) {
             ctx.child(&self.child);
+        }
+
+        fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
             SizingReaderWidget {
                 seen_grow: Arc::clone(&self.seen_grow),
             }
@@ -373,8 +372,7 @@ fn child_sizing_reads_widget_hints_and_layout_update_invalidates_parent() {
     impl Widget for SizingReaderWidget {
         type V = SizingReaderParent;
 
-        fn update<'a>(&mut self, view: &'a Self::V, ctx: &mut DeclContext<'a, '_>) -> UpdateResult {
-            ctx.child(&view.child);
+        fn update(&mut self, _: &Self::V, _: &mut Context) -> UpdateResult {
             UpdateResult::empty()
         }
 
