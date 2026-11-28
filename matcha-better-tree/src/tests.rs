@@ -226,7 +226,7 @@ fn quarter_turn() -> Matrix4<f32> {
 }
 
 fn child_at(tree: &Tree, parent: NodeId, index: usize) -> NodeId {
-    tree.node_ref(parent).unwrap().child_id(index)
+    tree.node_ref(parent).unwrap().body().child_id(index)
 }
 
 fn with_ctx<R>(env: FrameEnv, services: &mut Services, f: impl FnOnce(&mut Context<'_>) -> R) -> R {
@@ -461,6 +461,7 @@ fn invalidating_layout_preserves_placement_and_recomputes_same_bounds() {
     });
     tree.node_ref_mut(child)
         .unwrap()
+        .caches_mut()
         .invalidate(UpdateResult::LAYOUT);
 
     let inside = with_ctx(FrameEnv::default(), &mut services, |ctx| {
@@ -777,4 +778,37 @@ impl<V: View> Widget for WindowListWidget<V> {
     fn render(&self, _: Bounds, _: &mut Context) -> Draw {
         Draw::default()
     }
+}
+
+#[test]
+fn empty_tree_passes_succeed_cleanly() {
+    let mut tree = Tree::new();
+    let mut services = Services::new();
+    let env = FrameEnv::default();
+
+    assert_eq!(
+        poll::poll(&mut tree, env, &mut services),
+        PollSummary::default()
+    );
+    layout::layout(&mut tree, bounds(), env, &mut services);
+    let scene = render::render(&mut tree, env, &mut services).unwrap();
+    assert!(scene.phases.is_empty());
+    assert!(scene.pixel_masks.is_empty());
+    assert_eq!(
+        input::input(&mut tree, &mouse_event(5.0, 5.0), env, &mut services),
+        InputResult::default()
+    );
+    assert_eq!(
+        input::sync_input_state(&mut tree, env, &mut services),
+        UpdateResult::empty()
+    );
+    assert_eq!(
+        input::window_focus_lost(&mut tree, env, &mut services),
+        UpdateResult::empty()
+    );
+    assert_eq!(
+        input::window_focus_gained(&mut tree, env, &mut services),
+        UpdateResult::empty()
+    );
+    assert_eq!(tree.root(), None);
 }

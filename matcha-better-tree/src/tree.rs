@@ -35,7 +35,7 @@ impl Tree {
     pub fn clear_caches(&mut self, flags: UpdateResult) {
         if !flags.is_empty() {
             for node in self.nodes.values_mut() {
-                node.invalidate(flags);
+                node.caches_mut().invalidate(flags);
             }
         }
     }
@@ -71,7 +71,7 @@ impl Tree {
         let Some(node) = self.nodes.remove(id) else {
             return;
         };
-        for child in node.child_ids().rev() {
+        for child in node.body().child_ids().rev() {
             self.remove_subtree(child, on_remove_window);
         }
         if node.is_window() {
@@ -97,7 +97,7 @@ impl Tree {
         let mut current = Some(id);
         while let Some(id) = current {
             let node = self.node_ref_mut(id).expect("live invalidation target");
-            node.invalidate(flags);
+            node.caches_mut().invalidate(flags);
             if !flags.contains(UpdateResult::LAYOUT) || node.is_window() {
                 break;
             }
@@ -111,6 +111,7 @@ impl Tree {
         if !flags.is_empty() {
             self.node_ref_mut(id)
                 .expect("live invalidation root")
+                .caches_mut()
                 .invalidate(flags);
             self.for_each_child_in_scope(id, |tree, child| {
                 tree.invalidate_caches_from(child, flags);
@@ -132,7 +133,7 @@ impl Tree {
             affected |= tree.invalidate_env_from(child, changed);
         });
         let node = self.node_ref_mut(id).expect("live window content");
-        node.invalidate_env(changed, &mut affected);
+        node.caches_mut().invalidate_env(changed, &mut affected);
         if !node.is_participating() {
             return InvalidatedCaches::empty();
         }
@@ -141,7 +142,7 @@ impl Tree {
 
     pub(crate) fn window_content(&self, window_node: NodeId) -> NodeId {
         let node = self.node_ref(window_node).expect("live window");
-        let mut children = node.child_ids();
+        let mut children = node.body().child_ids();
         let (Some(content), None) = (children.next(), children.next()) else {
             unreachable!("a Window declares exactly one content child");
         };
@@ -162,11 +163,13 @@ impl Tree {
         let child_count = self
             .node_ref(id)
             .expect("live invalidation root")
+            .body()
             .child_count();
         for index in 0..child_count {
             let child = self
                 .node_ref(id)
                 .expect("live invalidation root")
+                .body()
                 .child_id(index);
             if !self.node_ref(child).expect("live child").is_window() {
                 visit(self, child);

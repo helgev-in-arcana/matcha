@@ -413,7 +413,7 @@ fn collect_tab_stops(tree: &Tree, root: NodeId) -> Vec<NodeId> {
         if node.body().focus_policy().is_tab_stop() {
             out.push(id);
         }
-        for child in node.child_ids() {
+        for child in node.body().child_ids() {
             visit(tree, child, out);
         }
     }

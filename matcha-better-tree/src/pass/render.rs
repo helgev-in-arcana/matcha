@@ -73,7 +73,7 @@ fn check_render_layout(tree: &Tree, id: NodeId) -> Result<(), RenderError> {
     if !node.has_current_layout() {
         return Err(RenderError::LayoutRequired);
     }
-    for child in node.child_ids() {
+    for child in node.body().child_ids() {
         check_render_layout(tree, child)?;
     }
     Ok(())
@@ -93,7 +93,7 @@ fn render_node(
     }
     let placement = node.placement().expect("layout validated before rendering");
     let world = parent_transform * placement.affine();
-    let child_count = node.child_count();
+    let child_count = node.body().child_count();
 
     let draw = node.cached_or_render(placement.bounds(), |widget, bounds| {
         let (draw, reads) = ctx.observe_env_reads(|ctx| widget.render(bounds, ctx));
@@ -107,6 +107,7 @@ fn render_node(
         let child = tree
             .node_ref(id)
             .expect("live render tree")
+            .body()
             .child_id_at_z_order_index(index);
         render_node(tree, child, world, subtree_mask, ctx, scene)?;
     }

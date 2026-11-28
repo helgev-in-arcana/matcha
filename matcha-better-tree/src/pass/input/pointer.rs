@@ -515,8 +515,9 @@ fn z_order_path(tree: &Tree, root: NodeId, id: NodeId) -> SmallVec<[usize; 8]> {
         let Some(parent) = tree.node_ref(parent_id) else {
             break;
         };
-        if let Some(rank) =
-            (0..parent.child_count()).find(|&idx| parent.child_id_at_z_order_index(idx) == current)
+        let parent_body = parent.body();
+        if let Some(rank) = (0..parent_body.child_count())
+            .find(|&idx| parent_body.child_id_at_z_order_index(idx) == current)
         {
             path.push(rank);
         }

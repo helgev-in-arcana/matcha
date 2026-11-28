@@ -103,7 +103,7 @@ impl<'a, P: PartialEq> Declaration<'a, P> {
     /// Only participating children affect the parent's layout, even though every retained
     /// child receives its declaration updates.
     fn finish(
-        mut self,
+        self,
         tree: &mut Tree,
         rec: &mut ReconcileCtx<'_>,
         links: &mut Vec<ChildLink<P>>,
@@ -112,12 +112,12 @@ impl<'a, P: PartialEq> Declaration<'a, P> {
             if let Some(mut scope) = rec.enter_window(self.current, spec) {
                 return self.reconcile_children(tree, &mut scope.context(), links, false);
             }
-            for queued in self.queued.drain(..) {
-                if let Some(old) = queued.existing {
-                    self.old_children.push(old);
-                }
+            let matched = self.queued.into_iter().filter_map(|child| child.existing);
+            for old in self.old_children.into_iter().chain(matched) {
+                tree.remove_subtree(old.node, &mut |id| rec.host().remove_window(id));
             }
-            return self.reconcile_children(tree, rec, links, false);
+            links.clear();
+            return false;
         }
         // Retirees need their old parent properties. A newly built or replaced parent
         // has no links of its own, even when it inherits matching candidates.
@@ -376,7 +376,7 @@ impl Tree {
             node.revive_if_needed(rec.can_poll());
             node.set_identity(view.label(), view.ui_key());
             node.restore_body(body);
-            node.invalidate(result);
+            node.caches_mut().invalidate(result);
             // A native window's content cannot affect its parent's size.
             Reconciled {
                 node: id,
@@ -440,7 +440,7 @@ impl Tree {
             node.mark_active_children_changed();
         }
         if child_removed || layout_changed {
-            node.invalidate(UpdateResult::LAYOUT);
+            node.caches_mut().invalidate(UpdateResult::LAYOUT);
             return node.is_participating();
         }
         false

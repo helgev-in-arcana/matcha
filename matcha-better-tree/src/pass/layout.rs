@@ -24,9 +24,9 @@ impl ChildLayout for ChildGeometry {
         constraints: Constraints,
         ctx: &mut Context,
     ) -> Measured {
-        let node = tree.node_ref_mut(id).expect("live measured node");
+        let node = tree.node_ref(id).expect("live measured node");
         let env = ctx.geometry_environment();
-        if let Some((measured, dependencies)) = node.cached_measure(constraints, &env) {
+        if let Some((measured, dependencies)) = node.caches().cached_measure(constraints, &env) {
             self.dependencies |= dependencies;
             return measured;
         }
@@ -39,7 +39,8 @@ impl ChildLayout for ChildGeometry {
             .node_ref_mut(id)
             .expect("tree cannot be changed during measurement");
         let dependencies = reads | geometry.dependencies;
-        node.store_measure(constraints, env, measured, dependencies);
+        node.caches_mut()
+            .store_measure(constraints, env, measured, dependencies);
         self.dependencies |= dependencies;
         measured
     }
@@ -114,7 +115,7 @@ fn layout_node(tree: &mut Tree, id: NodeId, position: Position, ctx: &mut Contex
 
     // Movement changes placement but does not invalidate the children's local layout.
     let env = ctx.geometry_environment();
-    if let Some(dependencies) = node.cached_layout(position.bounds, &env) {
+    if let Some(dependencies) = node.caches().cached_layout(position.bounds, &env) {
         return dependencies;
     }
 
@@ -126,6 +127,7 @@ fn layout_node(tree: &mut Tree, id: NodeId, position: Position, ctx: &mut Contex
         .node_ref_mut(id)
         .expect("tree cannot be changed during layout");
     let dependencies = reads | geometry.dependencies;
-    node.store_layout(position.bounds, env, dependencies);
+    node.caches_mut()
+        .store_layout(position.bounds, env, dependencies);
     dependencies
 }

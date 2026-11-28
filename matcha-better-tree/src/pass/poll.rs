@@ -112,8 +112,10 @@ fn poll_node(
     if children_changed || polled.entered {
         polled.work.update |= UpdateResult::LAYOUT;
     }
-    node.invalidate_env(changed, &mut polled.env_update);
-    node.invalidate(local_update | (polled.work.update & UpdateResult::LAYOUT));
+    node.caches_mut()
+        .invalidate_env(changed, &mut polled.env_update);
+    node.caches_mut()
+        .invalidate(local_update | (polled.work.update & UpdateResult::LAYOUT));
     polled.work.update |= local_update;
     polled.work.next_poll = polled.work.next_poll.merge(local_poll);
     // Hidden widgets still invalidate their own caches and wake the window.

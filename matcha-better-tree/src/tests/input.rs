@@ -1209,6 +1209,87 @@ fn exclusive_capture_routes_outside_and_across_left_suppresses_hover_keeps_curso
 }
 
 #[test]
+fn captured_release_under_fractional_dpi_matches_normal_hit_test_local_coordinates() {
+    let log = Arc::default();
+    let leaf = InputView::node(3, &log, vec![])
+        .with_bounds(10.0, 10.0)
+        .with_offset(2.4, 0.0)
+        .with_on_input(|ev| {
+            let is_press = matches!(
+                ev.event(),
+                DeviceEventData::MouseInput {
+                    event: Some(MouseInput::Click {
+                        click_state: ElementState::Pressed(_),
+                        ..
+                    }),
+                    ..
+                }
+            );
+            InputResult {
+                capture: if is_press {
+                    PointerCapture::Exclusive
+                } else {
+                    PointerCapture::None
+                },
+                ..InputResult::default()
+            }
+        });
+    let parent = InputView::node(2, &log, vec![leaf])
+        .with_policy(HitPolicy::PASSTHROUGH)
+        .with_offset(-1.6, 0.0);
+    let root = InputView::node(1, &log, vec![parent]).with_policy(HitPolicy::PASSTHROUGH);
+
+    let mut tree = ready(&root);
+    let mut services = Services::new();
+    let env = FrameEnv::default();
+
+    // Physical X = 1.0 at 1.25 DPI => logical X = 0.8 = -1.6 + 2.4 => local X = 0.0 on leaf.
+    let press = crate::dpi::scale_device_event_to_logical(
+        &mouse_click_event(
+            1.0,
+            5.0,
+            PhysicalMouseButton::Left,
+            ElementState::Pressed(1),
+        ),
+        1.25,
+    );
+    let _ = input::input(&mut tree, &press, env, &mut services);
+    let press_pos = log
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|d| d.key == 3 && !d.preview)
+        .and_then(|d| d.mouse)
+        .expect("leaf receives normal press");
+    assert_eq!(press_pos[0], 0.0);
+
+    log.lock().unwrap().clear();
+    let release = crate::dpi::scale_device_event_to_logical(
+        &mouse_click_event(
+            1.0,
+            5.0,
+            PhysicalMouseButton::Left,
+            ElementState::Released(1),
+        ),
+        1.25,
+    );
+    let _ = input::input(&mut tree, &release, env, &mut services);
+    let release_pos = log
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|d| d.key == 3 && !d.preview)
+        .and_then(|d| d.mouse)
+        .expect("leaf receives captured release via deliver_direct");
+    assert!(
+        release_pos[0] >= 0.0,
+        "expected >= 0.0, got {}",
+        release_pos[0]
+    );
+    assert_eq!(release_pos, press_pos);
+}
+
+#[test]
 fn exclusive_capture_steals_from_shared_with_capture_lost_and_deepest_wins() {
     let log = Arc::default();
     let notes = Arc::default();
@@ -1951,6 +2032,151 @@ fn context_focus_requests_work_in_input_poll_update_and_are_noop_in_layout_rende
             (2, FocusPresence::None, FocusReason::Programmatic),
         ]
     );
+}
+
+#[test]
+fn reentrant_focus_requests_in_notify_drain_cleanly_and_respect_cycle_bound() {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Mode {
+        Oscillate,
+        ReleaseOnWindowLost,
+    }
+
+    #[derive(Clone)]
+    struct ReentrantView {
+        mode: Mode,
+        notes: Arc<Mutex<Vec<FocusPresence>>>,
+    }
+
+    struct ReentrantWidget {
+        view: ReentrantView,
+    }
+
+    impl View for ReentrantView {
+        type ChildData = ();
+
+        fn build<'a>(&'a self, _: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
+            ReentrantWidget { view: self.clone() }
+        }
+    }
+
+    impl Widget for ReentrantWidget {
+        type V = ReentrantView;
+
+        fn update<'a>(&mut self, view: &'a Self::V, _: &mut DeclContext<'a, '_>) -> UpdateResult {
+            self.view = view.clone();
+            UpdateResult::empty()
+        }
+
+        fn focus_policy(&self) -> FocusPolicy {
+            FocusPolicy::FOCUSABLE
+        }
+
+        fn hit_policy(&self) -> HitPolicy {
+            HitPolicy::OPAQUE
+        }
+
+        fn notify(&mut self, event: WidgetEvent, ctx: &mut Context) -> UpdateResult {
+            let WidgetEvent::FocusChanged { presence, .. } = event else {
+                return UpdateResult::empty();
+            };
+            self.view.notes.lock().unwrap().push(presence);
+            match (self.view.mode, presence) {
+                (Mode::Oscillate, FocusPresence::Direct) => ctx.release_focus(),
+                (Mode::Oscillate, FocusPresence::None) => ctx.request_focus(),
+                (Mode::ReleaseOnWindowLost, FocusPresence::None) => ctx.release_focus(),
+                _ => {}
+            }
+            UpdateResult::empty()
+        }
+
+        fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
+            Measured::exact(bounds())
+        }
+
+        fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}
+
+        fn render(&self, _: Bounds, _: &mut Context) -> Draw {
+            Draw::default()
+        }
+    }
+
+    let env = FrameEnv::default();
+
+    // 1. Self-oscillating notify() (`Direct -> release_focus`, `None -> request_focus`) terminates
+    // at MAX_FOCUS_STEPS (8 drain iterations after the initial pointer press) without looping.
+    let osc_notes = Arc::default();
+    let mut osc_tree = Tree::new();
+    let mut osc_services = Services::new();
+    osc_tree.update(
+        &ReentrantView {
+            mode: Mode::Oscillate,
+            notes: Arc::clone(&osc_notes),
+        },
+        env,
+        &mut osc_services,
+    );
+    layout::layout(&mut osc_tree, bounds(), env, &mut osc_services);
+    let _ = input::input(
+        &mut osc_tree,
+        &mouse_click_event(
+            5.0,
+            5.0,
+            PhysicalMouseButton::Left,
+            ElementState::Pressed(1),
+        ),
+        env,
+        &mut osc_services,
+    );
+    assert_eq!(
+        *osc_notes.lock().unwrap(),
+        vec![
+            FocusPresence::Direct,
+            FocusPresence::None,
+            FocusPresence::Direct,
+            FocusPresence::None,
+            FocusPresence::Direct,
+            FocusPresence::None,
+            FocusPresence::Direct,
+            FocusPresence::None,
+            FocusPresence::Direct,
+        ]
+    );
+
+    // 2. Re-entrant release_focus() inside FocusChanged(None) during window_focus_lost drains cleanly
+    // and clears retained logical focus so window_focus_gained does not restore it.
+    let lost_notes = Arc::default();
+    let mut lost_tree = Tree::new();
+    let mut lost_services = Services::new();
+    lost_tree.update(
+        &ReentrantView {
+            mode: Mode::ReleaseOnWindowLost,
+            notes: Arc::clone(&lost_notes),
+        },
+        env,
+        &mut lost_services,
+    );
+    layout::layout(&mut lost_tree, bounds(), env, &mut lost_services);
+    let _ = input::input(
+        &mut lost_tree,
+        &mouse_click_event(
+            5.0,
+            5.0,
+            PhysicalMouseButton::Left,
+            ElementState::Pressed(1),
+        ),
+        env,
+        &mut lost_services,
+    );
+    assert_eq!(*lost_notes.lock().unwrap(), vec![FocusPresence::Direct]);
+
+    lost_notes.lock().unwrap().clear();
+    let _ = input::window_focus_lost(&mut lost_tree, env, &mut lost_services);
+    assert_eq!(*lost_notes.lock().unwrap(), vec![FocusPresence::None]);
+
+    lost_notes.lock().unwrap().clear();
+    let _ = input::window_focus_gained(&mut lost_tree, env, &mut lost_services);
+    assert!(lost_notes.lock().unwrap().is_empty());
 }
 
 #[test]

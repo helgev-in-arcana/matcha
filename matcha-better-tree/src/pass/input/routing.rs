@@ -72,8 +72,9 @@ fn hit_path_from_leaf(
         return None;
     }
 
-    for index in (0..node.child_count()).rev() {
-        let child = node.child_id_at_z_order_index(index);
+    let body = node.body();
+    for index in (0..body.child_count()).rev() {
+        let child = body.child_id_at_z_order_index(index);
         if let Some(mut path) = hit_path_from_leaf(tree, child, point, &mut scoped) {
             path.push(id);
             return Some(path);
