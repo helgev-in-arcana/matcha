@@ -12,7 +12,7 @@ use matcha_better_tree::{
     pass::{layout::layout, poll::poll, render::render},
     services::Services,
     tree::{Tree, reconcile::DeclContext},
-    widget::{Children, Draw, InputResult, UpdateResult, View, Widget},
+    widget::{Children, Draw, InputResult, MeasureChildren, UpdateResult, View, Widget},
 };
 use matcha_better_tree_widgets::{
     AlignItems, ColorRect, Column, Container, DynView, Image, JustifyContent, Length, ObjectFit,
@@ -138,7 +138,7 @@ impl Widget for WrappableWidget {
         false
     }
 
-    fn measure(&self, c: Constraints, _: Children<'_>, _: &mut Context) -> Measured {
+    fn measure(&self, c: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
         let inner = self.sizing.content_constraints(c);
         let width = self.pref_w.min(inner.max_x()).max(self.min_w.min(inner.max_x()));
         let lines = (self.pref_w / width.max(1.0)).ceil().max(1.0);

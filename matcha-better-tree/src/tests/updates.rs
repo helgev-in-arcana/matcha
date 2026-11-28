@@ -45,9 +45,6 @@ struct NodeWidget {
 
 impl View for NodeView {
     type ChildData = ();
-    fn label(&self) -> Option<&str> {
-        None
-    }
     fn key(&self) -> Option<u64> {
         Some(self.key)
     }
@@ -75,13 +72,10 @@ impl Widget for NodeWidget {
             UpdateResult::empty()
         }
     }
-    fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputResult {
-        InputResult::default()
-    }
     fn measure(
         &self,
         constraints: Constraints,
-        mut children: Children<'_>,
+        mut children: MeasureChildren<'_>,
         ctx: &mut Context,
     ) -> Measured {
         self.calls.lock().unwrap().measures += 1;
@@ -108,10 +102,7 @@ impl Widget for NodeWidget {
         });
     }
     fn render(&self, _: Bounds, _: &mut Context) -> Draw {
-        Draw {
-            color: SmallVec::new(),
-            mask: None,
-        }
+        Draw::default()
     }
 }
 
@@ -379,9 +370,6 @@ struct AlternateWidget(f32);
 
 impl View for AlternateView {
     type ChildData = ();
-    fn label(&self) -> Option<&str> {
-        None
-    }
     fn key(&self) -> Option<u64> {
         Some(self.key)
     }
@@ -401,10 +389,7 @@ impl Widget for AlternateWidget {
             UpdateResult::empty()
         }
     }
-    fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputResult {
-        InputResult::default()
-    }
-    fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Measured {
+    fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
         Measured::exact(Bounds {
             x: self.0,
             ..bounds()
@@ -412,10 +397,7 @@ impl Widget for AlternateWidget {
     }
     fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}
     fn render(&self, _: Bounds, _: &mut Context) -> Draw {
-        Draw {
-            color: SmallVec::new(),
-            mask: None,
-        }
+        Draw::default()
     }
 }
 
@@ -443,65 +425,50 @@ fn same_key_type_rebuild_reports_layout_change_and_bumps_generation_at_reused_sl
     assert_eq!(warm(&mut tree, root).x, 20.0);
 }
 
+struct DynHost(Vec<DynView>);
+struct DynHostWidget;
+
+impl View for DynHost {
+    type ChildData = ();
+
+    fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
+        for child in &self.0 {
+            ctx.child_dyn(child);
+        }
+        DynHostWidget
+    }
+}
+
+impl Widget for DynHostWidget {
+    type V = DynHost;
+
+    fn update<'a>(&mut self, view: &'a Self::V, ctx: &mut DeclContext<'a, '_>) -> UpdateResult {
+        for child in &view.0 {
+            ctx.child_dyn(child);
+        }
+        UpdateResult::empty()
+    }
+
+    fn measure(
+        &self,
+        constraints: Constraints,
+        mut children: MeasureChildren<'_>,
+        ctx: &mut Context,
+    ) -> Measured {
+        let mut total = 0.0;
+        children.for_each(|_, mut child| total += child.measure_size(constraints, ctx).x);
+        Measured::exact(Bounds::xy(total, 10.0))
+    }
+
+    fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}
+
+    fn render(&self, _: Bounds, _: &mut Context) -> Draw {
+        Draw::default()
+    }
+}
+
 #[test]
 fn dyn_view_preserves_identity_and_replaces_on_type_change_at_same_key() {
-    struct DynHost(Vec<DynView>);
-    struct DynHostWidget;
-
-    impl View for DynHost {
-        type ChildData = ();
-
-        fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
-            for child in &self.0 {
-                ctx.child_dyn(child);
-            }
-            DynHostWidget
-        }
-    }
-
-    impl Widget for DynHostWidget {
-        type V = DynHost;
-
-        fn update<'a>(&mut self, view: &'a Self::V, ctx: &mut DeclContext<'a, '_>) -> UpdateResult {
-            for child in &view.0 {
-                ctx.child_dyn(child);
-            }
-            UpdateResult::empty()
-        }
-
-        fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputResult {
-            InputResult::default()
-        }
-
-        fn measure(
-            &self,
-            constraints: Constraints,
-            mut children: Children<'_>,
-            ctx: &mut Context,
-        ) -> Measured {
-            let mut total = 0.0;
-            children.for_each(|_, mut child| total += child.measure_size(constraints, ctx).x);
-            Measured::exact(Bounds::xy(total, 10.0))
-        }
-
-        fn layout(&self, _: Bounds, mut children: Children<'_>, ctx: &mut Context) {
-            children.for_each(|_, mut child| {
-                let bounds = child.measure_size(Constraints::default(), ctx);
-                child.layout(
-                    Position {
-                        bounds,
-                        affine: Matrix4::identity(),
-                    },
-                    ctx,
-                );
-            });
-        }
-
-        fn render(&self, _: Bounds, _: &mut Context) -> Draw {
-            Draw::default()
-        }
-    }
-
     let calls_a = Arc::new(Mutex::new(Calls::default()));
     let calls_b = Arc::new(Mutex::new(Calls::default()));
     let node = |key, width, calls: &Arc<Mutex<Calls>>| NodeView {
@@ -609,68 +576,12 @@ fn root_type_replacement_bumps_generation_and_reparents_surviving_children() {
 
 #[test]
 fn retiring_sibling_stays_anchored_before_type_replaced_successor() {
-    struct Host(Vec<DynView>);
-    struct HostWidget;
-    impl View for Host {
-        type ChildData = ();
-        fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
-            for child in &self.0 {
-                ctx.child_dyn(child);
-            }
-            HostWidget
-        }
-    }
-    impl Widget for HostWidget {
-        type V = Host;
-        fn update<'a>(&mut self, view: &'a Self::V, ctx: &mut DeclContext<'a, '_>) -> UpdateResult {
-            for child in &view.0 {
-                ctx.child_dyn(child);
-            }
-            UpdateResult::empty()
-        }
-        fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Measured {
-            Measured::default()
-        }
-        fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}
-        fn render(&self, _: Bounds, _: &mut Context) -> Draw {
-            Draw::default()
-        }
-    }
-
-    struct StickyView(u64);
-    struct StickyWidget;
-    impl View for StickyView {
-        type ChildData = ();
-        fn key(&self) -> Option<u64> {
-            Some(self.0)
-        }
-        fn build<'a>(&'a self, _: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
-            StickyWidget
-        }
-    }
-    impl Widget for StickyWidget {
-        type V = StickyView;
-        fn update<'a>(&mut self, _: &'a Self::V, _: &mut DeclContext<'a, '_>) -> UpdateResult {
-            UpdateResult::empty()
-        }
-        fn poll(&mut self, _: PollInfo, _: &mut Context) -> Lifecycle {
-            Lifecycle::default()
-        }
-        fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Measured {
-            Measured::default()
-        }
-        fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}
-        fn render(&self, _: Bounds, _: &mut Context) -> Draw {
-            Draw::default()
-        }
-    }
-
     let mut tree = Tree::new();
     let mut services = Services::new();
     let env = FrameEnv::default();
     tree.update(
-        &Host(vec![
-            DynView::new(StickyView(1)),
+        &DynHost(vec![
+            DynView::new(NodeView::new(1, 10.0, vec![])),
             DynView::new(NodeView::new(2, 10.0, vec![])),
             DynView::new(NodeView::new(3, 10.0, vec![])),
         ]),
@@ -684,7 +595,7 @@ fn retiring_sibling_stays_anchored_before_type_replaced_successor() {
 
     // Omit key 1 (starts retiring) while simultaneously type-replacing key 2.
     tree.update(
-        &Host(vec![
+        &DynHost(vec![
             DynView::new(AlternateView { key: 2, width: 20.0 }),
             DynView::new(NodeView::new(3, 10.0, vec![])),
         ]),
@@ -700,4 +611,39 @@ fn retiring_sibling_stays_anchored_before_type_replaced_successor() {
     assert_eq!(children[1].index(), old_anchor.index());
     assert_eq!(children[1].generation(), old_anchor.generation() + 1);
     assert_eq!(children[2], tail_id);
+}
+
+#[test]
+fn unkeyed_siblings_follow_type_order_and_cannot_revive_a_retiring_instance() {
+    let mut tree = Tree::new();
+    let mut services = Services::new();
+    let a = Arc::default();
+    let b = Arc::default();
+    let probe = |trace: &Arc<_>| DynView::new(ProbeView(Arc::clone(trace)));
+    let container = || {
+        DynView::new(ContainerView {
+            child: ProbeView(Arc::default()),
+            child_position: position(Matrix4::identity()),
+        })
+    };
+    let mut declare = |tree: &mut Tree, children| {
+        tree.update(&DynHost(children), FrameEnv::default(), &mut services);
+    };
+
+    declare(&mut tree, vec![probe(&a), container(), probe(&b)]);
+    let root = tree.root().unwrap();
+    let first = child_at(&tree, root, 0);
+    let container_id = child_at(&tree, root, 1);
+    let second = child_at(&tree, root, 2);
+
+    declare(&mut tree, vec![container(), probe(&b), probe(&a)]);
+    let children = |tree: &Tree| tree.node_ref(root).unwrap().child_ids().collect::<Vec<_>>();
+    assert_eq!(children(&tree), [container_id, first, second]);
+
+    declare(&mut tree, vec![container(), probe(&b)]);
+    declare(&mut tree, vec![container(), probe(&b), probe(&a)]);
+    let fresh = child_at(&tree, root, 2);
+    assert_ne!(fresh, second);
+    assert_eq!(children(&tree), [container_id, first, fresh, second]);
+    assert!(tree.node_ref(second).unwrap().is_exiting());
 }

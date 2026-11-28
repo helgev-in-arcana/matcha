@@ -1,82 +1,44 @@
-//! Per-scope OS platform state (cursor icon, IME settings) and shared application services.
+//! Cursor and IME settings for a single host window, including the last values issued to the OS.
 
-use std::any::{Any, TypeId};
-use std::collections::HashMap;
-use std::sync::{Arc, OnceLock};
-
-use matcha_window::clipboard::Clipboard;
 use matcha_window::window::{CursorIcon, Window};
 
 use crate::dpi::{scale_ime_cursor_area, window_scale_factor};
 
+/// A focused widget accepts IME. Its optional caret rectangle is in window-logical pixels.
 #[derive(Default)]
-struct Synced<T> {
-    current: T,
-    pushed: T,
-}
-
-impl<T: Copy + PartialEq> Synced<T> {
-    fn get(&self) -> T {
-        self.current
-    }
-
-    fn set(&mut self, value: T) {
-        self.current = value;
-    }
-
-    fn take_change(&mut self) -> Option<T> {
-        (self.current != self.pushed).then(|| {
-            self.pushed = self.current;
-            self.current
-        })
-    }
-
-    #[cfg(test)]
-    fn pushed(&self) -> T {
-        self.pushed
-    }
+pub struct WindowIme {
+    pub cursor_area: Option<([f32; 2], [f32; 2])>,
 }
 
 #[derive(Default)]
 pub struct PlatformState {
-    cursor_icon: Synced<CursorIcon>,
-    ime_allowed: Synced<bool>,
-    // Logical IME cursor area authored by widgets.
-    ime_cursor_area: Option<([f32; 2], [f32; 2])>,
+    cursor_icon: CursorIcon,
+    ime: Option<WindowIme>,
+    pushed_cursor_icon: CursorIcon,
+    pushed_ime_allowed: bool,
     // Last physical IME cursor area pushed to the OS window (to re-push when DPI changes).
     pushed_ime_cursor_area: Option<([f32; 2], [f32; 2])>,
 }
 
 impl PlatformState {
     pub fn cursor_icon(&self) -> CursorIcon {
-        self.cursor_icon.get()
+        self.cursor_icon
     }
 
     pub fn set_cursor_icon(&mut self, icon: CursorIcon) {
-        self.cursor_icon.set(icon);
+        self.cursor_icon = icon;
     }
 
     pub fn is_ime_allowed(&self) -> bool {
-        self.ime_allowed.get()
+        self.ime.is_some()
     }
 
-    pub fn set_ime_state(&mut self, allowed: bool, cursor_area: Option<([f32; 2], [f32; 2])>) {
-        self.ime_allowed.set(allowed);
-        self.ime_cursor_area = if allowed { cursor_area } else { None };
+    pub fn set_ime(&mut self, ime: Option<WindowIme>) {
+        self.ime = ime;
     }
 
     pub fn ime_cursor_area(&self) -> Option<([f32; 2], [f32; 2])> {
-        self.ime_cursor_area
-    }
-
-    #[cfg(test)]
-    pub fn set_ime_allowed(&mut self, allowed: bool) {
-        self.ime_allowed.set(allowed);
-    }
-
-    #[cfg(test)]
-    pub fn set_ime_cursor_area(&mut self, position: [f32; 2], size: [f32; 2]) {
-        self.ime_cursor_area = Some((position, size));
+        self.ime.as_ref()?.cursor_area
     }
 
     pub fn take_ime_cursor_area_push(
@@ -84,10 +46,7 @@ impl PlatformState {
         allowed_changed: bool,
         scale_factor: f64,
     ) -> Option<([f32; 2], [f32; 2])> {
-        if !self.ime_allowed.get() {
-            return None;
-        }
-        let (pos, size) = self.ime_cursor_area?;
+        let (pos, size) = self.ime_cursor_area()?;
         let physical = scale_ime_cursor_area(pos, size, scale_factor);
         if !allowed_changed && self.pushed_ime_cursor_area == Some(physical) {
             return None;
@@ -98,13 +57,16 @@ impl PlatformState {
 
     /// Apply pending platform changes and remember which values were issued.
     pub fn sync_to_window(&mut self, window: &Window) {
-        if let Some(icon) = self.cursor_icon.take_change() {
-            window.set_cursor_icon(icon);
+        if self.cursor_icon != self.pushed_cursor_icon {
+            self.pushed_cursor_icon = self.cursor_icon;
+            window.set_cursor_icon(self.cursor_icon);
         }
 
-        let allowed_changed = self.ime_allowed.take_change().is_some();
+        let allowed = self.is_ime_allowed();
+        let allowed_changed = self.pushed_ime_allowed != allowed;
         if allowed_changed {
-            window.set_ime_allowed(self.ime_allowed.get());
+            self.pushed_ime_allowed = allowed;
+            window.set_ime_allowed(allowed);
         }
 
         if let Some((pos, size)) =
@@ -116,57 +78,17 @@ impl PlatformState {
 
     #[cfg(test)]
     pub fn pushed_cursor_icon(&self) -> CursorIcon {
-        self.cursor_icon.pushed()
+        self.pushed_cursor_icon
     }
 
     #[cfg(test)]
     pub fn pushed_ime_allowed(&self) -> bool {
-        self.ime_allowed.pushed()
+        self.pushed_ime_allowed
     }
 
     #[cfg(test)]
     pub fn pushed_ime_cursor_area(&self) -> Option<([f32; 2], [f32; 2])> {
         self.pushed_ime_cursor_area
-    }
-}
-
-#[derive(Default)]
-pub struct SharedServices {
-    clipboard: OnceLock<Clipboard>,
-    resources: HashMap<TypeId, Arc<dyn Any + Send + Sync>>,
-}
-
-impl SharedServices {
-    pub fn clipboard(&self) -> &Clipboard {
-        self.clipboard.get_or_init(Clipboard::new)
-    }
-
-    pub fn insert_resource<R: Any + Send + Sync>(&mut self, resource: R) -> Arc<R> {
-        let arc = Arc::new(resource);
-        self.resources.insert(
-            TypeId::of::<R>(),
-            Arc::clone(&arc) as Arc<dyn Any + Send + Sync>,
-        );
-        arc
-    }
-
-    pub fn resource<R: Any + Send + Sync>(&self) -> Option<Arc<R>> {
-        self.resources
-            .get(&TypeId::of::<R>())
-            .and_then(|entry| Arc::clone(entry).downcast::<R>().ok())
-    }
-
-    pub fn get_or_init_resource<R: Any + Send + Sync>(
-        &mut self,
-        init: impl FnOnce() -> R,
-    ) -> Arc<R> {
-        let entry = self
-            .resources
-            .entry(TypeId::of::<R>())
-            .or_insert_with(|| Arc::new(init()));
-        Arc::clone(entry)
-            .downcast::<R>()
-            .expect("resource entry matches TypeId::of::<R>()")
     }
 }
 
@@ -177,12 +99,12 @@ mod tests {
     #[test]
     fn ime_cursor_area_stays_logical_and_repushes_physical_coords_when_dpi_changes() {
         let mut platform = PlatformState::default();
-        platform.set_ime_cursor_area([10.0, 20.0], [30.0, 40.0]);
-        assert_eq!(platform.ime_cursor_area(), Some(([10.0, 20.0], [30.0, 40.0])));
         // Disabled IME does not emit updates.
         assert_eq!(platform.take_ime_cursor_area_push(false, 1.0), None);
 
-        platform.set_ime_allowed(true);
+        platform.set_ime(Some(WindowIme {
+            cursor_area: Some(([10.0, 20.0], [30.0, 40.0])),
+        }));
         assert_eq!(
             platform.take_ime_cursor_area_push(true, 1.0),
             Some(([10.0, 20.0], [30.0, 40.0]))

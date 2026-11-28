@@ -70,14 +70,10 @@ impl Widget for RenderTestWidget {
         UpdateResult::RENDER
     }
 
-    fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputResult {
-        InputResult::default()
-    }
-
     fn measure(
         &self,
         _: Constraints,
-        mut children: Children<'_, Matrix4<f32>>,
+        mut children: MeasureChildren<'_, Matrix4<f32>>,
         ctx: &mut Context,
     ) -> Measured {
         children.for_each(|_, mut child| {
@@ -96,6 +92,13 @@ impl Widget for RenderTestWidget {
         self.render_calls.fetch_add(1, Ordering::Relaxed);
         self.draw.clone()
     }
+}
+
+fn laid_out_tree(view: &RenderTestView, env: FrameEnv, services: &mut Services) -> Tree {
+    let mut tree = Tree::new();
+    tree.update(view, env, services);
+    layout::layout(&mut tree, bounds(), env, services);
+    tree
 }
 
 fn dummy_mesh() -> MeshSource {
@@ -176,9 +179,7 @@ fn per_color_masks_compose_under_draw_mask_without_leaking_to_siblings_or_childr
 
     let env = FrameEnv::default();
     let mut services = Services::new();
-    let mut tree = Tree::new();
-    tree.update(&view, env, &mut services);
-    layout::layout(&mut tree, bounds(), env, &mut services);
+    let mut tree = laid_out_tree(&view, env, &mut services);
     let scene = render::render(&mut tree, env, &mut services).unwrap();
 
     // Expected pixel_masks order:
@@ -242,9 +243,7 @@ fn shared_mask_source_across_colors_reuses_managed_mask_id_in_scene() {
     let view = RenderTestView::new(1, draw);
     let env = FrameEnv::default();
     let mut services = Services::new();
-    let mut tree = Tree::new();
-    tree.update(&view, env, &mut services);
-    layout::layout(&mut tree, bounds(), env, &mut services);
+    let mut tree = laid_out_tree(&view, env, &mut services);
     let scene = render::render(&mut tree, env, &mut services).unwrap();
 
     assert_eq!(scene.pixel_masks.len(), 2);
@@ -275,9 +274,7 @@ fn reads_backdrop_splits_phases_mid_widget_and_reuses_empty_leading_phase() {
             mask: None,
         },
     );
-    let mut leading_tree = Tree::new();
-    leading_tree.update(&leading_view, env, &mut services);
-    layout::layout(&mut leading_tree, bounds(), env, &mut services);
+    let mut leading_tree = laid_out_tree(&leading_view, env, &mut services);
     let leading_scene = render::render(&mut leading_tree, env, &mut services).unwrap();
     let leading_phases: Vec<Vec<f32>> = leading_scene
         .phases
@@ -300,9 +297,7 @@ fn reads_backdrop_splits_phases_mid_widget_and_reuses_empty_leading_phase() {
             mask: None,
         },
     );
-    let mut mid_tree = Tree::new();
-    mid_tree.update(&mid_view, env, &mut services);
-    layout::layout(&mut mid_tree, bounds(), env, &mut services);
+    let mut mid_tree = laid_out_tree(&mid_view, env, &mut services);
     let mid_scene = render::render(&mut mid_tree, env, &mut services).unwrap();
     let mid_phases: Vec<Vec<f32>> = mid_scene
         .phases
@@ -352,9 +347,7 @@ fn reads_backdrop_refreshes_texture_id_per_scene_while_keeping_draw_and_child_ca
 
     let env = FrameEnv::default();
     let mut services = Services::new();
-    let mut tree = Tree::new();
-    tree.update(&parent_view, env, &mut services);
-    layout::layout(&mut tree, bounds(), env, &mut services);
+    let mut tree = laid_out_tree(&parent_view, env, &mut services);
 
     let scene1 = render::render(&mut tree, env, &mut services).unwrap();
     let scene2 = render::render(&mut tree, env, &mut services).unwrap();
@@ -418,9 +411,7 @@ fn per_object_backdrop_texture_splits_phase_without_per_scene_id_churn() {
 
     let env = FrameEnv::default();
     let mut services = Services::new();
-    let mut tree = Tree::new();
-    tree.update(&view, env, &mut services);
-    layout::layout(&mut tree, bounds(), env, &mut services);
+    let mut tree = laid_out_tree(&view, env, &mut services);
 
     let scene1 = render::render(&mut tree, env, &mut services).unwrap();
     let scene2 = render::render(&mut tree, env, &mut services).unwrap();

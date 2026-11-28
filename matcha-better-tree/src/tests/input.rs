@@ -235,7 +235,7 @@ impl Widget for InputWidget {
     fn measure(
         &self,
         constraints: Constraints,
-        mut children: Children<'_, Position>,
+        mut children: MeasureChildren<'_, Position>,
         ctx: &mut Context,
     ) -> Measured {
         let mut width = self.width;
@@ -702,392 +702,103 @@ fn hit_policy_constants_default_and_accessors() {
 }
 
 #[test]
-fn passthrough_lets_sibling_behind_hit_visits_children_and_receives_bubbled_events() {
-    let log = Arc::default();
-    let back = InputView::node(2, &log, vec![]).with_policy(HitPolicy::OPAQUE);
-    let inside_child = InputView::node(4, &log, vec![])
-        .with_policy(HitPolicy::OPAQUE)
-        .with_bounds(4.0, 4.0);
-    let overflow_child = InputView::node(5, &log, vec![])
-        .with_policy(HitPolicy::OPAQUE)
-        .with_offset(20.0, 0.0);
-    let front = InputView::node(3, &log, vec![inside_child, overflow_child])
-        .with_policy(HitPolicy::PASSTHROUGH);
-    let view = InputView::node(1, &log, vec![back, front]).with_policy(HitPolicy::PASSTHROUGH);
-    let mut tree = ready(&view);
-    let mut services = Services::new();
-    let env = FrameEnv::default();
+fn hit_policy_controls_clipping_and_self_hits_independently() {
+    // The front widget (3) has one child inside (4) and one overflowing (5).
+    // The back widget (2) covers all three pointer positions.
+    for (policy, empty_target, overflow_target, front_checks) in [
+        (HitPolicy::PASSTHROUGH, 2, 5, [0, 0, 0]),
+        (HitPolicy::OPAQUE, 3, 5, [1, 0, 0]),
+        (HitPolicy::CLIP_PASSTHROUGH, 2, 2, [1, 1, 1]),
+        (HitPolicy::CLIP_OPAQUE, 3, 2, [1, 1, 1]),
+    ] {
+        let log = Arc::default();
+        let back = InputView::node(2, &log, vec![]).with_bounds(30.0, 10.0);
+        let inside = InputView::node(4, &log, vec![]).with_bounds(4.0, 4.0);
+        let overflow = InputView::node(5, &log, vec![]).with_offset(15.0, 0.0);
+        let front = InputView::node(3, &log, vec![inside, overflow]).with_policy(policy);
+        let view = InputView::node(1, &log, vec![back, front]).with_policy(HitPolicy::PASSTHROUGH);
+        let mut tree = ready(&view);
+        let mut services = Services::new();
+        let env = FrameEnv::default();
 
-    // Empty area on passthrough front falls through to opaque sibling behind;
-    // is_inside is never called on PASSTHROUGH nodes.
-    let _ = input::input(&mut tree, &mouse_event(7.0, 7.0), env, &mut services);
-    assert_eq!(
-        order(&view),
-        vec![(1, true), (2, true), (2, false), (1, false)]
-    );
-    assert_eq!(view.is_inside_count(), 0);
-    assert_eq!(view.children[1].is_inside_count(), 0);
-
-    // Child inside passthrough front is hit and events bubble through front to root.
-    view.log.lock().unwrap().clear();
-    let _ = input::input(&mut tree, &mouse_event(2.0, 2.0), env, &mut services);
-    assert_eq!(
-        order(&view),
-        vec![
-            (1, true),
-            (3, true),
-            (4, true),
-            (4, false),
-            (3, false),
-            (1, false),
+        for ((x, y, target), front_checks) in [
+            (7.0, 7.0, empty_target),
+            (2.0, 2.0, 4),
+            (20.0, 5.0, overflow_target),
         ]
-    );
-    assert_eq!(view.is_inside_count(), 0);
-    assert_eq!(view.children[1].is_inside_count(), 0);
-
-    // Overflowing child outside passthrough front's bounds is still hit and bubbles through front.
-    view.log.lock().unwrap().clear();
-    let _ = input::input(&mut tree, &mouse_event(25.0, 5.0), env, &mut services);
-    assert_eq!(
-        order(&view),
-        vec![
-            (1, true),
-            (3, true),
-            (5, true),
-            (5, false),
-            (3, false),
-            (1, false),
-        ]
-    );
-    assert_eq!(view.is_inside_count(), 0);
-    assert_eq!(view.children[1].is_inside_count(), 0);
-}
-
-#[test]
-fn opaque_blocks_siblings_behind_prioritizes_children_and_bubbles_continue_to_parent() {
-    let log = Arc::default();
-    let back = InputView::node(2, &log, vec![]).with_policy(HitPolicy::OPAQUE);
-    let child = InputView::node(4, &log, vec![])
-        .with_policy(HitPolicy::OPAQUE)
-        .with_bounds(4.0, 4.0);
-    let overflow_child = InputView::node(5, &log, vec![])
-        .with_policy(HitPolicy::OPAQUE)
-        .with_offset(20.0, 0.0);
-    let front =
-        InputView::node(3, &log, vec![child, overflow_child]).with_policy(HitPolicy::OPAQUE);
-    let view = InputView::node(1, &log, vec![back, front]).with_policy(HitPolicy::PASSTHROUGH);
-    let mut tree = ready(&view);
-    let mut services = Services::new();
-    let env = FrameEnv::default();
-
-    // In-bounds empty area hits front, blocks back, and Continue bubbles to parent (not back).
-    let _ = input::input(&mut tree, &mouse_event(7.0, 7.0), env, &mut services);
-    assert_eq!(
-        order(&view),
-        vec![(1, true), (3, true), (3, false), (1, false)]
-    );
-    assert_eq!(view.children[1].is_inside_count(), 1);
-    assert_eq!(view.children[0].is_inside_count(), 0);
-
-    // Child takes priority over opaque parent without calling parent's is_inside.
-    view.log.lock().unwrap().clear();
-    view.children[1].reset_is_inside_count();
-    let _ = input::input(&mut tree, &mouse_event(2.0, 2.0), env, &mut services);
-    assert_eq!(
-        order(&view),
-        vec![
-            (1, true),
-            (3, true),
-            (4, true),
-            (4, false),
-            (3, false),
-            (1, false),
-        ]
-    );
-    assert_eq!(view.children[1].is_inside_count(), 0);
-
-    // OPAQUE does not clip overflowing children.
-    view.log.lock().unwrap().clear();
-    let _ = input::input(&mut tree, &mouse_event(25.0, 5.0), env, &mut services);
-    assert_eq!(
-        order(&view),
-        vec![
-            (1, true),
-            (3, true),
-            (5, true),
-            (5, false),
-            (3, false),
-            (1, false),
-        ]
-    );
-    assert_eq!(view.children[1].is_inside_count(), 0);
-}
-
-#[test]
-fn clip_passthrough_clips_out_of_bounds_children_and_falls_through_empty_area() {
-    let log = Arc::default();
-    let back = InputView::node(2, &log, vec![])
-        .with_policy(HitPolicy::OPAQUE)
-        .with_bounds(30.0, 10.0);
-    let inside_child = InputView::node(4, &log, vec![])
-        .with_policy(HitPolicy::OPAQUE)
-        .with_bounds(4.0, 4.0);
-    let outside_child = InputView::node(5, &log, vec![])
-        .with_policy(HitPolicy::OPAQUE)
-        .with_offset(15.0, 0.0);
-    let front = InputView::node(3, &log, vec![inside_child, outside_child])
-        .with_policy(HitPolicy::CLIP_PASSTHROUGH);
-    let view = InputView::node(1, &log, vec![back, front]).with_policy(HitPolicy::PASSTHROUGH);
-    let mut tree = ready(&view);
-    let mut services = Services::new();
-    let env = FrameEnv::default();
-
-    // Point over outside_child is clipped by front (outside_child is not visited) and hits back.
-    let _ = input::input(&mut tree, &mouse_event(20.0, 5.0), env, &mut services);
-    assert_eq!(
-        order(&view),
-        vec![(1, true), (2, true), (2, false), (1, false)]
-    );
-    assert_eq!(view.children[1].is_inside_count(), 1);
-    assert_eq!(view.children[1].children[1].is_inside_count(), 0);
-
-    // Point in front's empty in-bounds area passes through to sibling behind.
-    view.log.lock().unwrap().clear();
-    view.children[1].reset_is_inside_count();
-    let _ = input::input(&mut tree, &mouse_event(7.0, 7.0), env, &mut services);
-    assert_eq!(
-        order(&view),
-        vec![(1, true), (2, true), (2, false), (1, false)]
-    );
-    assert_eq!(view.children[1].is_inside_count(), 1);
-
-    // Point on inside_child hits inside_child and bubbles through clipped passthrough front.
-    view.log.lock().unwrap().clear();
-    view.children[1].reset_is_inside_count();
-    let _ = input::input(&mut tree, &mouse_event(2.0, 2.0), env, &mut services);
-    assert_eq!(
-        order(&view),
-        vec![
-            (1, true),
-            (3, true),
-            (4, true),
-            (4, false),
-            (3, false),
-            (1, false),
-        ]
-    );
-    assert_eq!(view.children[1].is_inside_count(), 1);
-}
-
-#[test]
-fn clip_opaque_clips_children_hits_self_and_calls_is_inside_at_most_once() {
-    let log = Arc::default();
-    let back = InputView::node(2, &log, vec![])
-        .with_policy(HitPolicy::OPAQUE)
-        .with_bounds(30.0, 10.0);
-    let inside_child = InputView::node(4, &log, vec![])
-        .with_policy(HitPolicy::OPAQUE)
-        .with_bounds(4.0, 4.0);
-    let outside_child = InputView::node(5, &log, vec![])
-        .with_policy(HitPolicy::OPAQUE)
-        .with_offset(15.0, 0.0);
-    let front = InputView::node(3, &log, vec![inside_child, outside_child])
-        .with_policy(HitPolicy::CLIP_OPAQUE);
-    let view = InputView::node(1, &log, vec![back, front]).with_policy(HitPolicy::PASSTHROUGH);
-    let mut tree = ready(&view);
-    let mut services = Services::new();
-    let env = FrameEnv::default();
-
-    // Point over outside_child is clipped by front without visiting children, hitting back.
-    let _ = input::input(&mut tree, &mouse_event(20.0, 5.0), env, &mut services);
-    assert_eq!(
-        order(&view),
-        vec![(1, true), (2, true), (2, false), (1, false)]
-    );
-    assert_eq!(view.children[1].is_inside_count(), 1);
-    assert_eq!(view.children[1].children[1].is_inside_count(), 0);
-
-    // Point in front's empty in-bounds area hits front itself, blocks back,
-    // and reuses the single is_inside result rather than calling is_inside twice.
-    view.log.lock().unwrap().clear();
-    view.children[0].reset_is_inside_count();
-    view.children[1].reset_is_inside_count();
-    let _ = input::input(&mut tree, &mouse_event(7.0, 7.0), env, &mut services);
-    assert_eq!(
-        order(&view),
-        vec![(1, true), (3, true), (3, false), (1, false)]
-    );
-    assert_eq!(view.children[1].is_inside_count(), 1);
-    assert_eq!(view.children[0].is_inside_count(), 0);
-
-    // Point on inside_child hits inside_child with only 1 is_inside call on front.
-    view.log.lock().unwrap().clear();
-    view.children[1].reset_is_inside_count();
-    view.children[1].children[0].reset_is_inside_count();
-    let _ = input::input(&mut tree, &mouse_event(2.0, 2.0), env, &mut services);
-    assert_eq!(
-        order(&view),
-        vec![
-            (1, true),
-            (3, true),
-            (4, true),
-            (4, false),
-            (3, false),
-            (1, false),
-        ]
-    );
-    assert_eq!(view.children[1].is_inside_count(), 1);
-    assert_eq!(view.children[1].children[0].is_inside_count(), 1);
-}
-
-#[test]
-fn default_widget_input_can_be_omitted_and_continues_propagation() {
-    struct DefaultPassthroughView;
-    struct DefaultPassthroughWidget;
-
-    impl View for DefaultPassthroughView {
-        type ChildData = ();
-        fn build<'a>(&'a self, _: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
-            DefaultPassthroughWidget
-        }
-    }
-
-    impl Widget for DefaultPassthroughWidget {
-        type V = DefaultPassthroughView;
-        fn update<'a>(&mut self, _: &'a Self::V, _: &mut DeclContext<'a, '_>) -> UpdateResult {
-            UpdateResult::empty()
-        }
-        fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Measured {
-            Measured::exact(bounds())
-        }
-        fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}
-        fn render(&self, _: Bounds, _: &mut Context) -> Draw {
-            Draw::default()
-        }
-    }
-
-    struct OpaqueDefaultInputView;
-    struct OpaqueDefaultInputWidget;
-
-    impl View for OpaqueDefaultInputView {
-        type ChildData = ();
-        fn build<'a>(&'a self, _: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
-            OpaqueDefaultInputWidget
-        }
-    }
-
-    impl Widget for OpaqueDefaultInputWidget {
-        type V = OpaqueDefaultInputView;
-        fn update<'a>(&mut self, _: &'a Self::V, _: &mut DeclContext<'a, '_>) -> UpdateResult {
-            UpdateResult::empty()
-        }
-        fn hit_policy(&self) -> HitPolicy {
-            HitPolicy::OPAQUE
-        }
-        fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Measured {
-            Measured::exact(bounds())
-        }
-        fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}
-        fn render(&self, _: Bounds, _: &mut Context) -> Draw {
-            Draw::default()
-        }
-    }
-
-    struct RecordingParentView<V> {
-        child: V,
-        log: Arc<Mutex<Vec<bool>>>,
-    }
-    struct RecordingParentWidget<V> {
-        log: Arc<Mutex<Vec<bool>>>,
-        child_type: PhantomData<fn() -> V>,
-    }
-
-    impl<V: View> View for RecordingParentView<V> {
-        type ChildData = ();
-        fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
-            ctx.child(&self.child);
-            RecordingParentWidget {
-                log: Arc::clone(&self.log),
-                child_type: PhantomData,
+        .into_iter()
+        .zip(front_checks)
+        {
+            let back = &view.children[0];
+            let front = &view.children[1];
+            view.log.lock().unwrap().clear();
+            for node in [back, front, &front.children[0], &front.children[1]] {
+                node.reset_is_inside_count();
+            }
+            let _ = input::input(&mut tree, &mouse_event(x, y), env, &mut services);
+            let deliveries = if target == 4 || target == 5 {
+                vec![
+                    (1, true),
+                    (3, true),
+                    (target, true),
+                    (target, false),
+                    (3, false),
+                    (1, false),
+                ]
+            } else {
+                vec![(1, true), (target, true), (target, false), (1, false)]
+            };
+            assert_eq!(order(&view), deliveries, "{policy:?} at ({x}, {y})");
+            assert_eq!(view.is_inside_count(), 0, "passthrough root");
+            assert_eq!(front.is_inside_count(), front_checks);
+            assert_eq!(back.is_inside_count(), usize::from(target == 2));
+            if target == 4 {
+                assert_eq!(front.children[0].is_inside_count(), 1);
+            }
+            if x == 20.0 && policy.clips_children() {
+                assert_eq!(front.children[1].is_inside_count(), 0);
             }
         }
     }
+}
 
-    impl<V: View> Widget for RecordingParentWidget<V> {
-        type V = RecordingParentView<V>;
-        fn update<'a>(&mut self, view: &'a Self::V, ctx: &mut DeclContext<'a, '_>) -> UpdateResult {
-            ctx.child(&view.child);
+#[test]
+fn widget_default_input_is_passthrough_and_continues_without_requesting_work() {
+    struct BareWidget;
+
+    impl View for BareWidget {
+        type ChildData = ();
+        fn build<'a>(&'a self, _: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
+            BareWidget
+        }
+    }
+
+    impl Widget for BareWidget {
+        type V = Self;
+        fn update<'a>(&mut self, _: &'a Self::V, _: &mut DeclContext<'a, '_>) -> UpdateResult {
             UpdateResult::empty()
         }
-        fn preview_input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputResult {
-            self.log.lock().unwrap().push(true);
-            InputResult::default()
-        }
-        fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputResult {
-            self.log.lock().unwrap().push(false);
-            InputResult::default()
-        }
-        fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Measured {
+        fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
             Measured::exact(bounds())
         }
-        fn layout(&self, _: Bounds, mut children: Children<'_>, ctx: &mut Context) {
-            children.for_each(|_, mut child| child.layout(position(Matrix4::identity()), ctx));
-        }
+        fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}
         fn render(&self, _: Bounds, _: &mut Context) -> Draw {
             Draw::default()
         }
     }
 
-    let mut services = Services::new();
-    let env = FrameEnv::default();
-
-    // Omitting hit_policy defaults to PASSTHROUGH, so a leaf without HitPolicy::OPAQUE is not hit.
-    let passthrough_log = Arc::default();
-    let mut passthrough_tree = Tree::new();
-    passthrough_tree.update(
-        &RecordingParentView {
-            child: DefaultPassthroughView,
-            log: Arc::clone(&passthrough_log),
-        },
-        env,
-        &mut services,
-    );
-    layout::layout(&mut passthrough_tree, bounds(), env, &mut services);
-    let _ = input::input(&mut passthrough_tree, &mouse_event(5.0, 5.0), env, &mut services);
-    assert!(passthrough_log.lock().unwrap().is_empty());
-
-    // Omitting Widget::input on an OPAQUE target compiles, hits the target,
-    // returns InputResult::default() (Continue, empty update), and bubbles to its parent.
-    let opaque_log = Arc::default();
-    let mut opaque_tree = Tree::new();
-    opaque_tree.update(
-        &RecordingParentView {
-            child: OpaqueDefaultInputView,
-            log: Arc::clone(&opaque_log),
-        },
-        env,
-        &mut services,
-    );
-    layout::layout(&mut opaque_tree, bounds(), env, &mut services);
-    let root = opaque_tree.root().unwrap();
-    let child = child_at(&opaque_tree, root, 0);
-    let hit = with_ctx(env, &mut services, |ctx| {
-        input::hit_test_for_test(
-            &opaque_tree,
-            root,
-            Point {
-                x: 5.0,
-                y: 5.0,
-                z: 0.0,
-            },
-            ctx,
-        )
+    let mut widget = BareWidget;
+    let event = mouse_event(5.0, 5.0);
+    let no_work = InputResult {
+        propagation: InputPropagation::Continue,
+        capture: PointerCapture::None,
+        update: UpdateResult::empty(),
+    };
+    assert_eq!(widget.hit_policy(), HitPolicy::PASSTHROUGH);
+    with_ctx(FrameEnv::default(), &mut Services::new(), |ctx| {
+        assert_eq!(widget.preview_input(bounds(), &event, ctx), no_work);
+        assert_eq!(widget.input(bounds(), &event, ctx), no_work);
     });
-    assert_eq!(hit, Some(child));
-
-    let result = input::input(&mut opaque_tree, &mouse_event(5.0, 5.0), env, &mut services);
-    assert_eq!(result, InputResult::default());
-    assert_eq!(*opaque_log.lock().unwrap(), vec![true, false]);
 }
 
 #[test]
@@ -1176,65 +887,18 @@ fn cursor_resolves_leaf_to_root_with_local_coordinates_and_defaults_on_none_or_m
     assert_eq!(services.cursor_icon(), CursorIcon::Default);
 }
 
-fn mouse_click_event(
-    x: f32,
-    y: f32,
-    button: PhysicalMouseButton,
-    state: ElementState,
-) -> DeviceEvent {
-    let mut machine = DeviceEventState::default();
-    let _ = machine.process(DeviceEvent::stateless(DeviceEventData::MouseInput {
-        dragging_from_primary: None,
-        dragging_from_secondary: None,
-        dragging_from_middle: None,
-        event: Some(MouseInput::Moved { position: [x, y] }),
-    }));
-    machine
-        .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
-            dragging_from_primary: None,
-            dragging_from_secondary: None,
-            dragging_from_middle: None,
-            event: Some(MouseInput::ButtonInput { state, button }),
-        }))
-        .unwrap()
-}
-
 fn mouse_scroll_event(x: f32, y: f32, delta: [f32; 2]) -> DeviceEvent {
-    let mut machine = DeviceEventState::default();
-    let _ = machine.process(DeviceEvent::stateless(DeviceEventData::MouseInput {
-        dragging_from_primary: None,
-        dragging_from_secondary: None,
-        dragging_from_middle: None,
-        event: Some(MouseInput::Moved { position: [x, y] }),
-    }));
-    machine
-        .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
-            dragging_from_primary: None,
-            dragging_from_secondary: None,
-            dragging_from_middle: None,
-            event: Some(MouseInput::ScrollRaw {
-                delta: ScrollDelta::PixelDelta(delta),
-            }),
-        }))
-        .unwrap()
+    mouse_input_at(
+        x,
+        y,
+        MouseInput::ScrollRaw {
+            delta: ScrollDelta::PixelDelta(delta),
+        },
+    )
 }
 
 fn mouse_left_event(x: f32, y: f32) -> DeviceEvent {
-    let mut machine = DeviceEventState::default();
-    let _ = machine.process(DeviceEvent::stateless(DeviceEventData::MouseInput {
-        dragging_from_primary: None,
-        dragging_from_secondary: None,
-        dragging_from_middle: None,
-        event: Some(MouseInput::Moved { position: [x, y] }),
-    }));
-    machine
-        .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
-            dragging_from_primary: None,
-            dragging_from_secondary: None,
-            dragging_from_middle: None,
-            event: Some(MouseInput::Left),
-        }))
-        .unwrap()
+    mouse_input_at(x, y, MouseInput::Left)
 }
 
 #[test]
@@ -1601,6 +1265,32 @@ fn exclusive_capture_steals_from_shared_with_capture_lost_and_deepest_wins() {
 }
 
 #[test]
+fn preview_capture_applies_only_when_normal_input_did_not_run() {
+    for (preview, expected_outside) in [
+        (InputPropagation::Continue, vec![]),
+        (InputPropagation::Stop, vec![(2, false)]),
+    ] {
+        let log = Arc::default();
+        let mut leaf = InputView::node(2, &log, vec![]);
+        leaf.preview.capture = PointerCapture::Exclusive;
+        leaf.preview.propagation = preview;
+        let root = InputView::node(1, &log, vec![leaf]).with_policy(HitPolicy::PASSTHROUGH);
+        let mut tree = ready(&root);
+        let mut services = Services::new();
+        let env = FrameEnv::default();
+
+        let _ = input::input(&mut tree, &mouse_event(5.0, 5.0), env, &mut services);
+        root.log.lock().unwrap().clear();
+        let _ = input::input(&mut tree, &mouse_event(50.0, 50.0), env, &mut services);
+        assert_eq!(
+            order(&root),
+            expected_outside,
+            "preview returned {preview:?}"
+        );
+    }
+}
+
+#[test]
 fn shared_capture_deduplicates_normal_delivery_allows_hover_orders_multiple_and_survives_scroll() {
     let log = Arc::default();
     let notes = Arc::default();
@@ -1634,7 +1324,7 @@ fn shared_capture_deduplicates_normal_delivery_allows_hover_orders_multiple_and_
         .with_bounds(10.0, 10.0)
         .with_offset(40.0, 0.0);
 
-    let root = InputView::node(1, &log, vec![cap_a, cap_b, drop_target])
+    let mut root = InputView::node(1, &log, vec![cap_a, cap_b, drop_target])
         .with_policy(HitPolicy::PASSTHROUGH)
         .with_notifications(&notes);
 
@@ -1697,6 +1387,13 @@ fn shared_capture_deduplicates_normal_delivery_allows_hover_orders_multiple_and_
     root.log.lock().unwrap().clear();
     let _ = input::input(&mut tree, &mouse_event(100.0, 100.0), env, &mut services);
     assert_eq!(order(&root), vec![(3, false), (2, false)]);
+
+    // The front shared holder still owns its lease, but its local cursor cannot be queried.
+    root.children[1].placement.affine = Matrix4::new_scaling(0.0);
+    tree.update(&root, env, &mut services);
+    layout::layout(&mut tree, bounds(), env, &mut services);
+    let _ = input::sync_input_state(&mut tree, env, &mut services);
+    assert_eq!(services.cursor_icon(), CursorIcon::Move);
 }
 
 #[test]
@@ -1757,7 +1454,7 @@ fn capture_lifecycle_handles_exiting_removal_type_replacement_and_focus_loss() {
             self.0.lock().unwrap().push(event);
             UpdateResult::empty()
         }
-        fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Measured {
+        fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
             Measured::exact(bounds())
         }
         fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}
@@ -1941,6 +1638,18 @@ fn focus_policy_and_presence_invariants() {
     assert!(FocusPresence::Direct.is_direct());
 }
 
+fn focus_changes(notes: &Mutex<Vec<(u64, WidgetEvent)>>) -> Vec<(u64, FocusPresence, FocusReason)> {
+    notes
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|&(key, event)| match event {
+            WidgetEvent::FocusChanged { presence, reason } => Some((key, presence, reason)),
+            _ => None,
+        })
+        .collect()
+}
+
 #[test]
 fn pointer_primary_press_auto_focuses_deepest_focusable_and_clears_on_miss() {
     let log = Arc::default();
@@ -1978,30 +1687,11 @@ fn pointer_primary_press_auto_focuses_deepest_focusable_and_clears_on_miss() {
         env,
         &mut services,
     );
-    let focus_events: Vec<_> = notes
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|(_, e)| matches!(e, WidgetEvent::FocusChanged { .. }))
-        .copied()
-        .collect();
     assert_eq!(
-        focus_events,
+        focus_changes(&notes),
         vec![
-            (
-                1,
-                WidgetEvent::FocusChanged {
-                    presence: FocusPresence::Descendant,
-                    reason: FocusReason::Pointer,
-                }
-            ),
-            (
-                2,
-                WidgetEvent::FocusChanged {
-                    presence: FocusPresence::Direct,
-                    reason: FocusReason::Pointer,
-                }
-            ),
+            (1, FocusPresence::Descendant, FocusReason::Pointer),
+            (2, FocusPresence::Direct, FocusReason::Pointer),
         ]
     );
 
@@ -2013,30 +1703,11 @@ fn pointer_primary_press_auto_focuses_deepest_focusable_and_clears_on_miss() {
         env,
         &mut services,
     );
-    let focus_events: Vec<_> = notes
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|(_, e)| matches!(e, WidgetEvent::FocusChanged { .. }))
-        .copied()
-        .collect();
     assert_eq!(
-        focus_events,
+        focus_changes(&notes),
         vec![
-            (
-                2,
-                WidgetEvent::FocusChanged {
-                    presence: FocusPresence::Descendant,
-                    reason: FocusReason::Pointer,
-                }
-            ),
-            (
-                5,
-                WidgetEvent::FocusChanged {
-                    presence: FocusPresence::Direct,
-                    reason: FocusReason::Pointer,
-                }
-            ),
+            (2, FocusPresence::Descendant, FocusReason::Pointer),
+            (5, FocusPresence::Direct, FocusReason::Pointer),
         ]
     );
 
@@ -2064,37 +1735,12 @@ fn pointer_primary_press_auto_focuses_deepest_focusable_and_clears_on_miss() {
         env,
         &mut services,
     );
-    let focus_events: Vec<_> = notes
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|(_, e)| matches!(e, WidgetEvent::FocusChanged { .. }))
-        .copied()
-        .collect();
     assert_eq!(
-        focus_events,
+        focus_changes(&notes),
         vec![
-            (
-                5,
-                WidgetEvent::FocusChanged {
-                    presence: FocusPresence::None,
-                    reason: FocusReason::Pointer,
-                }
-            ),
-            (
-                2,
-                WidgetEvent::FocusChanged {
-                    presence: FocusPresence::None,
-                    reason: FocusReason::Pointer,
-                }
-            ),
-            (
-                1,
-                WidgetEvent::FocusChanged {
-                    presence: FocusPresence::None,
-                    reason: FocusReason::Pointer,
-                }
-            ),
+            (5, FocusPresence::None, FocusReason::Pointer),
+            (2, FocusPresence::None, FocusReason::Pointer),
+            (1, FocusPresence::None, FocusReason::Pointer),
         ]
     );
 }
@@ -2163,7 +1809,7 @@ fn context_focus_requests_work_in_input_poll_update_and_are_noop_in_layout_rende
                 .push((self.view.key, event));
             UpdateResult::empty()
         }
-        fn measure(&self, _: Constraints, _: Children<'_>, ctx: &mut Context) -> Measured {
+        fn measure(&self, _: Constraints, _: MeasureChildren<'_>, ctx: &mut Context) -> Measured {
             if self.view.phase == PhaseCall::LayoutRequest {
                 ctx.request_focus();
             }
@@ -2298,30 +1944,11 @@ fn context_focus_requests_work_in_input_poll_update_and_are_noop_in_layout_rende
         env,
         &mut click_services,
     );
-    let focus_events: Vec<_> = click_notes
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|(_, e)| matches!(e, WidgetEvent::FocusChanged { .. }))
-        .copied()
-        .collect();
     assert_eq!(
-        focus_events,
+        focus_changes(&click_notes),
         vec![
-            (
-                2,
-                WidgetEvent::FocusChanged {
-                    presence: FocusPresence::Direct,
-                    reason: FocusReason::Pointer,
-                }
-            ),
-            (
-                2,
-                WidgetEvent::FocusChanged {
-                    presence: FocusPresence::None,
-                    reason: FocusReason::Programmatic,
-                }
-            ),
+            (2, FocusPresence::Direct, FocusReason::Pointer),
+            (2, FocusPresence::None, FocusReason::Programmatic),
         ]
     );
 }
@@ -2359,104 +1986,43 @@ fn focus_falls_back_to_parent_on_exit_removal_or_replacement_and_survives_ancest
     tree.update(&root, env, &mut services);
     notes.lock().unwrap().clear();
     let _ = input::sync_input_state(&mut tree, env, &mut services);
-    let focus_events: Vec<_> = notes
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|(_, e)| matches!(e, WidgetEvent::FocusChanged { .. }))
-        .copied()
-        .collect();
     assert_eq!(
-        focus_events,
+        focus_changes(&notes),
         vec![
-            (
-                3,
-                WidgetEvent::FocusChanged {
-                    presence: FocusPresence::None,
-                    reason: FocusReason::Programmatic,
-                }
-            ),
-            (
-                2,
-                WidgetEvent::FocusChanged {
-                    presence: FocusPresence::Direct,
-                    reason: FocusReason::Programmatic,
-                }
-            ),
+            (3, FocusPresence::None, FocusReason::Programmatic),
+            (2, FocusPresence::Direct, FocusReason::Programmatic),
         ]
     );
 
     // Now test surviving focused leaf when its ancestor is type-replaced.
-    struct WrapperA {
+    // Both types declare the same key. The const parameter identifies the ancestor in notifications.
+    struct Wrapper<const MARK: u64> {
         child: InputView,
         notes: Arc<Mutex<Vec<(u64, WidgetEvent)>>>,
     }
-    struct WrapperAWidget {
-        notes: Arc<Mutex<Vec<(u64, WidgetEvent)>>>,
-    }
-    impl View for WrapperA {
-        type ChildData = ();
-        fn key(&self) -> Option<u64> {
-            Some(10)
-        }
-        fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
-            ctx.child(&self.child);
-            WrapperAWidget {
-                notes: Arc::clone(&self.notes),
-            }
-        }
-    }
-    impl Widget for WrapperAWidget {
-        type V = WrapperA;
-        fn update<'a>(&mut self, view: &'a Self::V, ctx: &mut DeclContext<'a, '_>) -> UpdateResult {
-            ctx.child(&view.child);
-            UpdateResult::empty()
-        }
-        fn notify(&mut self, event: WidgetEvent, _: &mut Context) -> UpdateResult {
-            self.notes.lock().unwrap().push((10, event));
-            UpdateResult::empty()
-        }
-        fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Measured {
-            Measured::exact(bounds())
-        }
-        fn layout(&self, _: Bounds, mut children: Children<'_>, ctx: &mut Context) {
-            children.for_each(|_, mut c| c.layout(position(Matrix4::identity()), ctx));
-        }
-        fn render(&self, _: Bounds, _: &mut Context) -> Draw {
-            Draw::default()
-        }
-    }
+    struct WrapperWidget<const MARK: u64>(Arc<Mutex<Vec<(u64, WidgetEvent)>>>);
 
-    struct WrapperB {
-        child: InputView,
-        notes: Arc<Mutex<Vec<(u64, WidgetEvent)>>>,
-    }
-    struct WrapperBWidget {
-        notes: Arc<Mutex<Vec<(u64, WidgetEvent)>>>,
-    }
-    impl View for WrapperB {
+    impl<const MARK: u64> View for Wrapper<MARK> {
         type ChildData = ();
         fn key(&self) -> Option<u64> {
             Some(10)
         }
         fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
             ctx.child(&self.child);
-            WrapperBWidget {
-                notes: Arc::clone(&self.notes),
-            }
+            WrapperWidget::<MARK>(Arc::clone(&self.notes))
         }
     }
-    impl Widget for WrapperBWidget {
-        type V = WrapperB;
+    impl<const MARK: u64> Widget for WrapperWidget<MARK> {
+        type V = Wrapper<MARK>;
         fn update<'a>(&mut self, view: &'a Self::V, ctx: &mut DeclContext<'a, '_>) -> UpdateResult {
             ctx.child(&view.child);
             UpdateResult::empty()
         }
         fn notify(&mut self, event: WidgetEvent, _: &mut Context) -> UpdateResult {
-            self.notes.lock().unwrap().push((20, event));
+            self.0.lock().unwrap().push((MARK, event));
             UpdateResult::empty()
         }
-        fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Measured {
+        fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
             Measured::exact(bounds())
         }
         fn layout(&self, _: Bounds, mut children: Children<'_>, ctx: &mut Context) {
@@ -2474,7 +2040,7 @@ fn focus_falls_back_to_parent_on_exit_removal_or_replacement_and_survives_ancest
     let mut anc_tree = Tree::new();
     let mut anc_services = Services::new();
     anc_tree.update(
-        &WrapperA {
+        &Wrapper::<10> {
             child: surviving_leaf.clone(),
             notes: Arc::clone(&anc_notes),
         },
@@ -2489,10 +2055,10 @@ fn focus_falls_back_to_parent_on_exit_removal_or_replacement_and_survives_ancest
         &mut anc_services,
     );
 
-    // Type-replace root WrapperA -> WrapperB; surviving_leaf keeps its NodeId and focus!
+    // Replace the root type while preserving the keyed leaf and its focus.
     anc_notes.lock().unwrap().clear();
     anc_tree.update(
-        &WrapperB {
+        &Wrapper::<20> {
             child: surviving_leaf,
             notes: Arc::clone(&anc_notes),
         },
@@ -2501,23 +2067,10 @@ fn focus_falls_back_to_parent_on_exit_removal_or_replacement_and_survives_ancest
     );
     layout::layout(&mut anc_tree, bounds(), env, &mut anc_services);
     let _ = input::sync_input_state(&mut anc_tree, env, &mut anc_services);
-    let anc_focus: Vec<_> = anc_notes
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|(_, e)| matches!(e, WidgetEvent::FocusChanged { .. }))
-        .copied()
-        .collect();
     // Leaf (30) stays Direct without interruption; new ancestor WrapperB (20) receives Descendant.
     assert_eq!(
-        anc_focus,
-        vec![(
-            20,
-            WidgetEvent::FocusChanged {
-                presence: FocusPresence::Descendant,
-                reason: FocusReason::Pointer,
-            }
-        )]
+        focus_changes(&anc_notes),
+        vec![(20, FocusPresence::Descendant, FocusReason::Pointer),]
     );
 }
 
@@ -2550,74 +2103,24 @@ fn window_focus_lost_and_gained_retains_and_restores_logical_focus_with_fallback
     // Window loses focus -> active focus_path notifies None (reason: Programmatic).
     notes.lock().unwrap().clear();
     let _ = input::window_focus_lost(&mut tree, env, &mut services);
-    let lost_focus: Vec<_> = notes
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|(_, e)| matches!(e, WidgetEvent::FocusChanged { .. }))
-        .copied()
-        .collect();
     assert_eq!(
-        lost_focus,
+        focus_changes(&notes),
         vec![
-            (
-                3,
-                WidgetEvent::FocusChanged {
-                    presence: FocusPresence::None,
-                    reason: FocusReason::Programmatic,
-                }
-            ),
-            (
-                2,
-                WidgetEvent::FocusChanged {
-                    presence: FocusPresence::None,
-                    reason: FocusReason::Programmatic,
-                }
-            ),
-            (
-                1,
-                WidgetEvent::FocusChanged {
-                    presence: FocusPresence::None,
-                    reason: FocusReason::Programmatic,
-                }
-            ),
+            (3, FocusPresence::None, FocusReason::Programmatic),
+            (2, FocusPresence::None, FocusReason::Programmatic),
+            (1, FocusPresence::None, FocusReason::Programmatic),
         ]
     );
 
     // Window regains focus -> restores leaf with preserved FocusReason::Pointer!
     notes.lock().unwrap().clear();
     let _ = input::window_focus_gained(&mut tree, env, &mut services);
-    let gained_focus: Vec<_> = notes
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|(_, e)| matches!(e, WidgetEvent::FocusChanged { .. }))
-        .copied()
-        .collect();
     assert_eq!(
-        gained_focus,
+        focus_changes(&notes),
         vec![
-            (
-                1,
-                WidgetEvent::FocusChanged {
-                    presence: FocusPresence::Descendant,
-                    reason: FocusReason::Pointer,
-                }
-            ),
-            (
-                2,
-                WidgetEvent::FocusChanged {
-                    presence: FocusPresence::Descendant,
-                    reason: FocusReason::Pointer,
-                }
-            ),
-            (
-                3,
-                WidgetEvent::FocusChanged {
-                    presence: FocusPresence::Direct,
-                    reason: FocusReason::Pointer,
-                }
-            ),
+            (1, FocusPresence::Descendant, FocusReason::Pointer),
+            (2, FocusPresence::Descendant, FocusReason::Pointer),
+            (3, FocusPresence::Direct, FocusReason::Pointer),
         ]
     );
 
@@ -2628,30 +2131,11 @@ fn window_focus_lost_and_gained_retains_and_restores_logical_focus_with_fallback
     let _ = poll::poll(&mut tree, env, &mut services);
     notes.lock().unwrap().clear();
     let _ = input::window_focus_gained(&mut tree, env, &mut services);
-    let restored_fallback: Vec<_> = notes
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|(_, e)| matches!(e, WidgetEvent::FocusChanged { .. }))
-        .copied()
-        .collect();
     assert_eq!(
-        restored_fallback,
+        focus_changes(&notes),
         vec![
-            (
-                1,
-                WidgetEvent::FocusChanged {
-                    presence: FocusPresence::Descendant,
-                    reason: FocusReason::Pointer,
-                }
-            ),
-            (
-                2,
-                WidgetEvent::FocusChanged {
-                    presence: FocusPresence::Direct,
-                    reason: FocusReason::Pointer,
-                }
-            ),
+            (1, FocusPresence::Descendant, FocusReason::Pointer),
+            (2, FocusPresence::Direct, FocusReason::Pointer),
         ]
     );
 }

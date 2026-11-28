@@ -175,24 +175,6 @@ impl Sizing {
         }
     }
 
-    fn own_bounds(&self, c: Constraints) -> ([f32; 2], [f32; 2]) {
-        let lo = [
-            self.min_width.definite(c.max_x()).unwrap_or(0.0),
-            self.min_height.definite(c.max_y()).unwrap_or(0.0),
-        ];
-        let hi = [
-            self.max_width
-                .definite(c.max_x())
-                .unwrap_or(f32::INFINITY)
-                .max(lo[0]),
-            self.max_height
-                .definite(c.max_y())
-                .unwrap_or(f32::INFINITY)
-                .max(lo[1]),
-        ];
-        (lo, hi)
-    }
-
     /// Constraints passed to a box's inner content when measuring inside [`Constraints`].
     /// Definite X/Y axes cap the content's available maximum; minimums are dropped so a box's own
     /// size does not force its children to stretch during intrinsic measurement.
@@ -212,56 +194,30 @@ impl Sizing {
     /// passing Z through within `c.z`.
     pub fn measured(&self, c: Constraints, content: Measured) -> Measured {
         let definite = self.definite(c);
-        let (own_lo, own_hi) = self.own_bounds(c);
-
-        let resolve_xy = |axis: usize,
-                          incoming: [f32; 2],
-                          c_min: f32,
-                          c_pref: f32,
-                          c_max: f32|
-         -> (f32, f32, f32) {
-            let (mut lo, mut pref, mut hi) = match definite[axis] {
-                Some(size) => (c_min.min(size), size, size),
-                None => (c_min, c_pref, c_max),
-            };
-            let own_range = [own_lo[axis], own_hi[axis]];
-            lo = clamp_to_range(lo, own_range);
-            pref = clamp_to_range(pref, own_range);
-            hi = clamp_to_range(hi, own_range);
-
-            // Definite axes overflow incoming bounds; content-driven axes honor them.
-            if definite[axis].is_none() {
-                lo = clamp_to_range(lo, incoming);
-                pref = clamp_to_range(pref, incoming);
-                hi = clamp_to_range(hi, incoming);
+        let resolve_xy = |axis: usize, incoming: [f32; 2], content: [f32; 3]| {
+            let own_range = [
+                self.min_bound(axis, incoming[1]).unwrap_or(0.0),
+                self.max_bound(axis, incoming[1]).unwrap_or(f32::INFINITY),
+            ];
+            let clamp_own = |value| clamp_to_range(value, own_range);
+            // Definite axes may overflow the offer. Content-driven axes honor both ranges.
+            match definite[axis] {
+                Some(size) => [content[0].min(size), size, size].map(clamp_own),
+                None => content.map(|v| clamp_to_range(clamp_own(v), incoming)),
             }
-
-            (lo.min(pref), pref, hi.max(pref))
         };
 
-        let (min_x, pref_x, max_x) = resolve_xy(
-            0,
-            c.x,
-            content.min.x,
-            content.preferred.x,
-            content.max.x,
-        );
-        let (min_y, pref_y, max_y) = resolve_xy(
-            1,
-            c.y,
-            content.min.y,
-            content.preferred.y,
-            content.max.y,
-        );
-
-        let pref_z = clamp_to_range(content.preferred.z, c.z);
-        let min_z = clamp_to_range(content.min.z, c.z).min(pref_z);
-        let max_z = clamp_to_range(content.max.z, c.z).max(pref_z);
+        let [min_x, pref_x, max_x] =
+            resolve_xy(0, c.x, [content.min.x, content.preferred.x, content.max.x]);
+        let [min_y, pref_y, max_y] =
+            resolve_xy(1, c.y, [content.min.y, content.preferred.y, content.max.y]);
+        let [min_z, pref_z, max_z] =
+            [content.min.z, content.preferred.z, content.max.z].map(|v| clamp_to_range(v, c.z));
 
         Measured::new(
-            Bounds::new(min_x, min_y, min_z),
+            Bounds::new(min_x.min(pref_x), min_y.min(pref_y), min_z.min(pref_z)),
             Bounds::new(pref_x, pref_y, pref_z),
-            Bounds::new(max_x, max_y, max_z),
+            Bounds::new(max_x.max(pref_x), max_y.max(pref_y), max_z.max(pref_z)),
         )
     }
 

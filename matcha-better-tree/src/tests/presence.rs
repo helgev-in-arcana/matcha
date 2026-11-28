@@ -131,7 +131,7 @@ impl Widget for ItemWidget {
         }
     }
 
-    fn measure(&self, _: Constraints, _: Children<'_, Slot>, _: &mut Context) -> Measured {
+    fn measure(&self, _: Constraints, _: MeasureChildren<'_, Slot>, _: &mut Context) -> Measured {
         self.trace.lock().unwrap().measures += 1;
         Measured::exact(bounds())
     }

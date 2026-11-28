@@ -17,7 +17,7 @@ pub trait ReconcileHost {
     fn enter_window(
         &mut self,
         node: NodeId,
-        spec: WindowSpec<'_>,
+        spec: &WindowSpec,
         frame_time: Instant,
     ) -> Option<FrameEnv>;
 
@@ -56,7 +56,7 @@ impl<'a> ReconcileCtx<'a> {
     pub(super) fn enter_window(
         &mut self,
         node: NodeId,
-        spec: WindowSpec<'_>,
+        spec: &WindowSpec,
     ) -> Option<WindowScope<'_>> {
         let env = self.host.enter_window(node, spec, self.env.frame_time)?;
         Some(WindowScope {
@@ -83,17 +83,13 @@ impl Drop for WindowScope<'_> {
     }
 }
 
-pub(super) struct StandaloneHost<'a> {
-    pub services: &'a mut Services,
-}
-
-impl ReconcileHost for StandaloneHost<'_> {
+impl ReconcileHost for Services {
     fn widget_context(&mut self, env: FrameEnv) -> Context<'_> {
-        let (platform, shared, input) = self.services.input_parts_mut();
+        let (platform, shared, input) = self.input_parts_mut();
         Context::new(env, Some(platform), shared).with_focus_slot(input.pending_focus_mut())
     }
 
-    fn enter_window(&mut self, _: NodeId, _: WindowSpec<'_>, _: Instant) -> Option<FrameEnv> {
+    fn enter_window(&mut self, _: NodeId, _: &WindowSpec, _: Instant) -> Option<FrameEnv> {
         log::error!("Opening declared window: standalone Tree requires an App host");
         None
     }

@@ -10,8 +10,11 @@ use super::App;
 use super::model::{Model, ModelContext, ViewUpdateHandle};
 use crate::context::Context;
 use crate::metrics::{Bounds, Constraints};
+use crate::tests::WindowList;
 use crate::tree::reconcile::DeclContext;
-use crate::widget::{Children, Draw, HitPolicy, InputResult, UpdateResult, View, Widget};
+use crate::widget::{
+    Children, Draw, HitPolicy, InputResult, MeasureChildren, UpdateResult, View, Widget,
+};
 use crate::window::Window;
 use crate::window::config::{Apply, WindowConfig};
 
@@ -46,10 +49,6 @@ struct Button {
 impl View for Button {
     type ChildData = ();
 
-    fn label(&self) -> Option<&str> {
-        None
-    }
-
     fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
         ctx.context()
             .insert_resource(self.observed.clone())
@@ -81,7 +80,12 @@ impl Widget for Button {
         InputResult::default()
     }
 
-    fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> crate::metrics::Measured {
+    fn measure(
+        &self,
+        _: Constraints,
+        _: MeasureChildren<'_>,
+        _: &mut Context,
+    ) -> crate::metrics::Measured {
         crate::metrics::Measured::default()
     }
 
@@ -89,54 +93,6 @@ impl Widget for Button {
 
     fn render(&self, _: Bounds, _: &mut Context) -> Draw {
         self.observed.send(Observed::Rendered(self.value)).unwrap();
-        Draw::default()
-    }
-}
-
-struct WindowRoot(Option<Window<Button>>);
-
-impl WindowRoot {
-    fn declare<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) {
-        if let Some(window) = &self.0 {
-            ctx.child(window);
-        }
-    }
-}
-
-impl View for WindowRoot {
-    type ChildData = ();
-
-    fn label(&self) -> Option<&str> {
-        None
-    }
-
-    fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
-        self.declare(ctx);
-        WindowsWidget
-    }
-}
-
-struct WindowsWidget;
-
-impl Widget for WindowsWidget {
-    type V = WindowRoot;
-
-    fn update<'a>(&mut self, view: &'a WindowRoot, ctx: &mut DeclContext<'a, '_>) -> UpdateResult {
-        view.declare(ctx);
-        UpdateResult::empty()
-    }
-
-    fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputResult {
-        InputResult::default()
-    }
-
-    fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> crate::metrics::Measured {
-        crate::metrics::Measured::default()
-    }
-
-    fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}
-
-    fn render(&self, _: Bounds, _: &mut Context) -> Draw {
         Draw::default()
     }
 }
@@ -181,7 +137,7 @@ impl Model for Counter {
         }
         self.observed.send(Observed::Evaluated(self.value)).unwrap();
         if !self.open {
-            return WindowRoot(None);
+            return WindowList(Vec::new());
         }
         let sender = self.sender.clone();
         let button_update = ctx.view_update_handle().clone();
@@ -200,11 +156,11 @@ impl Model for Counter {
         let sender = self.sender.clone();
         let view_update_handle = ctx.view_update_handle().clone();
         let observed = self.observed.clone();
-        WindowRoot(Some(window.on_close_requested(move || {
+        WindowList(vec![window.on_close_requested(move || {
             observed.send(Observed::CloseRequested).unwrap();
             sender.send(Action::Close).unwrap();
             view_update_handle.request();
-        })))
+        })])
     }
 }
 
@@ -245,7 +201,7 @@ async fn root_lifecycle_uses_the_model_runtime_and_defers_view_until_surfaces_ar
 
         fn view(&mut self, _: &ModelContext<'_>) -> impl View {
             self.record("view");
-            WindowRoot(None)
+            WindowList::<Button>(Vec::new())
         }
     }
 

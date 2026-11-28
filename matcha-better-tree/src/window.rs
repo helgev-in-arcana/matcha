@@ -6,17 +6,16 @@ use std::sync::Arc;
 use crate::context::Context;
 use crate::metrics::{Bounds, Constraints, Measured, Point};
 use crate::tree::reconcile::DeclContext;
-use crate::widget::{Children, Draw, UpdateResult, View, Widget};
+use crate::widget::{Children, Draw, MeasureChildren, UpdateResult, View, Widget};
 
 pub mod config;
-use config::{CloseHandler, WindowConfig, WindowSpec};
+use config::{WindowConfig, WindowSpec};
 
 /// Declares an independent native window, with content in the same UI tree.
 pub struct Window<V: View> {
     label: Option<String>,
     key: Option<u64>,
-    config: WindowConfig,
-    on_close_requested: Option<Arc<CloseHandler>>,
+    spec: WindowSpec,
     view: V,
 }
 
@@ -25,8 +24,7 @@ impl<V: View> Window<V> {
         Self {
             label: None,
             key: None,
-            config: WindowConfig::default(),
-            on_close_requested: None,
+            spec: WindowSpec::default(),
             view,
         }
     }
@@ -42,7 +40,7 @@ impl<V: View> Window<V> {
     }
 
     pub fn with_config(mut self, config: WindowConfig) -> Self {
-        self.config = config;
+        self.spec.config = config;
         self
     }
 
@@ -52,7 +50,7 @@ impl<V: View> Window<V> {
         mut self,
         callback: impl Fn() + utils::MaybeSendSync + 'static,
     ) -> Self {
-        self.on_close_requested = Some(Arc::new(callback));
+        self.spec.on_close_requested = Some(Arc::new(callback));
         self
     }
 }
@@ -69,13 +67,7 @@ impl<V: View> View for Window<V> {
     }
 
     fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
-        ctx.declare_window(
-            WindowSpec {
-                config: &self.config,
-                on_close_requested: self.on_close_requested.as_ref(),
-            },
-            &self.view,
-        );
+        ctx.declare_window(&self.spec, &self.view);
         WindowWidget::<V>(PhantomData)
     }
 }
@@ -86,13 +78,7 @@ impl<V: View> Widget for WindowWidget<V> {
     type V = Window<V>;
 
     fn update<'a>(&mut self, view: &'a Self::V, ctx: &mut DeclContext<'a, '_>) -> UpdateResult {
-        ctx.declare_window(
-            WindowSpec {
-                config: &view.config,
-                on_close_requested: view.on_close_requested.as_ref(),
-            },
-            &view.view,
-        );
+        ctx.declare_window(&view.spec, &view.view);
         UpdateResult::empty()
     }
 
@@ -100,7 +86,7 @@ impl<V: View> Widget for WindowWidget<V> {
         false
     }
 
-    fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Measured {
+    fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
         Measured::default()
     }
 

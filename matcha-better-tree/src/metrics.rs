@@ -90,11 +90,7 @@ impl Constraints {
 
     /// `[0.0, size]` on X/Y and `[0.0, 0.0]` on Z.
     pub const fn from_max_size(size: [f32; 2]) -> Self {
-        Self {
-            x: [0.0, size[0]],
-            y: [0.0, size[1]],
-            z: [0.0, 0.0],
-        }
+        Self::from_max_bounds(Bounds::xy(size[0], size[1]))
     }
 
     pub const fn unbounded() -> Self {

@@ -1,8 +1,37 @@
 //! Retained UI tree, independent UI passes, and matcha-window application host.
+//!
+//! A [`View`](widget::View) declares children on each build or update. The
+//! [`Tree`](tree::Tree) retains widget state across declarations by explicit sibling key
+//! or, for unkeyed siblings, by occurrence within the same view type. A change of view
+//! type replaces the widget; its children can still match the new declarations.
+//!
+//! [Polling](pass::poll) visits children before parents and drives entry, exit, and the
+//! next wake time. Pending children can wake the host before they participate in layout.
+//! Exiting children still participate in layout and drawing and are excluded from hit testing.
+//!
+//! Parents [measure and place](pass::layout) their children in logical pixels.
+//! During measurement, [`MeasureChildren`](widget::MeasureChildren) lets a widget
+//! query child geometry. During layout, [`Children`](widget::Children) also lets it
+//! place children after measuring them under as many constraints as needed.
+//! Geometry depends on the constraints or bounds and the environment read by the
+//! callback, including child results it used. Changing only the placement transform
+//! preserves local layout and drawing. [Rendering](pass::render) requires current
+//! layout, caches successfully prepared draws, and paints siblings in stable z-order.
+//! Returned scenes retain their resources after the tree clears its caches.
+//!
+//! [Pointer hit testing](pass::input) visits siblings in reverse paint order.
+//! Events travel down the target path for preview and back up for ordinary input
+//! until propagation stops. When a widget receives both callbacks, its ordinary
+//! input response determines its capture request.
+//!
+//! A standalone tree uses caller-owned [`Services`](services::Services).
+//! [`App`](app::App) also drives the model and its declared windows. Windows share
+//! application resources and independently own their viewport, input state, and
+//! poll requests. [Component pods](component::ComponentPod) process the messages
+//! queued at the start of each evaluation in FIFO order.
 
 pub mod app;
 mod arena;
-mod cache;
 pub mod component;
 pub mod context;
 mod dpi;

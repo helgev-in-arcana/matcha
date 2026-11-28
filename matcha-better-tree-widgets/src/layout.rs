@@ -7,7 +7,7 @@ use matcha_better_tree::{
     metrics::{Bounds, Constraints, Measured, Point, Position},
     sizing::{AlignItems, Sizing},
     tree::reconcile::DeclContext,
-    widget::{Children, Draw, DynView, InputResult, UpdateResult, View, Widget},
+    widget::{Children, Draw, DynView, InputResult, MeasureChildren, UpdateResult, View, Widget},
 };
 use matcha_window::event::device_event::DeviceEvent;
 use nalgebra::{Matrix4, Vector3};
@@ -105,7 +105,12 @@ impl<V: View> Widget for ContainerWidget<V> {
         false
     }
 
-    fn measure(&self, c: Constraints, mut children: Children<'_>, ctx: &mut Context) -> Measured {
+    fn measure(
+        &self,
+        c: Constraints,
+        mut children: MeasureChildren<'_>,
+        ctx: &mut Context,
+    ) -> Measured {
         let inner = self.sizing.content_constraints(c);
         let mut content_min = Bounds::default();
         let mut content_pref = Bounds::default();
@@ -346,7 +351,12 @@ impl<V: StackViewAccess> Widget for StackWidget<V> {
         false
     }
 
-    fn measure(&self, c: Constraints, mut children: Children<'_>, ctx: &mut Context) -> Measured {
+    fn measure(
+        &self,
+        c: Constraints,
+        mut children: MeasureChildren<'_>,
+        ctx: &mut Context,
+    ) -> Measured {
         let inner = self.config.sizing.content_constraints(c);
         let mut entries = Vec::with_capacity(children.len());
         children.for_each(|_, mut child| {

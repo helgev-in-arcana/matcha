@@ -15,7 +15,7 @@ use crate::metrics::{Bounds, Constraints, Measured, Point};
 use crate::sizing::Sizing;
 use crate::widget::{
     ChildLayout, ChildLink, Children, Draw, FocusPolicy, HitPolicy, ImeConfig, InputResult,
-    Lifecycle, PollInfo, UpdateResult, View, Widget, WidgetEvent, WidgetPhase,
+    Lifecycle, MeasureChildren, PollInfo, UpdateResult, View, Widget, WidgetEvent, WidgetPhase,
 };
 
 struct Mounted<W: Widget> {
@@ -26,17 +26,6 @@ struct Mounted<W: Widget> {
 }
 
 impl<W: Widget> Mounted<W> {
-    fn finish_declaration(
-        &mut self,
-        declaration: Declaration<'_, <W::V as View>::ChildData>,
-        tree: &mut Tree,
-        rec: &mut ReconcileCtx<'_>,
-    ) -> bool {
-        let layout_changed = declaration.finish(tree, rec, &mut self.children);
-        self.refresh_z_order();
-        layout_changed
-    }
-
     fn refresh_z_order(&mut self) {
         self.z_order.clear();
         if !self.children.is_sorted_by_key(|child| child.z_index) {
@@ -84,9 +73,10 @@ impl<V: View> AnyView for V {
         old_children: Vec<Candidate>,
         rec: &mut ReconcileCtx<'_>,
     ) -> BuiltBody {
-        let mut declaration = Declaration::for_build(id, old_children, rec.can_poll());
-        let widget = self.build(&mut declaration.context(&mut rec.node_context(id)));
-        let phase = declaration.build_phase();
+        let mut declaration = Declaration::new(id, old_children);
+        let mut phase = WidgetPhase::Active;
+        let initial_phase = rec.can_poll().then_some(&mut phase);
+        let widget = self.build(&mut declaration.context(rec.node_context(id), initial_phase));
         let kind = if declaration.is_window() {
             NodeKind::Window
         } else {
@@ -94,10 +84,10 @@ impl<V: View> AnyView for V {
         };
         let mut mounted = Mounted {
             widget,
-            children: Vec::new(),
+            children: declaration.build_children(tree, rec),
             z_order: Vec::new(),
         };
-        mounted.finish_declaration(declaration, tree, rec);
+        mounted.refresh_z_order();
         BuiltBody {
             kind,
             phase,
@@ -187,13 +177,14 @@ impl<W: Widget> AnyWidget for Mounted<W> {
     ) -> Option<UpdateResult> {
         let view = (view as &dyn Any).downcast_ref::<W::V>()?;
         let old_children = tree.child_candidates(self);
-        let mut declaration = Declaration::for_update(id, old_children, rec.can_poll());
+        let mut declaration = Declaration::new(id, old_children);
         let mut result = self
             .widget
-            .update(view, &mut declaration.context(&mut rec.node_context(id)));
-        if self.finish_declaration(declaration, tree, rec) {
+            .update(view, &mut declaration.context(rec.node_context(id), None));
+        if declaration.update_children(tree, rec, &mut self.children) {
             result |= UpdateResult::LAYOUT;
         }
+        self.refresh_z_order();
         Some(result)
     }
 
@@ -251,7 +242,7 @@ impl<W: Widget> AnyWidget for Mounted<W> {
     ) -> Measured {
         self.widget.measure(
             constraints,
-            Children::new(&self.children, tree, layout),
+            MeasureChildren::new(&self.children, tree, layout),
             ctx,
         )
     }

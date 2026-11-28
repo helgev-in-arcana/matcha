@@ -71,18 +71,14 @@ impl<'a> ModelContext<'a> {
     }
 }
 
-pub(super) trait ViewWake: utils::MaybeSendSync {
-    fn wake(&self);
-}
+#[cfg(web)]
+type ViewWake = dyn Fn();
+#[cfg(not(web))]
+type ViewWake = dyn Fn() + Send + Sync;
 
-impl<A: Application<Command = ()> + 'static> ViewWake for Box<dyn EventLoopProxy<A>> {
-    fn wake(&self) {
-        self.send_command(());
-    }
-}
-
-pub(super) struct ViewRequest<W: ?Sized = dyn ViewWake> {
+pub(super) struct ViewRequest<W: ?Sized = ViewWake> {
     pending: AtomicBool,
+    // The shared allocation holds the callback alongside the pending flag.
     wake: W,
 }
 
@@ -90,18 +86,15 @@ impl ViewRequest {
     pub fn new<A: Application<Command = ()> + 'static>(
         proxy: Box<dyn EventLoopProxy<A>>,
     ) -> Shared<Self> {
-        let request: Shared<ViewRequest<Box<dyn EventLoopProxy<A>>>> = Shared::new(ViewRequest {
+        Shared::new(ViewRequest {
             pending: AtomicBool::new(false),
-            wake: proxy,
-        });
-        request
+            wake: move || proxy.send_command(()),
+        })
     }
-}
 
-impl<W: ViewWake + ?Sized> ViewRequest<W> {
     pub fn request(&self) {
         if !self.pending.swap(true, Ordering::AcqRel) {
-            self.wake.wake();
+            (self.wake)();
         }
     }
 

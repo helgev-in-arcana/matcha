@@ -10,10 +10,9 @@ use matcha_better_tree::pass::{layout, poll, render};
 use matcha_better_tree::services::Services;
 use matcha_better_tree::tree::{Tree, reconcile::DeclContext};
 use matcha_better_tree::widget::{
-    Children, Draw, InputResult, Lifecycle, NextPoll, PollInfo, UpdateResult, View, Widget,
+    Children, Draw, Lifecycle, MeasureChildren, NextPoll, PollInfo, UpdateResult, View, Widget,
     WidgetPhase,
 };
-use matcha_window::event::device_event::DeviceEvent;
 use web_time::Instant;
 
 const DELAY: Duration = Duration::from_millis(300);
@@ -70,10 +69,7 @@ impl Widget for NoticeWidget {
         }
     }
 
-    fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputResult {
-        InputResult::default()
-    }
-    fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Measured {
+    fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
         Measured::default()
     }
     fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}
@@ -119,10 +115,7 @@ impl Widget for PageWidget {
         }
         info.phase.default_lifecycle()
     }
-    fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputResult {
-        InputResult::default()
-    }
-    fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Measured {
+    fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
         Measured::default()
     }
     fn layout(&self, bounds: Bounds, mut children: Children<'_>, ctx: &mut Context) {

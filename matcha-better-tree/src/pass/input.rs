@@ -9,13 +9,12 @@ use matcha_window::event::device_event::{DeviceEvent, DeviceEventData};
 use matcha_window::window::CursorIcon;
 
 use focus::FocusState;
-use pointer::PointerState;
+use pointer::{MouseAction, PointerState};
 
 use crate::arena::Id as NodeId;
-use crate::context::{Context, FocusRequestSlot};
+use crate::context::{Context, PendingFocusRequest};
 use crate::env::FrameEnv;
-use crate::services::Services;
-use crate::services::platform::{PlatformState, SharedServices};
+use crate::services::{PlatformState, Services, SharedServices};
 use crate::tree::Tree;
 use crate::widget::input::InputResult;
 use crate::widget::lifecycle::UpdateResult;
@@ -25,28 +24,17 @@ use crate::widget::lifecycle::UpdateResult;
 pub(crate) struct InputState {
     pointer: PointerState,
     focus: FocusState,
-    pending_focus: FocusRequestSlot,
+    pending_focus: Option<PendingFocusRequest>,
 }
 
 impl InputState {
-    pub fn pending_focus_mut(&mut self) -> &mut FocusRequestSlot {
+    pub fn pending_focus_mut(&mut self) -> &mut Option<PendingFocusRequest> {
         &mut self.pending_focus
     }
 
     pub fn has_pending_focus(&self) -> bool {
-        self.pending_focus.is_pending()
+        self.pending_focus.is_some()
     }
-}
-
-fn with_focus_context<R>(
-    env: FrameEnv,
-    platform: &PlatformState,
-    services: &mut SharedServices,
-    pending_focus: &mut FocusRequestSlot,
-    f: impl FnOnce(&mut Context<'_>) -> R,
-) -> R {
-    let mut ctx = Context::new(env, Some(platform), services).with_focus_slot(pending_focus);
-    f(&mut ctx)
 }
 
 /// Dispatch a device event (mouse, keyboard, modifiers, or IME) through the retained tree.
@@ -77,11 +65,7 @@ pub fn sync_input_state(tree: &mut Tree, env: FrameEnv, services: &mut Services)
 /// Forcibly release all captures and reset hover/active/cursor state when the host window loses focus.
 /// Logical focus target and reason are retained for restoration on [`window_focus_gained`].
 pub fn window_focus_lost(tree: &mut Tree, env: FrameEnv, services: &mut Services) -> UpdateResult {
-    let Some(root) = tree.root() else {
-        return UpdateResult::empty();
-    };
-    let (platform, shared, state) = services.input_parts_mut();
-    window_focus_lost_subtree(tree, root, env, platform, shared, state)
+    set_window_focus(tree, false, env, services)
 }
 
 /// Restore retained logical focus when the host window regains focus.
@@ -90,11 +74,20 @@ pub fn window_focus_gained(
     env: FrameEnv,
     services: &mut Services,
 ) -> UpdateResult {
+    set_window_focus(tree, true, env, services)
+}
+
+fn set_window_focus(
+    tree: &mut Tree,
+    focused: bool,
+    env: FrameEnv,
+    services: &mut Services,
+) -> UpdateResult {
     let Some(root) = tree.root() else {
         return UpdateResult::empty();
     };
     let (platform, shared, state) = services.input_parts_mut();
-    window_focus_gained_subtree(tree, root, env, platform, shared, state)
+    window_focus_changed_subtree(tree, root, focused, env, platform, shared, state)
 }
 
 pub(crate) fn input_subtree(
@@ -112,61 +105,38 @@ pub(crate) fn input_subtree(
         pending_focus,
     } = state;
 
-    match event.event() {
+    let mut ctx = Context::new(env, Some(platform), services).with_focus_slot(pending_focus);
+    let result = match event.event() {
         DeviceEventData::MouseInput {
-            event: mouse_subevent,
-            ..
+            event: subevent, ..
         } => {
-            let mouse_subevent = *mouse_subevent;
-            let result = if PointerState::has_mouse_action(event, mouse_subevent) {
-                with_focus_context(env, platform, services, pending_focus, |ctx| {
-                    let mut pre_update = pointer.prune_and_validate(tree, root, ctx);
-                    pre_update |= focus.validate(tree, root, ctx);
-                    pre_update |= focus.drain_pending(tree, root, ctx);
-
-                    let mut result = pointer.handle_mouse(
-                        tree,
-                        root,
-                        event,
-                        mouse_subevent,
-                        ctx,
-                        |tree, hit_path, ctx| focus.focus_from_pointer_press(tree, hit_path, ctx),
-                    );
-                    result.update |= pre_update;
-                    result.update |= focus.drain_pending(tree, root, ctx);
-                    pointer.clear_outside_position_if_idle();
-                    result
-                })
+            let result = if let Some(action) = MouseAction::classify(event, *subevent) {
+                let mut update = pointer.prune_and_validate(tree, root, &mut ctx);
+                update |= focus.sync(tree, root, &mut ctx);
+                let mut result =
+                    pointer.handle_mouse(tree, root, action, &mut ctx, |tree, path, ctx| {
+                        focus.focus_from_pointer_press(tree, path, ctx)
+                    });
+                result.update |= update | focus.drain_pending(tree, root, &mut ctx);
+                pointer.clear_outside_position_if_idle();
+                result
             } else {
                 InputResult::default()
             };
             pointer.resolve_cursor(tree, root, env, platform, services);
-            focus.resolve_ime(tree, root, env, platform, services);
             result
         }
-        DeviceEventData::Keyboard(key_input) => {
-            let result = with_focus_context(env, platform, services, pending_focus, |ctx| {
-                focus.handle_keyboard(tree, root, event, Some(key_input), ctx)
-            });
-            focus.resolve_ime(tree, root, env, platform, services);
-            result
+        DeviceEventData::Keyboard(key) => {
+            focus.handle_keyboard(tree, root, event, Some(key), &mut ctx)
         }
         DeviceEventData::ModifiersChanged(_) => {
-            let result = with_focus_context(env, platform, services, pending_focus, |ctx| {
-                focus.handle_keyboard(tree, root, event, None, ctx)
-            });
-            focus.resolve_ime(tree, root, env, platform, services);
-            result
+            focus.handle_keyboard(tree, root, event, None, &mut ctx)
         }
-        DeviceEventData::Ime(ime_event) => {
-            let result = with_focus_context(env, platform, services, pending_focus, |ctx| {
-                focus.handle_ime(tree, root, event, ime_event, ctx)
-            });
-            focus.resolve_ime(tree, root, env, platform, services);
-            result
-        }
-        _ => InputResult::default(),
-    }
+        DeviceEventData::Ime(ime) => focus.handle_ime(tree, root, event, ime, &mut ctx),
+        _ => return InputResult::default(),
+    };
+    focus.resolve_ime(tree, root, env, platform, services);
+    result
 }
 
 pub(crate) fn sync_input_state_subtree(
@@ -177,69 +147,41 @@ pub(crate) fn sync_input_state_subtree(
     services: &mut SharedServices,
     state: &mut InputState,
 ) -> UpdateResult {
-    let InputState {
-        pointer,
-        focus,
-        pending_focus,
-    } = state;
-
-    let update = with_focus_context(env, platform, services, pending_focus, |ctx| {
-        let mut update = pointer.prune_and_validate(tree, root, ctx);
-        update |= focus.validate(tree, root, ctx);
-        update |= focus.drain_pending(tree, root, ctx);
-        update |= pointer.sync_hover(tree, root, ctx);
-        update |= focus.drain_pending(tree, root, ctx);
-        pointer.clear_outside_position_if_idle();
-        update
-    });
-    pointer.resolve_cursor(tree, root, env, platform, services);
-    focus.resolve_ime(tree, root, env, platform, services);
+    let mut ctx =
+        Context::new(env, Some(platform), services).with_focus_slot(&mut state.pending_focus);
+    let mut update = state.pointer.prune_and_validate(tree, root, &mut ctx);
+    update |= state.focus.sync(tree, root, &mut ctx);
+    update |= state.pointer.sync_hover(tree, root, &mut ctx);
+    update |= state.focus.drain_pending(tree, root, &mut ctx);
+    state.pointer.clear_outside_position_if_idle();
+    state
+        .pointer
+        .resolve_cursor(tree, root, env, platform, services);
+    state.focus.resolve_ime(tree, root, env, platform, services);
     update
 }
 
-pub(crate) fn window_focus_lost_subtree(
+pub(crate) fn window_focus_changed_subtree(
     tree: &mut Tree,
     root: NodeId,
+    focused: bool,
     env: FrameEnv,
     platform: &mut PlatformState,
     services: &mut SharedServices,
     state: &mut InputState,
 ) -> UpdateResult {
-    let InputState {
-        pointer,
-        focus,
-        pending_focus,
-    } = state;
-
-    let update = with_focus_context(env, platform, services, pending_focus, |ctx| {
-        let mut update = pointer.clear_on_window_focus_lost(tree, ctx);
-        update |= focus.on_window_focus_lost(tree, ctx);
-        update |= focus.drain_pending(tree, root, ctx);
+    let mut ctx =
+        Context::new(env, Some(platform), services).with_focus_slot(&mut state.pending_focus);
+    let update = if focused {
+        state.focus.on_window_focus_gained(tree, root, &mut ctx)
+    } else {
+        let mut update = state.pointer.clear_on_window_focus_lost(tree, &mut ctx);
+        update |= state.focus.on_window_focus_lost(tree, &mut ctx);
+        update |= state.focus.drain_pending(tree, root, &mut ctx);
+        platform.set_cursor_icon(CursorIcon::Default);
         update
-    });
-    platform.set_cursor_icon(CursorIcon::Default);
-    focus.resolve_ime(tree, root, env, platform, services);
-    update
-}
-
-pub(crate) fn window_focus_gained_subtree(
-    tree: &mut Tree,
-    root: NodeId,
-    env: FrameEnv,
-    platform: &mut PlatformState,
-    services: &mut SharedServices,
-    state: &mut InputState,
-) -> UpdateResult {
-    let InputState {
-        pointer: _,
-        focus,
-        pending_focus,
-    } = state;
-
-    let update = with_focus_context(env, platform, services, pending_focus, |ctx| {
-        focus.on_window_focus_gained(tree, root, ctx)
-    });
-    focus.resolve_ime(tree, root, env, platform, services);
+    };
+    state.focus.resolve_ime(tree, root, env, platform, services);
     update
 }
 
@@ -250,5 +192,5 @@ pub(crate) fn hit_test_for_test(
     point: crate::metrics::Point,
     ctx: &mut Context,
 ) -> Option<NodeId> {
-    routing::hit_test(tree, id, point, ctx)
+    routing::hit_test_path(tree, id, point, ctx).last().copied()
 }

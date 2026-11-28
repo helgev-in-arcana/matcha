@@ -7,35 +7,13 @@ use web_time::Instant;
 
 use crate::arena::Id as NodeId;
 use crate::env::{EnvMask, FrameEnv, GeometryEnvironment};
-use crate::services::platform::{PlatformState, SharedServices};
+use crate::services::{PlatformState, SharedServices};
 
 /// Programmatic focus request recorded via [`Context::request_focus`] / [`Context::release_focus`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PendingFocusRequest {
     Request(NodeId),
     Release(NodeId),
-}
-
-/// Encapsulated single-slot buffer for deferred programmatic focus requests (last wins).
-#[derive(Default)]
-pub(crate) struct FocusRequestSlot(Option<PendingFocusRequest>);
-
-impl FocusRequestSlot {
-    pub fn is_pending(&self) -> bool {
-        self.0.is_some()
-    }
-
-    pub fn take(&mut self) -> Option<PendingFocusRequest> {
-        self.0.take()
-    }
-
-    fn request(&mut self, node: NodeId) {
-        self.0 = Some(PendingFocusRequest::Request(node));
-    }
-
-    fn release(&mut self, node: NodeId) {
-        self.0 = Some(PendingFocusRequest::Release(node));
-    }
 }
 
 /// Environment and service context supplied to widget callbacks.
@@ -53,7 +31,7 @@ pub struct Context<'a> {
     env_reads: Option<&'a mut EnvMask>,
     platform: Option<&'a PlatformState>,
     services: &'a mut SharedServices,
-    focus_slot: Option<&'a mut FocusRequestSlot>,
+    focus_slot: Option<&'a mut Option<PendingFocusRequest>>,
     focus_node: Option<NodeId>,
 }
 
@@ -74,7 +52,7 @@ impl<'a> Context<'a> {
         }
     }
 
-    pub(crate) fn with_focus_slot(mut self, slot: &'a mut FocusRequestSlot) -> Self {
+    pub(crate) fn with_focus_slot(mut self, slot: &'a mut Option<PendingFocusRequest>) -> Self {
         self.focus_slot = Some(slot);
         self
     }
@@ -89,7 +67,7 @@ impl<'a> Context<'a> {
     }
 
     pub(crate) fn take_pending_focus(&mut self) -> Option<PendingFocusRequest> {
-        self.focus_slot.as_deref_mut().and_then(FocusRequestSlot::take)
+        self.focus_slot.as_deref_mut()?.take()
     }
 
     /// Reborrow services for one node. Metrics are scoped; resource changes persist across
@@ -189,9 +167,7 @@ impl Context<'_> {
     /// or `notify` inside a window (or standalone tree). Calling this during `measure`,
     /// `layout`, `render`, or outside any window is a no-op. Last request wins within a pass.
     pub fn request_focus(&mut self) {
-        if let (Some(node), Some(slot)) = (self.focus_node, self.focus_slot.as_deref_mut()) {
-            slot.request(node);
-        }
+        self.queue_focus(PendingFocusRequest::Request);
     }
 
     /// Release keyboard focus if the currently executing widget holds it.
@@ -200,8 +176,12 @@ impl Context<'_> {
     /// or `notify` inside a window (or standalone tree). Calling this during `measure`,
     /// `layout`, `render`, or outside any window is a no-op. Last request wins within a pass.
     pub fn release_focus(&mut self) {
+        self.queue_focus(PendingFocusRequest::Release);
+    }
+
+    fn queue_focus(&mut self, request: fn(NodeId) -> PendingFocusRequest) {
         if let (Some(node), Some(slot)) = (self.focus_node, self.focus_slot.as_deref_mut()) {
-            slot.release(node);
+            *slot = Some(request(node));
         }
     }
 
@@ -244,6 +224,7 @@ impl Context<'_> {
 mod tests {
     use super::*;
     use crate::services::Services;
+    use crate::services::WindowIme;
     use matcha_window::headless_interface::HeadlessEventLoop;
     use matcha_window::window::{Window, WindowConfig as OsWindowConfig};
 
@@ -290,7 +271,7 @@ mod tests {
         {
             let env = FrameEnv::default().with_viewport_size([80.0, 60.0]);
             services.platform_mut().set_cursor_icon(CursorIcon::Text);
-            services.platform_mut().set_ime_allowed(true);
+            services.platform_mut().set_ime(Some(WindowIme::default()));
             let (platform, shared) = services.parts();
             let mut parent = Context::new(env, Some(platform), shared);
             {
@@ -325,8 +306,9 @@ mod tests {
         {
             let platform = services.platform_mut();
             platform.set_cursor_icon(CursorIcon::Text);
-            platform.set_ime_allowed(true);
-            platform.set_ime_cursor_area(area.0, area.1);
+            platform.set_ime(Some(WindowIme {
+                cursor_area: Some(area),
+            }));
             let (platform, shared) = services.parts();
             let ctx = Context::new(FrameEnv::default(), Some(platform), shared);
             assert_eq!(ctx.cursor_icon(), CursorIcon::Text);

@@ -12,6 +12,7 @@ pub use input::{
 pub use lifecycle::{Lifecycle, NextPoll, PollInfo, UpdateResult, WidgetPhase};
 
 use std::any::Any;
+use std::marker::PhantomData;
 
 use matcha_window::event::device_event::DeviceEvent;
 use matcha_window::window::CursorIcon;
@@ -24,7 +25,6 @@ use crate::tree::Tree;
 use crate::tree::mount::AnyView;
 use crate::tree::reconcile::DeclContext;
 
-#[derive(PartialEq)]
 pub(crate) struct ChildLink<P> {
     pub node: NodeId,
     pub data: P,
@@ -51,15 +51,34 @@ pub(crate) trait ChildLayout: 'static {
     ) -> Option<bool>;
 }
 
+/// The phase of child handles supplied to [`Widget::measure`].
+pub enum Measuring {}
+
+/// The phase of child handles supplied to [`Widget::layout`].
+pub enum Placing {}
+
+/// Participating children available to [`Widget::measure`]. Child placement is performed
+/// by [`Widget::layout`].
+///
+/// ```compile_fail,E0599
+/// use matcha_better_tree::{context::Context, metrics::Position, widget::MeasureChildren};
+///
+/// fn place_during_measure(mut children: MeasureChildren<'_>, ctx: &mut Context<'_>) {
+///     children.for_each(|_, mut child| child.layout(Position::default(), ctx));
+/// }
+/// ```
+pub type MeasureChildren<'a, P = ()> = Children<'a, P, Measuring>;
+
 /// Participating children in layout order. A retiring child keeps its last declared data;
 /// a child awaiting entry is not part of this collection.
-pub struct Children<'a, P = ()> {
+pub struct Children<'a, P = (), Phase = Placing> {
     links: &'a [ChildLink<P>],
     tree: &'a mut Tree,
     layout: &'a mut dyn ChildLayout,
+    phase: PhantomData<fn() -> Phase>,
 }
 
-impl<'a, P> Children<'a, P> {
+impl<'a, P, Phase> Children<'a, P, Phase> {
     pub(crate) fn new(
         links: &'a [ChildLink<P>],
         tree: &'a mut Tree,
@@ -69,6 +88,7 @@ impl<'a, P> Children<'a, P> {
             links,
             tree,
             layout,
+            phase: PhantomData,
         }
     }
 
@@ -92,31 +112,36 @@ impl<'a, P> Children<'a, P> {
     ///     saved
     /// }
     /// ```
-    pub fn for_each(&mut self, mut visit: impl for<'child> FnMut(&'child P, Child<'child>)) {
+    pub fn for_each(&mut self, mut visit: impl for<'child> FnMut(&'child P, Child<'child, Phase>)) {
         for link in self.links {
             if !self.tree.participates(link.node) {
                 continue;
             }
-            visit(
-                &link.data,
-                Child {
-                    tree: self.tree,
-                    id: link.node,
-                    layout: self.layout,
-                },
-            );
+            visit(&link.data, Child::new(self.tree, link.node, self.layout));
         }
     }
 }
 
 /// A child's operations for the duration of a visit through [`Children::for_each`].
-pub struct Child<'a> {
+/// Helpers that measure children in both callbacks can accept `Child<'_, Phase>`
+/// with a generic `Phase`. The default phase, [`Placing`], also supports [`Child::layout`].
+pub struct Child<'a, Phase = Placing> {
     tree: &'a mut Tree,
     id: NodeId,
     layout: &'a mut dyn ChildLayout,
+    phase: PhantomData<fn() -> Phase>,
 }
 
-impl Child<'_> {
+impl<'a, Phase> Child<'a, Phase> {
+    pub(crate) fn new(tree: &'a mut Tree, id: NodeId, layout: &'a mut dyn ChildLayout) -> Self {
+        Self {
+            tree,
+            id,
+            layout,
+            phase: PhantomData,
+        }
+    }
+
     pub fn measure(&mut self, constraints: Constraints, ctx: &mut Context) -> Measured {
         self.layout.measure(self.tree, self.id, constraints, ctx)
     }
@@ -135,24 +160,17 @@ impl Child<'_> {
             .sizing()
     }
 
-    /// Place the child using bounds in its own coordinates and an affine mapping to its parent.
-    pub fn layout(&mut self, position: Position, ctx: &mut Context) {
-        self.layout.layout(self.tree, self.id, position, ctx);
-    }
-
     /// Test the child's own shape in parent-local coordinates. Returns `None` when
     /// the child has no placement or the point cannot be mapped into its coordinates.
     pub fn is_inside(&mut self, point: Point, ctx: &mut Context) -> Option<bool> {
         self.layout.is_inside(self.tree, self.id, point, ctx)
     }
+}
 
-    #[cfg(test)]
-    pub(crate) fn new_for_test<'a>(
-        tree: &'a mut Tree,
-        id: NodeId,
-        layout: &'a mut dyn ChildLayout,
-    ) -> Child<'a> {
-        Child { tree, id, layout }
+impl Child<'_, Placing> {
+    /// Place the child using bounds in its own coordinates and an affine mapping to its parent.
+    pub fn layout(&mut self, position: Position, ctx: &mut Context) {
+        self.layout.layout(self.tree, self.id, position, ctx);
     }
 }
 
@@ -300,13 +318,11 @@ pub trait Widget: Any + utils::MaybeSendSync {
 
     /// Measure local bounds range (`min`..=`max`) and `preferred` size within `constraints`.
     /// A cached result includes the environment dependencies of every child result used by
-    /// this call, including repeated or cached measurements. Placing children during
-    /// measurement also makes this work sensitive to window metric changes, since a subsequent
-    /// layout can choose a different placement order.
+    /// this call, including repeated or cached measurements.
     fn measure(
         &self,
         constraints: Constraints,
-        children: Children<'_, <Self::V as View>::ChildData>,
+        children: MeasureChildren<'_, <Self::V as View>::ChildData>,
         ctx: &mut Context,
     ) -> Measured;
 

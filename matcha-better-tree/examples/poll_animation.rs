@@ -8,12 +8,11 @@ use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::tree::reconcile::DeclContext;
 use matcha_better_tree::widget::{
-    Children, Color, Draw, InputResult, Lifecycle, NextPoll, PollInfo, UpdateResult, View, Widget,
-    WidgetPhase,
+    Children, Color, Draw, Lifecycle, MeasureChildren, NextPoll, PollInfo, UpdateResult, View,
+    Widget, WidgetPhase,
 };
 use matcha_better_tree::window::Window;
 use matcha_better_tree::window::config::{Apply, WindowConfig};
-use matcha_window::event::device_event::DeviceEvent;
 use nalgebra::{Matrix4, Vector3};
 use render_interface::{TextureDescriptor, TextureSource, unit_quad, upload_texture};
 use web_time::Instant;
@@ -86,11 +85,12 @@ impl Widget for Square {
         Lifecycle::Keep { update, next_poll }
     }
 
-    fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputResult {
-        InputResult::default()
-    }
-
-    fn measure(&self, constraints: Constraints, _: Children<'_>, _: &mut Context) -> Measured {
+    fn measure(
+        &self,
+        constraints: Constraints,
+        _: MeasureChildren<'_>,
+        _: &mut Context,
+    ) -> Measured {
         Measured::exact(Bounds {
             x: constraints.x[0],
             y: constraints.y[0],

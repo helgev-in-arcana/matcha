@@ -83,7 +83,7 @@ impl Widget for ReadWidget {
     fn measure(
         &self,
         constraints: Constraints,
-        mut children: Children<'_>,
+        mut children: MeasureChildren<'_>,
         ctx: &mut Context,
     ) -> Measured {
         read(self.reads[0] & !EnvMask::FRAME_TIME, ctx);
@@ -293,7 +293,7 @@ fn child_shape_queries_contribute_to_the_callers_cached_result() {
     let mut geometry = ChildGeometry::default();
     let query = |tree: &mut Tree, services: &mut Services, geometry: &mut ChildGeometry| {
         with_ctx(env, services, |ctx| {
-            Child::new_for_test(tree, leaf, geometry).is_inside(Point::default(), ctx)
+            Child::<Measuring>::new(tree, leaf, geometry).is_inside(Point::default(), ctx)
         })
     };
     // The query can depend on the child's previous placement even when it has none yet.
@@ -514,7 +514,6 @@ fn failed_resource_preparation_does_not_publish_cache_or_dependencies() {
     let root = tree.root().unwrap();
     {
         let caches = tree.node_ref(root).unwrap().caches();
-        assert!(caches.render_draw().is_some());
         assert_eq!(caches.render_deps(), Some(EnvMask::FRAME_TIME));
     }
 
@@ -530,15 +529,54 @@ fn failed_resource_preparation_does_not_publish_cache_or_dependencies() {
             Err(RenderError::Resource(_))
         ));
         let caches = tree.node_ref(root).unwrap().caches();
-        assert!(caches.render_draw().is_none());
         assert_eq!(caches.render_deps(), None);
     }
     view.draw.color.pop();
     view.reads[2] = EnvMask::empty();
+    view.update_result = UpdateResult::empty(); // Failed preparation must leave the draw retryable.
     tree.update(&view, env, &mut services);
     render::render(&mut tree, env, &mut services).unwrap();
     assert_eq!(
         tree.node_ref(root).unwrap().caches().render_deps(),
         Some(EnvMask::empty())
     );
+}
+
+#[test]
+fn clearing_draws_releases_resources_after_the_last_scene_is_dropped() {
+    use render_interface::{MeshDescriptor, MeshSource, TextureDescriptor, TextureSource};
+
+    let owner = Arc::new(());
+    let lifetime = Arc::downgrade(&owner);
+    let mut view = ReadView::new(1, [EnvMask::empty(); 3], vec![]);
+    view.draw.color.push(Color {
+        mesh: MeshSource::new(MeshDescriptor::triangles(3, 0), move |_| {
+            let _keep_alive = &owner;
+            Ok(())
+        }),
+        texture: TextureSource::new(
+            TextureDescriptor::fixed([1, 1], wgpu::TextureFormat::Rgba8Unorm),
+            |_| Ok(()),
+        ),
+        transform: Matrix4::identity(),
+        opacity: 1.0,
+        mask: None,
+        reads_backdrop: false,
+    });
+    let mut tree = Tree::new();
+    let mut services = Services::new();
+    let env = FrameEnv::default();
+    tree.update(&view, env, &mut services);
+    layout::layout(&mut tree, bounds(), env, &mut services);
+    drop(render::render(&mut tree, env, &mut services).unwrap());
+
+    // The declaration and widget release their copies. Only the cached draw owns the mesh.
+    view.draw.color.clear();
+    tree.update(&view, env, &mut services);
+    assert!(lifetime.upgrade().is_some());
+    let scene = render::render(&mut tree, env, &mut services).unwrap();
+    tree.clear_caches(UpdateResult::RENDER);
+    assert!(lifetime.upgrade().is_some());
+    drop(scene);
+    assert!(lifetime.upgrade().is_none());
 }

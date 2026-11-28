@@ -34,7 +34,7 @@ impl Tree {
     /// Returned Scenes may still share their resources; GPU residency belongs to the renderer.
     pub fn clear_caches(&mut self, flags: UpdateResult) {
         if !flags.is_empty() {
-            for (_, node) in self.nodes.iter_mut() {
+            for node in self.nodes.values_mut() {
                 node.invalidate(flags);
             }
         }
@@ -49,12 +49,7 @@ impl Tree {
         id: NodeId,
         f: impl FnOnce(&mut Self, &dyn AnyWidget) -> R,
     ) -> R {
-        let body = self.node_ref_mut(id).expect("live node").take_body();
-        let result = f(self, body.as_ref());
-        self.node_ref_mut(id)
-            .expect("tree node must remain alive during callback")
-            .restore_body(body);
-        result
+        self.with_body_mut(id, |tree, body| f(tree, body))
     }
 
     pub(crate) fn with_body_mut<R>(

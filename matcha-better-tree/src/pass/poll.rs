@@ -1,10 +1,9 @@
 //! Mutable widget work before measurement, layout, and rendering.
 
 use crate::arena::Id as NodeId;
-use crate::context::{Context, FocusRequestSlot};
+use crate::context::{Context, PendingFocusRequest};
 use crate::env::{EnvMask, FrameEnv};
-use crate::services::Services;
-use crate::services::platform::{PlatformState, SharedServices};
+use crate::services::{PlatformState, Services, SharedServices};
 use crate::tree::Tree;
 use crate::tree::caches::InvalidatedCaches;
 use crate::widget::lifecycle::{Lifecycle, NextPoll, UpdateResult};
@@ -43,106 +42,84 @@ pub(crate) fn poll_subtree(
     changed: EnvMask,
     platform: &PlatformState,
     services: &mut SharedServices,
-    pending_focus: &mut FocusRequestSlot,
+    pending_focus: &mut Option<PendingFocusRequest>,
 ) -> PollSummary {
     let mut ctx = Context::new(env, Some(platform), services).with_focus_slot(pending_focus);
-    // The tree root (or a window's single content root) is always declared.
-    let (lifecycle, env_update) = poll_node(tree, root, &mut ctx, changed);
-    let mut result = match lifecycle {
-        Lifecycle::Keep { update, next_poll } | Lifecycle::Enter { update, next_poll } => {
-            PollSummary { update, next_poll }
-        }
-        Lifecycle::FinishExit => unreachable!("poll roots cannot be retiring children"),
-    };
-    if result.update.contains(UpdateResult::LAYOUT) {
+    let mut root_poll =
+        poll_node(tree, root, &mut ctx, changed).expect("poll roots cannot be retiring children");
+    if root_poll.work.update.contains(UpdateResult::LAYOUT) {
         // Descendants have already propagated to this root. Complete its boundary once.
         tree.invalidate_node(root, UpdateResult::LAYOUT);
     }
-    // Environment dependencies were applied independently to each cached result.
-    // Only widget-requested layout work needs the unconditional ancestor invalidation above.
-    result.update |= env_update.update_result();
-    result
+    // Selective environment invalidation must never trigger blanket layout invalidation.
+    root_poll.work.update |= root_poll.env_update.update_result();
+    root_poll.work
 }
 
-// The lifecycle carries widget requests. Selective environment changes are reported
-// separately because they must not trigger blanket ancestor layout invalidation.
+/// Work still visible to the parent after polling a retained node.
+#[derive(Default)]
+struct PolledNode {
+    work: PollSummary,
+    env_update: InvalidatedCaches,
+    entered: bool,
+}
+
 fn poll_node(
     tree: &mut Tree,
     id: NodeId,
     ctx: &mut Context,
     changed: EnvMask,
-) -> (Lifecycle, InvalidatedCaches) {
-    let node = tree.node_ref_mut(id).expect("live poll tree");
-    if node.is_window() {
-        return (Lifecycle::default(), InvalidatedCaches::empty());
+) -> Option<PolledNode> {
+    let mut polled = PolledNode::default();
+    if tree.node_ref(id).expect("live poll tree").is_window() {
+        return Some(polled);
     }
 
-    let (response, membership_changed, mut env_update, mut update, mut next_poll) = tree
-        .with_body_mut(id, |tree, body| {
-            let mut membership_changed = false;
-            let mut env_update = InvalidatedCaches::empty();
-            let mut update = UpdateResult::empty();
-            let mut next_poll = NextPoll::Wait;
-            body.retain_children(&mut |child| {
-                let (result, child_env_update) = poll_node(tree, child, ctx, changed);
-                env_update |= child_env_update;
-                membership_changed |= !matches!(result, Lifecycle::Keep { .. });
-                match result {
-                    Lifecycle::Keep {
-                        update: child_update,
-                        next_poll: child_poll,
-                    }
-                    | Lifecycle::Enter {
-                        update: child_update,
-                        next_poll: child_poll,
-                    } => {
-                        update |= child_update;
-                        next_poll = next_poll.merge(child_poll);
-                        true
-                    }
-                    Lifecycle::FinishExit => {
-                        tree.remove_subtree(child, &mut |_| {
-                            debug_assert!(false, "exiting subtree must not contain windows");
-                        });
-                        false
-                    }
-                }
-            });
-            let info = tree
-                .node_ref_mut(id)
-                .expect("children cannot remove their parent")
-                .take_poll_info(membership_changed);
-            let mut node_ctx = ctx.for_focus_node(id);
-            let response = body.poll(info, &mut node_ctx);
-            (response, membership_changed, env_update, update, next_poll)
+    let mut children_changed = false;
+    let response = tree.with_body_mut(id, |tree, body| {
+        body.retain_children(&mut |child| {
+            if let Some(child_poll) = poll_node(tree, child, ctx, changed) {
+                polled.work.update |= child_poll.work.update;
+                polled.work.next_poll = polled.work.next_poll.merge(child_poll.work.next_poll);
+                polled.env_update |= child_poll.env_update;
+                children_changed |= child_poll.entered;
+                true
+            } else {
+                tree.remove_subtree(child, &mut |_| {
+                    debug_assert!(false, "exiting subtree must not contain windows");
+                });
+                children_changed = true;
+                false
+            }
         });
+        let info = tree
+            .node_ref_mut(id)
+            .expect("children cannot remove their parent")
+            .take_poll_info(children_changed);
+        body.poll(info, &mut ctx.for_focus_node(id))
+    });
 
     let node = tree.node_ref_mut(id).expect("live poll node");
-    let (local_update, local_poll, entered) = match response {
-        Lifecycle::Keep { update, next_poll } => (update, next_poll, false),
-        Lifecycle::Enter { update, next_poll } => (update, next_poll, node.enter()),
-        Lifecycle::FinishExit if node.is_exiting() => {
-            return (Lifecycle::FinishExit, InvalidatedCaches::empty());
+    let (local_update, local_poll) = match response {
+        Lifecycle::Keep { update, next_poll } => (update, next_poll),
+        Lifecycle::Enter { update, next_poll } => {
+            polled.entered = node.enter();
+            (update, next_poll)
         }
-        Lifecycle::FinishExit => (UpdateResult::empty(), NextPoll::Wait, false),
+        Lifecycle::FinishExit if node.is_exiting() => return None,
+        Lifecycle::FinishExit => (UpdateResult::empty(), NextPoll::Wait),
     };
-    if membership_changed || entered {
-        update |= UpdateResult::LAYOUT;
+    if children_changed || polled.entered {
+        polled.work.update |= UpdateResult::LAYOUT;
     }
-    node.invalidate_env(changed, &mut env_update);
-    // Hidden widgets can invalidate local caches and wake the Window. Their work
-    // doesn't affect the visible layout or request a redraw until they participate.
-    node.invalidate(local_update | (update & UpdateResult::LAYOUT));
-    update |= local_update;
-    next_poll = next_poll.merge(local_poll);
+    node.invalidate_env(changed, &mut polled.env_update);
+    node.invalidate(local_update | (polled.work.update & UpdateResult::LAYOUT));
+    polled.work.update |= local_update;
+    polled.work.next_poll = polled.work.next_poll.merge(local_poll);
+    // Hidden widgets still invalidate their own caches and wake the window.
     if !node.is_participating() {
-        update = UpdateResult::empty();
-        env_update = InvalidatedCaches::empty();
+        polled.work.update = UpdateResult::empty();
+        polled.env_update = InvalidatedCaches::empty();
     }
-    let lifecycle = if entered {
-        Lifecycle::Enter { update, next_poll }
-    } else {
-        Lifecycle::Keep { update, next_poll }
-    };
-    (lifecycle, env_update)
+    Some(polled)
 }

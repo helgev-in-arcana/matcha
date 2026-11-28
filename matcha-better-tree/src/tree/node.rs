@@ -34,9 +34,7 @@ pub enum UiKey {
 
 #[derive(Clone, Copy)]
 pub struct Placement {
-    bounds: Bounds,
-    // Child-local -> parent-local.
-    affine: Matrix4<f32>,
+    position: Position,
     // Parent-local -> child-local. None means the relative affine is singular.
     affine_inverse: Option<Matrix4<f32>>,
 }
@@ -44,22 +42,21 @@ pub struct Placement {
 impl Placement {
     pub fn new(position: Position, previous: Option<Self>) -> Self {
         let affine_inverse = match previous {
-            Some(old) if old.affine == position.affine => old.affine_inverse,
+            Some(old) if old.position.affine == position.affine => old.affine_inverse,
             _ => position.affine.try_inverse(),
         };
         Self {
-            bounds: position.bounds,
-            affine: position.affine,
+            position,
             affine_inverse,
         }
     }
 
     pub fn bounds(self) -> Bounds {
-        self.bounds
+        self.position.bounds
     }
 
     pub fn affine(self) -> Matrix4<f32> {
-        self.affine
+        self.position.affine
     }
 
     /// Map a parent-local point only when this placement has usable local coordinates.
@@ -131,8 +128,8 @@ impl UiNode {
         self.parent
     }
 
-    pub fn set_parent(&mut self, parent: Option<NodeId>) {
-        self.parent = parent;
+    pub fn reparent(&mut self, parent: NodeId) {
+        self.parent = Some(parent);
     }
 
     pub fn is_window(&self) -> bool {
@@ -208,7 +205,7 @@ impl UiNode {
             .placement
             .is_none_or(|old| old.bounds() != position.bounds)
         {
-            self.caches.invalidate_render();
+            self.caches.invalidate(UpdateResult::RENDER);
         }
         self.placement = Some(Placement::new(position, self.placement));
     }
@@ -237,10 +234,9 @@ impl UiNode {
         env: GeometryEnvironment,
         measured: Measured,
         dependencies: EnvMask,
-        placed_children: bool,
-    ) -> EnvMask {
+    ) {
         self.caches
-            .store_measure(constraints, env, measured, dependencies, placed_children)
+            .store_measure(constraints, env, measured, dependencies);
     }
 
     pub fn cached_layout(&self, bounds: Bounds, env: &GeometryEnvironment) -> Option<EnvMask> {

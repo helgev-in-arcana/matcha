@@ -203,16 +203,25 @@ fn clearing_unregisters_windows_even_when_ids_are_retained() {
 }
 
 #[test]
-fn dropping_ui_releases_windows_and_retained_ids_do_not_hold_resources() {
+fn updating_and_dropping_a_window_releases_its_close_handlers() {
+    use std::sync::mpsc::{self, TryRecvError};
+
     let event_loop = HeadlessEventLoop::new();
-    let id = {
-        let mut ui = WindowedUi::new();
-        update(&mut ui, &event_loop, &Window::new(probe()));
-        let id = ui.window_ids()[0];
-        assert!(ui.window(id).is_some());
-        id
+    let mut ui = WindowedUi::new();
+    let window = |sender: mpsc::Sender<()>| {
+        Window::new(probe()).on_close_requested(move || sender.send(()).unwrap())
     };
-    let _retained_id = id;
+    let (first, previous) = mpsc::channel();
+    update(&mut ui, &event_loop, &window(first));
+    let id = ui.window_ids()[0];
+    let (second, current) = mpsc::channel();
+    update(&mut ui, &event_loop, &window(second));
+    assert_eq!(previous.try_recv(), Err(TryRecvError::Disconnected));
+
+    ui.window_event(id, &WindowEvent::CloseRequested);
+    assert_eq!(current.try_recv(), Ok(()));
+    drop(ui);
+    assert_eq!(current.try_recv(), Err(TryRecvError::Disconnected));
 }
 
 #[test]
@@ -256,8 +265,6 @@ fn replacing_a_window_at_the_same_node_unregisters_only_the_old_id() {
     assert_ne!(old, new);
     assert_ne!(replaced_root, root);
     assert!(ui.tree().node_ref(root).is_none());
-    assert_eq!(replaced_root.index(), root.index());
-    assert_eq!(replaced_root.generation(), root.generation() + 1);
     assert_eq!(ui.window(new).unwrap().id(), new);
     assert_eq!(ui.windows().node(new), Some(replaced_root));
     update(&mut ui, &event_loop, &probe());
@@ -265,40 +272,7 @@ fn replacing_a_window_at_the_same_node_unregisters_only_the_old_id() {
     assert!(ui.window_ids().is_empty());
     assert_ne!(plain_root, replaced_root);
     assert!(ui.tree().node_ref(replaced_root).is_none());
-    assert_eq!(plain_root.index(), replaced_root.index());
-    assert_eq!(plain_root.generation(), replaced_root.generation() + 1);
     assert!(!ui.tree().node_ref(plain_root).unwrap().is_window());
-}
-
-struct WindowList(Vec<Window<ProbeView>>);
-struct WindowListWidget;
-impl View for WindowList {
-    type ChildData = ();
-    fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
-        for window in &self.0 {
-            ctx.child(window);
-        }
-        WindowListWidget
-    }
-}
-impl Widget for WindowListWidget {
-    type V = WindowList;
-    fn update<'a>(&mut self, view: &'a Self::V, ctx: &mut DeclContext<'a, '_>) -> UpdateResult {
-        for window in &view.0 {
-            ctx.child(window);
-        }
-        UpdateResult::empty()
-    }
-    fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputResult {
-        InputResult::default()
-    }
-    fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Measured {
-        Measured::default()
-    }
-    fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}
-    fn render(&self, _: Bounds, _: &mut Context) -> Draw {
-        Draw::default()
-    }
 }
 
 #[test]
@@ -388,7 +362,7 @@ fn platform_getters_default_outside_window_scope_and_reflect_declarative_ime() {
         fn ime(&self, _: Bounds, _: &mut Context) -> Option<ImeConfig> {
             self.ime
         }
-        fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Measured {
+        fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
             Measured::exact(bounds())
         }
         fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}
@@ -407,11 +381,11 @@ fn platform_getters_default_outside_window_scope_and_reflect_declarative_ime() {
         position: [10.0, 20.0],
         size: [30.0, 40.0],
     };
-    let window = |inspect, ime| {
+    let window = |inspect, ime, windows| {
         Window::new(ImeProbe {
             inspect,
             ime,
-            windows: vec![],
+            windows,
         })
     };
     let mut root = ImeProbe {
@@ -424,6 +398,7 @@ fn platform_getters_default_outside_window_scope_and_reflect_declarative_ime() {
             Some(ImeConfig {
                 cursor_area: Some(area),
             }),
+            vec![],
         )],
     };
     let event_loop = HeadlessEventLoop::new();
@@ -434,26 +409,12 @@ fn platform_getters_default_outside_window_scope_and_reflect_declarative_ime() {
     ui.layout_window(win, now);
 
     // Clicking the focusable IME widget inside the window enables IME and resolves its cursor area.
-    let mut state = DeviceEventState::default();
-    let _ = state.process(DeviceEvent::stateless(DeviceEventData::MouseInput {
-        dragging_from_primary: None,
-        dragging_from_secondary: None,
-        dragging_from_middle: None,
-        event: Some(MouseInput::Moved {
-            position: [5.0, 5.0],
-        }),
-    }));
-    let press = state
-        .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
-            dragging_from_primary: None,
-            dragging_from_secondary: None,
-            dragging_from_middle: None,
-            event: Some(MouseInput::ButtonInput {
-                state: matcha_window::event::device_event::ElementState::Pressed(0),
-                button: matcha_window::event::device_event::mouse_input::PhysicalMouseButton::Left,
-            }),
-        }))
-        .unwrap();
+    let press = mouse_click_event(
+        5.0,
+        5.0,
+        PhysicalMouseButton::Left,
+        ElementState::Pressed(0),
+    );
     let _ = ui.input_window(win, &press, now);
 
     root.windows[0] = window(
@@ -465,27 +426,25 @@ fn platform_getters_default_outside_window_scope_and_reflect_declarative_ime() {
         Some(ImeConfig {
             cursor_area: Some(area),
         }),
+        vec![window(assert_defaults, None, vec![])],
     );
     update(&mut ui, &event_loop, &root);
-    assert_eq!(event_loop.created_window_ids().len(), 1);
-    root.windows.push(window(assert_defaults, None));
-    update(&mut ui, &event_loop, &root);
-    update(&mut ui, &event_loop, &root);
     assert_eq!(event_loop.created_window_ids().len(), 2);
+    root.windows.push(window(assert_defaults, None, vec![]));
+    update(&mut ui, &event_loop, &root);
+    update(&mut ui, &event_loop, &root);
+    assert_eq!(event_loop.created_window_ids().len(), 3);
 }
 
 #[test]
-fn nested_windows_share_resources_but_isolate_context_scopes() {
-    struct ServiceProbe {
-        expected: Arc<String>,
-        reads: Arc<Mutex<Vec<String>>>,
-    }
+fn nested_windows_share_application_resources() {
+    struct ServiceProbe(std::sync::mpsc::Sender<Arc<String>>);
     impl View for ServiceProbe {
         type ChildData = ();
         fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
-            let resource = ctx.context().resource::<String>().unwrap();
-            assert!(Arc::ptr_eq(&resource, &self.expected));
-            self.reads.lock().unwrap().push((*resource).clone());
+            self.0
+                .send(ctx.context().resource::<String>().unwrap())
+                .unwrap();
             ServiceWidget
         }
     }
@@ -495,10 +454,7 @@ fn nested_windows_share_resources_but_isolate_context_scopes() {
         fn update<'a>(&mut self, _: &'a Self::V, _: &mut DeclContext<'a, '_>) -> UpdateResult {
             UpdateResult::empty()
         }
-        fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputResult {
-            InputResult::default()
-        }
-        fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Measured {
+        fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
             Measured::default()
         }
         fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}
@@ -512,45 +468,14 @@ fn nested_windows_share_resources_but_isolate_context_scopes() {
     let shared = ui
         .shared_services_mut()
         .insert_resource(String::from("application resource"));
-    let reads = Arc::new(Mutex::new(Vec::new()));
+    let (sender, observed) = std::sync::mpsc::channel();
     update(
         &mut ui,
         &event_loop,
-        &Window::new(ContainerView {
-            child: Window::new(ServiceProbe {
-                expected: Arc::clone(&shared),
-                reads: Arc::clone(&reads),
-            }),
-            child_position: position(Matrix4::identity()),
-        })
-        .with_config(WindowConfig::default()),
+        &Window::new(Window::new(ServiceProbe(sender))),
     );
-    let outer = ui.tree().root().unwrap();
-    let outer_container = child_at(ui.tree(), outer, 0);
-    let inner = child_at(ui.tree(), outer_container, 0);
-    let outer_id = native_id(&ui, outer);
-    let inner_id = native_id(&ui, inner);
-
-    {
-        let outer_platform = ui.windows_mut().entry_mut(outer_id).unwrap().platform_mut();
-        outer_platform.set_cursor_icon(CursorIcon::Text);
-        outer_platform.set_ime_allowed(true);
-    }
-    assert!(
-        ui.windows()
-            .entry(outer_id)
-            .unwrap()
-            .platform()
-            .is_ime_allowed()
-    );
-    assert!(
-        !ui.windows()
-            .entry(inner_id)
-            .unwrap()
-            .platform()
-            .is_ime_allowed()
-    );
-    assert_eq!(*reads.lock().unwrap(), ["application resource"]);
+    assert_eq!(ui.window_ids().len(), 2);
+    assert!(Arc::ptr_eq(&shared, &observed.try_recv().unwrap()));
 
     ui.clear();
     assert!(ui.window_ids().is_empty());
@@ -713,11 +638,13 @@ fn native_events_refresh_only_the_target_window_and_selected_caches() {
     ui.render_window(native_a, now).unwrap();
     assert_eq!(a.lock().unwrap().layout_calls, 3);
     assert_eq!(a.lock().unwrap().render_calls, 4);
-    assert!(ui.invalidate_window_caches(native_a, UpdateResult::empty()));
     ui.render_window(native_a, now).unwrap();
     assert_eq!(a.lock().unwrap().render_calls, 4);
     for _ in 0..2 {
-        assert!(ui.invalidate_window_caches(native_a, UpdateResult::RENDER));
+        assert_eq!(
+            ui.window_event(native_a, &WindowEvent::Theme(Theme::Light)),
+            Some(UpdateResult::RENDER)
+        );
     }
     ui.render_window(native_a, now).unwrap();
     ui.render_window(native_a, now).unwrap();
@@ -727,7 +654,6 @@ fn native_events_refresh_only_the_target_window_and_selected_caches() {
         ui.window_event(native_a, &WindowEvent::CloseRequested),
         None
     );
-    assert!(!ui.invalidate_window_caches(native_a, UpdateResult::LAYOUT));
     assert!(!ui.layout_window(native_a, now));
     assert!(ui.render_window(native_a, now).unwrap().is_none());
 }
@@ -808,7 +734,7 @@ fn environment_changes_reach_descendants_behind_unchanged_bounds() {
 }
 
 #[test]
-fn outer_window_invalidation_preserves_nested_window_caches() {
+fn destroying_the_outer_window_preserves_nested_window_caches() {
     let observed = Arc::new(Mutex::new(Observations::default()));
     let event_loop = HeadlessEventLoop::new();
     let mut open = headless_factory(&event_loop);
@@ -833,14 +759,7 @@ fn outer_window_invalidation_preserves_nested_window_caches() {
         ui.layout_window(native, now);
         ui.render_window(native, now).unwrap();
     }
-    ui.window_event(
-        native_outer,
-        &WindowEvent::Resized {
-            inner_size: [800.0, 600.0],
-            outer_size: [800.0, 600.0],
-        },
-    );
-    ui.invalidate_window_caches(native_outer, UpdateResult::LAYOUT | UpdateResult::RENDER);
+    assert!(ui.window_destroyed(native_outer));
     assert!(!ui.tree().node_ref(content).unwrap().caches().has_layout());
     assert!(ui.tree().node_ref(inner).unwrap().caches().has_layout());
     assert!(ui.tree().node_ref(leaf).unwrap().caches().has_layout());
@@ -904,8 +823,6 @@ fn entering_and_leaving_a_window_invalidates_reused_descendants() {
     let plain_root = ui.tree().root().unwrap();
     assert_ne!(plain_root, root);
     assert!(ui.tree().node_ref(root).is_none());
-    assert_eq!(plain_root.index(), root.index());
-    assert_eq!(plain_root.generation(), root.generation() + 1);
     assert_eq!(child_at(ui.tree(), plain_root, 0), child);
     assert_eq!(ui.tree().node_ref(child).unwrap().parent(), Some(plain_root));
     for id in [child, leaf] {
@@ -979,37 +896,8 @@ fn declarative_cursor_resolution_is_isolated_per_window() {
         fn cursor(&self, _: Bounds, _: Point, _: &mut Context) -> Option<CursorIcon> {
             self.icon
         }
-        fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Measured {
+        fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
             Measured::exact(bounds())
-        }
-        fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}
-        fn render(&self, _: Bounds, _: &mut Context) -> Draw {
-            Draw::default()
-        }
-    }
-
-    struct TwoWindows {
-        a: Window<CursorView>,
-        b: Window<CursorView>,
-    }
-    struct TwoWindowsWidget;
-    impl View for TwoWindows {
-        type ChildData = ();
-        fn build<'a>(&'a self, ctx: &mut DeclContext<'a, '_>) -> impl Widget<V = Self> {
-            ctx.child(&self.a);
-            ctx.child(&self.b);
-            TwoWindowsWidget
-        }
-    }
-    impl Widget for TwoWindowsWidget {
-        type V = TwoWindows;
-        fn update<'a>(&mut self, view: &'a Self::V, ctx: &mut DeclContext<'a, '_>) -> UpdateResult {
-            ctx.child(&view.a);
-            ctx.child(&view.b);
-            UpdateResult::empty()
-        }
-        fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Measured {
-            Measured::default()
         }
         fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}
         fn render(&self, _: Bounds, _: &mut Context) -> Draw {
@@ -1020,18 +908,18 @@ fn declarative_cursor_resolution_is_isolated_per_window() {
     let event_loop = HeadlessEventLoop::new();
     let mut ui = WindowedUi::new();
     let now = Instant::now();
-    let view = TwoWindows {
-        a: Window::new(CursorView {
+    let view = WindowList(vec![
+        Window::new(CursorView {
             icon: Some(CursorIcon::Pointer),
         })
         .with_key(1)
         .with_config(config("a", Some(Apply::Init([100, 80].into())))),
-        b: Window::new(CursorView {
+        Window::new(CursorView {
             icon: Some(CursorIcon::Text),
         })
         .with_key(2)
         .with_config(config("b", Some(Apply::Init([100, 80].into())))),
-    };
+    ]);
     update(&mut ui, &event_loop, &view);
     let root = ui.tree().root().unwrap();
     let win_a = native_id(&ui, child_at(ui.tree(), root, 0));
@@ -1112,7 +1000,7 @@ fn window_focus_loss_releases_capture_and_resets_cursor_for_that_window_only() {
             self.events.lock().unwrap().push(event);
             UpdateResult::RENDER
         }
-        fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Measured {
+        fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
             Measured::exact(bounds())
         }
         fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}
@@ -1158,10 +1046,6 @@ fn window_focus_loss_releases_capture_and_resets_cursor_for_that_window_only() {
 
 #[test]
 fn window_focus_events_retain_and_restore_widget_focus() {
-    use matcha_window::event::device_event::{
-        ElementState, mouse_input::PhysicalMouseButton,
-    };
-
     struct FocusView {
         events: Arc<Mutex<Vec<WidgetEvent>>>,
     }
@@ -1191,7 +1075,7 @@ fn window_focus_events_retain_and_restore_widget_focus() {
             self.events.lock().unwrap().push(event);
             UpdateResult::RENDER
         }
-        fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Measured {
+        fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
             Measured::exact(bounds())
         }
         fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}
@@ -1212,26 +1096,12 @@ fn window_focus_events_retain_and_restore_widget_focus() {
     let win = ui.window_ids()[0];
     ui.layout_window(win, now);
 
-    let mut state = DeviceEventState::default();
-    let _ = state.process(DeviceEvent::stateless(DeviceEventData::MouseInput {
-        dragging_from_primary: None,
-        dragging_from_secondary: None,
-        dragging_from_middle: None,
-        event: Some(MouseInput::Moved {
-            position: [5.0, 5.0],
-        }),
-    }));
-    let press = state
-        .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
-            dragging_from_primary: None,
-            dragging_from_secondary: None,
-            dragging_from_middle: None,
-            event: Some(MouseInput::ButtonInput {
-                state: ElementState::Pressed(0),
-                button: PhysicalMouseButton::Left,
-            }),
-        }))
-        .unwrap();
+    let press = mouse_click_event(
+        5.0,
+        5.0,
+        PhysicalMouseButton::Left,
+        ElementState::Pressed(0),
+    );
     let _ = ui.input_window(win, &press, now);
     events.lock().unwrap().clear();
 
