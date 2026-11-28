@@ -10,7 +10,7 @@ use super::node::{UiKey, UiNode};
 use crate::arena::Id as NodeId;
 use crate::env::FrameEnv;
 use crate::services::Services;
-use crate::widget::{ChildLink, DynView, UpdateResult, View};
+use crate::widget::{ChildLink, UpdateResult, View};
 use crate::window::config::WindowSpec;
 use host::{ReconcileCtx, ReconcileHost};
 
@@ -215,14 +215,14 @@ impl<'a, P> DeclContext<'a, P> {
         self.push_child(view, data, z_index);
     }
 
-    /// Declare a type-erased child [`DynView`] and parent child data.
-    pub fn child_dyn_with(&mut self, view: &'a DynView, data: P) {
+    /// Declare a type-erased child [`AnyView`] and parent child data.
+    pub fn child_dyn_with(&mut self, view: &'a dyn AnyView, data: P) {
         self.child_dyn_with_z_index(view, data, 0);
     }
 
-    /// Declare a type-erased child [`DynView`], parent child data, and stacking order.
-    pub fn child_dyn_with_z_index(&mut self, view: &'a DynView, data: P, z_index: i32) {
-        self.push_child(view.as_any_view(), data, z_index);
+    /// Declare a type-erased child [`AnyView`], parent child data, and stacking order.
+    pub fn child_dyn_with_z_index(&mut self, view: &'a dyn AnyView, data: P, z_index: i32) {
+        self.push_child(view, data, z_index);
     }
 
     fn push_child(&mut self, view: &'a dyn AnyView, data: P, z_index: i32) {
@@ -252,8 +252,8 @@ impl<'a> DeclContext<'a> {
         self.child_with(view, ());
     }
 
-    /// Declare a type-erased child [`DynView`] of a parent whose child properties are unit.
-    pub fn child_dyn(&mut self, view: &'a DynView) {
+    /// Declare a type-erased child [`AnyView`] of a parent whose child properties are unit.
+    pub fn child_dyn(&mut self, view: &'a dyn AnyView) {
         self.child_dyn_with(view, ());
     }
 

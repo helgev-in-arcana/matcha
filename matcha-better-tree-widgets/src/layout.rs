@@ -8,7 +8,7 @@ use matcha_better_tree::{
     sizing::{AlignItems, Sizing},
     tree::reconcile::DeclContext,
     widget::{
-        Children, Draw, DynView, InputResult, LayoutResult, MeasureChildren, MouseRay,
+        AnyView, Children, Draw, InputResult, LayoutResult, MeasureChildren, MouseRay,
         UpdateResult, View, Widget,
     },
 };
@@ -214,7 +214,7 @@ macro_rules! stack_widget {
     ($name:ident, $axis:expr) => {
         /// Horizontal or vertical flex stacking container accepting heterogeneous children.
         pub struct $name {
-            children: Vec<DynView>,
+            children: Vec<Box<dyn AnyView>>,
             config: StackConfig,
             key: Option<u64>,
         }
@@ -236,18 +236,18 @@ macro_rules! stack_widget {
 
             /// Append a typed child view.
             pub fn child<V: View>(mut self, view: V) -> Self {
-                self.children.push(DynView::new(view));
+                self.children.push(Box::new(view));
                 self
             }
 
             /// Append an already type-erased child view.
-            pub fn child_dyn(mut self, view: DynView) -> Self {
+            pub fn child_dyn(mut self, view: Box<dyn AnyView>) -> Self {
                 self.children.push(view);
                 self
             }
 
             /// Append an iterator of type-erased children.
-            pub fn children(mut self, children: impl IntoIterator<Item = DynView>) -> Self {
+            pub fn children(mut self, children: impl IntoIterator<Item = Box<dyn AnyView>>) -> Self {
                 self.children.extend(children);
                 self
             }
@@ -299,7 +299,7 @@ macro_rules! stack_widget {
 
             fn children<'a>(&'a self, ctx: &mut DeclContext<'a>) {
                 for child in &self.children {
-                    ctx.child_dyn(child);
+                    ctx.child_dyn(child.as_ref());
                 }
             }
 

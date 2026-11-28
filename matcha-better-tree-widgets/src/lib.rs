@@ -18,7 +18,7 @@ pub use layout::{Column, Container, JustifyContent, Row, Wrap};
 pub use matcha_better_tree::{
     metrics::Measured,
     sizing::{AlignItems, Length, Sizing},
-    widget::DynView,
+    widget::AnyView,
 };
 pub use padding::Padding;
 

@@ -18,7 +18,7 @@ use matcha_better_tree::{
     },
 };
 use matcha_better_tree_widgets::{
-    AlignItems, ColorRect, Column, Container, DynView, Image, JustifyContent, Length, ObjectFit,
+    AlignItems, ColorRect, Column, Container, AnyView, Image, JustifyContent, Length, ObjectFit,
     Padding, Row, Sides, Sizing, Wrap,
 };
 use matcha_window::event::device_event::DeviceEvent;
@@ -484,7 +484,7 @@ fn leaf_widgets_and_dyn_children_update_sizing_and_preserve_identity() {
     let mut f = Fixture::default();
     let img = png(4, 2);
 
-    // Padding and Image accept Sizing builders directly, and Row accepts heterogeneous DynView items.
+    // Padding and Image accept Sizing builders directly, and Row accepts heterogeneous AnyView items.
     let probe_log = Arc::new(ProbeLog::default());
     let make_row = |col_height: Length, pad_width: Length| {
         Row::new()
@@ -526,9 +526,9 @@ fn leaf_widgets_and_dyn_children_update_sizing_and_preserve_identity() {
         Bounds::xy(60.0, 50.0)
     );
 
-    // Explicit DynView reordering keeps existing child identity; default Stretch stretches ColorRect to row height 50.
-    let reordered = Row::new().children([
-        DynView::new(WrappableBox {
+    // Explicit AnyView reordering keeps existing child identity; default Stretch stretches ColorRect to row height 50.
+    let children: [Box<dyn AnyView>; 2] = [
+        Box::new(WrappableBox {
             key: 3,
             min_w: 30.0,
             pref_w: 60.0,
@@ -536,8 +536,9 @@ fn leaf_widgets_and_dyn_children_update_sizing_and_preserve_identity() {
             sizing: Sizing::default().height(Length::Px(50.0)),
             log: Arc::clone(&probe_log),
         }),
-        DynView::new(ColorRect::new(25.0, 25.0).with_key(4)),
-    ]);
+        Box::new(ColorRect::new(25.0, 25.0).with_key(4)),
+    ];
+    let reordered = Row::new().children(children);
     let s3 = f.scene(reordered, WINDOW);
     assert_eq!(rects(&s3), vec![[60.0, 0.0, 25.0, 50.0]]);
     assert_eq!(probe_log.builds.load(Ordering::Relaxed), 1);

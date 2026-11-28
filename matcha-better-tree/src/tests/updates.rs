@@ -439,7 +439,7 @@ fn same_key_type_rebuild_reports_layout_change_and_bumps_generation_at_reused_sl
     assert_eq!(warm(&mut tree, root).x, 20.0);
 }
 
-struct DynHost(Vec<DynView>);
+struct DynHost(Vec<Box<dyn AnyView>>);
 struct DynHostWidget;
 
 impl View for DynHost {
@@ -447,7 +447,7 @@ impl View for DynHost {
 
     fn children<'a>(&'a self, ctx: &mut DeclContext<'a>) {
         for child in &self.0 {
-            ctx.child_dyn(child);
+            ctx.child_dyn(child.as_ref());
         }
     }
 
@@ -500,9 +500,9 @@ fn dyn_view_preserves_identity_and_replaces_on_type_change_at_same_key() {
     let env = FrameEnv::default();
     tree.update(
         &DynHost(vec![
-            DynView::new(node(1, 10.0, &calls_a)),
-            DynView::new(AlternateView { key: 2, width: 25.0 }),
-            DynView::new(node(3, 15.0, &calls_b)),
+            Box::new(node(1, 10.0, &calls_a)),
+            Box::new(AlternateView { key: 2, width: 25.0 }),
+            Box::new(node(3, 15.0, &calls_b)),
         ]),
         env,
         &mut services,
@@ -513,12 +513,12 @@ fn dyn_view_preserves_identity_and_replaces_on_type_change_at_same_key() {
     let id_3 = child_at(&tree, root, 2);
     assert_eq!(measure_test(&mut tree, root, Constraints::default(), env, &mut services).x, 50.0);
 
-    // Reorder heterogeneous keyed DynView children without rebuilding nodes.
+    // Reorder heterogeneous keyed AnyView children without rebuilding nodes.
     tree.update(
         &DynHost(vec![
-            DynView::new(node(3, 15.0, &calls_b)),
-            DynView::new(AlternateView { key: 2, width: 30.0 }),
-            DynView::new(node(1, 10.0, &calls_a)),
+            Box::new(node(3, 15.0, &calls_b)),
+            Box::new(AlternateView { key: 2, width: 30.0 }),
+            Box::new(node(1, 10.0, &calls_a)),
         ]),
         env,
         &mut services,
@@ -535,9 +535,9 @@ fn dyn_view_preserves_identity_and_replaces_on_type_change_at_same_key() {
     let calls_replaced = Arc::new(Mutex::new(Calls::default()));
     tree.update(
         &DynHost(vec![
-            DynView::new(node(3, 15.0, &calls_b)),
-            DynView::new(node(2, 40.0, &calls_replaced)),
-            DynView::new(node(1, 10.0, &calls_a)),
+            Box::new(node(3, 15.0, &calls_b)),
+            Box::new(node(2, 40.0, &calls_replaced)),
+            Box::new(node(1, 10.0, &calls_a)),
         ]),
         env,
         &mut services,
@@ -597,9 +597,9 @@ fn retiring_sibling_stays_anchored_before_type_replaced_successor() {
     let env = FrameEnv::default();
     tree.update(
         &DynHost(vec![
-            DynView::new(NodeView::new(1, 10.0, vec![])),
-            DynView::new(NodeView::new(2, 10.0, vec![])),
-            DynView::new(NodeView::new(3, 10.0, vec![])),
+            Box::new(NodeView::new(1, 10.0, vec![])),
+            Box::new(NodeView::new(2, 10.0, vec![])),
+            Box::new(NodeView::new(3, 10.0, vec![])),
         ]),
         env,
         &mut services,
@@ -612,8 +612,8 @@ fn retiring_sibling_stays_anchored_before_type_replaced_successor() {
     // Omit key 1 (starts retiring) while simultaneously type-replacing key 2.
     tree.update(
         &DynHost(vec![
-            DynView::new(AlternateView { key: 2, width: 20.0 }),
-            DynView::new(NodeView::new(3, 10.0, vec![])),
+            Box::new(AlternateView { key: 2, width: 20.0 }),
+            Box::new(NodeView::new(3, 10.0, vec![])),
         ]),
         env,
         &mut services,
@@ -635,9 +635,9 @@ fn unkeyed_siblings_follow_type_order_and_cannot_revive_a_retiring_instance() {
     let mut services = Services::new();
     let a = Arc::default();
     let b = Arc::default();
-    let probe = |trace: &Arc<_>| DynView::new(ProbeView(Arc::clone(trace)));
+    let probe = |trace: &Arc<_>| Box::new(ProbeView(Arc::clone(trace)));
     let container = || {
-        DynView::new(ContainerView {
+        Box::new(ContainerView {
             child: ProbeView(Arc::default()),
             child_position: position(Matrix4::identity()),
         })

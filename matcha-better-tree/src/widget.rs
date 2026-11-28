@@ -23,7 +23,7 @@ use crate::context::{BuildContext, Context};
 use crate::metrics::{Bounds, Constraints, Measured, Position};
 use crate::sizing::Sizing;
 use crate::tree::Tree;
-use crate::tree::mount::AnyView;
+pub use crate::tree::mount::AnyView;
 use crate::tree::reconcile::DeclContext;
 
 pub(crate) struct ChildLink<P> {
@@ -196,20 +196,6 @@ pub trait View: Any {
     /// Declare this view's complete list of children in sibling order.
     /// Reconciliation calls this once after building or updating the widget.
     fn children<'a>(&'a self, _children: &mut DeclContext<'a, Self::ChildData>) {}
-}
-
-/// Type-erased owned [`View`] declaration, preserving the inner view's concrete type and key
-/// during sibling reconciliation without inserting an extra wrapper node in the tree.
-pub struct DynView(Box<dyn AnyView>);
-
-impl DynView {
-    pub fn new<V: View>(view: V) -> Self {
-        Self(Box::new(view))
-    }
-
-    pub(crate) fn as_any_view(&self) -> &dyn AnyView {
-        self.0.as_ref()
-    }
 }
 
 /// Whether this widget's own drawing changed during [layout](Widget::layout).
