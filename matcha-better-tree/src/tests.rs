@@ -90,11 +90,12 @@ impl Widget for ProbeView {
         Measured::exact(bounds())
     }
 
-    fn layout(&self, bounds: Bounds, _: Children<'_>, ctx: &mut Context) {
+    fn layout(&mut self, bounds: Bounds, _: Children<'_>, ctx: &mut Context) -> LayoutResult {
         record_scope(&self.0, "layout", ctx);
         let mut observations = self.0.lock().unwrap();
         observations.layout_calls += 1;
         observations.layout_bounds.push(bounds);
+        LayoutResult::Unchanged
     }
 
     fn render(&self, _: Bounds, ctx: &mut Context) -> Draw {
@@ -132,11 +133,12 @@ impl Widget for ViewportWidthView {
         })
     }
 
-    fn layout(&self, bounds: Bounds, _: Children<'_>, ctx: &mut Context) {
+    fn layout(&mut self, bounds: Bounds, _: Children<'_>, ctx: &mut Context) -> LayoutResult {
         record_scope(&self.0, "layout", ctx);
         let mut observations = self.0.lock().unwrap();
         observations.layout_calls += 1;
         observations.layout_bounds.push(bounds);
+        LayoutResult::Unchanged
     }
 
     fn render(&self, _: Bounds, ctx: &mut Context) -> Draw {
@@ -186,8 +188,14 @@ impl<V: View> Widget for ContainerWidget<V> {
         measured.expect("container has one child")
     }
 
-    fn layout(&self, _: Bounds, mut children: Children<'_, Position>, ctx: &mut Context) {
+    fn layout(
+        &mut self,
+        _: Bounds,
+        mut children: Children<'_, Position>,
+        ctx: &mut Context,
+    ) -> LayoutResult {
         children.for_each(|position, mut child| child.layout(*position, ctx));
+        LayoutResult::Unchanged
     }
 
     fn render(&self, _: Bounds, _: &mut Context) -> Draw {
@@ -675,7 +683,9 @@ impl<V: View> Widget for WindowListWidget<V> {
         Measured::default()
     }
 
-    fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}
+    fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutResult {
+        LayoutResult::Unchanged
+    }
 
     fn render(&self, _: Bounds, _: &mut Context) -> Draw {
         Draw::default()

@@ -6,7 +6,9 @@ use std::sync::Arc;
 use crate::context::{BuildContext, Context};
 use crate::metrics::{Bounds, Constraints, Measured};
 use crate::tree::reconcile::DeclContext;
-use crate::widget::{Children, Draw, MeasureChildren, MouseRay, UpdateResult, View, Widget};
+use crate::widget::{
+    Children, Draw, LayoutResult, MeasureChildren, MouseRay, UpdateResult, View, Widget,
+};
 
 pub mod config;
 use config::{WindowConfig, WindowSpec};
@@ -92,8 +94,9 @@ impl<V: View> Widget for WindowWidget<V> {
         Measured::default()
     }
 
-    fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {
+    fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutResult {
         // Window content is laid out independently of this zero-size declaration.
+        LayoutResult::Unchanged
     }
 
     fn render(&self, _: Bounds, _: &mut Context) -> Draw {

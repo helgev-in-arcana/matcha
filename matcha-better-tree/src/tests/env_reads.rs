@@ -93,13 +93,14 @@ impl Widget for ReadWidget {
         read(self.reads[0] & EnvMask::FRAME_TIME, ctx);
         Measured::exact(bounds())
     }
-    fn layout(&self, _: Bounds, mut children: Children<'_>, ctx: &mut Context) {
+    fn layout(&mut self, _: Bounds, mut children: Children<'_>, ctx: &mut Context) -> LayoutResult {
         read(self.reads[1] & !EnvMask::FRAME_TIME, ctx);
         children.for_each(|_, mut child| {
             child.measure(Constraints::default(), ctx);
             child.layout(position(Matrix4::identity()), ctx);
         });
         read(self.reads[1] & EnvMask::FRAME_TIME, ctx);
+        LayoutResult::Unchanged
     }
     fn render(&self, _: Bounds, ctx: &mut Context) -> Draw {
         read(self.reads[2], ctx);

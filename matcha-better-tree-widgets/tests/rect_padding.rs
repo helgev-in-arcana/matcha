@@ -156,7 +156,8 @@ fn a_replacement_and_its_exiting_predecessor_both_get_their_measured_space() {
     use matcha_better_tree::context::{BuildContext, Context};
     use matcha_better_tree::metrics::Constraints;
     use matcha_better_tree::widget::{
-        Children, Draw, InputResult, Lifecycle, MeasureChildren, PollInfo, UpdateResult, Widget,
+        Children, Draw, InputResult, LayoutResult, Lifecycle, MeasureChildren, PollInfo,
+        UpdateResult, Widget,
     };
     use matcha_window::event::device_event::DeviceEvent;
     use std::sync::{Arc, Mutex};
@@ -196,11 +197,12 @@ fn a_replacement_and_its_exiting_predecessor_both_get_their_measured_space() {
                 z: 0.0,
             })
         }
-        fn layout(&self, b: Bounds, _: Children<'_>, _: &mut Context) {
+        fn layout(&mut self, b: Bounds, _: Children<'_>, _: &mut Context) -> LayoutResult {
             self.placements
                 .lock()
                 .expect("record placements")
                 .push((self.key, b.x));
+            LayoutResult::Unchanged
         }
         fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputResult {
             InputResult::default()

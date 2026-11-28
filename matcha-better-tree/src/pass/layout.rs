@@ -118,7 +118,7 @@ fn layout_node(tree: &mut Tree, id: NodeId, position: Position, ctx: &mut Contex
     }
 
     let mut geometry = ChildGeometry::default();
-    let ((), reads) = tree.with_body(id, |tree, body| {
+    let (result, reads) = tree.with_body_mut(id, |tree, body| {
         ctx.observe_env_reads(|ctx| body.layout(position.bounds, tree, &mut geometry, ctx))
     });
     let node = tree
@@ -126,6 +126,6 @@ fn layout_node(tree: &mut Tree, id: NodeId, position: Position, ctx: &mut Contex
         .expect("tree cannot be changed during layout");
     let dependencies = reads | geometry.dependencies;
     node.caches_mut()
-        .store_layout(position.bounds, env, dependencies);
+        .store_layout(position.bounds, env, dependencies, result);
     dependencies
 }

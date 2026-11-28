@@ -82,8 +82,9 @@ impl Widget for LeafWidget {
         })
     }
 
-    fn layout(&self, assigned: Bounds, _: Children<'_>, _: &mut Context) {
+    fn layout(&mut self, assigned: Bounds, _: Children<'_>, _: &mut Context) -> LayoutResult {
         self.log.lock().unwrap().layouts.push(assigned.x);
+        LayoutResult::Unchanged
     }
 
     fn render(&self, _: Bounds, _: &mut Context) -> Draw {
@@ -162,9 +163,16 @@ impl<V: View, P: Allocation> Widget for RowWidget<V, P> {
         })
     }
 
-    fn layout(&self, _: Bounds, mut children: Children<'_, P>, ctx: &mut Context) {
+    fn layout(
+        &mut self,
+        _: Bounds,
+        mut children: Children<'_, P>,
+        ctx: &mut Context,
+    ) -> LayoutResult {
         let mut widths = Vec::new();
-        children.for_each(|_, mut child| widths.push(child.measure_size(Constraints::default(), ctx).x));
+        children.for_each(|_, mut child| {
+            widths.push(child.measure_size(Constraints::default(), ctx).x)
+        });
         let mut widths = widths.into_iter();
         let mut x = 0.0;
         let mut assigned = Vec::new();
@@ -186,6 +194,7 @@ impl<V: View, P: Allocation> Widget for RowWidget<V, P> {
         });
         assert!(widths.next().is_none());
         self.log.lock().unwrap().layouts.push(assigned);
+        LayoutResult::Unchanged
     }
 
     fn render(&self, _: Bounds, _: &mut Context) -> Draw {
@@ -338,8 +347,9 @@ fn child_sizing_reads_widget_hints_and_layout_update_invalidates_parent() {
             self.sizing.measured(c, Measured::exact(Bounds::xy(10.0, 10.0)))
         }
 
-        fn layout(&self, assigned: Bounds, _: Children<'_>, _: &mut Context) {
+        fn layout(&mut self, assigned: Bounds, _: Children<'_>, _: &mut Context) -> LayoutResult {
             self.log.lock().unwrap().layouts.push(assigned.x);
+            LayoutResult::Unchanged
         }
 
         fn render(&self, _: Bounds, _: &mut Context) -> Draw {
@@ -387,7 +397,12 @@ fn child_sizing_reads_widget_hints_and_layout_update_invalidates_parent() {
             Measured::exact(size)
         }
 
-        fn layout(&self, bounds: Bounds, mut children: Children<'_>, ctx: &mut Context) {
+        fn layout(
+            &mut self,
+            bounds: Bounds,
+            mut children: Children<'_>,
+            ctx: &mut Context,
+        ) -> LayoutResult {
             children.for_each(|_, mut child| {
                 let sizing = child.sizing();
                 self.seen_grow.lock().unwrap().push(sizing.grow);
@@ -400,6 +415,7 @@ fn child_sizing_reads_widget_hints_and_layout_update_invalidates_parent() {
                     ctx,
                 );
             });
+            LayoutResult::Unchanged
         }
 
         fn render(&self, _: Bounds, _: &mut Context) -> Draw {

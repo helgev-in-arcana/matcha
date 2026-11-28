@@ -134,7 +134,12 @@ impl Widget for ItemWidget {
         Measured::exact(bounds())
     }
 
-    fn layout(&self, _: Bounds, mut children: Children<'_, Slot>, ctx: &mut Context) {
+    fn layout(
+        &mut self,
+        _: Bounds,
+        mut children: Children<'_, Slot>,
+        ctx: &mut Context,
+    ) -> LayoutResult {
         let len = children.len();
         assert_eq!(children.is_empty(), len == 0);
         let mut slots = Vec::new();
@@ -145,6 +150,7 @@ impl Widget for ItemWidget {
         });
         assert_eq!(slots.len(), len);
         self.trace.lock().unwrap().layouts.push(slots);
+        LayoutResult::Unchanged
     }
 
     fn render(&self, _: Bounds, _: &mut Context) -> Draw {

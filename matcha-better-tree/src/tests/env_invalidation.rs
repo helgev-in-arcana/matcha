@@ -70,7 +70,7 @@ impl Widget for TwoPass {
         }
     }
 
-    fn layout(&self, _: Bounds, mut children: Children<'_>, ctx: &mut Context) {
+    fn layout(&mut self, _: Bounds, mut children: Children<'_>, ctx: &mut Context) -> LayoutResult {
         children.for_each(|_, mut child| {
             let first = child.measure_size(FIRST, ctx);
             child.measure(Constraints::default(), ctx);
@@ -82,6 +82,7 @@ impl Widget for TwoPass {
                 ctx,
             );
         });
+        LayoutResult::Unchanged
     }
 
     fn render(&self, _: Bounds, _: &mut Context) -> Draw {

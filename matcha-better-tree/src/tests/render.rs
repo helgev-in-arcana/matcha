@@ -78,10 +78,16 @@ impl Widget for RenderTestWidget {
         Measured::exact(bounds())
     }
 
-    fn layout(&self, _: Bounds, mut children: Children<'_, Matrix4<f32>>, ctx: &mut Context) {
+    fn layout(
+        &mut self,
+        _: Bounds,
+        mut children: Children<'_, Matrix4<f32>>,
+        ctx: &mut Context,
+    ) -> LayoutResult {
         children.for_each(|affine, mut child| {
             child.layout(position(*affine), ctx);
         });
+        LayoutResult::Unchanged
     }
 
     fn render(&self, _: Bounds, _: &mut Context) -> Draw {

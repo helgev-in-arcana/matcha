@@ -33,7 +33,7 @@ impl Widget for LocalViewportParentWidget {
         Measured::default()
     }
 
-    fn layout(&self, _: Bounds, mut children: Children<'_>, ctx: &mut Context) {
+    fn layout(&mut self, _: Bounds, mut children: Children<'_>, ctx: &mut Context) -> LayoutResult {
         let base_width = ctx.viewport_size()[0];
         children.for_each(|_, mut child| {
             // The same native viewport, constraints and assigned bounds throughout this pass.
@@ -48,6 +48,7 @@ impl Widget for LocalViewportParentWidget {
             check_widths(ctx, [base_width, base_width, base_width * 2.0]);
             check_widths(ctx, [base_width * 3.0, base_width * 3.0, base_width * 4.0]);
         });
+        LayoutResult::Unchanged
     }
 
     fn render(&self, _: Bounds, _: &mut Context) -> Draw {

@@ -13,7 +13,8 @@ use crate::metrics::{Bounds, Constraints};
 use crate::tests::WindowList;
 use crate::tree::reconcile::DeclContext;
 use crate::widget::{
-    Children, Draw, HitPolicy, InputResult, MeasureChildren, UpdateResult, View, Widget,
+    Children, Draw, HitPolicy, InputResult, LayoutResult, MeasureChildren, UpdateResult, View,
+    Widget,
 };
 use crate::window::Window;
 use crate::window::config::{Apply, WindowConfig};
@@ -88,7 +89,9 @@ impl Widget for Button {
         crate::metrics::Measured::default()
     }
 
-    fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}
+    fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutResult {
+        LayoutResult::Unchanged
+    }
 
     fn render(&self, _: Bounds, _: &mut Context) -> Draw {
         self.observed.send(Observed::Rendered(self.value)).unwrap();

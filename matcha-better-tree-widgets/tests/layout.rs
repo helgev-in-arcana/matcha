@@ -12,7 +12,10 @@ use matcha_better_tree::{
     pass::{layout::layout, poll::poll, render::render},
     services::Services,
     tree::Tree,
-    widget::{Children, Draw, InputResult, MeasureChildren, MouseRay, UpdateResult, View, Widget},
+    widget::{
+        Children, Draw, InputResult, LayoutResult, MeasureChildren, MouseRay, UpdateResult, View,
+        Widget,
+    },
 };
 use matcha_better_tree_widgets::{
     AlignItems, ColorRect, Column, Container, DynView, Image, JustifyContent, Length, ObjectFit,
@@ -151,8 +154,9 @@ impl Widget for WrappableWidget {
         self.sizing.measured(c, content)
     }
 
-    fn layout(&self, bounds: Bounds, _: Children<'_>, _: &mut Context) {
+    fn layout(&mut self, bounds: Bounds, _: Children<'_>, _: &mut Context) -> LayoutResult {
         self.log.allocated.lock().unwrap().push(bounds);
+        LayoutResult::Unchanged
     }
 
     fn render(&self, _: Bounds, _: &mut Context) -> Draw {

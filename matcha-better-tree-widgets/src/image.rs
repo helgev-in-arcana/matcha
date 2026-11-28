@@ -7,7 +7,10 @@ use matcha_better_tree::{
     context::{BuildContext, Context},
     metrics::{Bounds, Constraints, Measured},
     sizing::Sizing,
-    widget::{Children, Draw, InputResult, MeasureChildren, MouseRay, UpdateResult, View, Widget},
+    widget::{
+        Children, Draw, InputResult, LayoutResult, MeasureChildren, MouseRay, UpdateResult, View,
+        Widget,
+    },
 };
 use matcha_window::event::device_event::DeviceEvent;
 use render_interface::{PrepareOutputLayout, TextureDescriptor, TextureSource, upload_texture};
@@ -164,7 +167,9 @@ impl Widget for ImageWidget {
         self.sizing.measured(constraints, Measured::exact(content))
     }
 
-    fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}
+    fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutResult {
+        LayoutResult::Unchanged
+    }
 
     fn render(&self, bounds: Bounds, _: &mut Context) -> Draw {
         let mut draw = Draw::default();

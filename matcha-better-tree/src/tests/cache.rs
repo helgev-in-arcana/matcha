@@ -113,7 +113,9 @@ fn measured_range_round_trips_through_measure_cache() {
             )
         }
 
-        fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}
+        fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutResult {
+            LayoutResult::Unchanged
+        }
 
         fn render(&self, _: Bounds, _: &mut Context) -> Draw {
             Draw::default()

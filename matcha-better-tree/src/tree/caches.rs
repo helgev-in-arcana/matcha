@@ -2,6 +2,7 @@
 
 use crate::env::{EnvMask, GeometryEnvironment};
 use crate::metrics::{Bounds, Constraints, Measured};
+use crate::widget::LayoutResult;
 use crate::widget::draw::Draw;
 use crate::widget::lifecycle::UpdateResult;
 
@@ -82,12 +83,16 @@ impl NodeCaches {
         bounds: Bounds,
         env: GeometryEnvironment,
         dependencies: EnvMask,
+        result: LayoutResult,
     ) {
         self.layout = Some(GeometryInputs {
             input: bounds,
             env,
             reads: dependencies,
         });
+        if result == LayoutResult::RenderChanged {
+            self.render = None;
+        }
     }
 
     pub fn has_layout_for(&self, bounds: Bounds) -> bool {

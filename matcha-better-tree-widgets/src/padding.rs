@@ -7,7 +7,8 @@ use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::sizing::Sizing;
 use matcha_better_tree::tree::reconcile::DeclContext;
 use matcha_better_tree::widget::{
-    Children, Draw, InputResult, MeasureChildren, MouseRay, UpdateResult, View, Widget,
+    Children, Draw, InputResult, LayoutResult, MeasureChildren, MouseRay, UpdateResult, View,
+    Widget,
 };
 use matcha_window::event::device_event::DeviceEvent;
 use nalgebra::{Matrix4, Vector3};
@@ -131,13 +132,19 @@ impl<V: View> Widget for PaddingWidget<V> {
         self.sizing.measured(c, padded)
     }
 
-    fn layout(&self, bounds: Bounds, mut children: Children<'_>, ctx: &mut Context) {
+    fn layout(
+        &mut self,
+        bounds: Bounds,
+        mut children: Children<'_>,
+        ctx: &mut Context,
+    ) -> LayoutResult {
         let inner = self.inner_constraints(bounds.x, bounds.y, [0.0, bounds.z]);
         let affine = Matrix4::new_translation(&Vector3::new(self.sides.left, self.sides.top, 0.0));
         children.for_each(|_, mut child| {
             let bounds = child.measure_size(inner, ctx);
             child.layout(Position { bounds, affine }, ctx);
         });
+        LayoutResult::Unchanged
     }
 
     fn render(&self, _: Bounds, _: &mut Context) -> Draw {

@@ -16,7 +16,8 @@ use crate::sizing::Sizing;
 use crate::widget::MouseRay;
 use crate::widget::{
     ChildLayout, ChildLink, Children, Draw, FocusPolicy, HitPolicy, ImeConfig, InputResult,
-    Lifecycle, MeasureChildren, PollInfo, UpdateResult, View, Widget, WidgetEvent, WidgetPhase,
+    LayoutResult, Lifecycle, MeasureChildren, PollInfo, UpdateResult, View, Widget, WidgetEvent,
+    WidgetPhase,
 };
 
 struct Mounted<W: Widget> {
@@ -132,12 +133,12 @@ pub trait AnyWidget: utils::MaybeSendSync {
         ctx: &mut Context,
     ) -> Measured;
     fn layout(
-        &self,
+        &mut self,
         bounds: Bounds,
         tree: &mut Tree,
         layout: &mut dyn ChildLayout,
         ctx: &mut Context,
-    );
+    ) -> LayoutResult;
     fn render(&self, bounds: Bounds, ctx: &mut Context) -> Draw;
 }
 
@@ -247,14 +248,14 @@ impl<W: Widget> AnyWidget for Mounted<W> {
     }
 
     fn layout(
-        &self,
+        &mut self,
         bounds: Bounds,
         tree: &mut Tree,
         layout: &mut dyn ChildLayout,
         ctx: &mut Context,
-    ) {
+    ) -> LayoutResult {
         self.widget
-            .layout(bounds, Children::new(&self.children, tree, layout), ctx);
+            .layout(bounds, Children::new(&self.children, tree, layout), ctx)
     }
 
     fn render(&self, bounds: Bounds, ctx: &mut Context) -> Draw {

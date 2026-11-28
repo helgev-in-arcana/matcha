@@ -77,7 +77,12 @@ impl<V: View> Widget for BranchWidget<V> {
     ) -> crate::metrics::Measured {
         crate::metrics::Measured::default()
     }
-    fn layout(&self, bounds: Bounds, mut children: Children<'_>, ctx: &mut Context) {
+    fn layout(
+        &mut self,
+        bounds: Bounds,
+        mut children: Children<'_>,
+        ctx: &mut Context,
+    ) -> LayoutResult {
         if let Some(counts) = &self.layout_counts {
             counts.lock().unwrap().push(children.len());
         }
@@ -90,6 +95,7 @@ impl<V: View> Widget for BranchWidget<V> {
                 ctx,
             )
         });
+        LayoutResult::Unchanged
     }
     fn render(&self, _: Bounds, _: &mut Context) -> Draw {
         Draw::default()

@@ -8,7 +8,8 @@ use matcha_better_tree::{
     sizing::{AlignItems, Sizing},
     tree::reconcile::DeclContext,
     widget::{
-        Children, Draw, DynView, InputResult, MeasureChildren, MouseRay, UpdateResult, View, Widget,
+        Children, Draw, DynView, InputResult, LayoutResult, MeasureChildren, MouseRay,
+        UpdateResult, View, Widget,
     },
 };
 use matcha_window::event::device_event::DeviceEvent;
@@ -129,7 +130,12 @@ impl<V: View> Widget for ContainerWidget<V> {
         self.sizing.measured(c, content)
     }
 
-    fn layout(&self, bounds: Bounds, mut children: Children<'_>, ctx: &mut Context) {
+    fn layout(
+        &mut self,
+        bounds: Bounds,
+        mut children: Children<'_>,
+        ctx: &mut Context,
+    ) -> LayoutResult {
         let max_x = bounds.x.max(0.0);
         let max_y = bounds.y.max(0.0);
         let max_z = bounds.z.max(0.0);
@@ -156,6 +162,7 @@ impl<V: View> Widget for ContainerWidget<V> {
                 ctx,
             );
         });
+        LayoutResult::Unchanged
     }
 
     fn render(&self, _: Bounds, _: &mut Context) -> Draw {
@@ -430,10 +437,15 @@ impl<V: StackViewAccess> Widget for StackWidget<V> {
         self.config.sizing.measured(c, content)
     }
 
-    fn layout(&self, bounds: Bounds, mut children: Children<'_>, ctx: &mut Context) {
+    fn layout(
+        &mut self,
+        bounds: Bounds,
+        mut children: Children<'_>,
+        ctx: &mut Context,
+    ) -> LayoutResult {
         let count = children.len();
         if count == 0 {
-            return;
+            return LayoutResult::Unchanged;
         }
         let main = self.axis.main_index();
         let cross = 1 - main;
@@ -586,6 +598,7 @@ impl<V: StackViewAccess> Widget for StackWidget<V> {
                 ctx,
             );
         });
+        LayoutResult::Unchanged
     }
 
     fn render(&self, _: Bounds, _: &mut Context) -> Draw {

@@ -108,7 +108,7 @@ impl Widget for PollWidget {
         })
     }
 
-    fn layout(&self, _: Bounds, mut children: Children<'_>, ctx: &mut Context) {
+    fn layout(&mut self, _: Bounds, mut children: Children<'_>, ctx: &mut Context) -> LayoutResult {
         self.state.lock().unwrap().layouts += 1;
         let mut x = 0.0;
         children.for_each(|_, mut child| {
@@ -122,6 +122,7 @@ impl Widget for PollWidget {
             );
             x += measured.x;
         });
+        LayoutResult::Unchanged
     }
 
     fn render(&self, _: Bounds, _: &mut Context) -> Draw {
@@ -327,4 +328,103 @@ fn native_poll_uses_window_scope_and_skips_nested_windows() {
     let mut services = Services::new();
     let tree = ui.tree_mut();
     assert_eq!(poll::poll(tree, env, &mut services), PollSummary::default());
+}
+
+#[test]
+fn parent_draw_follows_the_child_width_resolved_during_layout() {
+    struct Parent {
+        child: PollView,
+        drawn_widths: Arc<Mutex<Vec<f32>>>,
+    }
+
+    struct ParentWidget {
+        child_width: f32,
+        drawn_widths: Arc<Mutex<Vec<f32>>>,
+    }
+
+    impl View for Parent {
+        type ChildData = ();
+
+        fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
+            ParentWidget {
+                child_width: 0.0,
+                drawn_widths: Arc::clone(&self.drawn_widths),
+            }
+        }
+
+        fn children<'a>(&'a self, ctx: &mut DeclContext<'a>) {
+            ctx.child(&self.child);
+        }
+    }
+
+    impl Widget for ParentWidget {
+        type V = Parent;
+
+        fn update(&mut self, _: &Parent, _: &mut Context) -> UpdateResult {
+            UpdateResult::empty()
+        }
+
+        fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
+            Measured::exact(bounds())
+        }
+
+        fn layout(
+            &mut self,
+            _: Bounds,
+            mut children: Children<'_>,
+            ctx: &mut Context,
+        ) -> LayoutResult {
+            let old_width = self.child_width;
+            children.for_each(|_, mut child| {
+                let bounds = child.measure_size(Constraints::default(), ctx);
+                self.child_width = bounds.x;
+                child.layout(
+                    Position {
+                        bounds,
+                        ..Position::default()
+                    },
+                    ctx,
+                );
+            });
+            if self.child_width != old_width {
+                LayoutResult::RenderChanged
+            } else {
+                LayoutResult::Unchanged
+            }
+        }
+
+        fn render(&self, _: Bounds, _: &mut Context) -> Draw {
+            self.drawn_widths.lock().unwrap().push(self.child_width);
+            Draw::default()
+        }
+    }
+
+    let parent = Parent {
+        child: PollView::new("child", vec![], &Arc::default()),
+        drawn_widths: Arc::default(),
+    };
+    let env = FrameEnv::default();
+    let mut services = Services::new();
+    let mut tree = Tree::new();
+    tree.update(&parent, env, &mut services);
+    let mut frame = || {
+        let summary = poll::poll(&mut tree, env, &mut services);
+        layout::layout(&mut tree, bounds(), env, &mut services);
+        render::render(&mut tree, env, &mut services).unwrap();
+        summary.update
+    };
+
+    assert_eq!(frame(), UpdateResult::empty());
+    {
+        let mut child = parent.child.state.lock().unwrap();
+        child.width = 25.0;
+        child.response.update = UpdateResult::LAYOUT;
+    }
+    assert_eq!(frame(), UpdateResult::LAYOUT);
+    assert_eq!(*parent.drawn_widths.lock().unwrap(), [10.0, 25.0]);
+
+    // The child still requests layout, but the parent's drawing geometry is now unchanged.
+    assert_eq!(frame(), UpdateResult::LAYOUT);
+    assert_eq!(parent.child.state.lock().unwrap().measures, 3);
+    assert_eq!(*parent.drawn_widths.lock().unwrap(), [10.0, 25.0]);
 }

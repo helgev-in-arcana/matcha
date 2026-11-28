@@ -16,7 +16,7 @@ use crate::app::App;
 use crate::app::model::{Model, ModelContext};
 use crate::context::{BuildContext, Context};
 use crate::metrics::{Bounds, Constraints};
-use crate::widget::{Children, Draw, MeasureChildren, UpdateResult, View, Widget};
+use crate::widget::{Children, Draw, LayoutResult, MeasureChildren, UpdateResult, View, Widget};
 use crate::window::Window;
 
 struct Empty;
@@ -41,7 +41,9 @@ impl Widget for Empty {
     ) -> crate::metrics::Measured {
         crate::metrics::Measured::default()
     }
-    fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}
+    fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutResult {
+        LayoutResult::Unchanged
+    }
     fn render(&self, _: Bounds, _: &mut Context) -> Draw {
         Draw::default()
     }

@@ -83,7 +83,12 @@ impl Widget for NodeWidget {
         children.for_each(|_, mut child| x += child.measure_size(constraints, ctx).x);
         Measured::exact(Bounds { x, ..bounds() })
     }
-    fn layout(&self, assigned: Bounds, mut children: Children<'_>, ctx: &mut Context) {
+    fn layout(
+        &mut self,
+        assigned: Bounds,
+        mut children: Children<'_>,
+        ctx: &mut Context,
+    ) -> LayoutResult {
         self.calls.lock().unwrap().layouts += 1;
         let width = assigned.x / children.len().max(1) as f32;
         let mut index = 0;
@@ -100,6 +105,7 @@ impl Widget for NodeWidget {
             );
             index += 1;
         });
+        LayoutResult::Unchanged
     }
     fn render(&self, _: Bounds, _: &mut Context) -> Draw {
         Draw::default()
@@ -401,7 +407,9 @@ impl Widget for AlternateWidget {
             ..bounds()
         })
     }
-    fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}
+    fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutResult {
+        LayoutResult::Unchanged
+    }
     fn render(&self, _: Bounds, _: &mut Context) -> Draw {
         Draw::default()
     }
@@ -466,7 +474,9 @@ impl Widget for DynHostWidget {
         Measured::exact(Bounds::xy(total, 10.0))
     }
 
-    fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}
+    fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutResult {
+        LayoutResult::Unchanged
+    }
 
     fn render(&self, _: Bounds, _: &mut Context) -> Draw {
         Draw::default()

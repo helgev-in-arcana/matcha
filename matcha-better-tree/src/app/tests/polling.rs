@@ -104,8 +104,9 @@ impl Widget for Probe {
         crate::metrics::Measured::default()
     }
 
-    fn layout(&self, _: Bounds, _: Children<'_>, ctx: &mut Context) {
+    fn layout(&mut self, _: Bounds, _: Children<'_>, ctx: &mut Context) -> LayoutResult {
         self.0.lock().unwrap().layouts.push(ctx.frame_time());
+        LayoutResult::Unchanged
     }
 
     fn render(&self, _: Bounds, ctx: &mut Context) -> Draw {

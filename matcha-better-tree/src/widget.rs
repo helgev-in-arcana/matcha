@@ -212,6 +212,16 @@ impl DynView {
     }
 }
 
+/// Whether this widget's own drawing changed during [layout](Widget::layout).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use]
+pub enum LayoutResult {
+    /// Keep any cached drawing. Child placement alone does not change the local drawing.
+    Unchanged,
+    /// Regenerate the local drawing on the next render pass.
+    RenderChanged,
+}
+
 pub trait Widget: Any + utils::MaybeSendSync {
     type V: View;
 
@@ -336,14 +346,17 @@ pub trait Widget: Any + utils::MaybeSendSync {
     /// Lay out this widget's children using its assigned local bounds.
     /// Any child placements passed to [`Child::layout`] are relative to this widget.
     /// Child measurements and layouts contribute their dependencies to this layout's cache.
-    /// Re-running layout alone does not invalidate this widget's drawing. Updates affecting
-    /// both child layout and this widget's appearance must also request RENDER.
+    /// Store any resolved geometry needed by later input or rendering here.
+    /// Measurements taken before layout remain cached, so layout must preserve
+    /// the inputs to this widget's own sizing and measurement. Return
+    /// [`LayoutResult::RenderChanged`] when it changes this widget's own drawing at
+    /// the same bounds. Changes to this widget's bounds already invalidate its drawing.
     fn layout(
-        &self,
+        &mut self,
         bounds: Bounds,
         children: Children<'_, <Self::V as View>::ChildData>,
         ctx: &mut Context,
-    );
+    ) -> LayoutResult;
 
     /// Produce widget-local drawing definitions. The framework assigns the submitted content
     /// IDs and retains them while the draw cache is valid. Generators must capture immutable

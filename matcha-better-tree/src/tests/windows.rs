@@ -364,7 +364,9 @@ fn platform_getters_default_outside_window_scope_and_reflect_declarative_ime() {
         fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
             Measured::exact(bounds())
         }
-        fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}
+        fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutResult {
+            LayoutResult::Unchanged
+        }
         fn render(&self, _: Bounds, _: &mut Context) -> Draw {
             Draw::default()
         }
@@ -456,7 +458,9 @@ fn nested_windows_share_application_resources() {
         fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
             Measured::default()
         }
-        fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}
+        fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutResult {
+            LayoutResult::Unchanged
+        }
         fn render(&self, _: Bounds, _: &mut Context) -> Draw {
             Draw::default()
         }
@@ -899,7 +903,9 @@ fn declarative_cursor_resolution_is_isolated_per_window() {
         fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
             Measured::exact(bounds())
         }
-        fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}
+        fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutResult {
+            LayoutResult::Unchanged
+        }
         fn render(&self, _: Bounds, _: &mut Context) -> Draw {
             Draw::default()
         }
@@ -1003,7 +1009,9 @@ fn window_focus_loss_releases_capture_and_resets_cursor_for_that_window_only() {
         fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
             Measured::exact(bounds())
         }
-        fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}
+        fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutResult {
+            LayoutResult::Unchanged
+        }
         fn render(&self, _: Bounds, _: &mut Context) -> Draw {
             Draw::default()
         }
@@ -1078,7 +1086,9 @@ fn window_focus_events_retain_and_restore_widget_focus() {
         fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
             Measured::exact(bounds())
         }
-        fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}
+        fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutResult {
+            LayoutResult::Unchanged
+        }
         fn render(&self, _: Bounds, _: &mut Context) -> Draw {
             Draw::default()
         }

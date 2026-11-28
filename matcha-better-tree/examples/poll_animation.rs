@@ -7,8 +7,8 @@ use matcha_better_tree::app::model::{Model, ModelContext};
 use matcha_better_tree::context::{BuildContext, Context};
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
-    Children, Color, Draw, Lifecycle, MeasureChildren, NextPoll, PollInfo, UpdateResult, View,
-    Widget, WidgetPhase,
+    Children, Color, Draw, LayoutResult, Lifecycle, MeasureChildren, NextPoll, PollInfo,
+    UpdateResult, View, Widget, WidgetPhase,
 };
 use matcha_better_tree::window::Window;
 use matcha_better_tree::window::config::{Apply, WindowConfig};
@@ -97,7 +97,9 @@ impl Widget for Square {
         })
     }
 
-    fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}
+    fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutResult {
+        LayoutResult::Unchanged
+    }
 
     fn render(&self, bounds: Bounds, _: &mut Context) -> Draw {
         let side = 48.0_f32.min(bounds.x).min(bounds.y);

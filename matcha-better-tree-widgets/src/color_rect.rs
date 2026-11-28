@@ -4,7 +4,8 @@ use matcha_better_tree::context::{BuildContext, Context};
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::sizing::Sizing;
 use matcha_better_tree::widget::{
-    Children, Draw, InputResult, MeasureChildren, MouseRay, UpdateResult, View, Widget,
+    Children, Draw, InputResult, LayoutResult, MeasureChildren, MouseRay, UpdateResult, View,
+    Widget,
 };
 use matcha_window::event::device_event::DeviceEvent;
 use render_interface::{
@@ -114,7 +115,9 @@ impl Widget for RectWidget {
         self.sizing.measured(c, Measured::exact(content))
     }
 
-    fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}
+    fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutResult {
+        LayoutResult::Unchanged
+    }
 
     fn render(&self, bounds: Bounds, _: &mut Context) -> Draw {
         let (width, height) = (bounds.x, bounds.y);

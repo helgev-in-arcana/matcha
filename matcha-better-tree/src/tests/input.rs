@@ -244,8 +244,14 @@ impl Widget for InputWidget {
             ..bounds()
         })
     }
-    fn layout(&self, _: Bounds, mut children: Children<'_, Position>, ctx: &mut Context) {
+    fn layout(
+        &mut self,
+        _: Bounds,
+        mut children: Children<'_, Position>,
+        ctx: &mut Context,
+    ) -> LayoutResult {
         children.for_each(|placement, mut child| child.layout(*placement, ctx));
+        LayoutResult::Unchanged
     }
     fn render(&self, _: Bounds, _: &mut Context) -> Draw {
         self.view.draw.clone()
@@ -551,7 +557,9 @@ fn a_widget_can_hit_a_custom_3d_surface_and_keep_its_local_ray_during_capture() 
         fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
             Measured::exact(bounds())
         }
-        fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}
+        fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutResult {
+            LayoutResult::Unchanged
+        }
         fn render(&self, _: Bounds, _: &mut Context) -> Draw {
             Draw::default()
         }
@@ -913,7 +921,9 @@ fn widget_default_input_is_passthrough_and_continues_without_requesting_work() {
         fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
             Measured::exact(bounds())
         }
-        fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}
+        fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutResult {
+            LayoutResult::Unchanged
+        }
         fn render(&self, _: Bounds, _: &mut Context) -> Draw {
             Draw::default()
         }
@@ -1646,7 +1656,9 @@ fn capture_lifecycle_handles_exiting_removal_type_replacement_and_focus_loss() {
         fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
             Measured::exact(bounds())
         }
-        fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}
+        fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutResult {
+            LayoutResult::Unchanged
+        }
         fn render(&self, _: Bounds, _: &mut Context) -> Draw {
             Draw::default()
         }
@@ -2004,10 +2016,11 @@ fn context_focus_requests_work_in_input_poll_update_and_are_noop_in_layout_rende
             }
             Measured::exact(bounds())
         }
-        fn layout(&self, _: Bounds, _: Children<'_>, ctx: &mut Context) {
+        fn layout(&mut self, _: Bounds, _: Children<'_>, ctx: &mut Context) -> LayoutResult {
             if self.view.phase == PhaseCall::LayoutRequest {
                 ctx.request_focus();
             }
+            LayoutResult::Unchanged
         }
         fn render(&self, _: Bounds, ctx: &mut Context) -> Draw {
             if self.view.phase == PhaseCall::RenderRequest {
@@ -2202,7 +2215,9 @@ fn reentrant_focus_requests_in_notify_drain_cleanly_and_respect_cycle_bound() {
             Measured::exact(bounds())
         }
 
-        fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}
+        fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutResult {
+            LayoutResult::Unchanged
+        }
 
         fn render(&self, _: Bounds, _: &mut Context) -> Draw {
             Draw::default()
@@ -2361,8 +2376,14 @@ fn focus_falls_back_to_parent_on_exit_removal_or_replacement_and_survives_ancest
         fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
             Measured::exact(bounds())
         }
-        fn layout(&self, _: Bounds, mut children: Children<'_>, ctx: &mut Context) {
+        fn layout(
+            &mut self,
+            _: Bounds,
+            mut children: Children<'_>,
+            ctx: &mut Context,
+        ) -> LayoutResult {
             children.for_each(|_, mut c| c.layout(position(Matrix4::identity()), ctx));
+            LayoutResult::Unchanged
         }
         fn render(&self, _: Bounds, _: &mut Context) -> Draw {
             Draw::default()
