@@ -10,11 +10,10 @@ use crate::services::{PlatformState, Services, SharedServices};
 use crate::tree::Tree;
 use crate::widget::ChildLayout;
 
-/// Results consumed and placement performed by a single geometry callback.
+/// Environment dependencies of child geometry consumed by one widget callback.
 #[derive(Default)]
 pub(crate) struct ChildGeometry {
     pub dependencies: EnvMask,
-    placed: bool,
 }
 
 impl ChildLayout for ChildGeometry {
@@ -39,21 +38,15 @@ impl ChildLayout for ChildGeometry {
         let node = tree
             .node_ref_mut(id)
             .expect("tree cannot be changed during measurement");
-        self.dependencies |= node.store_measure(
-            constraints,
-            env,
-            measured,
-            reads | geometry.dependencies,
-            geometry.placed,
-        );
-        self.placed |= geometry.placed;
+        let dependencies = reads | geometry.dependencies;
+        node.store_measure(constraints, env, measured, dependencies);
+        self.dependencies |= dependencies;
         measured
     }
 
     /// Place the child using bounds in its own coordinates and an affine mapping to its parent.
     fn layout(&mut self, tree: &mut Tree, id: NodeId, position: Position, ctx: &mut Context) {
         self.dependencies |= layout_node(tree, id, position, ctx);
-        self.placed = true;
     }
 
     /// Test the child's own shape in parent-local coordinates. Returns `None` when

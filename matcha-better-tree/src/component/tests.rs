@@ -17,7 +17,7 @@ use crate::app::model::{Model, ModelContext};
 use crate::context::Context;
 use crate::metrics::{Bounds, Constraints};
 use crate::tree::reconcile::DeclContext;
-use crate::widget::{Children, Draw, UpdateResult, View, Widget};
+use crate::widget::{Children, Draw, MeasureChildren, UpdateResult, View, Widget};
 use crate::window::Window;
 
 struct Empty;
@@ -34,7 +34,12 @@ impl Widget for Empty {
     fn update<'a>(&mut self, _: &'a Self, _: &mut DeclContext<'a, '_>) -> UpdateResult {
         UpdateResult::empty()
     }
-    fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> crate::metrics::Measured {
+    fn measure(
+        &self,
+        _: Constraints,
+        _: MeasureChildren<'_>,
+        _: &mut Context,
+    ) -> crate::metrics::Measured {
         crate::metrics::Measured::default()
     }
     fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}

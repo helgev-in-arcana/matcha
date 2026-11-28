@@ -235,7 +235,7 @@ impl Widget for InputWidget {
     fn measure(
         &self,
         constraints: Constraints,
-        mut children: Children<'_, Position>,
+        mut children: MeasureChildren<'_, Position>,
         ctx: &mut Context,
     ) -> Measured {
         let mut width = self.width;
@@ -778,7 +778,7 @@ fn widget_default_input_is_passthrough_and_continues_without_requesting_work() {
         fn update<'a>(&mut self, _: &'a Self::V, _: &mut DeclContext<'a, '_>) -> UpdateResult {
             UpdateResult::empty()
         }
-        fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Measured {
+        fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
             Measured::exact(bounds())
         }
         fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}
@@ -1454,7 +1454,7 @@ fn capture_lifecycle_handles_exiting_removal_type_replacement_and_focus_loss() {
             self.0.lock().unwrap().push(event);
             UpdateResult::empty()
         }
-        fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Measured {
+        fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
             Measured::exact(bounds())
         }
         fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}
@@ -1809,7 +1809,7 @@ fn context_focus_requests_work_in_input_poll_update_and_are_noop_in_layout_rende
                 .push((self.view.key, event));
             UpdateResult::empty()
         }
-        fn measure(&self, _: Constraints, _: Children<'_>, ctx: &mut Context) -> Measured {
+        fn measure(&self, _: Constraints, _: MeasureChildren<'_>, ctx: &mut Context) -> Measured {
             if self.view.phase == PhaseCall::LayoutRequest {
                 ctx.request_focus();
             }
@@ -2022,7 +2022,7 @@ fn focus_falls_back_to_parent_on_exit_removal_or_replacement_and_survives_ancest
             self.0.lock().unwrap().push((MARK, event));
             UpdateResult::empty()
         }
-        fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Measured {
+        fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
             Measured::exact(bounds())
         }
         fn layout(&self, _: Bounds, mut children: Children<'_>, ctx: &mut Context) {

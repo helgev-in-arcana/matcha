@@ -104,7 +104,7 @@ fn measured_range_round_trips_through_measure_cache() {
             UpdateResult::empty()
         }
 
-        fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Measured {
+        fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
             *self.0.lock().unwrap() += 1;
             Measured::new(
                 Bounds::new(12.0, 8.0, 1.0),

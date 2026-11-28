@@ -27,7 +27,7 @@ impl Widget for LocalViewportParentWidget {
         UpdateResult::empty()
     }
 
-    fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Measured {
+    fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
         Measured::default()
     }
 

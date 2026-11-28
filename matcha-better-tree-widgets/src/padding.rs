@@ -6,7 +6,9 @@ use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Point, Position};
 use matcha_better_tree::sizing::Sizing;
 use matcha_better_tree::tree::reconcile::DeclContext;
-use matcha_better_tree::widget::{Children, Draw, InputResult, UpdateResult, View, Widget};
+use matcha_better_tree::widget::{
+    Children, Draw, InputResult, MeasureChildren, UpdateResult, View, Widget,
+};
 use matcha_window::event::device_event::DeviceEvent;
 use nalgebra::{Matrix4, Vector3};
 
@@ -96,7 +98,12 @@ impl<V: View> Widget for PaddingWidget<V> {
         false
     }
 
-    fn measure(&self, c: Constraints, mut children: Children<'_>, ctx: &mut Context) -> Measured {
+    fn measure(
+        &self,
+        c: Constraints,
+        mut children: MeasureChildren<'_>,
+        ctx: &mut Context,
+    ) -> Measured {
         let own = self.sizing.content_constraints(c);
         let inner = self.inner_constraints(own.x[1], own.y[1], own.z);
         // A newly declared child may overlap its predecessor while that child is exiting.

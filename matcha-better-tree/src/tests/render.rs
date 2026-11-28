@@ -73,7 +73,7 @@ impl Widget for RenderTestWidget {
     fn measure(
         &self,
         _: Constraints,
-        mut children: Children<'_, Matrix4<f32>>,
+        mut children: MeasureChildren<'_, Matrix4<f32>>,
         ctx: &mut Context,
     ) -> Measured {
         children.for_each(|_, mut child| {

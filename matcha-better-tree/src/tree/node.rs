@@ -234,10 +234,9 @@ impl UiNode {
         env: GeometryEnvironment,
         measured: Measured,
         dependencies: EnvMask,
-        placed_children: bool,
-    ) -> EnvMask {
+    ) {
         self.caches
-            .store_measure(constraints, env, measured, dependencies, placed_children)
+            .store_measure(constraints, env, measured, dependencies);
     }
 
     pub fn cached_layout(&self, bounds: Bounds, env: &GeometryEnvironment) -> Option<EnvMask> {

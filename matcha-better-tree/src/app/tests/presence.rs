@@ -73,7 +73,12 @@ impl<V: View> Widget for BranchWidget<V> {
             update: UpdateResult::empty(),
         }
     }
-    fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> crate::metrics::Measured {
+    fn measure(
+        &self,
+        _: Constraints,
+        _: MeasureChildren<'_>,
+        _: &mut Context,
+    ) -> crate::metrics::Measured {
         crate::metrics::Measured::default()
     }
     fn layout(&self, bounds: Bounds, mut children: Children<'_>, ctx: &mut Context) {

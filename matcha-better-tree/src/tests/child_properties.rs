@@ -74,7 +74,7 @@ impl Widget for LeafWidget {
         UpdateResult::empty()
     }
 
-    fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Measured {
+    fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
         self.log.lock().unwrap().measures += 1;
         Measured::exact(Bounds {
             x: self.width,
@@ -152,7 +152,7 @@ impl<V: View, P: Allocation> Widget for RowWidget<V, P> {
     fn measure(
         &self,
         constraints: Constraints,
-        mut children: Children<'_, P>,
+        mut children: MeasureChildren<'_, P>,
         ctx: &mut Context,
     ) -> Measured {
         self.log.lock().unwrap().measures += 1;
@@ -337,7 +337,7 @@ fn child_sizing_reads_widget_hints_and_layout_update_invalidates_parent() {
             self.sizing
         }
 
-        fn measure(&self, c: Constraints, _: Children<'_>, _: &mut Context) -> Measured {
+        fn measure(&self, c: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
             self.log.lock().unwrap().measures += 1;
             self.sizing.measured(c, Measured::exact(Bounds::xy(10.0, 10.0)))
         }
@@ -381,7 +381,7 @@ fn child_sizing_reads_widget_hints_and_layout_update_invalidates_parent() {
         fn measure(
             &self,
             constraints: Constraints,
-            mut children: Children<'_>,
+            mut children: MeasureChildren<'_>,
             ctx: &mut Context,
         ) -> Measured {
             let mut size = Bounds::default();

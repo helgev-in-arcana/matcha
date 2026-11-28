@@ -62,24 +62,14 @@ impl NodeCaches {
         constraints: Constraints,
         env: GeometryEnvironment,
         measured: Measured,
-        mut dependencies: EnvMask,
-        placed_children: bool,
-    ) -> EnvMask {
-        if placed_children {
-            // Measurement wrote descendant placement. After a metric change the parent can
-            // replay layout and measurement in a different order, or omit either call.
-            dependencies |= EnvMask::VIEWPORT_SIZE;
-            if let Some(layout) = &mut self.layout {
-                layout.reads |= EnvMask::VIEWPORT_SIZE;
-            }
-        }
+        dependencies: EnvMask,
+    ) {
         let inputs = GeometryInputs {
             input: constraints,
             env,
             reads: dependencies,
         };
         self.measure = Some((inputs, measured));
-        dependencies
     }
 
     pub fn cached_layout(&self, bounds: Bounds, env: &GeometryEnvironment) -> Option<EnvMask> {

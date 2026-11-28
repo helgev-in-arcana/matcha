@@ -157,7 +157,7 @@ fn a_replacement_and_its_exiting_predecessor_both_get_their_measured_space() {
     use matcha_better_tree::metrics::Constraints;
     use matcha_better_tree::tree::reconcile::DeclContext;
     use matcha_better_tree::widget::{
-        Children, Draw, InputResult, Lifecycle, PollInfo, UpdateResult, Widget,
+        Children, Draw, InputResult, Lifecycle, MeasureChildren, PollInfo, UpdateResult, Widget,
     };
     use matcha_window::event::device_event::DeviceEvent;
     use std::sync::{Arc, Mutex};
@@ -188,7 +188,7 @@ fn a_replacement_and_its_exiting_predecessor_both_get_their_measured_space() {
         fn measure(
             &self,
             c: Constraints,
-            _: Children<'_>,
+            _: MeasureChildren<'_>,
             _: &mut Context,
         ) -> matcha_better_tree::metrics::Measured {
             matcha_better_tree::metrics::Measured::exact(Bounds {

@@ -10,6 +10,9 @@
 //! Exiting children still participate in layout and drawing and are excluded from hit testing.
 //!
 //! Parents [measure and place](pass::layout) their children in logical pixels.
+//! During measurement, [`MeasureChildren`](widget::MeasureChildren) lets a widget
+//! query child geometry. During layout, [`Children`](widget::Children) also lets it
+//! place children after measuring them under as many constraints as needed.
 //! Geometry depends on the constraints or bounds and the environment read by the
 //! callback, including child results it used. Changing only the placement transform
 //! preserves local layout and drawing. [Rendering](pass::render) requires current

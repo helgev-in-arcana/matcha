@@ -96,7 +96,7 @@ impl Widget for PollWidget {
     fn measure(
         &self,
         constraints: Constraints,
-        mut children: Children<'_>,
+        mut children: MeasureChildren<'_>,
         ctx: &mut Context,
     ) -> Measured {
         self.state.lock().unwrap().measures += 1;

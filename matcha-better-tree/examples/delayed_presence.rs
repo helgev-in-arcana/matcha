@@ -10,7 +10,8 @@ use matcha_better_tree::pass::{layout, poll, render};
 use matcha_better_tree::services::Services;
 use matcha_better_tree::tree::{Tree, reconcile::DeclContext};
 use matcha_better_tree::widget::{
-    Children, Draw, Lifecycle, NextPoll, PollInfo, UpdateResult, View, Widget, WidgetPhase,
+    Children, Draw, Lifecycle, MeasureChildren, NextPoll, PollInfo, UpdateResult, View, Widget,
+    WidgetPhase,
 };
 use web_time::Instant;
 
@@ -68,7 +69,7 @@ impl Widget for NoticeWidget {
         }
     }
 
-    fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Measured {
+    fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
         Measured::default()
     }
     fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}
@@ -114,7 +115,7 @@ impl Widget for PageWidget {
         }
         info.phase.default_lifecycle()
     }
-    fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Measured {
+    fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
         Measured::default()
     }
     fn layout(&self, bounds: Bounds, mut children: Children<'_>, ctx: &mut Context) {

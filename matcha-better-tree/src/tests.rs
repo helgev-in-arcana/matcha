@@ -84,7 +84,7 @@ impl Widget for ProbeView {
         HitPolicy::OPAQUE
     }
 
-    fn measure(&self, _: Constraints, _: Children<'_>, ctx: &mut Context) -> Measured {
+    fn measure(&self, _: Constraints, _: MeasureChildren<'_>, ctx: &mut Context) -> Measured {
         record_scope(&self.0, "measure", ctx);
         self.0.lock().unwrap().measure_calls += 1;
         Measured::exact(bounds())
@@ -123,7 +123,7 @@ impl Widget for ViewportWidthView {
         UpdateResult::empty()
     }
 
-    fn measure(&self, _: Constraints, _: Children<'_>, ctx: &mut Context) -> Measured {
+    fn measure(&self, _: Constraints, _: MeasureChildren<'_>, ctx: &mut Context) -> Measured {
         record_scope(&self.0, "measure", ctx);
         self.0.lock().unwrap().measure_calls += 1;
         Measured::exact(Bounds {
@@ -180,7 +180,7 @@ impl<V: View> Widget for ContainerWidget<V> {
     fn measure(
         &self,
         constraints: Constraints,
-        mut children: Children<'_, Position>,
+        mut children: MeasureChildren<'_, Position>,
         ctx: &mut Context,
     ) -> Measured {
         let mut measured = None;
@@ -271,7 +271,7 @@ fn layout_node_test(
 
 macro_rules! child_access {
     ($tree:expr, $id:expr) => {
-        Child::new($tree, $id, &mut ChildGeometry::default())
+        Child::<Placing>::new($tree, $id, &mut ChildGeometry::default())
     };
 }
 
@@ -768,7 +768,7 @@ impl<V: View> Widget for WindowListWidget<V> {
         UpdateResult::empty()
     }
 
-    fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Measured {
+    fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
         Measured::default()
     }
 

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use crate::context::Context;
 use crate::metrics::{Bounds, Constraints, Measured, Point};
 use crate::tree::reconcile::DeclContext;
-use crate::widget::{Children, Draw, UpdateResult, View, Widget};
+use crate::widget::{Children, Draw, MeasureChildren, UpdateResult, View, Widget};
 
 pub mod config;
 use config::{WindowConfig, WindowSpec};
@@ -86,7 +86,7 @@ impl<V: View> Widget for WindowWidget<V> {
         false
     }
 
-    fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Measured {
+    fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
         Measured::default()
     }
 

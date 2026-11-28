@@ -15,7 +15,7 @@ use crate::metrics::{Bounds, Constraints, Measured, Point};
 use crate::sizing::Sizing;
 use crate::widget::{
     ChildLayout, ChildLink, Children, Draw, FocusPolicy, HitPolicy, ImeConfig, InputResult,
-    Lifecycle, PollInfo, UpdateResult, View, Widget, WidgetEvent, WidgetPhase,
+    Lifecycle, MeasureChildren, PollInfo, UpdateResult, View, Widget, WidgetEvent, WidgetPhase,
 };
 
 struct Mounted<W: Widget> {
@@ -242,7 +242,7 @@ impl<W: Widget> AnyWidget for Mounted<W> {
     ) -> Measured {
         self.widget.measure(
             constraints,
-            Children::new(&self.children, tree, layout),
+            MeasureChildren::new(&self.children, tree, layout),
             ctx,
         )
     }

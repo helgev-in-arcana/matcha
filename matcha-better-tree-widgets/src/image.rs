@@ -8,7 +8,7 @@ use matcha_better_tree::{
     metrics::{Bounds, Constraints, Measured, Point},
     sizing::Sizing,
     tree::reconcile::DeclContext,
-    widget::{Children, Draw, InputResult, UpdateResult, View, Widget},
+    widget::{Children, Draw, InputResult, MeasureChildren, UpdateResult, View, Widget},
 };
 use matcha_window::event::device_event::DeviceEvent;
 use render_interface::{PrepareOutputLayout, TextureDescriptor, TextureSource, upload_texture};
@@ -154,7 +154,12 @@ impl Widget for ImageWidget {
         false
     }
 
-    fn measure(&self, constraints: Constraints, _: Children<'_>, _: &mut Context) -> Measured {
+    fn measure(
+        &self,
+        constraints: Constraints,
+        _: MeasureChildren<'_>,
+        _: &mut Context,
+    ) -> Measured {
         let inner = self.sizing.content_constraints(constraints);
         let content = fixed_bounds(self.size, inner);
         self.sizing.measured(constraints, Measured::exact(content))

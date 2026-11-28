@@ -362,7 +362,7 @@ fn platform_getters_default_outside_window_scope_and_reflect_declarative_ime() {
         fn ime(&self, _: Bounds, _: &mut Context) -> Option<ImeConfig> {
             self.ime
         }
-        fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Measured {
+        fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
             Measured::exact(bounds())
         }
         fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}
@@ -454,7 +454,7 @@ fn nested_windows_share_application_resources() {
         fn update<'a>(&mut self, _: &'a Self::V, _: &mut DeclContext<'a, '_>) -> UpdateResult {
             UpdateResult::empty()
         }
-        fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Measured {
+        fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
             Measured::default()
         }
         fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}
@@ -896,7 +896,7 @@ fn declarative_cursor_resolution_is_isolated_per_window() {
         fn cursor(&self, _: Bounds, _: Point, _: &mut Context) -> Option<CursorIcon> {
             self.icon
         }
-        fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Measured {
+        fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
             Measured::exact(bounds())
         }
         fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}
@@ -1000,7 +1000,7 @@ fn window_focus_loss_releases_capture_and_resets_cursor_for_that_window_only() {
             self.events.lock().unwrap().push(event);
             UpdateResult::RENDER
         }
-        fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Measured {
+        fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
             Measured::exact(bounds())
         }
         fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}
@@ -1075,7 +1075,7 @@ fn window_focus_events_retain_and_restore_widget_focus() {
             self.events.lock().unwrap().push(event);
             UpdateResult::RENDER
         }
-        fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Measured {
+        fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
             Measured::exact(bounds())
         }
         fn layout(&self, _: Bounds, _: Children<'_>, _: &mut Context) {}

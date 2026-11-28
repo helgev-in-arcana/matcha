@@ -75,7 +75,7 @@ impl Widget for NodeWidget {
     fn measure(
         &self,
         constraints: Constraints,
-        mut children: Children<'_>,
+        mut children: MeasureChildren<'_>,
         ctx: &mut Context,
     ) -> Measured {
         self.calls.lock().unwrap().measures += 1;
@@ -389,7 +389,7 @@ impl Widget for AlternateWidget {
             UpdateResult::empty()
         }
     }
-    fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> Measured {
+    fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
         Measured::exact(Bounds {
             x: self.0,
             ..bounds()
@@ -452,7 +452,7 @@ impl Widget for DynHostWidget {
     fn measure(
         &self,
         constraints: Constraints,
-        mut children: Children<'_>,
+        mut children: MeasureChildren<'_>,
         ctx: &mut Context,
     ) -> Measured {
         let mut total = 0.0;

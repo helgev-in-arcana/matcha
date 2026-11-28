@@ -95,7 +95,12 @@ impl Widget for Probe {
         InputResult::default()
     }
 
-    fn measure(&self, _: Constraints, _: Children<'_>, _: &mut Context) -> crate::metrics::Measured {
+    fn measure(
+        &self,
+        _: Constraints,
+        _: MeasureChildren<'_>,
+        _: &mut Context,
+    ) -> crate::metrics::Measured {
         crate::metrics::Measured::default()
     }
 

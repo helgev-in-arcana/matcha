@@ -4,7 +4,9 @@ use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Point};
 use matcha_better_tree::sizing::Sizing;
 use matcha_better_tree::tree::reconcile::DeclContext;
-use matcha_better_tree::widget::{Children, Draw, InputResult, UpdateResult, View, Widget};
+use matcha_better_tree::widget::{
+    Children, Draw, InputResult, MeasureChildren, UpdateResult, View, Widget,
+};
 use matcha_window::event::device_event::DeviceEvent;
 use render_interface::{
     PrepareOutputLayout, RegionRenderPassDescriptor, TextureDescriptor, TextureSource,
@@ -107,7 +109,7 @@ impl Widget for RectWidget {
         false
     }
 
-    fn measure(&self, c: Constraints, _: Children<'_>, _: &mut Context) -> Measured {
+    fn measure(&self, c: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
         let inner = self.sizing.content_constraints(c);
         let content = fixed_bounds(self.size, inner);
         self.sizing.measured(c, Measured::exact(content))
