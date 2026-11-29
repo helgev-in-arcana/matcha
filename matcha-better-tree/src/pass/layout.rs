@@ -8,7 +8,7 @@ use crate::env::{EnvMask, FrameEnv};
 use crate::metrics::{Bounds, Constraints, Measured, Position};
 use crate::services::{PlatformState, Services, SharedServices};
 use crate::tree::Tree;
-use crate::widget::{ChildLayout, MouseRay};
+use crate::widget::MouseRay;
 
 /// Environment dependencies of child geometry consumed by one widget callback.
 #[derive(Default)]
@@ -16,8 +16,8 @@ pub(crate) struct ChildGeometry {
     pub dependencies: EnvMask,
 }
 
-impl ChildLayout for ChildGeometry {
-    fn measure(
+impl ChildGeometry {
+    pub fn measure(
         &mut self,
         tree: &mut Tree,
         id: NodeId,
@@ -46,11 +46,11 @@ impl ChildLayout for ChildGeometry {
     }
 
     /// Place the child using bounds in its own coordinates and an affine mapping to its parent.
-    fn layout(&mut self, tree: &mut Tree, id: NodeId, position: Position, ctx: &mut Context) {
+    pub fn layout(&mut self, tree: &mut Tree, id: NodeId, position: Position, ctx: &mut Context) {
         self.dependencies |= layout_node(tree, id, position, ctx);
     }
 
-    fn hit_test(
+    pub fn hit_test(
         &mut self,
         tree: &mut Tree,
         id: NodeId,

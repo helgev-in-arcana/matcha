@@ -10,8 +10,8 @@ use matcha_better_tree::pass::{layout, poll, render};
 use matcha_better_tree::services::Services;
 use matcha_better_tree::tree::{Tree, reconcile::DeclContext};
 use matcha_better_tree::widget::{
-    Children, Draw, LayoutResult, Lifecycle, MeasureChildren, NextPoll, PollInfo, UpdateResult,
-    View, Widget, WidgetPhase,
+    Children, Dirty, Draw, LayoutEffect, PollEffect, MeasureChildren, NextPoll, PollInfo, View,
+    Widget, WidgetPhase,
 };
 use web_time::Instant;
 
@@ -46,34 +46,34 @@ impl View for Notice {
 impl Widget for NoticeWidget {
     type V = Notice;
 
-    fn update(&mut self, _: &Notice, _: &mut Context) -> UpdateResult {
+    fn update(&mut self, _: &Notice, _: &mut Context) -> Dirty {
         // Re-declaration cancels any previous exit, even if no poll runs before the next omission.
         self.exit_at = None;
-        UpdateResult::empty()
+        Dirty::empty()
     }
 
-    fn poll(&mut self, info: PollInfo, ctx: &mut Context) -> Lifecycle {
+    fn poll(&mut self, info: PollInfo, ctx: &mut Context) -> PollEffect {
         let now = ctx.frame_time();
         let deadline = match info.phase {
             WidgetPhase::PendingEnter => self.enter_at,
-            WidgetPhase::Active => return info.phase.default_lifecycle(),
+            WidgetPhase::Active => return info.phase.default_effect(),
             WidgetPhase::Exiting => *self.exit_at.get_or_insert_with(|| now + DELAY),
         };
         if now < deadline {
-            Lifecycle::Keep {
+            PollEffect::Keep {
                 next_poll: NextPoll::WaitUntil(deadline),
-                update: UpdateResult::empty(),
+                dirty: Dirty::empty(),
             }
         } else {
-            info.phase.default_lifecycle()
+            info.phase.default_effect()
         }
     }
 
     fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
         Measured::default()
     }
-    fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutResult {
-        LayoutResult::Unchanged
+    fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutEffect {
+        LayoutEffect::Unchanged
     }
     fn render(&self, _: Bounds, _: &mut Context) -> Draw {
         println!("  paint notice");
@@ -104,14 +104,14 @@ impl View for Page {
 impl Widget for PageWidget {
     type V = Page;
 
-    fn update(&mut self, _: &Page, _: &mut Context) -> UpdateResult {
-        UpdateResult::empty()
+    fn update(&mut self, _: &Page, _: &mut Context) -> Dirty {
+        Dirty::empty()
     }
-    fn poll(&mut self, info: PollInfo, _: &mut Context) -> Lifecycle {
+    fn poll(&mut self, info: PollInfo, _: &mut Context) -> PollEffect {
         if info.active_children_changed {
             println!("  page: active children changed");
         }
-        info.phase.default_lifecycle()
+        info.phase.default_effect()
     }
     fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
         Measured::default()
@@ -121,7 +121,7 @@ impl Widget for PageWidget {
         bounds: Bounds,
         mut children: Children<'_>,
         ctx: &mut Context,
-    ) -> LayoutResult {
+    ) -> LayoutEffect {
         println!("  layout: {} active children", children.len());
         children.for_each(|_, mut child| {
             child.layout(
@@ -132,7 +132,7 @@ impl Widget for PageWidget {
                 ctx,
             )
         });
-        LayoutResult::Unchanged
+        LayoutEffect::Unchanged
     }
     fn render(&self, _: Bounds, _: &mut Context) -> Draw {
         Draw::default()

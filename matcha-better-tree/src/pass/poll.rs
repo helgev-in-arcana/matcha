@@ -6,13 +6,13 @@ use crate::env::{EnvMask, FrameEnv};
 use crate::services::{PlatformState, Services, SharedServices};
 use crate::tree::Tree;
 use crate::tree::caches::InvalidatedCaches;
-use crate::widget::lifecycle::{Lifecycle, NextPoll, UpdateResult};
+use crate::widget::lifecycle::{Dirty, PollEffect, NextPoll};
 
 /// Cache invalidation and wake requests remaining after a full tree or Window poll.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[must_use]
 pub struct PollSummary {
-    pub update: UpdateResult,
+    pub dirty: Dirty,
     pub next_poll: NextPoll,
 }
 
@@ -47,12 +47,12 @@ pub(crate) fn poll_subtree(
     let mut ctx = Context::new(env, Some(platform), services).with_focus_slot(pending_focus);
     let mut root_poll =
         poll_node(tree, root, &mut ctx, changed).expect("poll roots cannot be retiring children");
-    if root_poll.work.update.contains(UpdateResult::LAYOUT) {
+    if root_poll.work.dirty.contains(Dirty::LAYOUT) {
         // Descendants have already propagated to this root. Complete its boundary once.
-        tree.invalidate_node(root, UpdateResult::LAYOUT);
+        tree.invalidate_node(root, Dirty::LAYOUT);
     }
     // Selective environment invalidation must never trigger blanket layout invalidation.
-    root_poll.work.update |= root_poll.env_update.update_result();
+    root_poll.work.dirty |= root_poll.env_update.update_result();
     root_poll.work
 }
 
@@ -79,7 +79,7 @@ fn poll_node(
     let response = tree.with_body_mut(id, |tree, body| {
         body.retain_children(&mut |child| {
             if let Some(child_poll) = poll_node(tree, child, ctx, changed) {
-                polled.work.update |= child_poll.work.update;
+                polled.work.dirty |= child_poll.work.dirty;
                 polled.work.next_poll = polled.work.next_poll.merge(child_poll.work.next_poll);
                 polled.env_update |= child_poll.env_update;
                 children_changed |= child_poll.entered;
@@ -101,26 +101,26 @@ fn poll_node(
 
     let node = tree.node_ref_mut(id).expect("live poll node");
     let (local_update, local_poll) = match response {
-        Lifecycle::Keep { update, next_poll } => (update, next_poll),
-        Lifecycle::Enter { update, next_poll } => {
+        PollEffect::Keep { dirty: update, next_poll } => (update, next_poll),
+        PollEffect::Enter { dirty: update, next_poll } => {
             polled.entered = node.enter();
             (update, next_poll)
         }
-        Lifecycle::FinishExit if node.is_exiting() => return None,
-        Lifecycle::FinishExit => (UpdateResult::empty(), NextPoll::Wait),
+        PollEffect::FinishExit if node.is_exiting() => return None,
+        PollEffect::FinishExit => (Dirty::empty(), NextPoll::Wait),
     };
     if children_changed || polled.entered {
-        polled.work.update |= UpdateResult::LAYOUT;
+        polled.work.dirty |= Dirty::LAYOUT;
     }
     node.caches_mut()
         .invalidate_env(changed, &mut polled.env_update);
     node.caches_mut()
-        .invalidate(local_update | (polled.work.update & UpdateResult::LAYOUT));
-    polled.work.update |= local_update;
+        .invalidate(local_update | (polled.work.dirty & Dirty::LAYOUT));
+    polled.work.dirty |= local_update;
     polled.work.next_poll = polled.work.next_poll.merge(local_poll);
     // Hidden widgets still invalidate their own caches and wake the window.
     if !node.is_participating() {
-        polled.work.update = UpdateResult::empty();
+        polled.work.dirty = Dirty::empty();
         polled.env_update = InvalidatedCaches::empty();
     }
     Some(polled)

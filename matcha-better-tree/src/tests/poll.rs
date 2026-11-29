@@ -1,6 +1,6 @@
 use super::*;
 use crate::app::window_ui::WindowedUi;
-use crate::widget::{Lifecycle, NextPoll, PollInfo};
+use crate::widget::{PollEffect, NextPoll, PollInfo};
 use crate::window::Window;
 use crate::window::config::{Apply, WindowConfig};
 use matcha_window::headless_interface::HeadlessEventLoop;
@@ -73,22 +73,20 @@ impl View for PollView {
 impl Widget for PollWidget {
     type V = PollView;
 
-    fn update(&mut self, _: &Self::V, _: &mut Context) -> UpdateResult {
-        UpdateResult::empty()
+    fn update(&mut self, _: &Self::V, _: &mut Context) -> Dirty {
+        Dirty::empty()
     }
 
-    fn poll(&mut self, info: PollInfo, ctx: &mut Context) -> Lifecycle {
+    fn poll(&mut self, info: PollInfo, ctx: &mut Context) -> PollEffect {
         if info.phase != WidgetPhase::Active {
-            return info.phase.default_lifecycle();
+            return info.phase.default_effect();
         }
         self.order.lock().unwrap().push(self.name);
         let mut state = self.state.lock().unwrap();
         self.width = state.width;
-        state
-            .scopes
-            .push((ctx.frame_time(), ctx.viewport_size()));
-        Lifecycle::Keep {
-            update: state.response.update,
+        state.scopes.push((ctx.frame_time(), ctx.viewport_size()));
+        PollEffect::Keep {
+            dirty: state.response.dirty,
             next_poll: state.response.next_poll,
         }
     }
@@ -101,18 +99,18 @@ impl Widget for PollWidget {
     ) -> Measured {
         self.state.lock().unwrap().measures += 1;
         let mut width = self.width;
-        children.for_each(|_, mut child| width += child.measure_size(constraints, ctx).x);
+        children.for_each(|_, mut child| width += child.measure(constraints, ctx).preferred.x);
         Measured::exact(Bounds {
             x: width,
             ..bounds()
         })
     }
 
-    fn layout(&mut self, _: Bounds, mut children: Children<'_>, ctx: &mut Context) -> LayoutResult {
+    fn layout(&mut self, _: Bounds, mut children: Children<'_>, ctx: &mut Context) -> LayoutEffect {
         self.state.lock().unwrap().layouts += 1;
         let mut x = 0.0;
         children.for_each(|_, mut child| {
-            let measured = child.measure_size(Constraints::default(), ctx);
+            let measured = child.measure(Constraints::default(), ctx).preferred;
             child.layout(
                 Position {
                     bounds: measured,
@@ -122,7 +120,7 @@ impl Widget for PollWidget {
             );
             x += measured.x;
         });
-        LayoutResult::Unchanged
+        LayoutEffect::Unchanged
     }
 
     fn render(&self, _: Bounds, _: &mut Context) -> Draw {
@@ -188,10 +186,10 @@ fn poll_invalidates_only_local_drawing_and_applies_layout_before_the_same_frame(
     layout::layout(&mut tree, bounds(), env, &mut services);
     render::render(&mut tree, env, &mut services).unwrap();
 
-    view.children[0].state.lock().unwrap().response.update = UpdateResult::RENDER;
+    view.children[0].state.lock().unwrap().response.dirty = Dirty::RENDER;
     assert_eq!(
-        poll::poll(&mut tree, env, &mut services).update,
-        UpdateResult::RENDER
+        poll::poll(&mut tree, env, &mut services).dirty,
+        Dirty::RENDER
     );
     layout::layout(&mut tree, bounds(), env, &mut services);
     render::render(&mut tree, env, &mut services).unwrap();
@@ -203,11 +201,11 @@ fn poll_invalidates_only_local_drawing_and_applies_layout_before_the_same_frame(
     {
         let mut state = view.children[0].state.lock().unwrap();
         state.width = 25.0;
-        state.response.update = UpdateResult::LAYOUT;
+        state.response.dirty = Dirty::LAYOUT;
     }
     assert_eq!(
-        poll::poll(&mut tree, env, &mut services).update,
-        UpdateResult::LAYOUT
+        poll::poll(&mut tree, env, &mut services).dirty,
+        Dirty::LAYOUT
     );
     assert!(!tree.node_ref(root).unwrap().caches().has_measure());
     assert!(tree.node_ref(leaf).unwrap().caches().has_render());
@@ -312,10 +310,10 @@ fn native_poll_uses_window_scope_and_skips_nested_windows() {
     assert_eq!(ui.poll_window(outer_id, now), Some(PollSummary::default()));
     assert!(order.lock().unwrap().is_empty());
 
-    state.lock().unwrap().response.update = UpdateResult::LAYOUT;
+    state.lock().unwrap().response.dirty = Dirty::LAYOUT;
     assert_eq!(
-        ui.poll_window(inner_id, now).unwrap().update,
-        UpdateResult::LAYOUT
+        ui.poll_window(inner_id, now).unwrap().dirty,
+        Dirty::LAYOUT
     );
     assert_eq!(*order.lock().unwrap(), ["inner"]);
     assert_eq!(state.lock().unwrap().scopes, [(now, [240.0, 120.0])]);
@@ -360,8 +358,8 @@ fn parent_draw_follows_the_child_width_resolved_during_layout() {
     impl Widget for ParentWidget {
         type V = Parent;
 
-        fn update(&mut self, _: &Parent, _: &mut Context) -> UpdateResult {
-            UpdateResult::empty()
+        fn update(&mut self, _: &Parent, _: &mut Context) -> Dirty {
+            Dirty::empty()
         }
 
         fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
@@ -373,10 +371,10 @@ fn parent_draw_follows_the_child_width_resolved_during_layout() {
             _: Bounds,
             mut children: Children<'_>,
             ctx: &mut Context,
-        ) -> LayoutResult {
+        ) -> LayoutEffect {
             let old_width = self.child_width;
             children.for_each(|_, mut child| {
-                let bounds = child.measure_size(Constraints::default(), ctx);
+                let bounds = child.measure(Constraints::default(), ctx).preferred;
                 self.child_width = bounds.x;
                 child.layout(
                     Position {
@@ -387,9 +385,9 @@ fn parent_draw_follows_the_child_width_resolved_during_layout() {
                 );
             });
             if self.child_width != old_width {
-                LayoutResult::RenderChanged
+                LayoutEffect::RenderChanged
             } else {
-                LayoutResult::Unchanged
+                LayoutEffect::Unchanged
             }
         }
 
@@ -411,20 +409,20 @@ fn parent_draw_follows_the_child_width_resolved_during_layout() {
         let summary = poll::poll(&mut tree, env, &mut services);
         layout::layout(&mut tree, bounds(), env, &mut services);
         render::render(&mut tree, env, &mut services).unwrap();
-        summary.update
+        summary.dirty
     };
 
-    assert_eq!(frame(), UpdateResult::empty());
+    assert_eq!(frame(), Dirty::empty());
     {
         let mut child = parent.child.state.lock().unwrap();
         child.width = 25.0;
-        child.response.update = UpdateResult::LAYOUT;
+        child.response.dirty = Dirty::LAYOUT;
     }
-    assert_eq!(frame(), UpdateResult::LAYOUT);
+    assert_eq!(frame(), Dirty::LAYOUT);
     assert_eq!(*parent.drawn_widths.lock().unwrap(), [10.0, 25.0]);
 
     // The child still requests layout, but the parent's drawing geometry is now unchanged.
-    assert_eq!(frame(), UpdateResult::LAYOUT);
+    assert_eq!(frame(), Dirty::LAYOUT);
     assert_eq!(parent.child.state.lock().unwrap().measures, 3);
     assert_eq!(*parent.drawn_widths.lock().unwrap(), [10.0, 25.0]);
 }

@@ -18,7 +18,7 @@ use crate::pass::render::{RenderError, render_subtree};
 use crate::services::SharedServices;
 use crate::tree::Tree;
 use crate::tree::reconcile::host::ReconcileHost;
-use crate::widget::{InputResult, UpdateResult, View};
+use crate::widget::{Dirty, InputEffect, View};
 use crate::window::config::{WindowConfig, WindowSpec};
 
 #[derive(Default)]
@@ -137,26 +137,25 @@ impl WindowedUi {
 
     /// Deliver a native window event. Unknown/deleted windows are ignored. Metric notifications
     /// request a redraw immediately and are coalesced until the next poll or direct window pass.
-    pub fn window_event(&mut self, id: WindowId, event: &WindowEvent) -> Option<UpdateResult> {
+    pub fn window_event(&mut self, id: WindowId, event: &WindowEvent) -> Option<Dirty> {
         let entry = self.windows.entry_mut(id)?;
         let node_id = entry.node();
         let flags = match event {
             WindowEvent::CloseRequested => {
                 entry.close_requested();
-                return Some(UpdateResult::empty());
+                return Some(Dirty::empty());
             }
             WindowEvent::ScaleFactorChanged { .. } if !entry.check_viewport_changed() => {
-                UpdateResult::empty()
+                Dirty::empty()
             }
             WindowEvent::Resized { .. } | WindowEvent::ScaleFactorChanged { .. } => {
                 entry.note_env_change(EnvMask::VIEWPORT_SIZE);
-                UpdateResult::LAYOUT | UpdateResult::RENDER
+                Dirty::LAYOUT | Dirty::RENDER
             }
             WindowEvent::Theme(_) => {
                 entry.window().request_redraw();
-                self.tree
-                    .invalidate_caches_from(node_id, UpdateResult::RENDER);
-                return Some(UpdateResult::RENDER);
+                self.tree.invalidate_caches_from(node_id, Dirty::RENDER);
+                return Some(Dirty::RENDER);
             }
             WindowEvent::Focus(focused) => {
                 let content = self.tree.window_content(node_id);
@@ -177,7 +176,7 @@ impl WindowedUi {
                 entry.sync_platform();
                 return Some(flags);
             }
-            _ => return Some(UpdateResult::empty()),
+            _ => return Some(Dirty::empty()),
         };
         entry.window().request_redraw();
         Some(flags)
@@ -189,7 +188,7 @@ impl WindowedUi {
             return false;
         };
         self.tree
-            .invalidate_caches_from(node_id, UpdateResult::LAYOUT | UpdateResult::RENDER);
+            .invalidate_caches_from(node_id, Dirty::LAYOUT | Dirty::RENDER);
         true
     }
 
@@ -212,7 +211,7 @@ impl WindowedUi {
         if changed.contains(EnvMask::VIEWPORT_SIZE)
             && self.tree.is_subtree_resized(content, env.bounds())
         {
-            summary.update |= UpdateResult::LAYOUT;
+            summary.dirty |= Dirty::LAYOUT;
         }
         Some(summary)
     }
@@ -263,9 +262,9 @@ impl WindowedUi {
         id: WindowId,
         event: &DeviceEvent,
         frame_time: Instant,
-    ) -> InputResult {
+    ) -> InputEffect {
         let Some(entry) = self.windows.entry_mut(id) else {
-            return InputResult::default();
+            return InputEffect::default();
         };
         let scale_factor = window_scale_factor(entry.window());
         let logical_event = scale_device_event_to_logical(event, scale_factor);
@@ -284,9 +283,9 @@ impl WindowedUi {
 
     /// Re-synchronize pointer hover/active/capture state, validate and flush focus, and
     /// resolve declarative cursor and IME state after layout or tree changes.
-    pub fn sync_input_state_window(&mut self, id: WindowId, frame_time: Instant) -> UpdateResult {
+    pub fn sync_input_state_window(&mut self, id: WindowId, frame_time: Instant) -> Dirty {
         let Some(entry) = self.windows.entry_mut(id) else {
-            return UpdateResult::empty();
+            return Dirty::empty();
         };
         let (content, env) = prepare_content(&mut self.tree, entry, frame_time);
         let (platform, input) = entry.platform_and_input_mut();
@@ -301,12 +300,7 @@ impl WindowedUi {
     }
 
     /// Flush focus requests raised by input or polling before scheduling redraw and syncing the OS.
-    pub fn finish_window_update(
-        &mut self,
-        id: WindowId,
-        frame_time: Instant,
-        mut update: UpdateResult,
-    ) {
+    pub fn finish_window_update(&mut self, id: WindowId, frame_time: Instant, mut update: Dirty) {
         if self
             .windows
             .entry(id)
@@ -353,8 +347,7 @@ impl WindowedUi {
         let entry = self.windows.entry(id).expect("registered window");
         let env = entry.frame_env(frame_time);
         let mut ctx = Context::new(env, Some(entry.platform()), &mut self.shared);
-        crate::widget::ChildLayout::measure(
-            &mut crate::pass::layout::ChildGeometry::default(),
+        crate::pass::layout::ChildGeometry::default().measure(
             &mut self.tree,
             node,
             constraints,

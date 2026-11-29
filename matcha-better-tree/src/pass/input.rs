@@ -16,8 +16,8 @@ use crate::context::{Context, PendingFocusRequest};
 use crate::env::FrameEnv;
 use crate::services::{PlatformState, Services, SharedServices};
 use crate::tree::Tree;
-use crate::widget::input::InputResult;
-use crate::widget::lifecycle::UpdateResult;
+use crate::widget::input::InputEffect;
+use crate::widget::lifecycle::Dirty;
 
 /// Retained pointer and focus state scoped per window (or per standalone [`Services`]).
 #[derive(Default)]
@@ -44,9 +44,9 @@ pub fn input(
     event: &DeviceEvent,
     env: FrameEnv,
     services: &mut Services,
-) -> InputResult {
+) -> InputEffect {
     let Some(root) = tree.root() else {
-        return InputResult::default();
+        return InputEffect::default();
     };
     let (platform, shared, state) = services.input_parts_mut();
     input_subtree(tree, root, event, env, platform, shared, state)
@@ -54,9 +54,9 @@ pub fn input(
 
 /// Re-synchronize pointer hover, active, and capture state, validate and flush pending focus
 /// requests, and resolve declarative cursor and IME state after layout or tree changes.
-pub fn sync_input_state(tree: &mut Tree, env: FrameEnv, services: &mut Services) -> UpdateResult {
+pub fn sync_input_state(tree: &mut Tree, env: FrameEnv, services: &mut Services) -> Dirty {
     let Some(root) = tree.root() else {
-        return UpdateResult::empty();
+        return Dirty::empty();
     };
     let (platform, shared, state) = services.input_parts_mut();
     sync_input_state_subtree(tree, root, env, platform, shared, state)
@@ -64,7 +64,7 @@ pub fn sync_input_state(tree: &mut Tree, env: FrameEnv, services: &mut Services)
 
 /// Forcibly release all captures and reset hover/active/cursor state when the host window loses focus.
 /// Logical focus target and reason are retained for restoration on [`window_focus_gained`].
-pub fn window_focus_lost(tree: &mut Tree, env: FrameEnv, services: &mut Services) -> UpdateResult {
+pub fn window_focus_lost(tree: &mut Tree, env: FrameEnv, services: &mut Services) -> Dirty {
     set_window_focus(tree, false, env, services)
 }
 
@@ -73,7 +73,7 @@ pub fn window_focus_gained(
     tree: &mut Tree,
     env: FrameEnv,
     services: &mut Services,
-) -> UpdateResult {
+) -> Dirty {
     set_window_focus(tree, true, env, services)
 }
 
@@ -82,9 +82,9 @@ fn set_window_focus(
     focused: bool,
     env: FrameEnv,
     services: &mut Services,
-) -> UpdateResult {
+) -> Dirty {
     let Some(root) = tree.root() else {
-        return UpdateResult::empty();
+        return Dirty::empty();
     };
     let (platform, shared, state) = services.input_parts_mut();
     window_focus_changed_subtree(tree, root, focused, env, platform, shared, state)
@@ -98,7 +98,7 @@ pub(crate) fn input_subtree(
     platform: &mut PlatformState,
     services: &mut SharedServices,
     state: &mut InputState,
-) -> InputResult {
+) -> InputEffect {
     let InputState {
         pointer,
         focus,
@@ -117,11 +117,11 @@ pub(crate) fn input_subtree(
                     pointer.handle_mouse(tree, root, action, &mut ctx, |tree, path, ctx| {
                         focus.focus_from_pointer_press(tree, path, ctx)
                     });
-                result.update |= update | focus.drain_pending(tree, root, &mut ctx);
+                result.dirty |= update | focus.drain_pending(tree, root, &mut ctx);
                 pointer.clear_outside_position_if_idle();
                 result
             } else {
-                InputResult::default()
+                InputEffect::default()
             };
             pointer.resolve_cursor(tree, root, env, platform, services);
             result
@@ -133,7 +133,7 @@ pub(crate) fn input_subtree(
             focus.handle_keyboard(tree, root, event, None, &mut ctx)
         }
         DeviceEventData::Ime(ime) => focus.handle_ime(tree, root, event, ime, &mut ctx),
-        _ => return InputResult::default(),
+        _ => return InputEffect::default(),
     };
     focus.resolve_ime(tree, root, env, platform, services);
     result
@@ -146,7 +146,7 @@ pub(crate) fn sync_input_state_subtree(
     platform: &mut PlatformState,
     services: &mut SharedServices,
     state: &mut InputState,
-) -> UpdateResult {
+) -> Dirty {
     let mut ctx =
         Context::new(env, Some(platform), services).with_focus_slot(&mut state.pending_focus);
     let mut update = state.pointer.prune_and_validate(tree, root, &mut ctx);
@@ -169,7 +169,7 @@ pub(crate) fn window_focus_changed_subtree(
     platform: &mut PlatformState,
     services: &mut SharedServices,
     state: &mut InputState,
-) -> UpdateResult {
+) -> Dirty {
     let mut ctx =
         Context::new(env, Some(platform), services).with_focus_slot(&mut state.pending_focus);
     let update = if focused {

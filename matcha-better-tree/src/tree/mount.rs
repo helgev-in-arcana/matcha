@@ -12,13 +12,18 @@ use super::reconcile::{Candidate, DeclContext};
 use crate::arena::Id as NodeId;
 use crate::context::{BuildContext, Context};
 use crate::metrics::{Bounds, Constraints, Measured};
-use crate::sizing::Sizing;
+use crate::pass::layout::ChildGeometry;
 use crate::widget::MouseRay;
 use crate::widget::{
-    ChildLayout, ChildLink, Children, Draw, FocusPolicy, HitPolicy, ImeConfig, InputResult,
-    LayoutResult, Lifecycle, MeasureChildren, PollInfo, UpdateResult, View, Widget, WidgetEvent,
-    WidgetPhase,
+    Children, Dirty, Draw, FocusPolicy, HitPolicy, ImeConfig, InputEffect, LayoutEffect, PollEffect,
+    MeasureChildren, PollInfo, View, Widget, WidgetEvent, WidgetPhase,
 };
+
+pub struct ChildLink<P> {
+    pub node: NodeId,
+    pub data: P,
+    pub z_index: i32,
+}
 
 struct Mounted<W: Widget> {
     widget: W,
@@ -109,36 +114,35 @@ pub trait AnyWidget: utils::MaybeSendSync {
         tree: &mut Tree,
         id: NodeId,
         rec: &mut ReconcileCtx<'_>,
-    ) -> Option<UpdateResult>;
+    ) -> Option<Dirty>;
     fn preview_input(
         &mut self,
         bounds: Bounds,
         event: &DeviceEvent,
         ctx: &mut Context,
-    ) -> InputResult;
-    fn input(&mut self, bounds: Bounds, event: &DeviceEvent, ctx: &mut Context) -> InputResult;
-    fn notify(&mut self, event: WidgetEvent, ctx: &mut Context) -> UpdateResult;
-    fn poll(&mut self, info: PollInfo, ctx: &mut Context) -> Lifecycle;
+    ) -> InputEffect;
+    fn input(&mut self, bounds: Bounds, event: &DeviceEvent, ctx: &mut Context) -> InputEffect;
+    fn notify(&mut self, event: WidgetEvent, ctx: &mut Context) -> Dirty;
+    fn poll(&mut self, info: PollInfo, ctx: &mut Context) -> PollEffect;
     fn hit_policy(&self) -> HitPolicy;
     fn focus_policy(&self) -> FocusPolicy;
     fn cursor(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context) -> Option<CursorIcon>;
     fn ime(&self, bounds: Bounds, ctx: &mut Context) -> Option<ImeConfig>;
     fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context) -> bool;
-    fn sizing(&self) -> Sizing;
     fn measure(
         &self,
         constraints: Constraints,
         tree: &mut Tree,
-        layout: &mut dyn ChildLayout,
+        layout: &mut ChildGeometry,
         ctx: &mut Context,
     ) -> Measured;
     fn layout(
         &mut self,
         bounds: Bounds,
         tree: &mut Tree,
-        layout: &mut dyn ChildLayout,
+        layout: &mut ChildGeometry,
         ctx: &mut Context,
-    ) -> LayoutResult;
+    ) -> LayoutEffect;
     fn render(&self, bounds: Bounds, ctx: &mut Context) -> Draw;
 }
 
@@ -176,13 +180,13 @@ impl<W: Widget> AnyWidget for Mounted<W> {
         tree: &mut Tree,
         id: NodeId,
         rec: &mut ReconcileCtx<'_>,
-    ) -> Option<UpdateResult> {
+    ) -> Option<Dirty> {
         let view = (view as &dyn Any).downcast_ref::<W::V>()?;
         let old_children = tree.child_candidates(self);
         let mut result = self.widget.update(view, &mut rec.node_context(id));
         let declaration = DeclContext::from_view(view, id, old_children);
         if declaration.update_children(tree, rec, &mut self.children) {
-            result |= UpdateResult::LAYOUT;
+            result |= Dirty::LAYOUT;
         }
         self.refresh_z_order();
         Some(result)
@@ -193,19 +197,19 @@ impl<W: Widget> AnyWidget for Mounted<W> {
         bounds: Bounds,
         event: &DeviceEvent,
         ctx: &mut Context,
-    ) -> InputResult {
+    ) -> InputEffect {
         self.widget.preview_input(bounds, event, ctx)
     }
 
-    fn input(&mut self, bounds: Bounds, event: &DeviceEvent, ctx: &mut Context) -> InputResult {
+    fn input(&mut self, bounds: Bounds, event: &DeviceEvent, ctx: &mut Context) -> InputEffect {
         self.widget.input(bounds, event, ctx)
     }
 
-    fn notify(&mut self, event: WidgetEvent, ctx: &mut Context) -> UpdateResult {
+    fn notify(&mut self, event: WidgetEvent, ctx: &mut Context) -> Dirty {
         self.widget.notify(event, ctx)
     }
 
-    fn poll(&mut self, info: PollInfo, ctx: &mut Context) -> Lifecycle {
+    fn poll(&mut self, info: PollInfo, ctx: &mut Context) -> PollEffect {
         self.widget.poll(info, ctx)
     }
 
@@ -229,15 +233,11 @@ impl<W: Widget> AnyWidget for Mounted<W> {
         self.widget.hit_test(bounds, ray, ctx)
     }
 
-    fn sizing(&self) -> Sizing {
-        self.widget.sizing()
-    }
-
     fn measure(
         &self,
         constraints: Constraints,
         tree: &mut Tree,
-        layout: &mut dyn ChildLayout,
+        layout: &mut ChildGeometry,
         ctx: &mut Context,
     ) -> Measured {
         self.widget.measure(
@@ -251,9 +251,9 @@ impl<W: Widget> AnyWidget for Mounted<W> {
         &mut self,
         bounds: Bounds,
         tree: &mut Tree,
-        layout: &mut dyn ChildLayout,
+        layout: &mut ChildGeometry,
         ctx: &mut Context,
-    ) -> LayoutResult {
+    ) -> LayoutEffect {
         self.widget
             .layout(bounds, Children::new(&self.children, tree, layout), ctx)
     }

@@ -45,9 +45,9 @@ impl View for TwoPass {
 impl Widget for TwoPass {
     type V = Self;
 
-    fn update(&mut self, view: &Self, _: &mut Context) -> UpdateResult {
+    fn update(&mut self, view: &Self, _: &mut Context) -> Dirty {
         self.clone_from(view);
-        UpdateResult::LAYOUT
+        Dirty::LAYOUT
     }
 
     fn measure(
@@ -70,9 +70,9 @@ impl Widget for TwoPass {
         }
     }
 
-    fn layout(&mut self, _: Bounds, mut children: Children<'_>, ctx: &mut Context) -> LayoutResult {
+    fn layout(&mut self, _: Bounds, mut children: Children<'_>, ctx: &mut Context) -> LayoutEffect {
         children.for_each(|_, mut child| {
-            let first = child.measure_size(FIRST, ctx);
+            let first = child.measure(FIRST, ctx).preferred;
             child.measure(Constraints::default(), ctx);
             child.layout(
                 Position {
@@ -82,7 +82,7 @@ impl Widget for TwoPass {
                 ctx,
             );
         });
-        LayoutResult::Unchanged
+        LayoutEffect::Unchanged
     }
 
     fn render(&self, _: Bounds, _: &mut Context) -> Draw {
@@ -131,8 +131,8 @@ fn resize_refreshes_layout_using_an_earlier_measurement_including_a_cache_hit() 
             outer_size: [160.0, 80.0],
         };
         ui.window_event(id, &resize);
-        let update = ui.poll_window(id, now).unwrap().update;
-        assert!(update.contains(UpdateResult::LAYOUT));
+        let update = ui.poll_window(id, now).unwrap().dirty;
+        assert!(update.contains(Dirty::LAYOUT));
         ui.layout_window(id, now);
         assert_eq!(placed_width(&ui, leaf), 160.0);
         assert_eq!(

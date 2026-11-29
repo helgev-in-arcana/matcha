@@ -7,7 +7,7 @@ bitflags::bitflags! {
     /// Child structure and descendant layout changes are detected separately by the framework.
     #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
     #[must_use]
-    pub struct UpdateResult: u8 {
+    pub struct Dirty: u8 {
         /// Invalidate measurement and child layout on this widget and its ancestors.
         /// Does not invalidate drawing when the widget's own Bounds stay unchanged.
         const LAYOUT = 1 << 0;
@@ -70,14 +70,14 @@ impl WidgetPhase {
     }
 
     /// Enter or finish exiting on this poll; while active, request no work.
-    pub fn default_lifecycle(self) -> Lifecycle {
+    pub fn default_effect(self) -> PollEffect {
         match self {
-            Self::PendingEnter => Lifecycle::Enter {
-                update: UpdateResult::empty(),
+            Self::PendingEnter => PollEffect::Enter {
+                dirty: Dirty::empty(),
                 next_poll: NextPoll::Wait,
             },
-            Self::Active => Lifecycle::default(),
-            Self::Exiting => Lifecycle::FinishExit,
+            Self::Active => PollEffect::default(),
+            Self::Exiting => PollEffect::FinishExit,
         }
     }
 }
@@ -96,16 +96,16 @@ pub struct PollInfo {
 /// entry and exit apply to this node alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[must_use]
-pub enum Lifecycle {
+pub enum PollEffect {
     /// Keep the current phase. In particular, `NextPoll::Wait` does not remove a widget.
     Keep {
-        update: UpdateResult,
+        dirty: Dirty,
         next_poll: NextPoll,
     },
     /// Join the active children. The tree handles relayout. In any other phase
     /// this behaves like `Keep` with the same work.
     Enter {
-        update: UpdateResult,
+        dirty: Dirty,
         next_poll: NextPoll,
     },
     /// Release this subtree, including its wake requests. In any phase other than
@@ -113,10 +113,10 @@ pub enum Lifecycle {
     FinishExit,
 }
 
-impl Default for Lifecycle {
+impl Default for PollEffect {
     fn default() -> Self {
         Self::Keep {
-            update: UpdateResult::empty(),
+            dirty: Dirty::empty(),
             next_poll: NextPoll::Wait,
         }
     }

@@ -7,7 +7,7 @@ use matcha_window::event::{device_event::DeviceEvent, window_event::WindowEvent}
 use matcha_window::window::{Window as OsWindow, WindowId};
 use web_time::Instant;
 
-use crate::widget::lifecycle::UpdateResult;
+use crate::widget::lifecycle::Dirty;
 use crate::window::config::WindowConfig;
 
 pub mod model;
@@ -100,12 +100,12 @@ impl<M: Model + utils::MaybeSendSync + 'static> App<M> {
         true
     }
 
-    fn poll_window(&mut self, id: WindowId, now: Instant) -> UpdateResult {
+    fn poll_window(&mut self, id: WindowId, now: Instant) -> Dirty {
         let result = self.ui.poll_window(id, now).unwrap_or_default();
         if let Some(schedule) = &mut self.active_schedule {
             schedule.record(id, result.next_poll);
         }
-        result.update
+        result.dirty
     }
 
     fn poll_ready(&mut self, event_loop: &impl EventLoop, now: Instant) {
@@ -187,7 +187,7 @@ impl<M: Model + utils::MaybeSendSync + 'static> Application for App<M> {
         let _ = self.poll_window(id, now);
         self.ui.layout_window(id, now);
         let sync_update = self.ui.sync_input_state_window(id, now);
-        if sync_update.contains(UpdateResult::LAYOUT) {
+        if sync_update.contains(Dirty::LAYOUT) {
             self.ui.layout_window(id, now);
         }
         match self.ui.render_window(id, now) {
@@ -241,7 +241,7 @@ impl<M: Model + utils::MaybeSendSync + 'static> Application for App<M> {
         self.ui.layout_window(id, now);
         let result = self.ui.input_window(id, &event, now);
         // Input may start a delayed animation before it changes any layout or drawing.
-        let update = polled_update | result.update | self.poll_window(id, now);
+        let update = polled_update | result.dirty | self.poll_window(id, now);
         self.ui.finish_window_update(id, now, update);
     }
 

@@ -25,22 +25,24 @@ impl View for LocalViewportParent {
 impl Widget for LocalViewportParentWidget {
     type V = LocalViewportParent;
 
-    fn update(&mut self, _: &Self::V, _: &mut Context) -> UpdateResult {
-        UpdateResult::empty()
+    fn update(&mut self, _: &Self::V, _: &mut Context) -> Dirty {
+        Dirty::empty()
     }
 
     fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
         Measured::default()
     }
 
-    fn layout(&mut self, _: Bounds, mut children: Children<'_>, ctx: &mut Context) -> LayoutResult {
+    fn layout(&mut self, _: Bounds, mut children: Children<'_>, ctx: &mut Context) -> LayoutEffect {
         let base_width = ctx.viewport_size()[0];
         children.for_each(|_, mut child| {
             // The same native viewport, constraints and assigned bounds throughout this pass.
             let mut check_widths = |ctx: &mut Context, widths: [f32; 3]| {
                 for width in widths {
                     let mut child_ctx = ctx.reborrow().with_viewport_size([width, 80.0]);
-                    let measured = child.measure_size(Constraints::default(), &mut child_ctx);
+                    let measured = child
+                        .measure(Constraints::default(), &mut child_ctx)
+                        .preferred;
                     assert_eq!(measured.x, width);
                     child.layout(position(Matrix4::identity()), &mut child_ctx);
                 }
@@ -48,7 +50,7 @@ impl Widget for LocalViewportParentWidget {
             check_widths(ctx, [base_width, base_width, base_width * 2.0]);
             check_widths(ctx, [base_width * 3.0, base_width * 3.0, base_width * 4.0]);
         });
-        LayoutResult::Unchanged
+        LayoutEffect::Unchanged
     }
 
     fn render(&self, _: Bounds, _: &mut Context) -> Draw {

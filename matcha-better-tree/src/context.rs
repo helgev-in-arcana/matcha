@@ -8,7 +8,7 @@ use web_time::Instant;
 use crate::arena::Id as NodeId;
 use crate::env::{EnvMask, FrameEnv, GeometryEnvironment};
 use crate::services::{PlatformState, SharedServices};
-use crate::widget::WidgetPhase;
+use crate::widget::{ImeConfig, WidgetPhase};
 
 /// Services and initial participation for a newly built widget.
 pub struct BuildContext<'a> {
@@ -220,7 +220,7 @@ impl Context<'_> {
         self.platform.is_some_and(PlatformState::is_ime_allowed)
     }
 
-    pub fn ime_cursor_area(&self) -> Option<([f32; 2], [f32; 2])> {
+    pub fn ime_cursor_area(&self) -> Option<ImeConfig> {
         self.platform.and_then(PlatformState::ime_cursor_area)
     }
 
@@ -253,7 +253,6 @@ impl Context<'_> {
 mod tests {
     use super::*;
     use crate::services::Services;
-    use crate::services::WindowIme;
     use matcha_window::headless_interface::HeadlessEventLoop;
     use matcha_window::window::{Window, WindowConfig as OsWindowConfig};
 
@@ -300,7 +299,10 @@ mod tests {
         {
             let env = FrameEnv::default().with_viewport_size([80.0, 60.0]);
             services.platform_mut().set_cursor_icon(CursorIcon::Text);
-            services.platform_mut().set_ime(Some(WindowIme::default()));
+            services.platform_mut().set_ime(Some(ImeConfig {
+                position: [0.0, 0.0],
+                size: [10.0, 10.0],
+            }));
             let (platform, shared) = services.parts();
             let mut parent = Context::new(env, Some(platform), shared);
             {
@@ -331,13 +333,14 @@ mod tests {
         let event_loop = HeadlessEventLoop::new();
         let window = Window::new(&OsWindowConfig::default(), &event_loop).unwrap();
         let mut services = Services::new();
-        let area = ([10.0, 20.0], [30.0, 40.0]);
+        let area = ImeConfig {
+            position: [10.0, 20.0],
+            size: [30.0, 40.0],
+        };
         {
             let platform = services.platform_mut();
             platform.set_cursor_icon(CursorIcon::Text);
-            platform.set_ime(Some(WindowIme {
-                cursor_area: Some(area),
-            }));
+            platform.set_ime(Some(area));
             let (platform, shared) = services.parts();
             let ctx = Context::new(FrameEnv::default(), Some(platform), shared);
             assert_eq!(ctx.cursor_icon(), CursorIcon::Text);

@@ -82,7 +82,7 @@ fn fresh_mask(source: &MaskSource) -> MaskSource {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::widget::{Color, Mask};
+    use crate::widget::{Paint, Mask};
     use nalgebra::Matrix4;
     use render_interface::{MeshDescriptor, PrepareOutputLayout, TextureDescriptor};
 
@@ -99,7 +99,7 @@ mod tests {
             |_| Ok(()),
         );
         let draw = Draw {
-            color: vec![Color {
+            color: vec![Paint {
                 mesh: mesh.clone(),
                 texture: texture.clone(),
                 transform: Matrix4::identity(),
@@ -141,7 +141,7 @@ mod tests {
             MeshSource::with_id(mesh.id(), MeshDescriptor::triangles(6, 0), |_| Ok(()));
         let draw = Draw {
             color: vec![
-                Color {
+                Paint {
                     mesh,
                     texture: texture.clone(),
                     transform: Matrix4::identity(),
@@ -149,7 +149,7 @@ mod tests {
                     mask: None,
                     reads_backdrop: false,
                 },
-                Color {
+                Paint {
                     mesh: conflicting,
                     texture,
                     transform: Matrix4::identity(),
@@ -187,7 +187,7 @@ mod tests {
         };
         let draw = Draw {
             color: vec![
-                Color {
+                Paint {
                     mesh: mesh.clone(),
                     texture: texture.clone(),
                     transform: Matrix4::identity(),
@@ -195,7 +195,7 @@ mod tests {
                     mask: Some(mask_template.clone()),
                     reads_backdrop: false,
                 },
-                Color {
+                Paint {
                     mesh: mesh.clone(),
                     texture: texture.clone(),
                     transform: Matrix4::identity(),
@@ -245,7 +245,7 @@ mod tests {
             |_| Ok(()),
         );
         let draw = Draw {
-            color: vec![Color {
+            color: vec![Paint {
                 mesh: mesh.clone(),
                 texture,
                 transform: Matrix4::identity(),
@@ -277,7 +277,7 @@ mod tests {
         .with_output_layout(PrepareOutputLayout::AnyRegion);
         let original_id = texture.id();
         let draw = Draw {
-            color: vec![Color {
+            color: vec![Paint {
                 mesh,
                 texture,
                 transform: Matrix4::identity(),

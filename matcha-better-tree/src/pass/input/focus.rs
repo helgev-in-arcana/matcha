@@ -13,10 +13,10 @@ use crate::arena::Id as NodeId;
 use crate::context::{Context, PendingFocusRequest};
 use crate::env::FrameEnv;
 use crate::metrics::Bounds;
-use crate::services::{PlatformState, SharedServices, WindowIme};
+use crate::services::{PlatformState, SharedServices};
 use crate::tree::Tree;
-use crate::widget::input::{FocusReason, InputPropagation, InputResult, WidgetEvent};
-use crate::widget::lifecycle::UpdateResult;
+use crate::widget::input::{FocusReason, ImeConfig, InputEffect, Propagation, WidgetEvent};
+use crate::widget::lifecycle::Dirty;
 
 struct LogicalFocus {
     /// Invariant: non-empty `root -> target` chain; `target()` is always `*path.last().unwrap()`.
@@ -47,7 +47,7 @@ impl Default for FocusState {
 }
 
 impl FocusState {
-    pub fn sync(&mut self, tree: &mut Tree, root: NodeId, ctx: &mut Context) -> UpdateResult {
+    pub fn sync(&mut self, tree: &mut Tree, root: NodeId, ctx: &mut Context) -> Dirty {
         let update = self.validate(tree, root, ctx);
         update | self.drain_pending(tree, root, ctx)
     }
@@ -58,7 +58,7 @@ impl FocusState {
         new_path: Option<Vec<NodeId>>,
         reason: FocusReason,
         ctx: &mut Context,
-    ) -> UpdateResult {
+    ) -> Dirty {
         let previous = self.logical.take();
         self.logical = new_path.map(|path| {
             let is_composing = previous
@@ -72,7 +72,7 @@ impl FocusState {
         });
 
         if !self.window_focused {
-            return UpdateResult::empty();
+            return Dirty::empty();
         }
         let old_path = previous.as_ref().map_or(&[][..], |f| f.path.as_slice());
         let new_path = self.logical.as_ref().map_or(&[][..], |f| f.path.as_slice());
@@ -80,20 +80,17 @@ impl FocusState {
             tree,
             old_path,
             new_path,
-            |presence| WidgetEvent::FocusChanged {
-                presence: presence.into_focus(),
-                reason,
-            },
+            |presence| WidgetEvent::FocusChanged { presence, reason },
             ctx,
         )
     }
 
-    fn validate(&mut self, tree: &mut Tree, root: NodeId, ctx: &mut Context) -> UpdateResult {
+    fn validate(&mut self, tree: &mut Tree, root: NodeId, ctx: &mut Context) -> Dirty {
         let Some(logical) = &self.logical else {
-            return UpdateResult::empty();
+            return Dirty::empty();
         };
         if path_still_matches(tree, root, &logical.path) {
-            return UpdateResult::empty();
+            return Dirty::empty();
         }
         let previous_target = logical.target();
         let previous_reason = logical.reason;
@@ -112,9 +109,9 @@ impl FocusState {
         tree: &mut Tree,
         root: NodeId,
         ctx: &mut Context,
-    ) -> UpdateResult {
+    ) -> Dirty {
         const MAX_FOCUS_STEPS: usize = 8;
-        let mut update = UpdateResult::empty();
+        let mut update = Dirty::empty();
         for _ in 0..MAX_FOCUS_STEPS {
             let Some(request) = ctx.take_pending_focus() else {
                 break;
@@ -130,20 +127,20 @@ impl FocusState {
         root: NodeId,
         request: PendingFocusRequest,
         ctx: &mut Context,
-    ) -> UpdateResult {
+    ) -> Dirty {
         match request {
             PendingFocusRequest::Request(node_id) => {
                 if let Some(path) = valid_focus_path(tree, root, node_id) {
                     self.set_target(tree, Some(path), FocusReason::Programmatic, ctx)
                 } else {
-                    UpdateResult::empty()
+                    Dirty::empty()
                 }
             }
             PendingFocusRequest::Release(node_id) => {
                 if self.logical.as_ref().map(LogicalFocus::target) == Some(node_id) {
                     self.set_target(tree, None, FocusReason::Programmatic, ctx)
                 } else {
-                    UpdateResult::empty()
+                    Dirty::empty()
                 }
             }
         }
@@ -155,7 +152,7 @@ impl FocusState {
         tree: &mut Tree,
         hit_path: &[NodeId],
         ctx: &mut Context,
-    ) -> UpdateResult {
+    ) -> Dirty {
         let focus_path = deepest_focusable_in_path(tree, hit_path);
         self.set_target(tree, focus_path, FocusReason::Pointer, ctx)
     }
@@ -167,10 +164,10 @@ impl FocusState {
         event: &DeviceEvent,
         key_input: Option<&KeyInput>,
         ctx: &mut Context,
-    ) -> InputResult {
-        let mut result = InputResult {
-            update: self.sync(tree, root, ctx),
-            ..InputResult::default()
+    ) -> InputEffect {
+        let mut result = InputEffect {
+            dirty: self.sync(tree, root, ctx),
+            ..InputEffect::default()
         };
 
         if !self.window_focused {
@@ -188,12 +185,12 @@ impl FocusState {
             .as_ref()
             .map_or(&root_only[..], |f| f.path.as_slice());
         let dispatched = dispatch_normal_path(tree, target_path, event, ctx, |_, _, _| {});
-        result.update |= dispatched.update;
+        result.dirty |= dispatched.dirty;
         result.propagation = dispatched.propagation;
-        result.update |= self.drain_pending(tree, root, ctx);
+        result.dirty |= self.drain_pending(tree, root, ctx);
 
         let is_composing = self.logical.as_ref().is_some_and(|f| f.is_composing);
-        if dispatched.propagation == InputPropagation::Continue
+        if dispatched.propagation == Propagation::Continue
             && !is_composing
             && let Some(backward) = key_input.and_then(tab_direction)
         {
@@ -202,8 +199,8 @@ impl FocusState {
             if let Some(next_id) = next_tab_stop(&stops, current, backward)
                 && let Some(path) = active_ancestor_path(tree, root, next_id)
             {
-                result.update |= self.set_target(tree, Some(path), FocusReason::Keyboard, ctx);
-                result.update |= self.drain_pending(tree, root, ctx);
+                result.dirty |= self.set_target(tree, Some(path), FocusReason::Keyboard, ctx);
+                result.dirty |= self.drain_pending(tree, root, ctx);
             }
         }
         result
@@ -216,10 +213,10 @@ impl FocusState {
         event: &DeviceEvent,
         ime_event: &ImeEvent,
         ctx: &mut Context,
-    ) -> InputResult {
-        let mut result = InputResult {
-            update: self.sync(tree, root, ctx),
-            ..InputResult::default()
+    ) -> InputEffect {
+        let mut result = InputEffect {
+            dirty: self.sync(tree, root, ctx),
+            ..InputEffect::default()
         };
 
         if self.window_focused
@@ -232,23 +229,23 @@ impl FocusState {
             }
             let focus_id = logical.target();
             if let Some(response) = deliver_direct(tree, root, focus_id, event, ctx) {
-                result.update |= response.update;
+                result.dirty |= response.dirty;
                 result.propagation = response.propagation;
             }
-            result.update |= self.drain_pending(tree, root, ctx);
+            result.dirty |= self.drain_pending(tree, root, ctx);
         }
         result
     }
 
     /// Retain logical focus path and reason for `on_window_focus_gained`, while clearing
     /// composition and notifying `FocusChanged(None)` along the active focus path.
-    pub fn on_window_focus_lost(&mut self, tree: &mut Tree, ctx: &mut Context) -> UpdateResult {
+    pub fn on_window_focus_lost(&mut self, tree: &mut Tree, ctx: &mut Context) -> Dirty {
         if !self.window_focused {
-            return UpdateResult::empty();
+            return Dirty::empty();
         }
         self.window_focused = false;
         let Some(logical) = &mut self.logical else {
-            return UpdateResult::empty();
+            return Dirty::empty();
         };
         logical.is_composing = false;
         diff_and_notify_path(
@@ -256,7 +253,7 @@ impl FocusState {
             &logical.path,
             &[],
             |presence| WidgetEvent::FocusChanged {
-                presence: presence.into_focus(),
+                presence,
                 reason: FocusReason::Programmatic,
             },
             ctx,
@@ -269,7 +266,7 @@ impl FocusState {
         tree: &mut Tree,
         root: NodeId,
         ctx: &mut Context,
-    ) -> UpdateResult {
+    ) -> Dirty {
         let was_focused = self.window_focused;
         self.window_focused = true;
         let mut update = if was_focused {
@@ -278,7 +275,7 @@ impl FocusState {
             let path = resolve_surviving_focus(tree, root, &prev.path);
             self.set_target(tree, path, prev.reason, ctx)
         } else {
-            UpdateResult::empty()
+            Dirty::empty()
         };
         update |= self.drain_pending(tree, root, ctx);
         update
@@ -307,7 +304,7 @@ impl FocusState {
 }
 
 impl LogicalFocus {
-    fn window_ime(&self, tree: &Tree, root: NodeId, ctx: &mut Context) -> Option<WindowIme> {
+    fn window_ime(&self, tree: &Tree, root: NodeId, ctx: &mut Context) -> Option<ImeConfig> {
         let target = self.target();
         let rebuilt;
         let path = if path_still_matches(tree, root, &self.path) {
@@ -318,11 +315,7 @@ impl LogicalFocus {
         };
         let (bounds, world) = compose_path_affine(tree, path)?;
         let config = tree.node_ref(target)?.body().ime(bounds, ctx)?;
-        Some(WindowIme {
-            cursor_area: config
-                .cursor_area
-                .and_then(|rect| transform_rect_aabb(&world, rect.position, rect.size)),
-        })
+        transform_rect_aabb(&world, config)
     }
 }
 
@@ -383,7 +376,11 @@ fn deepest_focusable_in_path(tree: &Tree, hit_path: &[NodeId]) -> Option<Vec<Nod
 /// dispatch and Tab navigation while still allowing `KeyUp` (`Released`) and
 /// `ModifiersChanged` through.
 fn should_suppress_key_during_composition(is_composing: bool, key_input: &KeyInput) -> bool {
-    is_composing && matches!(key_input.state, ElementState::Pressed(_) | ElementState::LongPressed(_))
+    is_composing
+        && matches!(
+            key_input.state,
+            ElementState::Pressed(_) | ElementState::LongPressed(_)
+        )
 }
 
 /// Returns `Some(backward)` when `key_input` is an unmodified (or Shift-only) Tab press.
@@ -426,7 +423,11 @@ fn collect_tab_stops(tree: &Tree, root: NodeId) -> Vec<NodeId> {
 /// Select the next (or previous, when `backward` is true) Tab stop with cyclic wrap.
 /// When `current_focus` is empty or not in `stops`, picks the first stop on forward Tab
 /// and the last stop on Shift+Tab.
-fn next_tab_stop(stops: &[NodeId], current_focus: Option<NodeId>, backward: bool) -> Option<NodeId> {
+fn next_tab_stop(
+    stops: &[NodeId],
+    current_focus: Option<NodeId>,
+    backward: bool,
+) -> Option<NodeId> {
     if stops.is_empty() {
         return None;
     }
@@ -458,15 +459,11 @@ fn compose_path_affine(tree: &Tree, path: &[NodeId]) -> Option<(Bounds, Matrix4<
     Some((last_bounds?, world))
 }
 
-fn transform_rect_aabb(
-    world: &Matrix4<f32>,
-    position: [f32; 2],
-    size: [f32; 2],
-) -> Option<([f32; 2], [f32; 2])> {
-    let x0 = position[0];
-    let y0 = position[1];
-    let x1 = x0 + size[0];
-    let y1 = y0 + size[1];
+fn transform_rect_aabb(world: &Matrix4<f32>, rect: ImeConfig) -> Option<ImeConfig> {
+    let x0 = rect.position[0];
+    let y0 = rect.position[1];
+    let x1 = x0 + rect.size[0];
+    let y1 = y0 + rect.size[1];
     let corners = [
         world * Vector4::new(x0, y0, 0.0, 1.0),
         world * Vector4::new(x1, y0, 0.0, 1.0),
@@ -486,5 +483,8 @@ fn transform_rect_aabb(
         max_x = max_x.max(corner.x);
         max_y = max_y.max(corner.y);
     }
-    Some(([min_x, min_y], [max_x - min_x, max_y - min_y]))
+    Some(ImeConfig {
+        position: [min_x, min_y],
+        size: [max_x - min_x, max_y - min_y],
+    })
 }

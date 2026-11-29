@@ -13,8 +13,7 @@ use crate::metrics::{Bounds, Constraints};
 use crate::tests::WindowList;
 use crate::tree::reconcile::DeclContext;
 use crate::widget::{
-    Children, Draw, HitPolicy, InputResult, LayoutResult, MeasureChildren, UpdateResult, View,
-    Widget,
+    Children, Dirty, Draw, HitPolicy, InputEffect, LayoutEffect, MeasureChildren, View, Widget,
 };
 use crate::window::Window;
 use crate::window::config::{Apply, WindowConfig};
@@ -62,22 +61,22 @@ impl View for Button {
 impl Widget for Button {
     type V = Self;
 
-    fn update(&mut self, view: &Self, ctx: &mut Context) -> UpdateResult {
+    fn update(&mut self, view: &Self, ctx: &mut Context) -> Dirty {
         self.clone_from(view);
         ctx.resource::<mpsc::Sender<Observed>>()
             .expect("app preserves resources across passes")
             .send(Observed::Updated(self.value))
             .unwrap();
-        UpdateResult::RENDER
+        Dirty::RENDER
     }
 
     fn hit_policy(&self) -> HitPolicy {
         HitPolicy::OPAQUE
     }
 
-    fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputResult {
+    fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputEffect {
         (self.on_input)();
-        InputResult::default()
+        InputEffect::default()
     }
 
     fn measure(
@@ -89,8 +88,8 @@ impl Widget for Button {
         crate::metrics::Measured::default()
     }
 
-    fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutResult {
-        LayoutResult::Unchanged
+    fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutEffect {
+        LayoutEffect::Unchanged
     }
 
     fn render(&self, _: Bounds, _: &mut Context) -> Draw {

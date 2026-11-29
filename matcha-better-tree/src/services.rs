@@ -2,7 +2,7 @@
 
 mod platform;
 
-pub(crate) use platform::{PlatformState, WindowIme};
+pub(crate) use platform::PlatformState;
 
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
@@ -12,6 +12,7 @@ use matcha_window::clipboard::Clipboard;
 use matcha_window::window::{CursorIcon, Window};
 
 use crate::pass::input::InputState;
+use crate::widget::ImeConfig;
 
 #[derive(Default)]
 pub(crate) struct SharedServices {
@@ -95,7 +96,7 @@ impl Services {
         self.platform.is_ime_allowed()
     }
 
-    pub fn ime_cursor_area(&self) -> Option<([f32; 2], [f32; 2])> {
+    pub fn ime_cursor_area(&self) -> Option<ImeConfig> {
         self.platform.ime_cursor_area()
     }
 

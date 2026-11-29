@@ -11,7 +11,7 @@ use crate::env::EnvMask;
 use crate::metrics::{Bounds, Position};
 use crate::widget::MouseRay;
 use crate::widget::draw::Draw;
-use crate::widget::lifecycle::{PollInfo, UpdateResult, WidgetPhase};
+use crate::widget::lifecycle::{PollInfo, Dirty, WidgetPhase};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NodeKind {
@@ -196,7 +196,7 @@ impl UiNode {
             .placement
             .is_none_or(|old| old.bounds() != position.bounds)
         {
-            self.caches.invalidate(UpdateResult::RENDER);
+            self.caches.invalidate(Dirty::RENDER);
         }
         self.placement = Some(Placement::new(position, self.placement));
     }

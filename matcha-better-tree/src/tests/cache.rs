@@ -13,7 +13,7 @@ fn layout_invalidation_recomputes_measurement_and_layout_but_keeps_drawing() {
     layout::layout(&mut tree, bounds(), env, &mut services);
     render::render(&mut tree, env, &mut services).unwrap();
 
-    tree.clear_caches(UpdateResult::LAYOUT);
+    tree.clear_caches(Dirty::LAYOUT);
     let env = env.with_viewport_size([20.0, 20.0]);
     assert!(!tree.node_ref(child).unwrap().caches().has_measure());
     assert!(matches!(
@@ -52,7 +52,7 @@ fn clearing_selected_caches_preserves_other_results_and_placement() {
     render::render(&mut tree, env, &mut services).unwrap();
     let placement = tree.node_ref(child).unwrap().placement().unwrap();
 
-    tree.clear_caches(UpdateResult::RENDER);
+    tree.clear_caches(Dirty::RENDER);
     assert!(
         tree.nodes()
             .iter()
@@ -68,15 +68,15 @@ fn clearing_selected_caches_preserves_other_results_and_placement() {
     assert_eq!(observations.lock().unwrap().layout_calls, 1);
     assert_eq!(observations.lock().unwrap().render_calls, 2);
 
-    tree.clear_caches(UpdateResult::LAYOUT);
+    tree.clear_caches(Dirty::LAYOUT);
     assert!(
         tree.nodes()
             .iter()
             .all(|(_, node)| !node.caches().has_measure() && !node.caches().has_layout())
     );
     assert!(tree.node_ref(child).unwrap().caches().has_render());
-    tree.clear_caches(UpdateResult::RENDER);
-    tree.clear_caches(UpdateResult::empty());
+    tree.clear_caches(Dirty::RENDER);
+    tree.clear_caches(Dirty::empty());
     assert!(matches!(
         render::render(&mut tree, env, &mut services),
         Err(RenderError::LayoutRequired)
@@ -99,9 +99,9 @@ fn measured_range_round_trips_through_measure_cache() {
     impl Widget for RangeWidget {
         type V = RangeView;
 
-        fn update(&mut self, view: &Self::V, _: &mut Context) -> UpdateResult {
+        fn update(&mut self, view: &Self::V, _: &mut Context) -> Dirty {
             self.0 = Arc::clone(&view.0);
-            UpdateResult::empty()
+            Dirty::empty()
         }
 
         fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
@@ -113,8 +113,8 @@ fn measured_range_round_trips_through_measure_cache() {
             )
         }
 
-        fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutResult {
-            LayoutResult::Unchanged
+        fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutEffect {
+            LayoutEffect::Unchanged
         }
 
         fn render(&self, _: Bounds, _: &mut Context) -> Draw {

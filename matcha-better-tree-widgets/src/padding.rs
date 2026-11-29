@@ -4,15 +4,15 @@ use std::marker::PhantomData;
 
 use matcha_better_tree::context::{BuildContext, Context};
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
-use matcha_better_tree::sizing::Sizing;
 use matcha_better_tree::tree::reconcile::DeclContext;
 use matcha_better_tree::widget::{
-    Children, Draw, InputResult, LayoutResult, MeasureChildren, MouseRay, UpdateResult, View,
+    Children, Draw, InputEffect, LayoutEffect, MeasureChildren, MouseRay, Dirty, View,
     Widget,
 };
 use matcha_window::event::device_event::DeviceEvent;
 use nalgebra::{Matrix4, Vector3};
 
+use crate::sizing::Sizing;
 use crate::{Sides, bounds_max};
 
 /// Insets the child by the given logical pixels. The padding itself is transparent to input.
@@ -80,21 +80,17 @@ impl<V> PaddingWidget<V> {
 impl<V: View> Widget for PaddingWidget<V> {
     type V = Padding<V>;
 
-    fn update(&mut self, view: &Self::V, _: &mut Context) -> UpdateResult {
+    fn update(&mut self, view: &Self::V, _: &mut Context) -> Dirty {
         if self.sides == view.sides && self.sizing == view.sizing {
-            return UpdateResult::empty();
+            return Dirty::empty();
         }
         self.sides = view.sides;
         self.sizing = view.sizing;
-        UpdateResult::LAYOUT
+        Dirty::LAYOUT
     }
 
-    fn sizing(&self) -> Sizing {
-        self.sizing
-    }
-
-    fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputResult {
-        InputResult::default()
+    fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputEffect {
+        InputEffect::default()
     }
 
     fn hit_test(&self, _: Bounds, _: MouseRay, _: &mut Context) -> bool {
@@ -137,14 +133,14 @@ impl<V: View> Widget for PaddingWidget<V> {
         bounds: Bounds,
         mut children: Children<'_>,
         ctx: &mut Context,
-    ) -> LayoutResult {
+    ) -> LayoutEffect {
         let inner = self.inner_constraints(bounds.x, bounds.y, [0.0, bounds.z]);
         let affine = Matrix4::new_translation(&Vector3::new(self.sides.left, self.sides.top, 0.0));
         children.for_each(|_, mut child| {
-            let bounds = child.measure_size(inner, ctx);
+            let bounds = child.measure(inner, ctx).preferred;
             child.layout(Position { bounds, affine }, ctx);
         });
-        LayoutResult::Unchanged
+        LayoutEffect::Unchanged
     }
 
     fn render(&self, _: Bounds, _: &mut Context) -> Draw {

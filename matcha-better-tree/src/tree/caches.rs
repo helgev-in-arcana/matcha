@@ -2,9 +2,9 @@
 
 use crate::env::{EnvMask, GeometryEnvironment};
 use crate::metrics::{Bounds, Constraints, Measured};
-use crate::widget::LayoutResult;
+use crate::widget::LayoutEffect;
 use crate::widget::draw::Draw;
-use crate::widget::lifecycle::UpdateResult;
+use crate::widget::lifecycle::Dirty;
 
 bitflags::bitflags! {
     #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -16,13 +16,13 @@ bitflags::bitflags! {
 }
 
 impl InvalidatedCaches {
-    pub fn update_result(self) -> UpdateResult {
-        let mut update = UpdateResult::empty();
+    pub fn update_result(self) -> Dirty {
+        let mut update = Dirty::empty();
         update.set(
-            UpdateResult::LAYOUT,
+            Dirty::LAYOUT,
             self.intersects(Self::MEASURE | Self::LAYOUT),
         );
-        update.set(UpdateResult::RENDER, self.contains(Self::RENDER));
+        update.set(Dirty::RENDER, self.contains(Self::RENDER));
         update
     }
 }
@@ -83,14 +83,14 @@ impl NodeCaches {
         bounds: Bounds,
         env: GeometryEnvironment,
         dependencies: EnvMask,
-        result: LayoutResult,
+        result: LayoutEffect,
     ) {
         self.layout = Some(GeometryInputs {
             input: bounds,
             env,
             reads: dependencies,
         });
-        if result == LayoutResult::RenderChanged {
+        if result == LayoutEffect::RenderChanged {
             self.render = None;
         }
     }
@@ -112,12 +112,12 @@ impl NodeCaches {
         Ok(draw)
     }
 
-    pub fn invalidate(&mut self, flags: UpdateResult) {
-        if flags.contains(UpdateResult::LAYOUT) {
+    pub fn invalidate(&mut self, flags: Dirty) {
+        if flags.contains(Dirty::LAYOUT) {
             self.measure = None;
             self.layout = None;
         }
-        if flags.contains(UpdateResult::RENDER) {
+        if flags.contains(Dirty::RENDER) {
             self.render = None;
         }
     }

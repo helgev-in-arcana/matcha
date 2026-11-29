@@ -5,12 +5,12 @@ pub(crate) mod host;
 use std::collections::HashMap;
 
 use super::Tree;
-use super::mount::{AnyView, AnyWidget};
+use super::mount::{AnyView, AnyWidget, ChildLink};
 use super::node::{UiKey, UiNode};
 use crate::arena::Id as NodeId;
 use crate::env::FrameEnv;
 use crate::services::Services;
-use crate::widget::{ChildLink, UpdateResult, View};
+use crate::widget::{Dirty, View};
 use crate::window::config::WindowSpec;
 use host::{ReconcileCtx, ReconcileHost};
 
@@ -202,7 +202,7 @@ impl<'a, P: PartialEq> DeclContext<'a, P> {
 impl<'a, P> DeclContext<'a, P> {
     /// Declare a child and the properties this parent uses for its measurement and layout.
     /// A change to the ordered child links invalidates this parent's measure and layout caches.
-    pub fn child_with<V: View>(&mut self, view: &'a V, data: P) {
+    pub fn child_with(&mut self, view: &'a dyn AnyView, data: P) {
         self.child_with_z_index(view, data, 0);
     }
 
@@ -211,17 +211,7 @@ impl<'a, P> DeclContext<'a, P> {
     /// child's whole subtree stays above its parent's own drawing even at negative values.
     /// Changing only the z-index preserves layout, polling order, and widget identity.
     /// A retiring child keeps its last declared z-index until removal or revival.
-    pub fn child_with_z_index<V: View>(&mut self, view: &'a V, data: P, z_index: i32) {
-        self.push_child(view, data, z_index);
-    }
-
-    /// Declare a type-erased child [`AnyView`] and parent child data.
-    pub fn child_dyn_with(&mut self, view: &'a dyn AnyView, data: P) {
-        self.child_dyn_with_z_index(view, data, 0);
-    }
-
-    /// Declare a type-erased child [`AnyView`], parent child data, and stacking order.
-    pub fn child_dyn_with_z_index(&mut self, view: &'a dyn AnyView, data: P, z_index: i32) {
+    pub fn child_with_z_index(&mut self, view: &'a dyn AnyView, data: P, z_index: i32) {
         self.push_child(view, data, z_index);
     }
 
@@ -248,13 +238,8 @@ impl<'a, P> DeclContext<'a, P> {
 
 impl<'a> DeclContext<'a> {
     /// Declare a child of a parent whose child properties are unit.
-    pub fn child<V: View>(&mut self, view: &'a V) {
+    pub fn child(&mut self, view: &'a dyn AnyView) {
         self.child_with(view, ());
-    }
-
-    /// Declare a type-erased child [`AnyView`] of a parent whose child properties are unit.
-    pub fn child_dyn(&mut self, view: &'a dyn AnyView) {
-        self.child_dyn_with(view, ());
     }
 
     pub(crate) fn declare_window<V: View>(&mut self, spec: &'a WindowSpec, content: &'a V) {
@@ -356,7 +341,7 @@ impl Tree {
             // A native window's content cannot affect its parent's size.
             Reconciled {
                 node: id,
-                layout_changed: result.contains(UpdateResult::LAYOUT) && !was_window,
+                layout_changed: result.contains(Dirty::LAYOUT) && !was_window,
             }
         } else {
             if was_window {
@@ -385,7 +370,7 @@ impl Tree {
             let new_id = self.mount_node(parent, view, old_children, rec);
             let replacement = self.node_ref(new_id).expect("mounted replacement");
             if was_window || replacement.is_window() {
-                self.invalidate_caches_from(new_id, UpdateResult::LAYOUT | UpdateResult::RENDER);
+                self.invalidate_caches_from(new_id, Dirty::LAYOUT | Dirty::RENDER);
             }
             Reconciled {
                 node: new_id,
@@ -416,7 +401,7 @@ impl Tree {
             node.mark_active_children_changed();
         }
         if child_removed || layout_changed {
-            node.caches_mut().invalidate(UpdateResult::LAYOUT);
+            node.caches_mut().invalidate(Dirty::LAYOUT);
             return node.is_participating();
         }
         false

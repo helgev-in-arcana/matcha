@@ -347,16 +347,16 @@ fn platform_getters_default_outside_window_scope_and_reflect_declarative_ime() {
     impl Widget for ImeProbeWidget {
         type V = ImeProbe;
 
-        fn update(&mut self, view: &Self::V, ctx: &mut Context) -> UpdateResult {
+        fn update(&mut self, view: &Self::V, ctx: &mut Context) -> Dirty {
             self.ime = view.ime;
             (view.inspect)(ctx);
-            UpdateResult::empty()
+            Dirty::empty()
         }
         fn hit_policy(&self) -> HitPolicy {
             HitPolicy::OPAQUE
         }
         fn focus_policy(&self) -> FocusPolicy {
-            FocusPolicy::TAB_STOP
+            FocusPolicy::TabStop
         }
         fn ime(&self, _: Bounds, _: &mut Context) -> Option<ImeConfig> {
             self.ime
@@ -364,8 +364,8 @@ fn platform_getters_default_outside_window_scope_and_reflect_declarative_ime() {
         fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
             Measured::exact(bounds())
         }
-        fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutResult {
-            LayoutResult::Unchanged
+        fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutEffect {
+            LayoutEffect::Unchanged
         }
         fn render(&self, _: Bounds, _: &mut Context) -> Draw {
             Draw::default()
@@ -378,7 +378,7 @@ fn platform_getters_default_outside_window_scope_and_reflect_declarative_ime() {
         assert_eq!(ctx.ime_cursor_area(), None);
     }
 
-    let area = ImeCursorArea {
+    const AREA: ImeConfig = ImeConfig {
         position: [10.0, 20.0],
         size: [30.0, 40.0],
     };
@@ -391,16 +391,8 @@ fn platform_getters_default_outside_window_scope_and_reflect_declarative_ime() {
     };
     let mut root = ImeProbe {
         inspect: assert_defaults,
-        ime: Some(ImeConfig {
-            cursor_area: Some(area),
-        }),
-        windows: vec![window(
-            assert_defaults,
-            Some(ImeConfig {
-                cursor_area: Some(area),
-            }),
-            vec![],
-        )],
+        ime: Some(AREA),
+        windows: vec![window(assert_defaults, Some(AREA), vec![])],
     };
     let event_loop = HeadlessEventLoop::new();
     let mut ui = WindowedUi::new();
@@ -422,11 +414,9 @@ fn platform_getters_default_outside_window_scope_and_reflect_declarative_ime() {
         |ctx| {
             assert_eq!(ctx.cursor_icon(), CursorIcon::Default);
             assert!(ctx.is_ime_allowed());
-            assert_eq!(ctx.ime_cursor_area(), Some(([10.0, 20.0], [30.0, 40.0])));
+            assert_eq!(ctx.ime_cursor_area(), Some(AREA));
         },
-        Some(ImeConfig {
-            cursor_area: Some(area),
-        }),
+        Some(AREA),
         vec![window(assert_defaults, None, vec![])],
     );
     update(&mut ui, &event_loop, &root);
@@ -452,14 +442,14 @@ fn nested_windows_share_application_resources() {
     struct ServiceWidget;
     impl Widget for ServiceWidget {
         type V = ServiceProbe;
-        fn update(&mut self, _: &Self::V, _: &mut Context) -> UpdateResult {
-            UpdateResult::empty()
+        fn update(&mut self, _: &Self::V, _: &mut Context) -> Dirty {
+            Dirty::empty()
         }
         fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
             Measured::default()
         }
-        fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutResult {
-            LayoutResult::Unchanged
+        fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutEffect {
+            LayoutEffect::Unchanged
         }
         fn render(&self, _: Bounds, _: &mut Context) -> Draw {
             Draw::default()
@@ -574,10 +564,10 @@ fn native_events_refresh_only_the_target_window_and_selected_caches() {
             native_a,
             &WindowEvent::ScaleFactorChanged { scale_factor: 2.0 }
         ),
-        Some(UpdateResult::empty())
+        Some(Dirty::empty())
     );
     assert!(
-        ui.poll_window(native_a, now).unwrap().update.is_empty(),
+        ui.poll_window(native_a, now).unwrap().dirty.is_empty(),
         "ScaleFactorChanged without a logical viewport change must keep tree caches"
     );
     assert!(ui.tree().node_ref(child_a).unwrap().caches().has_layout());
@@ -589,12 +579,12 @@ fn native_events_refresh_only_the_target_window_and_selected_caches() {
     };
     assert_eq!(
         ui.window_event(native_a, &same_resize),
-        Some(UpdateResult::LAYOUT | UpdateResult::RENDER)
+        Some(Dirty::LAYOUT | Dirty::RENDER)
     );
     // The event requests a redraw. Its environment changes are applied by the next window pass.
     assert_eq!(
-        ui.poll_window(native_a, now).unwrap().update,
-        UpdateResult::LAYOUT | UpdateResult::RENDER
+        ui.poll_window(native_a, now).unwrap().dirty,
+        Dirty::LAYOUT | Dirty::RENDER
     );
     assert!(!ui.tree().node_ref(child_a).unwrap().caches().has_layout());
     assert!(!ui.tree().node_ref(child_a).unwrap().caches().has_render());
@@ -615,7 +605,7 @@ fn native_events_refresh_only_the_target_window_and_selected_caches() {
     assert_eq!(b.lock().unwrap().render_calls, 1);
     assert_eq!(
         ui.window_event(native_a, &same_resize),
-        Some(UpdateResult::LAYOUT | UpdateResult::RENDER)
+        Some(Dirty::LAYOUT | Dirty::RENDER)
     );
     ui.layout_window(native_a, now);
     ui.render_window(native_a, now).unwrap();
@@ -647,7 +637,7 @@ fn native_events_refresh_only_the_target_window_and_selected_caches() {
     for _ in 0..2 {
         assert_eq!(
             ui.window_event(native_a, &WindowEvent::Theme(Theme::Light)),
-            Some(UpdateResult::RENDER)
+            Some(Dirty::RENDER)
         );
     }
     ui.render_window(native_a, now).unwrap();
@@ -707,7 +697,7 @@ fn environment_changes_reach_descendants_behind_unchanged_bounds() {
         ui.window(native).unwrap().request_inner_size(w, h);
         assert_eq!(
             ui.window_event(native, &resize),
-            Some(UpdateResult::LAYOUT | UpdateResult::RENDER)
+            Some(Dirty::LAYOUT | Dirty::RENDER)
         );
         ui.layout_window(native, now);
         assert_eq!(measure_content(&mut ui, root, now).x, 10.0);
@@ -828,7 +818,10 @@ fn entering_and_leaving_a_window_invalidates_reused_descendants() {
     assert_ne!(plain_root, root);
     assert!(ui.tree().node_ref(root).is_none());
     assert_eq!(child_at(ui.tree(), plain_root, 0), child);
-    assert_eq!(ui.tree().node_ref(child).unwrap().parent(), Some(plain_root));
+    assert_eq!(
+        ui.tree().node_ref(child).unwrap().parent(),
+        Some(plain_root)
+    );
     for id in [child, leaf] {
         let node = ui.tree().node_ref(id).unwrap();
         assert!(!node.caches().has_measure());
@@ -890,9 +883,9 @@ fn declarative_cursor_resolution_is_isolated_per_window() {
     }
     impl Widget for CursorWidget {
         type V = CursorView;
-        fn update(&mut self, view: &Self::V, _: &mut Context) -> UpdateResult {
+        fn update(&mut self, view: &Self::V, _: &mut Context) -> Dirty {
             self.icon = view.icon;
-            UpdateResult::empty()
+            Dirty::empty()
         }
         fn hit_policy(&self) -> HitPolicy {
             HitPolicy::OPAQUE
@@ -903,8 +896,8 @@ fn declarative_cursor_resolution_is_isolated_per_window() {
         fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
             Measured::exact(bounds())
         }
-        fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutResult {
-            LayoutResult::Unchanged
+        fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutEffect {
+            LayoutEffect::Unchanged
         }
         fn render(&self, _: Bounds, _: &mut Context) -> Draw {
             Draw::default()
@@ -986,9 +979,9 @@ fn window_focus_loss_releases_capture_and_resets_cursor_for_that_window_only() {
     }
     impl Widget for CaptureWidget {
         type V = CaptureView;
-        fn update(&mut self, view: &Self::V, _: &mut Context) -> UpdateResult {
+        fn update(&mut self, view: &Self::V, _: &mut Context) -> Dirty {
             self.icon = view.icon;
-            UpdateResult::empty()
+            Dirty::empty()
         }
         fn hit_policy(&self) -> HitPolicy {
             HitPolicy::OPAQUE
@@ -996,21 +989,21 @@ fn window_focus_loss_releases_capture_and_resets_cursor_for_that_window_only() {
         fn cursor(&self, _: Bounds, _: MouseRay, _: &mut Context) -> Option<CursorIcon> {
             Some(self.icon)
         }
-        fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputResult {
-            InputResult {
+        fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputEffect {
+            InputEffect {
                 capture: PointerCapture::Exclusive,
-                ..InputResult::default()
+                ..InputEffect::default()
             }
         }
-        fn notify(&mut self, event: WidgetEvent, _: &mut Context) -> UpdateResult {
+        fn notify(&mut self, event: WidgetEvent, _: &mut Context) -> Dirty {
             self.events.lock().unwrap().push(event);
-            UpdateResult::RENDER
+            Dirty::RENDER
         }
         fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
             Measured::exact(bounds())
         }
-        fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutResult {
-            LayoutResult::Unchanged
+        fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutEffect {
+            LayoutEffect::Unchanged
         }
         fn render(&self, _: Bounds, _: &mut Context) -> Draw {
             Draw::default()
@@ -1038,16 +1031,20 @@ fn window_focus_loss_releases_capture_and_resets_cursor_for_that_window_only() {
     events.lock().unwrap().clear();
 
     let result = ui.window_event(win, &WindowEvent::Focus(false));
-    assert_eq!(result, Some(UpdateResult::RENDER));
+    assert_eq!(result, Some(Dirty::RENDER));
     let notified = events.lock().unwrap().clone();
     assert!(notified.contains(&WidgetEvent::CaptureLost));
-    assert!(notified.contains(&WidgetEvent::HoverChanged(PointerPresence::None)));
+    assert!(notified.contains(&WidgetEvent::HoverChanged(Presence::None)));
     assert_eq!(
         ui.windows().entry(win).unwrap().platform().cursor_icon(),
         CursorIcon::Default
     );
     assert_eq!(
-        ui.windows().entry(win).unwrap().platform().pushed_cursor_icon(),
+        ui.windows()
+            .entry(win)
+            .unwrap()
+            .platform()
+            .pushed_cursor_icon(),
         CursorIcon::Default
     );
 }
@@ -1070,24 +1067,24 @@ fn window_focus_events_retain_and_restore_widget_focus() {
     }
     impl Widget for FocusWidget {
         type V = FocusView;
-        fn update(&mut self, _: &Self::V, _: &mut Context) -> UpdateResult {
-            UpdateResult::empty()
+        fn update(&mut self, _: &Self::V, _: &mut Context) -> Dirty {
+            Dirty::empty()
         }
         fn hit_policy(&self) -> HitPolicy {
             HitPolicy::OPAQUE
         }
         fn focus_policy(&self) -> FocusPolicy {
-            FocusPolicy::TAB_STOP
+            FocusPolicy::TabStop
         }
-        fn notify(&mut self, event: WidgetEvent, _: &mut Context) -> UpdateResult {
+        fn notify(&mut self, event: WidgetEvent, _: &mut Context) -> Dirty {
             self.events.lock().unwrap().push(event);
-            UpdateResult::RENDER
+            Dirty::RENDER
         }
         fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
             Measured::exact(bounds())
         }
-        fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutResult {
-            LayoutResult::Unchanged
+        fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutEffect {
+            LayoutEffect::Unchanged
         }
         fn render(&self, _: Bounds, _: &mut Context) -> Draw {
             Draw::default()
@@ -1117,22 +1114,22 @@ fn window_focus_events_retain_and_restore_widget_focus() {
 
     assert_eq!(
         ui.window_event(win, &WindowEvent::Focus(false)),
-        Some(UpdateResult::RENDER)
+        Some(Dirty::RENDER)
     );
     assert!(events.lock().unwrap().contains(&WidgetEvent::FocusChanged {
-        presence: FocusPresence::None,
+        presence: Presence::None,
         reason: FocusReason::Programmatic,
     }));
 
     events.lock().unwrap().clear();
     assert_eq!(
         ui.window_event(win, &WindowEvent::Focus(true)),
-        Some(UpdateResult::RENDER)
+        Some(Dirty::RENDER)
     );
     assert_eq!(
         *events.lock().unwrap(),
         vec![WidgetEvent::FocusChanged {
-            presence: FocusPresence::Direct,
+            presence: Presence::Direct,
             reason: FocusReason::Pointer,
         }]
     );

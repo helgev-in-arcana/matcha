@@ -61,15 +61,15 @@ impl View for NodeView {
 
 impl Widget for NodeWidget {
     type V = NodeView;
-    fn update(&mut self, view: &Self::V, _: &mut Context) -> UpdateResult {
+    fn update(&mut self, view: &Self::V, _: &mut Context) -> Dirty {
         self.calls.lock().unwrap().updates += 1;
         let changed = self.width != view.width;
         self.width = view.width;
         // Deliberately report only local changes: the framework must detect child changes.
         if changed {
-            UpdateResult::LAYOUT
+            Dirty::LAYOUT
         } else {
-            UpdateResult::empty()
+            Dirty::empty()
         }
     }
     fn measure(
@@ -80,7 +80,7 @@ impl Widget for NodeWidget {
     ) -> Measured {
         self.calls.lock().unwrap().measures += 1;
         let mut x = self.width;
-        children.for_each(|_, mut child| x += child.measure_size(constraints, ctx).x);
+        children.for_each(|_, mut child| x += child.measure(constraints, ctx).preferred.x);
         Measured::exact(Bounds { x, ..bounds() })
     }
     fn layout(
@@ -88,7 +88,7 @@ impl Widget for NodeWidget {
         assigned: Bounds,
         mut children: Children<'_>,
         ctx: &mut Context,
-    ) -> LayoutResult {
+    ) -> LayoutEffect {
         self.calls.lock().unwrap().layouts += 1;
         let width = assigned.x / children.len().max(1) as f32;
         let mut index = 0;
@@ -105,7 +105,7 @@ impl Widget for NodeWidget {
             );
             index += 1;
         });
-        LayoutResult::Unchanged
+        LayoutEffect::Unchanged
     }
     fn render(&self, _: Bounds, _: &mut Context) -> Draw {
         Draw::default()
@@ -239,7 +239,7 @@ fn node_invalidation_keeps_drawing_local_and_stops_layout_at_the_window() {
     ui.layout_window(native, now);
     ui.render_window(native, now).unwrap().unwrap();
 
-    ui.tree_mut().invalidate_node(leaf, UpdateResult::RENDER);
+    ui.tree_mut().invalidate_node(leaf, Dirty::RENDER);
     for id in [outside, window, parent, leaf, sibling] {
         assert_cached(ui.tree(), id, true);
     }
@@ -250,7 +250,7 @@ fn node_invalidation_keeps_drawing_local_and_stops_layout_at_the_window() {
     }
 
     ui.render_window(native, now).unwrap().unwrap();
-    ui.tree_mut().invalidate_node(leaf, UpdateResult::LAYOUT);
+    ui.tree_mut().invalidate_node(leaf, Dirty::LAYOUT);
     for id in [leaf, parent, window] {
         assert_cached(ui.tree(), id, false);
     }
@@ -309,8 +309,8 @@ fn adding_and_removing_children_invalidates_unchanged_parent() {
     assert_cached(&tree, parent, true);
     assert!(
         poll::poll(&mut tree, env, &mut services)
-            .update
-            .contains(UpdateResult::LAYOUT)
+            .dirty
+            .contains(Dirty::LAYOUT)
     );
     assert_cached(&tree, parent, false);
     assert!(tree.node_ref(removed).is_none());
@@ -319,8 +319,8 @@ fn adding_and_removing_children_invalidates_unchanged_parent() {
     refresh(&mut tree, &view);
     assert!(
         poll::poll(&mut tree, env, &mut services)
-            .update
-            .contains(UpdateResult::LAYOUT)
+            .dirty
+            .contains(Dirty::LAYOUT)
     );
     assert_cached(&tree, parent, false);
     assert_eq!(warm(&mut tree, parent).x, 0.0);
@@ -392,13 +392,13 @@ impl View for AlternateView {
 
 impl Widget for AlternateWidget {
     type V = AlternateView;
-    fn update(&mut self, view: &Self::V, _: &mut Context) -> UpdateResult {
+    fn update(&mut self, view: &Self::V, _: &mut Context) -> Dirty {
         let changed = self.0 != view.width;
         self.0 = view.width;
         if changed {
-            UpdateResult::LAYOUT
+            Dirty::LAYOUT
         } else {
-            UpdateResult::empty()
+            Dirty::empty()
         }
     }
     fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
@@ -407,8 +407,8 @@ impl Widget for AlternateWidget {
             ..bounds()
         })
     }
-    fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutResult {
-        LayoutResult::Unchanged
+    fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutEffect {
+        LayoutEffect::Unchanged
     }
     fn render(&self, _: Bounds, _: &mut Context) -> Draw {
         Draw::default()
@@ -447,7 +447,7 @@ impl View for DynHost {
 
     fn children<'a>(&'a self, ctx: &mut DeclContext<'a>) {
         for child in &self.0 {
-            ctx.child_dyn(child.as_ref());
+            ctx.child(child.as_ref());
         }
     }
 
@@ -459,8 +459,8 @@ impl View for DynHost {
 impl Widget for DynHostWidget {
     type V = DynHost;
 
-    fn update(&mut self, _: &Self::V, _: &mut Context) -> UpdateResult {
-        UpdateResult::empty()
+    fn update(&mut self, _: &Self::V, _: &mut Context) -> Dirty {
+        Dirty::empty()
     }
 
     fn measure(
@@ -470,12 +470,12 @@ impl Widget for DynHostWidget {
         ctx: &mut Context,
     ) -> Measured {
         let mut total = 0.0;
-        children.for_each(|_, mut child| total += child.measure_size(constraints, ctx).x);
+        children.for_each(|_, mut child| total += child.measure(constraints, ctx).preferred.x);
         Measured::exact(Bounds::xy(total, 10.0))
     }
 
-    fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutResult {
-        LayoutResult::Unchanged
+    fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutEffect {
+        LayoutEffect::Unchanged
     }
 
     fn render(&self, _: Bounds, _: &mut Context) -> Draw {
@@ -501,7 +501,10 @@ fn dyn_view_preserves_identity_and_replaces_on_type_change_at_same_key() {
     tree.update(
         &DynHost(vec![
             Box::new(node(1, 10.0, &calls_a)),
-            Box::new(AlternateView { key: 2, width: 25.0 }),
+            Box::new(AlternateView {
+                key: 2,
+                width: 25.0,
+            }),
             Box::new(node(3, 15.0, &calls_b)),
         ]),
         env,
@@ -511,13 +514,19 @@ fn dyn_view_preserves_identity_and_replaces_on_type_change_at_same_key() {
     let id_1 = child_at(&tree, root, 0);
     let id_2 = child_at(&tree, root, 1);
     let id_3 = child_at(&tree, root, 2);
-    assert_eq!(measure_test(&mut tree, root, Constraints::default(), env, &mut services).x, 50.0);
+    assert_eq!(
+        measure_test(&mut tree, root, Constraints::default(), env, &mut services).x,
+        50.0
+    );
 
     // Reorder heterogeneous keyed AnyView children without rebuilding nodes.
     tree.update(
         &DynHost(vec![
             Box::new(node(3, 15.0, &calls_b)),
-            Box::new(AlternateView { key: 2, width: 30.0 }),
+            Box::new(AlternateView {
+                key: 2,
+                width: 30.0,
+            }),
             Box::new(node(1, 10.0, &calls_a)),
         ]),
         env,
@@ -528,7 +537,10 @@ fn dyn_view_preserves_identity_and_replaces_on_type_change_at_same_key() {
     assert_eq!(child_at(&tree, root, 2), id_1);
     assert_eq!(calls_a.lock().unwrap().builds, 1);
     assert_eq!(calls_b.lock().unwrap().builds, 1);
-    assert_eq!(measure_test(&mut tree, root, Constraints::default(), env, &mut services).x, 55.0);
+    assert_eq!(
+        measure_test(&mut tree, root, Constraints::default(), env, &mut services).x,
+        55.0
+    );
 
     // Replacing key 2 with a different concrete View type rebuilds in the same arena slot
     // with an incremented generation so stale NodeIds become invalid.
@@ -548,7 +560,10 @@ fn dyn_view_preserves_identity_and_replaces_on_type_change_at_same_key() {
     assert_eq!(new_id_2.index(), id_2.index());
     assert_eq!(new_id_2.generation(), id_2.generation() + 1);
     assert_eq!(calls_replaced.lock().unwrap().builds, 1);
-    assert_eq!(measure_test(&mut tree, root, Constraints::default(), env, &mut services).x, 65.0);
+    assert_eq!(
+        measure_test(&mut tree, root, Constraints::default(), env, &mut services).x,
+        65.0
+    );
 }
 
 #[test]
@@ -566,7 +581,10 @@ fn root_type_replacement_bumps_generation_and_reparents_surviving_children() {
     );
     let old_root = tree.root().unwrap();
     let surviving_child = child_at(&tree, old_root, 0);
-    assert_eq!(tree.node_ref(surviving_child).unwrap().parent(), Some(old_root));
+    assert_eq!(
+        tree.node_ref(surviving_child).unwrap().parent(),
+        Some(old_root)
+    );
 
     tree.update(
         &ContainerView {
@@ -612,7 +630,10 @@ fn retiring_sibling_stays_anchored_before_type_replaced_successor() {
     // Omit key 1 (starts retiring) while simultaneously type-replacing key 2.
     tree.update(
         &DynHost(vec![
-            Box::new(AlternateView { key: 2, width: 20.0 }),
+            Box::new(AlternateView {
+                key: 2,
+                width: 20.0,
+            }),
             Box::new(NodeView::new(3, 10.0, vec![])),
         ]),
         env,

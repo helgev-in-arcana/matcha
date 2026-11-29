@@ -68,16 +68,16 @@ impl View for ProbeView {
 impl Widget for ProbeView {
     type V = Self;
 
-    fn update(&mut self, view: &Self::V, ctx: &mut Context) -> UpdateResult {
+    fn update(&mut self, view: &Self::V, ctx: &mut Context) -> Dirty {
         self.0 = Arc::clone(&view.0);
         record_scope(&self.0, "update", ctx);
-        UpdateResult::empty()
+        Dirty::empty()
     }
 
-    fn input(&mut self, _: Bounds, event: &DeviceEvent, ctx: &mut Context) -> InputResult {
+    fn input(&mut self, _: Bounds, event: &DeviceEvent, ctx: &mut Context) -> InputEffect {
         record_scope(&self.0, "input", ctx);
         self.0.lock().unwrap().events.push(event.clone());
-        InputResult::default()
+        InputEffect::default()
     }
 
     fn hit_policy(&self) -> HitPolicy {
@@ -90,12 +90,12 @@ impl Widget for ProbeView {
         Measured::exact(bounds())
     }
 
-    fn layout(&mut self, bounds: Bounds, _: Children<'_>, ctx: &mut Context) -> LayoutResult {
+    fn layout(&mut self, bounds: Bounds, _: Children<'_>, ctx: &mut Context) -> LayoutEffect {
         record_scope(&self.0, "layout", ctx);
         let mut observations = self.0.lock().unwrap();
         observations.layout_calls += 1;
         observations.layout_bounds.push(bounds);
-        LayoutResult::Unchanged
+        LayoutEffect::Unchanged
     }
 
     fn render(&self, _: Bounds, ctx: &mut Context) -> Draw {
@@ -119,9 +119,9 @@ impl View for ViewportWidthView {
 impl Widget for ViewportWidthView {
     type V = Self;
 
-    fn update(&mut self, view: &Self::V, _: &mut Context) -> UpdateResult {
+    fn update(&mut self, view: &Self::V, _: &mut Context) -> Dirty {
         self.0 = Arc::clone(&view.0);
-        UpdateResult::empty()
+        Dirty::empty()
     }
 
     fn measure(&self, _: Constraints, _: MeasureChildren<'_>, ctx: &mut Context) -> Measured {
@@ -133,12 +133,12 @@ impl Widget for ViewportWidthView {
         })
     }
 
-    fn layout(&mut self, bounds: Bounds, _: Children<'_>, ctx: &mut Context) -> LayoutResult {
+    fn layout(&mut self, bounds: Bounds, _: Children<'_>, ctx: &mut Context) -> LayoutEffect {
         record_scope(&self.0, "layout", ctx);
         let mut observations = self.0.lock().unwrap();
         observations.layout_calls += 1;
         observations.layout_bounds.push(bounds);
-        LayoutResult::Unchanged
+        LayoutEffect::Unchanged
     }
 
     fn render(&self, _: Bounds, ctx: &mut Context) -> Draw {
@@ -173,8 +173,8 @@ impl<V: View> View for ContainerView<V> {
 impl<V: View> Widget for ContainerWidget<V> {
     type V = ContainerView<V>;
 
-    fn update(&mut self, _: &Self::V, _: &mut Context) -> UpdateResult {
-        UpdateResult::empty()
+    fn update(&mut self, _: &Self::V, _: &mut Context) -> Dirty {
+        Dirty::empty()
     }
 
     fn measure(
@@ -193,9 +193,9 @@ impl<V: View> Widget for ContainerWidget<V> {
         _: Bounds,
         mut children: Children<'_, Position>,
         ctx: &mut Context,
-    ) -> LayoutResult {
+    ) -> LayoutEffect {
         children.for_each(|position, mut child| child.layout(*position, ctx));
-        LayoutResult::Unchanged
+        LayoutEffect::Unchanged
     }
 
     fn render(&self, _: Bounds, _: &mut Context) -> Draw {
@@ -277,7 +277,7 @@ fn layout_node_test(
 
 macro_rules! child_access {
     ($tree:expr, $id:expr) => {
-        Child::<Placing>::new($tree, $id, &mut ChildGeometry::default())
+        Child::new($tree, $id, &mut ChildGeometry::default())
     };
 }
 
@@ -455,7 +455,7 @@ fn invalidating_layout_preserves_placement_and_recomputes_same_bounds() {
     tree.node_ref_mut(child)
         .unwrap()
         .caches_mut()
-        .invalidate(UpdateResult::LAYOUT);
+        .invalidate(Dirty::LAYOUT);
 
     let hit = with_ctx(FrameEnv::default(), &mut services, |ctx| {
         child_access!(&mut tree, child).hit_test(MouseRay::from_screen([105.0, 5.0]), ctx)
@@ -647,7 +647,7 @@ fn unfocused_child_does_not_receive_modifier_events() {
     let event = DeviceEvent::stateless(DeviceEventData::ModifiersChanged(Modifiers::default()));
     assert_eq!(
         input::input(&mut tree, &event, FrameEnv::default(), &mut services),
-        InputResult::default()
+        InputEffect::default()
     );
     let observations = observations.lock().unwrap();
     assert!(observations.events.is_empty());
@@ -675,16 +675,16 @@ struct WindowListWidget<V>(PhantomData<fn() -> V>);
 impl<V: View> Widget for WindowListWidget<V> {
     type V = WindowList<V>;
 
-    fn update(&mut self, _: &Self::V, _: &mut Context) -> UpdateResult {
-        UpdateResult::empty()
+    fn update(&mut self, _: &Self::V, _: &mut Context) -> Dirty {
+        Dirty::empty()
     }
 
     fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
         Measured::default()
     }
 
-    fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutResult {
-        LayoutResult::Unchanged
+    fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutEffect {
+        LayoutEffect::Unchanged
     }
 
     fn render(&self, _: Bounds, _: &mut Context) -> Draw {
@@ -708,19 +708,19 @@ fn empty_tree_passes_succeed_cleanly() {
     assert!(scene.pixel_masks.is_empty());
     assert_eq!(
         input::input(&mut tree, &mouse_event(5.0, 5.0), env, &mut services),
-        InputResult::default()
+        InputEffect::default()
     );
     assert_eq!(
         input::sync_input_state(&mut tree, env, &mut services),
-        UpdateResult::empty()
+        Dirty::empty()
     );
     assert_eq!(
         input::window_focus_lost(&mut tree, env, &mut services),
-        UpdateResult::empty()
+        Dirty::empty()
     );
     assert_eq!(
         input::window_focus_gained(&mut tree, env, &mut services),
-        UpdateResult::empty()
+        Dirty::empty()
     );
     assert_eq!(tree.root(), None);
 }

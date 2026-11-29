@@ -70,8 +70,8 @@ impl View for Leaf {
 impl Widget for LeafWidget {
     type V = Leaf;
 
-    fn update(&mut self, _: &Leaf, _: &mut Context) -> UpdateResult {
-        UpdateResult::empty()
+    fn update(&mut self, _: &Leaf, _: &mut Context) -> Dirty {
+        Dirty::empty()
     }
 
     fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
@@ -82,9 +82,9 @@ impl Widget for LeafWidget {
         })
     }
 
-    fn layout(&mut self, assigned: Bounds, _: Children<'_>, _: &mut Context) -> LayoutResult {
+    fn layout(&mut self, assigned: Bounds, _: Children<'_>, _: &mut Context) -> LayoutEffect {
         self.log.lock().unwrap().layouts.push(assigned.x);
-        LayoutResult::Unchanged
+        LayoutEffect::Unchanged
     }
 
     fn render(&self, _: Bounds, _: &mut Context) -> Draw {
@@ -142,8 +142,8 @@ impl<V: View, P: Allocation> View for Row<V, P> {
 impl<V: View, P: Allocation> Widget for RowWidget<V, P> {
     type V = Row<V, P>;
 
-    fn update(&mut self, _: &Self::V, _: &mut Context) -> UpdateResult {
-        UpdateResult::empty()
+    fn update(&mut self, _: &Self::V, _: &mut Context) -> Dirty {
+        Dirty::empty()
     }
 
     fn measure(
@@ -155,7 +155,7 @@ impl<V: View, P: Allocation> Widget for RowWidget<V, P> {
         self.log.lock().unwrap().measures += 1;
         let mut width = 0.0;
         children.for_each(|allocation, mut child| {
-            width += allocation.width(child.measure_size(constraints, ctx).x);
+            width += allocation.width(child.measure(constraints, ctx).preferred.x);
         });
         Measured::exact(Bounds {
             x: width,
@@ -168,10 +168,10 @@ impl<V: View, P: Allocation> Widget for RowWidget<V, P> {
         _: Bounds,
         mut children: Children<'_, P>,
         ctx: &mut Context,
-    ) -> LayoutResult {
+    ) -> LayoutEffect {
         let mut widths = Vec::new();
         children.for_each(|_, mut child| {
-            widths.push(child.measure_size(Constraints::default(), ctx).x)
+            widths.push(child.measure(Constraints::default(), ctx).preferred.x)
         });
         let mut widths = widths.into_iter();
         let mut x = 0.0;
@@ -194,7 +194,7 @@ impl<V: View, P: Allocation> Widget for RowWidget<V, P> {
         });
         assert!(widths.next().is_none());
         self.log.lock().unwrap().layouts.push(assigned);
-        LayoutResult::Unchanged
+        LayoutEffect::Unchanged
     }
 
     fn render(&self, _: Bounds, _: &mut Context) -> Draw {
@@ -306,146 +306,4 @@ fn replacing_parent_type_redeclares_the_properties_of_a_retained_child() {
     let log = log.lock().unwrap();
     assert_eq!(log.builds, 1);
     assert_eq!(log.layouts, vec![12.0, 51.0]);
-}
-
-#[test]
-fn child_sizing_reads_widget_hints_and_layout_update_invalidates_parent() {
-    use crate::sizing::{Length, Sizing};
-
-    #[derive(Clone)]
-    struct HintedLeaf {
-        sizing: Sizing,
-        log: Arc<Mutex<Measurements>>,
-    }
-
-    impl View for HintedLeaf {
-        type ChildData = ();
-
-        fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
-            self.log.lock().unwrap().builds += 1;
-            self.clone()
-        }
-    }
-
-    impl Widget for HintedLeaf {
-        type V = HintedLeaf;
-
-        fn update(&mut self, view: &Self::V, _: &mut Context) -> UpdateResult {
-            if self.sizing == view.sizing {
-                return UpdateResult::empty();
-            }
-            self.sizing = view.sizing;
-            UpdateResult::LAYOUT
-        }
-
-        fn sizing(&self) -> Sizing {
-            self.sizing
-        }
-
-        fn measure(&self, c: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
-            self.log.lock().unwrap().measures += 1;
-            self.sizing.measured(c, Measured::exact(Bounds::xy(10.0, 10.0)))
-        }
-
-        fn layout(&mut self, assigned: Bounds, _: Children<'_>, _: &mut Context) -> LayoutResult {
-            self.log.lock().unwrap().layouts.push(assigned.x);
-            LayoutResult::Unchanged
-        }
-
-        fn render(&self, _: Bounds, _: &mut Context) -> Draw {
-            Draw::default()
-        }
-    }
-
-    struct SizingReaderParent {
-        child: HintedLeaf,
-        seen_grow: Arc<Mutex<Vec<f32>>>,
-    }
-    struct SizingReaderWidget {
-        seen_grow: Arc<Mutex<Vec<f32>>>,
-    }
-
-    impl View for SizingReaderParent {
-        type ChildData = ();
-
-        fn children<'a>(&'a self, ctx: &mut DeclContext<'a>) {
-            ctx.child(&self.child);
-        }
-
-        fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
-            SizingReaderWidget {
-                seen_grow: Arc::clone(&self.seen_grow),
-            }
-        }
-    }
-
-    impl Widget for SizingReaderWidget {
-        type V = SizingReaderParent;
-
-        fn update(&mut self, _: &Self::V, _: &mut Context) -> UpdateResult {
-            UpdateResult::empty()
-        }
-
-        fn measure(
-            &self,
-            constraints: Constraints,
-            mut children: MeasureChildren<'_>,
-            ctx: &mut Context,
-        ) -> Measured {
-            let mut size = Bounds::default();
-            children.for_each(|_, mut child| size = child.measure_size(constraints, ctx));
-            Measured::exact(size)
-        }
-
-        fn layout(
-            &mut self,
-            bounds: Bounds,
-            mut children: Children<'_>,
-            ctx: &mut Context,
-        ) -> LayoutResult {
-            children.for_each(|_, mut child| {
-                let sizing = child.sizing();
-                self.seen_grow.lock().unwrap().push(sizing.grow);
-                let width = bounds.x + sizing.grow * 20.0;
-                child.layout(
-                    Position {
-                        bounds: Bounds::xy(width, bounds.y),
-                        affine: Matrix4::identity(),
-                    },
-                    ctx,
-                );
-            });
-            LayoutResult::Unchanged
-        }
-
-        fn render(&self, _: Bounds, _: &mut Context) -> Draw {
-            Draw::default()
-        }
-    }
-
-    let log = Arc::default();
-    let seen_grow = Arc::new(Mutex::new(Vec::new()));
-    let view = |grow| SizingReaderParent {
-        child: HintedLeaf {
-            sizing: Sizing::default().width(Length::Px(30.0)).grow(grow),
-            log: Arc::clone(&log),
-        },
-        seen_grow: Arc::clone(&seen_grow),
-    };
-
-    let mut tree = Tree::new();
-    let mut services = Services::new();
-    let env = FrameEnv::default();
-    tree.update(&view(1.0), env, &mut services);
-    layout::layout(&mut tree, bounds(), env, &mut services);
-    // Unchanged declaration preserves parent layout cache.
-    tree.update(&view(1.0), env, &mut services);
-    layout::layout(&mut tree, bounds(), env, &mut services);
-    // Changed Sizing reports UpdateResult::LAYOUT and re-runs parent layout with updated grow.
-    tree.update(&view(3.0), env, &mut services);
-    layout::layout(&mut tree, bounds(), env, &mut services);
-
-    assert_eq!(*seen_grow.lock().unwrap(), vec![1.0, 3.0]);
-    assert_eq!(log.lock().unwrap().builds, 1);
-    assert_eq!(log.lock().unwrap().layouts, vec![30.0, 70.0]);
 }

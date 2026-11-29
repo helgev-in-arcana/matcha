@@ -7,8 +7,8 @@ use matcha_better_tree::app::model::{Model, ModelContext};
 use matcha_better_tree::context::{BuildContext, Context};
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
-    Children, Color, Draw, LayoutResult, Lifecycle, MeasureChildren, NextPoll, PollInfo,
-    UpdateResult, View, Widget, WidgetPhase,
+    Children, Paint, Dirty, Draw, LayoutEffect, PollEffect, MeasureChildren, NextPoll, PollInfo,
+    View, Widget, WidgetPhase,
 };
 use matcha_better_tree::window::Window;
 use matcha_better_tree::window::config::{Apply, WindowConfig};
@@ -58,21 +58,21 @@ struct Square {
 impl Widget for Square {
     type V = MovingSquare;
 
-    fn update(&mut self, _: &MovingSquare, _: &mut Context) -> UpdateResult {
-        UpdateResult::empty()
+    fn update(&mut self, _: &MovingSquare, _: &mut Context) -> Dirty {
+        Dirty::empty()
     }
 
-    fn poll(&mut self, info: PollInfo, ctx: &mut Context) -> Lifecycle {
+    fn poll(&mut self, info: PollInfo, ctx: &mut Context) -> PollEffect {
         if info.phase != WidgetPhase::Active {
-            return info.phase.default_lifecycle();
+            return info.phase.default_effect();
         }
         let elapsed = ctx.frame_time().duration_since(self.start);
         let frame = (elapsed.as_millis() / FRAME.as_millis()).min(LAST_FRAME.into()) as u32;
         let update = if frame != self.frame {
             self.frame = frame;
-            UpdateResult::RENDER
+            Dirty::RENDER
         } else {
-            UpdateResult::empty()
+            Dirty::empty()
         };
         // The start time anchors every deadline, even if a resize polls us early
         // or a delayed wake skips several frames.
@@ -81,7 +81,7 @@ impl Widget for Square {
         } else {
             NextPoll::Wait
         };
-        Lifecycle::Keep { update, next_poll }
+        PollEffect::Keep { dirty: update, next_poll }
     }
 
     fn measure(
@@ -97,8 +97,8 @@ impl Widget for Square {
         })
     }
 
-    fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutResult {
-        LayoutResult::Unchanged
+    fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutEffect {
+        LayoutEffect::Unchanged
     }
 
     fn render(&self, bounds: Bounds, _: &mut Context) -> Draw {
@@ -106,7 +106,7 @@ impl Widget for Square {
         let progress = self.frame as f32 / LAST_FRAME as f32;
         let x = (bounds.x - side) * progress;
         let y = (bounds.y - side) * 0.5;
-        let square = Color {
+        let square = Paint {
             mesh: unit_quad(),
             texture: TextureSource::new(
                 TextureDescriptor::fixed([1, 1], wgpu::TextureFormat::Rgba8UnormSrgb),

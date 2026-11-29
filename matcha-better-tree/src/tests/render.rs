@@ -61,9 +61,9 @@ impl View for RenderTestView {
 impl Widget for RenderTestWidget {
     type V = RenderTestView;
 
-    fn update(&mut self, view: &Self::V, _: &mut Context) -> UpdateResult {
+    fn update(&mut self, view: &Self::V, _: &mut Context) -> Dirty {
         self.draw = view.draw.clone();
-        UpdateResult::RENDER
+        Dirty::RENDER
     }
 
     fn measure(
@@ -83,11 +83,11 @@ impl Widget for RenderTestWidget {
         _: Bounds,
         mut children: Children<'_, Matrix4<f32>>,
         ctx: &mut Context,
-    ) -> LayoutResult {
+    ) -> LayoutEffect {
         children.for_each(|affine, mut child| {
             child.layout(position(*affine), ctx);
         });
-        LayoutResult::Unchanged
+        LayoutEffect::Unchanged
     }
 
     fn render(&self, _: Bounds, _: &mut Context) -> Draw {
@@ -127,8 +127,8 @@ fn make_color(
     mask: Option<Mask>,
     opacity: f32,
     reads_backdrop: bool,
-) -> Color {
-    Color {
+) -> Paint {
+    Paint {
         mesh,
         texture,
         transform: Matrix4::identity(),
@@ -161,7 +161,13 @@ fn per_color_masks_compose_under_draw_mask_without_leaking_to_siblings_or_childr
 
     let parent_draw = Draw {
         color: vec![
-            make_color(mesh.clone(), texture.clone(), Some(parent_color_mask), 0.1, false),
+            make_color(
+                mesh.clone(),
+                texture.clone(),
+                Some(parent_color_mask),
+                0.1,
+                false,
+            ),
             make_color(mesh.clone(), texture.clone(), None, 0.2, false),
         ]
         .into(),
@@ -169,7 +175,13 @@ fn per_color_masks_compose_under_draw_mask_without_leaking_to_siblings_or_childr
     };
     let child_draw = Draw {
         color: vec![
-            make_color(mesh.clone(), texture.clone(), Some(child_color_mask), 0.3, false),
+            make_color(
+                mesh.clone(),
+                texture.clone(),
+                Some(child_color_mask),
+                0.3,
+                false,
+            ),
             make_color(mesh, texture, None, 0.4, false),
         ]
         .into(),
@@ -177,7 +189,8 @@ fn per_color_masks_compose_under_draw_mask_without_leaking_to_siblings_or_childr
     };
 
     let child_affine = translation(10.0, 20.0, 0.0);
-    let view = RenderTestView::new(1, parent_draw).with_child(RenderTestView::new(2, child_draw), child_affine);
+    let view = RenderTestView::new(1, parent_draw)
+        .with_child(RenderTestView::new(2, child_draw), child_affine);
 
     let env = FrameEnv::default();
     let mut services = Services::new();
@@ -314,8 +327,8 @@ fn reads_backdrop_refreshes_texture_id_per_scene_while_keeping_draw_and_child_ca
     let mesh = dummy_mesh();
     let pure_tex = dummy_texture();
     let backdrop_desc = TextureDescriptor::scalable([32.0, 24.0], wgpu::TextureFormat::Rgba8Unorm);
-    let backdrop_tex =
-        TextureSource::new(backdrop_desc, |_| Ok(())).with_output_layout(PrepareOutputLayout::AnyRegion);
+    let backdrop_tex = TextureSource::new(backdrop_desc, |_| Ok(()))
+        .with_output_layout(PrepareOutputLayout::AnyRegion);
     let backdrop_mask = dummy_mask();
     let child_tex = dummy_texture();
 
@@ -344,7 +357,8 @@ fn reads_backdrop_refreshes_texture_id_per_scene_while_keeping_draw_and_child_ca
 
     let child_view = RenderTestView::new(2, child_draw);
     let child_calls = Arc::clone(&child_view.render_calls);
-    let parent_view = RenderTestView::new(1, parent_draw).with_child(child_view, Matrix4::identity());
+    let parent_view =
+        RenderTestView::new(1, parent_draw).with_child(child_view, Matrix4::identity());
     let parent_calls = Arc::clone(&parent_view.render_calls);
 
     let env = FrameEnv::default();

@@ -7,10 +7,8 @@ use crate::context::Context;
 use crate::metrics::Bounds;
 use crate::tree::Tree;
 use crate::widget::MouseRay;
-use crate::widget::input::{
-    FocusPresence, InputPropagation, InputResult, PointerCapture, PointerPresence, WidgetEvent,
-};
-use crate::widget::lifecycle::UpdateResult;
+use crate::widget::input::{Propagation, InputEffect, PointerCapture, Presence, WidgetEvent};
+use crate::widget::lifecycle::Dirty;
 
 /// Walk toward the root until a missing, inactive or window node ends the path.
 pub(super) fn active_ancestors(tree: &Tree, target: NodeId) -> impl Iterator<Item = NodeId> + '_ {
@@ -96,38 +94,13 @@ pub(super) fn hit_test_path(
     path
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum PathPresence {
-    None,
-    Descendant,
-    Direct,
-}
-
-impl PathPresence {
-    pub fn into_pointer(self) -> PointerPresence {
-        match self {
-            Self::None => PointerPresence::None,
-            Self::Descendant => PointerPresence::Descendant,
-            Self::Direct => PointerPresence::Direct,
-        }
-    }
-
-    pub fn into_focus(self) -> FocusPresence {
-        match self {
-            Self::None => FocusPresence::None,
-            Self::Descendant => FocusPresence::Descendant,
-            Self::Direct => FocusPresence::Direct,
-        }
-    }
-}
-
-fn presence_in_path(path: &[NodeId], id: NodeId) -> PathPresence {
+fn presence_in_path(path: &[NodeId], id: NodeId) -> Presence {
     if path.last() == Some(&id) {
-        PathPresence::Direct
+        Presence::Direct
     } else if path.contains(&id) {
-        PathPresence::Descendant
+        Presence::Descendant
     } else {
-        PathPresence::None
+        Presence::None
     }
 }
 
@@ -136,9 +109,9 @@ pub(super) fn notify_if_present(
     id: NodeId,
     event: WidgetEvent,
     ctx: &mut Context,
-) -> UpdateResult {
+) -> Dirty {
     let Some(node) = tree.node_ref_mut(id) else {
-        return UpdateResult::empty();
+        return Dirty::empty();
     };
     let mut node_ctx = ctx.for_focus_node(id);
     let flags = node.body_mut().notify(event, &mut node_ctx);
@@ -154,26 +127,26 @@ pub(super) fn diff_and_notify_path(
     tree: &mut Tree,
     old_path: &[NodeId],
     new_path: &[NodeId],
-    make_event: impl Fn(PathPresence) -> WidgetEvent,
+    make_event: impl Fn(Presence) -> WidgetEvent,
     ctx: &mut Context,
-) -> UpdateResult {
+) -> Dirty {
     if old_path == new_path {
-        return UpdateResult::empty();
+        return Dirty::empty();
     }
-    let mut update = UpdateResult::empty();
+    let mut update = Dirty::empty();
     // Notify leaving nodes first (leaf -> root).
     for &id in old_path.iter().rev() {
         if !new_path.contains(&id) {
-            update |= notify_if_present(tree, id, make_event(PathPresence::None), ctx);
+            update |= notify_if_present(tree, id, make_event(Presence::None), ctx);
         }
     }
     // Notify entering or presence-changing nodes (root -> leaf).
     for &id in new_path {
         let old = presence_in_path(old_path, id);
         let new = if new_path.last() == Some(&id) {
-            PathPresence::Direct
+            Presence::Direct
         } else {
-            PathPresence::Descendant
+            Presence::Descendant
         };
         if new != old {
             update |= notify_if_present(tree, id, make_event(new), ctx);
@@ -204,7 +177,7 @@ pub(super) fn deliver_direct(
     id: NodeId,
     event: &DeviceEvent,
     ctx: &mut Context,
-) -> Option<InputResult> {
+) -> Option<InputEffect> {
     let ids = active_ancestor_path(tree, root, id)?;
     let (bounds, local_event) = local_event_for_path(tree, &ids, event)?;
     let mut node_ctx = ctx.for_focus_node(id);
@@ -212,8 +185,8 @@ pub(super) fn deliver_direct(
         .node_ref_mut(id)?
         .body_mut()
         .input(bounds, &local_event, &mut node_ctx);
-    if !response.update.is_empty() {
-        tree.invalidate_node(id, response.update);
+    if !response.dirty.is_empty() {
+        tree.invalidate_node(id, response.dirty);
     }
     Some(response)
 }
@@ -231,21 +204,21 @@ pub(super) fn dispatch_normal_path(
     event: &DeviceEvent,
     ctx: &mut Context,
     mut on_delivery: impl FnMut(NodeId, InputPhase, PointerCapture),
-) -> InputResult {
+) -> InputEffect {
     if ids.is_empty() {
-        return InputResult::default();
+        return InputEffect::default();
     }
     let mut local_event = event.clone();
     let mut path = Vec::with_capacity(ids.len());
     for &id in ids {
         let Some(placement) = tree.node_ref(id).and_then(|node| node.placement()) else {
-            return InputResult::default();
+            return InputEffect::default();
         };
         local_event = local_event.to_local(placement.affine_inverse());
         path.push((id, placement.bounds(), local_event.clone()));
     }
 
-    let mut result = InputResult::default();
+    let mut result = InputEffect::default();
     let mut deepest_changed: Option<usize> = None;
     let preview = (0..path.len()).map(|index| (index, InputPhase::Preview));
     let bubble = (0..path.len())
@@ -262,16 +235,16 @@ pub(super) fn dispatch_normal_path(
             InputPhase::Preview => widget.preview_input(*bounds, event, &mut node_ctx),
             InputPhase::Bubble => widget.input(*bounds, event, &mut node_ctx),
         };
-        result.update |= response.update;
-        if response.update.contains(UpdateResult::RENDER) {
-            tree.invalidate_node(*id, UpdateResult::RENDER);
+        result.dirty |= response.dirty;
+        if response.dirty.contains(Dirty::RENDER) {
+            tree.invalidate_node(*id, Dirty::RENDER);
         }
-        if response.update.contains(UpdateResult::LAYOUT) {
+        if response.dirty.contains(Dirty::LAYOUT) {
             deepest_changed = Some(deepest_changed.map_or(index, |old| old.max(index)));
         }
         on_delivery(*id, phase, response.capture);
-        if response.propagation == InputPropagation::Stop {
-            result.propagation = InputPropagation::Stop;
+        if response.propagation == Propagation::Stop {
+            result.propagation = Propagation::Stop;
             break;
         }
     }
@@ -279,7 +252,7 @@ pub(super) fn dispatch_normal_path(
     // All layout requests lie on the hit path, so the deepest one covers them all,
     // including ancestors whose input callback was skipped by Stop.
     if let Some(last) = deepest_changed {
-        tree.invalidate_node(path[last].0, UpdateResult::LAYOUT);
+        tree.invalidate_node(path[last].0, Dirty::LAYOUT);
     }
 
     result

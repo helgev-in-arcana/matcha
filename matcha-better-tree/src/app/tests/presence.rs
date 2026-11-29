@@ -1,6 +1,6 @@
 use super::*;
 use crate::metrics::Position;
-use crate::widget::{Lifecycle, NextPoll, PollInfo, WidgetPhase};
+use crate::widget::{PollEffect, NextPoll, PollInfo, WidgetPhase};
 use matcha_window::adapter::ControlFlow;
 use matcha_window::application::Application;
 use std::{marker::PhantomData, time::Duration};
@@ -46,27 +46,27 @@ struct BranchWidget<V> {
 impl<V: View> Widget for BranchWidget<V> {
     type V = Branch<V>;
 
-    fn update(&mut self, _: &Branch<V>, _: &mut Context) -> UpdateResult {
-        UpdateResult::empty()
+    fn update(&mut self, _: &Branch<V>, _: &mut Context) -> Dirty {
+        Dirty::empty()
     }
-    fn poll(&mut self, info: PollInfo, ctx: &mut Context) -> Lifecycle {
+    fn poll(&mut self, info: PollInfo, ctx: &mut Context) -> PollEffect {
         let next_poll = match info.phase {
             WidgetPhase::PendingEnter => {
                 let t = self.enter_at.unwrap();
                 if ctx.frame_time() >= t {
-                    return info.phase.default_lifecycle();
+                    return info.phase.default_effect();
                 }
                 NextPoll::WaitUntil(t)
             }
             WidgetPhase::Exiting if ctx.frame_time() >= self.exit_at => {
-                return info.phase.default_lifecycle();
+                return info.phase.default_effect();
             }
             WidgetPhase::Exiting => NextPoll::WaitUntil(self.exit_at),
-            WidgetPhase::Active => return info.phase.default_lifecycle(),
+            WidgetPhase::Active => return info.phase.default_effect(),
         };
-        Lifecycle::Keep {
+        PollEffect::Keep {
             next_poll,
-            update: UpdateResult::empty(),
+            dirty: Dirty::empty(),
         }
     }
     fn measure(
@@ -82,7 +82,7 @@ impl<V: View> Widget for BranchWidget<V> {
         bounds: Bounds,
         mut children: Children<'_>,
         ctx: &mut Context,
-    ) -> LayoutResult {
+    ) -> LayoutEffect {
         if let Some(counts) = &self.layout_counts {
             counts.lock().unwrap().push(children.len());
         }
@@ -95,7 +95,7 @@ impl<V: View> Widget for BranchWidget<V> {
                 ctx,
             )
         });
-        LayoutResult::Unchanged
+        LayoutEffect::Unchanged
     }
     fn render(&self, _: Bounds, _: &mut Context) -> Draw {
         Draw::default()

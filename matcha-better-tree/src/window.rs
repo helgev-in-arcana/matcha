@@ -7,7 +7,7 @@ use crate::context::{BuildContext, Context};
 use crate::metrics::{Bounds, Constraints, Measured};
 use crate::tree::reconcile::DeclContext;
 use crate::widget::{
-    Children, Draw, LayoutResult, MeasureChildren, MouseRay, UpdateResult, View, Widget,
+    Children, Draw, LayoutEffect, MeasureChildren, MouseRay, Dirty, View, Widget,
 };
 
 pub mod config;
@@ -82,8 +82,8 @@ struct WindowWidget<V: View>(PhantomData<fn() -> V>);
 impl<V: View> Widget for WindowWidget<V> {
     type V = Window<V>;
 
-    fn update(&mut self, _: &Self::V, _: &mut Context<'_>) -> UpdateResult {
-        UpdateResult::empty()
+    fn update(&mut self, _: &Self::V, _: &mut Context<'_>) -> Dirty {
+        Dirty::empty()
     }
 
     fn hit_test(&self, _: Bounds, _: MouseRay, _: &mut Context) -> bool {
@@ -94,9 +94,9 @@ impl<V: View> Widget for WindowWidget<V> {
         Measured::default()
     }
 
-    fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutResult {
+    fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutEffect {
         // Window content is laid out independently of this zero-size declaration.
-        LayoutResult::Unchanged
+        LayoutEffect::Unchanged
     }
 
     fn render(&self, _: Bounds, _: &mut Context) -> Draw {

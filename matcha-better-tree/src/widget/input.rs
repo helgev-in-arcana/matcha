@@ -1,6 +1,6 @@
 //! Input policies, focus/pointer presence, IME configuration, and event result value types.
 
-use super::lifecycle::UpdateResult;
+use super::lifecycle::Dirty;
 
 /// Controls how pointer hit-testing evaluates a widget and its descendants.
 ///
@@ -61,73 +61,52 @@ impl Default for HitPolicy {
 }
 
 /// Controls whether a widget can receive keyboard focus and participate in Tab traversal.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FocusPolicy {
-    focusable: bool,
-    tab_stop: bool,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FocusPolicy {
+    /// Widget cannot receive focus and is skipped by Tab traversal.
+    #[default]
+    None,
+    /// Widget can receive focus (e.g. via pointer click or `Context::request_focus`),
+    /// but is skipped by Tab traversal.
+    Focusable,
+    /// Widget can receive focus and participates in Tab / Shift+Tab traversal.
+    TabStop,
 }
 
 impl FocusPolicy {
-    /// Widget cannot receive focus and is skipped by Tab traversal.
-    pub const NONE: Self = Self::new(false, false);
-
-    /// Widget can receive focus (e.g. via pointer click or `Context::request_focus`),
-    /// but is skipped by Tab traversal.
-    pub const FOCUSABLE: Self = Self::new(true, false);
-
-    /// Widget can receive focus and participates in Tab / Shift+Tab traversal.
-    pub const TAB_STOP: Self = Self::new(true, true);
-
-    /// Construct a policy from its focusability and Tab-stop flags.
-    ///
-    /// Enforces the invariant that any Tab stop is also focusable (`focusable || tab_stop`).
-    #[must_use]
-    pub const fn new(focusable: bool, tab_stop: bool) -> Self {
-        Self {
-            focusable: focusable || tab_stop,
-            tab_stop,
-        }
-    }
-
     /// Whether this widget can receive keyboard focus.
     #[must_use]
     pub const fn is_focusable(self) -> bool {
-        self.focusable
+        !matches!(self, Self::None)
     }
 
     /// Whether this widget participates in Tab / Shift+Tab traversal.
     #[must_use]
     pub const fn is_tab_stop(self) -> bool {
-        self.tab_stop
+        matches!(self, Self::TabStop)
     }
 }
 
-impl Default for FocusPolicy {
-    fn default() -> Self {
-        Self::NONE
-    }
-}
-
-/// Relationship of keyboard focus to a widget.
+/// Relationship of a pointer, active press, or keyboard focus target to a widget.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum FocusPresence {
-    /// Neither this widget nor any descendant holds focus.
+pub enum Presence {
+    /// Neither this widget nor any descendant is targeted.
     #[default]
     None,
-    /// A descendant of this widget holds focus, not this widget directly.
+    /// A descendant of this widget is targeted, not this widget directly.
     Descendant,
-    /// This widget itself holds focus directly.
+    /// This widget itself is the direct target.
     Direct,
 }
 
-impl FocusPresence {
-    /// Returns `true` when this widget or any of its descendants holds focus.
+impl Presence {
+    /// Returns `true` when this widget or any of its descendants is targeted.
     #[must_use]
     pub const fn is_within(self) -> bool {
         !matches!(self, Self::None)
     }
 
-    /// Returns `true` only when this widget itself holds focus directly.
+    /// Returns `true` only when this widget itself is the direct target.
     #[must_use]
     pub const fn is_direct(self) -> bool {
         matches!(self, Self::Direct)
@@ -142,55 +121,24 @@ pub enum FocusReason {
     Programmatic,
 }
 
-/// Widget-local caret/preedit rectangle reported by [`super::Widget::ime`] for OS candidate placement.
+/// Declarative IME configuration returned by [`super::Widget::ime`] for a focused widget.
+/// `position` and `size` specify the widget-local caret/preedit rectangle for OS candidate placement.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ImeCursorArea {
+pub struct ImeConfig {
     pub position: [f32; 2],
     pub size: [f32; 2],
-}
-
-/// Declarative IME configuration returned by [`super::Widget::ime`] for a focused widget.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub struct ImeConfig {
-    pub cursor_area: Option<ImeCursorArea>,
-}
-
-/// Relationship of the pointer (or pressed active target) to a widget.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum PointerPresence {
-    /// Neither this widget nor any descendant is targeted.
-    #[default]
-    None,
-    /// A descendant of this widget is targeted, not this widget directly.
-    Descendant,
-    /// This widget itself is the direct target.
-    Direct,
-}
-
-impl PointerPresence {
-    /// Returns `true` when this widget or any of its descendants is targeted.
-    #[must_use]
-    pub const fn is_within(self) -> bool {
-        !matches!(self, Self::None)
-    }
-
-    /// Returns `true` only when this widget itself is the direct target.
-    #[must_use]
-    pub const fn is_direct(self) -> bool {
-        matches!(self, Self::Direct)
-    }
 }
 
 /// Framework-synthesized state transition delivered to [`super::Widget::notify`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WidgetEvent {
     /// This widget's hover presence changed.
-    HoverChanged(PointerPresence),
+    HoverChanged(Presence),
     /// This widget's active (pointer-pressed) presence changed.
-    ActiveChanged(PointerPresence),
+    ActiveChanged(Presence),
     /// This widget's keyboard focus presence changed.
     FocusChanged {
-        presence: FocusPresence,
+        presence: Presence,
         reason: FocusReason,
     },
     /// A previously held [`PointerCapture`] was forcibly revoked.
@@ -214,7 +162,7 @@ pub enum PointerCapture {
 /// Whether the current event should reach further widgets or the next dispatch phase.
 /// This does not capture future pointer events or affect cache invalidation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum InputPropagation {
+pub enum Propagation {
     Continue,
     Stop,
 }
@@ -222,17 +170,17 @@ pub enum InputPropagation {
 /// Local state changes, event propagation, and pointer capture lease are independent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[must_use]
-pub struct InputResult {
-    pub update: UpdateResult,
-    pub propagation: InputPropagation,
+pub struct InputEffect {
+    pub dirty: Dirty,
+    pub propagation: Propagation,
     pub capture: PointerCapture,
 }
 
-impl Default for InputResult {
+impl Default for InputEffect {
     fn default() -> Self {
         Self {
-            update: UpdateResult::empty(),
-            propagation: InputPropagation::Continue,
+            dirty: Dirty::empty(),
+            propagation: Propagation::Continue,
             capture: PointerCapture::None,
         }
     }

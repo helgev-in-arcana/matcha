@@ -22,7 +22,7 @@ struct ReadView {
     reads: [EnvMask; 3],
     children: Vec<ReadView>,
     draw: Draw,
-    update_result: UpdateResult,
+    update_result: Dirty,
 }
 
 impl ReadView {
@@ -32,7 +32,7 @@ impl ReadView {
             reads,
             children,
             draw: Draw::default(),
-            update_result: UpdateResult::empty(),
+            update_result: Dirty::empty(),
         }
     }
 }
@@ -63,15 +63,15 @@ impl View for ReadView {
 
 impl Widget for ReadWidget {
     type V = ReadView;
-    fn update(&mut self, view: &ReadView, _: &mut Context) -> UpdateResult {
+    fn update(&mut self, view: &ReadView, _: &mut Context) -> Dirty {
         self.reads = view.reads;
         self.draw = view.draw.clone();
         // Changing which getters this fixture reads must not change cache policy.
         view.update_result
     }
-    fn input(&mut self, _: Bounds, _: &DeviceEvent, ctx: &mut Context) -> InputResult {
+    fn input(&mut self, _: Bounds, _: &DeviceEvent, ctx: &mut Context) -> InputEffect {
         read(EnvMask::all(), ctx);
-        InputResult::default()
+        InputEffect::default()
     }
     fn hit_policy(&self) -> HitPolicy {
         HitPolicy::OPAQUE
@@ -93,14 +93,14 @@ impl Widget for ReadWidget {
         read(self.reads[0] & EnvMask::FRAME_TIME, ctx);
         Measured::exact(bounds())
     }
-    fn layout(&mut self, _: Bounds, mut children: Children<'_>, ctx: &mut Context) -> LayoutResult {
+    fn layout(&mut self, _: Bounds, mut children: Children<'_>, ctx: &mut Context) -> LayoutEffect {
         read(self.reads[1] & !EnvMask::FRAME_TIME, ctx);
         children.for_each(|_, mut child| {
             child.measure(Constraints::default(), ctx);
             child.layout(position(Matrix4::identity()), ctx);
         });
         read(self.reads[1] & EnvMask::FRAME_TIME, ctx);
-        LayoutResult::Unchanged
+        LayoutEffect::Unchanged
     }
     fn render(&self, _: Bounds, ctx: &mut Context) -> Draw {
         read(self.reads[2], ctx);
@@ -276,7 +276,7 @@ fn skipped_callbacks_keep_dependencies_and_executed_callbacks_replace_them() {
     assert_eq!(caches.layout_deps(), Some(EnvMask::all()));
     assert_eq!(caches.render_deps(), Some(EnvMask::all()));
 
-    tree.clear_caches(UpdateResult::LAYOUT | UpdateResult::RENDER);
+    tree.clear_caches(Dirty::LAYOUT | Dirty::RENDER);
     measure_test(&mut tree, child, Constraints::default(), env, &mut services);
     layout::layout(&mut tree, bounds(), env, &mut services);
     render::render(&mut tree, env, &mut services).unwrap();
@@ -294,8 +294,7 @@ fn child_shape_queries_contribute_to_the_callers_cached_result() {
     let mut geometry = ChildGeometry::default();
     let query = |tree: &mut Tree, services: &mut Services, geometry: &mut ChildGeometry| {
         with_ctx(env, services, |ctx| {
-            Child::<Measuring>::new(tree, leaf, geometry)
-                .hit_test(MouseRay::from_screen([0.0, 0.0]), ctx)
+            MeasureChild::new(tree, leaf, geometry).hit_test(MouseRay::from_screen([0.0, 0.0]), ctx)
         })
     };
     // The query can depend on the child's previous placement even when it has none yet.
@@ -429,7 +428,7 @@ fn window_poll_invalidates_only_the_results_that_used_the_notified_metric() {
     ui.window_event(id, &dpi);
     ui.window_event(id, &dpi);
     assert!(
-        ui.poll_window(id, now).unwrap().update.is_empty(),
+        ui.poll_window(id, now).unwrap().dirty.is_empty(),
         "ScaleFactorChanged with unchanged logical viewport must preserve tree caches"
     );
     assert_eq!(warm(&ui, 1), (true, true, true));
@@ -447,8 +446,8 @@ fn window_poll_invalidates_only_the_results_that_used_the_notified_metric() {
         },
     );
     assert_eq!(
-        ui.poll_window(id, now).unwrap().update,
-        UpdateResult::LAYOUT | UpdateResult::RENDER
+        ui.poll_window(id, now).unwrap().dirty,
+        Dirty::LAYOUT | Dirty::RENDER
     );
     assert_eq!(warm(&ui, 1), (false, false, true)); // Parent consumed child 2's measure in both callbacks.
     assert_eq!(warm(&ui, 2), (false, true, true));
@@ -461,7 +460,7 @@ fn window_poll_invalidates_only_the_results_that_used_the_notified_metric() {
     ui.measure_window_node(id, parent, Constraints::default(), now);
     ui.layout_window(id, now);
     ui.render_window(id, now).unwrap();
-    assert!(ui.poll_window(id, now).unwrap().update.is_empty());
+    assert!(ui.poll_window(id, now).unwrap().dirty.is_empty());
 }
 
 #[test]
@@ -495,7 +494,7 @@ fn direct_window_render_requires_layout_at_the_live_viewport_even_without_reader
 
 #[test]
 fn failed_resource_preparation_does_not_publish_cache_or_dependencies() {
-    use crate::widget::Color;
+    use crate::widget::Paint;
     use render_interface::{MeshDescriptor, MeshSource, TextureDescriptor, TextureSource};
 
     let mesh = MeshSource::new(MeshDescriptor::triangles(3, 0), |_| Ok(()));
@@ -504,7 +503,7 @@ fn failed_resource_preparation_does_not_publish_cache_or_dependencies() {
         |_| Ok(()),
     );
     let mut view = ReadView::new(1, [EnvMask::FRAME_TIME; 3], vec![]);
-    view.draw.color.push(Color {
+    view.draw.color.push(Paint {
         mesh: mesh.clone(),
         texture,
         transform: Matrix4::identity(),
@@ -528,7 +527,7 @@ fn failed_resource_preparation_does_not_publish_cache_or_dependencies() {
     conflicting.mesh = MeshSource::with_id(mesh.id(), MeshDescriptor::triangles(6, 0), |_| Ok(()));
     view.draw.color.push(conflicting);
     view.reads[2] = EnvMask::VIEWPORT_SIZE;
-    view.update_result = UpdateResult::RENDER;
+    view.update_result = Dirty::RENDER;
     tree.update(&view, env, &mut services);
     for _ in 0..2 {
         assert!(matches!(
@@ -540,7 +539,7 @@ fn failed_resource_preparation_does_not_publish_cache_or_dependencies() {
     }
     view.draw.color.pop();
     view.reads[2] = EnvMask::empty();
-    view.update_result = UpdateResult::empty(); // Failed preparation must leave the draw retryable.
+    view.update_result = Dirty::empty(); // Failed preparation must leave the draw retryable.
     tree.update(&view, env, &mut services);
     render::render(&mut tree, env, &mut services).unwrap();
     assert_eq!(
@@ -556,7 +555,7 @@ fn clearing_draws_releases_resources_after_the_last_scene_is_dropped() {
     let owner = Arc::new(());
     let lifetime = Arc::downgrade(&owner);
     let mut view = ReadView::new(1, [EnvMask::empty(); 3], vec![]);
-    view.draw.color.push(Color {
+    view.draw.color.push(Paint {
         mesh: MeshSource::new(MeshDescriptor::triangles(3, 0), move |_| {
             let _keep_alive = &owner;
             Ok(())
@@ -582,7 +581,7 @@ fn clearing_draws_releases_resources_after_the_last_scene_is_dropped() {
     tree.update(&view, env, &mut services);
     assert!(lifetime.upgrade().is_some());
     let scene = render::render(&mut tree, env, &mut services).unwrap();
-    tree.clear_caches(UpdateResult::RENDER);
+    tree.clear_caches(Dirty::RENDER);
     assert!(lifetime.upgrade().is_some());
     drop(scene);
     assert!(lifetime.upgrade().is_none());

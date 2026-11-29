@@ -2,16 +2,15 @@
 
 use matcha_better_tree::context::{BuildContext, Context};
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
-use matcha_better_tree::sizing::Sizing;
 use matcha_better_tree::widget::{
-    Children, Draw, InputResult, LayoutResult, MeasureChildren, MouseRay, UpdateResult, View,
-    Widget,
+    Children, Dirty, Draw, InputEffect, LayoutEffect, MeasureChildren, MouseRay, View, Widget,
 };
 use matcha_window::event::device_event::DeviceEvent;
 use render_interface::{
     PrepareOutputLayout, RegionRenderPassDescriptor, TextureDescriptor, TextureSource,
 };
 
+use crate::sizing::Sizing;
 use crate::{Sides, fixed_bounds, quad};
 
 /// A non-interactive solid rectangle. Requested dimensions and border widths are in logical
@@ -81,28 +80,24 @@ struct RectWidget {
 impl Widget for RectWidget {
     type V = ColorRect;
 
-    fn update(&mut self, view: &ColorRect, _: &mut Context) -> UpdateResult {
+    fn update(&mut self, view: &ColorRect, _: &mut Context) -> Dirty {
         let next = view.rect;
-        let mut flags = UpdateResult::empty();
+        let mut flags = Dirty::empty();
         if self.size != next.size || self.sizing != next.sizing {
-            flags |= UpdateResult::LAYOUT;
+            flags |= Dirty::LAYOUT;
         }
         if self.fill != next.fill
             || self.border != next.border
             || self.border_color != next.border_color
         {
-            flags |= UpdateResult::RENDER;
+            flags |= Dirty::RENDER;
         }
         *self = next;
         flags
     }
 
-    fn sizing(&self) -> Sizing {
-        self.sizing
-    }
-
-    fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputResult {
-        InputResult::default()
+    fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputEffect {
+        InputEffect::default()
     }
 
     fn hit_test(&self, _: Bounds, _: MouseRay, _: &mut Context) -> bool {
@@ -115,8 +110,8 @@ impl Widget for RectWidget {
         self.sizing.measured(c, Measured::exact(content))
     }
 
-    fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutResult {
-        LayoutResult::Unchanged
+    fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutEffect {
+        LayoutEffect::Unchanged
     }
 
     fn render(&self, bounds: Bounds, _: &mut Context) -> Draw {

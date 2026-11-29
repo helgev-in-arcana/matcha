@@ -1,23 +1,6 @@
 use nalgebra::Matrix4;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub struct Point {
-    pub x: f32,
-    pub y: f32,
-    pub z: f32,
-}
-
-impl From<Bounds> for Point {
-    fn from(bounds: Bounds) -> Self {
-        Self {
-            x: bounds.x,
-            y: bounds.y,
-            z: bounds.z,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Bounds {
     pub x: f32,
     pub y: f32,
@@ -31,16 +14,6 @@ impl Bounds {
 
     pub const fn xy(x: f32, y: f32) -> Self {
         Self { x, y, z: 0.0 }
-    }
-}
-
-impl From<Point> for Bounds {
-    fn from(point: Point) -> Self {
-        Self {
-            x: point.x,
-            y: point.y,
-            z: point.z,
-        }
     }
 }
 
@@ -71,8 +44,6 @@ pub struct Constraints {
 
 impl Constraints {
     /// Sentinel max indicating an unbounded axis (e.g. along a scroll axis).
-    /// Percentage and [`Length::Fill`](crate::sizing::Length::Fill) sizes fall back to
-    /// content sizing on non-finite axes.
     pub const UNBOUNDED: f32 = f32::INFINITY;
 
     pub const fn new(x: [f32; 2], y: [f32; 2], z: [f32; 2]) -> Self {

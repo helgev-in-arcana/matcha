@@ -18,8 +18,8 @@ use crate::env::FrameEnv;
 use crate::metrics::Bounds;
 use crate::services::{PlatformState, SharedServices};
 use crate::tree::Tree;
-use crate::widget::input::{InputResult, PointerCapture, WidgetEvent};
-use crate::widget::lifecycle::UpdateResult;
+use crate::widget::input::{InputEffect, PointerCapture, WidgetEvent};
+use crate::widget::lifecycle::Dirty;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 enum PointerPosition {
@@ -90,7 +90,7 @@ impl CaptureState {
         hit_path: &[NodeId],
         event: &DeviceEvent,
         ctx: &mut Context,
-    ) -> InputResult {
+    ) -> InputEffect {
         let mut shared = self.holders().to_vec();
         sort_reverse_paint_order(tree, root, &mut shared);
         let mut input_captures = Vec::new();
@@ -110,7 +110,7 @@ impl CaptureState {
                 .any(|&(delivered, _)| delivered == id)
                 && let Some(response) = deliver_direct(tree, root, id, event, ctx)
             {
-                result.update |= response.update;
+                result.dirty |= response.dirty;
                 input_captures.push((id, response.capture));
             }
         }
@@ -119,7 +119,7 @@ impl CaptureState {
                 input_captures.push((id, capture));
             }
         }
-        result.update |= self.apply_responses(tree, &shared, &input_captures, ctx);
+        result.dirty |= self.apply_responses(tree, &shared, &input_captures, ctx);
         result
     }
 
@@ -129,12 +129,12 @@ impl CaptureState {
         shared_before: &[NodeId],
         responses: &[(NodeId, PointerCapture)],
         ctx: &mut Context,
-    ) -> UpdateResult {
+    ) -> Dirty {
         if let Some(&(winner, _)) = responses
             .iter()
             .find(|&&(_, capture)| capture == PointerCapture::Exclusive)
         {
-            let mut update = UpdateResult::empty();
+            let mut update = Dirty::empty();
             for &id in shared_before {
                 if id != winner && !responses.contains(&(id, PointerCapture::None)) {
                     update |= notify_if_present(tree, id, WidgetEvent::CaptureLost, ctx);
@@ -155,7 +155,7 @@ impl CaptureState {
                 PointerCapture::Exclusive => unreachable!("exclusive winner handled above"),
             }
         }
-        UpdateResult::empty()
+        Dirty::empty()
     }
 }
 
@@ -255,16 +255,16 @@ impl PointerState {
         tree: &mut Tree,
         new_path: &[NodeId],
         ctx: &mut Context,
-    ) -> UpdateResult {
+    ) -> Dirty {
         if self.hover_path == new_path {
-            return UpdateResult::empty();
+            return Dirty::empty();
         }
         let old_path = std::mem::replace(&mut self.hover_path, new_path.to_vec());
         diff_and_notify_path(
             tree,
             &old_path,
             &self.hover_path,
-            |presence| WidgetEvent::HoverChanged(presence.into_pointer()),
+            WidgetEvent::HoverChanged,
             ctx,
         )
     }
@@ -274,33 +274,28 @@ impl PointerState {
         tree: &mut Tree,
         new_path: &[NodeId],
         ctx: &mut Context,
-    ) -> UpdateResult {
+    ) -> Dirty {
         if self.active_path == new_path {
-            return UpdateResult::empty();
+            return Dirty::empty();
         }
         let old_path = std::mem::replace(&mut self.active_path, new_path.to_vec());
         diff_and_notify_path(
             tree,
             &old_path,
             &self.active_path,
-            |presence| WidgetEvent::ActiveChanged(presence.into_pointer()),
+            WidgetEvent::ActiveChanged,
             ctx,
         )
     }
 
-    fn prune_hover_path(
-        &mut self,
-        tree: &mut Tree,
-        root: NodeId,
-        ctx: &mut Context,
-    ) -> UpdateResult {
+    fn prune_hover_path(&mut self, tree: &mut Tree, root: NodeId, ctx: &mut Context) -> Dirty {
         let valid_len = self
             .hover_path
             .iter()
             .take_while(|&&id| is_live_active_in_subtree(tree, root, id))
             .count();
         if valid_len == self.hover_path.len() {
-            return UpdateResult::empty();
+            return Dirty::empty();
         }
         let new_path = self.hover_path[..valid_len].to_vec();
         self.sync_hover_path(tree, &new_path, ctx)
@@ -311,8 +306,8 @@ impl PointerState {
         tree: &mut Tree,
         root: NodeId,
         ctx: &mut Context,
-    ) -> UpdateResult {
-        let mut update = UpdateResult::empty();
+    ) -> Dirty {
+        let mut update = Dirty::empty();
         self.capture.retain(|id| {
             let active = is_live_active_in_subtree(tree, root, id);
             if !active {
@@ -331,12 +326,7 @@ impl PointerState {
         update
     }
 
-    pub fn sync_hover(
-        &mut self,
-        tree: &mut Tree,
-        root: NodeId,
-        ctx: &mut Context,
-    ) -> UpdateResult {
+    pub fn sync_hover(&mut self, tree: &mut Tree, root: NodeId, ctx: &mut Context) -> Dirty {
         if self.capture.exclusive().is_none() {
             let hit_path = self
                 .position
@@ -355,19 +345,19 @@ impl PointerState {
         root: NodeId,
         action: MouseAction<'_>,
         ctx: &mut Context,
-        on_primary_press: impl FnOnce(&mut Tree, &[NodeId], &mut Context) -> UpdateResult,
-    ) -> InputResult {
+        on_primary_press: impl FnOnce(&mut Tree, &[NodeId], &mut Context) -> Dirty,
+    ) -> InputEffect {
         match action {
             MouseAction::Left => {
                 self.mark_pointer_left();
                 let update = if self.capture.exclusive().is_none() {
                     self.sync_hover_path(tree, &[], ctx)
                 } else {
-                    UpdateResult::empty()
+                    Dirty::empty()
                 };
-                InputResult {
-                    update,
-                    ..InputResult::default()
+                InputEffect {
+                    dirty: update,
+                    ..InputEffect::default()
                 }
             }
             MouseAction::Scroll(ray, event) => {
@@ -385,7 +375,7 @@ impl PointerState {
                 if let Some(ButtonTransition::Released(released)) = pointer_event.button
                     && self.record_button_released(released)
                 {
-                    result.update |= self.sync_active_path(tree, &[], ctx);
+                    result.dirty |= self.sync_active_path(tree, &[], ctx);
                 }
                 result
             }
@@ -399,19 +389,19 @@ impl PointerState {
         cap_id: NodeId,
         event: PointerEvent<'_>,
         ctx: &mut Context,
-    ) -> InputResult {
-        let mut result = InputResult::default();
+    ) -> InputEffect {
+        let mut result = InputEffect::default();
         // Exclusive capture: bypass normal hit-test and hover updates for other widgets.
         if let Some(ButtonTransition::Pressed(pressed)) = event.button {
             self.record_button_pressed(pressed);
             if self.active_path.is_empty()
                 && let Some(path) = active_ancestor_path(tree, root, cap_id)
             {
-                result.update |= self.sync_active_path(tree, &path, ctx);
+                result.dirty |= self.sync_active_path(tree, &path, ctx);
             }
         }
         if let Some(response) = deliver_direct(tree, root, cap_id, event.raw, ctx) {
-            result.update |= response.update;
+            result.dirty |= response.dirty;
             self.capture = match response.capture {
                 PointerCapture::Exclusive => CaptureState::Exclusive(cap_id),
                 PointerCapture::Shared => CaptureState::Shared(vec![cap_id]),
@@ -420,7 +410,7 @@ impl PointerState {
         }
         if self.capture.exclusive().is_none() {
             let hit_path = hit_test_path(tree, root, event.ray, ctx);
-            result.update |= self.sync_hover_path(tree, &hit_path, ctx);
+            result.dirty |= self.sync_hover_path(tree, &hit_path, ctx);
         }
         result
     }
@@ -431,8 +421,8 @@ impl PointerState {
         root: NodeId,
         event: PointerEvent<'_>,
         ctx: &mut Context,
-        on_primary_press: impl FnOnce(&mut Tree, &[NodeId], &mut Context) -> UpdateResult,
-    ) -> InputResult {
+        on_primary_press: impl FnOnce(&mut Tree, &[NodeId], &mut Context) -> Dirty,
+    ) -> InputEffect {
         let hit_path = hit_test_path(tree, root, event.ray, ctx);
         let mut update = self.sync_hover_path(tree, &hit_path, ctx);
         if let Some(ButtonTransition::Pressed(pressed)) = event.button {
@@ -448,12 +438,12 @@ impl PointerState {
         let mut result = self
             .capture
             .dispatch_with_shared_captures(tree, root, &hit_path, event.raw, ctx);
-        result.update |= update;
+        result.dirty |= update;
         result
     }
 
-    pub fn clear_on_window_focus_lost(&mut self, tree: &mut Tree, ctx: &mut Context) -> UpdateResult {
-        let mut update = UpdateResult::empty();
+    pub fn clear_on_window_focus_lost(&mut self, tree: &mut Tree, ctx: &mut Context) -> Dirty {
+        let mut update = Dirty::empty();
         for &cap_id in std::mem::take(&mut self.capture).holders() {
             update |= notify_if_present(tree, cap_id, WidgetEvent::CaptureLost, ctx);
         }

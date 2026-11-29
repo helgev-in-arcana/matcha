@@ -13,12 +13,12 @@ use matcha_better_tree::{
     services::Services,
     tree::Tree,
     widget::{
-        Children, Draw, InputResult, LayoutResult, MeasureChildren, MouseRay, UpdateResult, View,
+        Children, Draw, InputEffect, LayoutEffect, MeasureChildren, MouseRay, Dirty, View,
         Widget,
     },
 };
 use matcha_better_tree_widgets::{
-    AlignItems, ColorRect, Column, Container, AnyView, Image, JustifyContent, Length, ObjectFit,
+    AlignItems, AnyView, ColorRect, Column, Container, Image, JustifyContent, Length, ObjectFit,
     Padding, Row, Sides, Sizing, Wrap,
 };
 use matcha_window::event::device_event::DeviceEvent;
@@ -114,27 +114,23 @@ impl View for WrappableBox {
 impl Widget for WrappableWidget {
     type V = WrappableBox;
 
-    fn update(&mut self, view: &Self::V, _: &mut Context) -> UpdateResult {
+    fn update(&mut self, view: &Self::V, _: &mut Context) -> Dirty {
         if self.min_w == view.min_w
             && self.pref_w == view.pref_w
             && self.line_height == view.line_height
             && self.sizing == view.sizing
         {
-            return UpdateResult::empty();
+            return Dirty::empty();
         }
         self.min_w = view.min_w;
         self.pref_w = view.pref_w;
         self.line_height = view.line_height;
         self.sizing = view.sizing;
-        UpdateResult::LAYOUT
+        Dirty::LAYOUT
     }
 
-    fn sizing(&self) -> Sizing {
-        self.sizing
-    }
-
-    fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputResult {
-        InputResult::default()
+    fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputEffect {
+        InputEffect::default()
     }
 
     fn hit_test(&self, _: Bounds, _: MouseRay, _: &mut Context) -> bool {
@@ -143,7 +139,10 @@ impl Widget for WrappableWidget {
 
     fn measure(&self, c: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
         let inner = self.sizing.content_constraints(c);
-        let width = self.pref_w.min(inner.max_x()).max(self.min_w.min(inner.max_x()));
+        let width = self
+            .pref_w
+            .min(inner.max_x())
+            .max(self.min_w.min(inner.max_x()));
         let lines = (self.pref_w / width.max(1.0)).ceil().max(1.0);
         let height = lines * self.line_height;
         let content = Measured::new(
@@ -154,9 +153,9 @@ impl Widget for WrappableWidget {
         self.sizing.measured(c, content)
     }
 
-    fn layout(&mut self, bounds: Bounds, _: Children<'_>, _: &mut Context) -> LayoutResult {
+    fn layout(&mut self, bounds: Bounds, _: Children<'_>, _: &mut Context) -> LayoutEffect {
         self.log.allocated.lock().unwrap().push(bounds);
-        LayoutResult::Unchanged
+        LayoutEffect::Unchanged
     }
 
     fn render(&self, _: Bounds, _: &mut Context) -> Draw {
@@ -230,7 +229,11 @@ fn stretch_percent_min_max_and_aspect_ratio_resolve_consistently() {
     let stretched = Column::new()
         .width(Length::Px(300.0))
         .child(ColorRect::new(50.0, 20.0).with_key(1))
-        .child(ColorRect::new(50.0, 20.0).width(Length::Px(80.0)).with_key(2));
+        .child(
+            ColorRect::new(50.0, 20.0)
+                .width(Length::Px(80.0))
+                .with_key(2),
+        );
     assert_eq!(
         rects(&f.scene(stretched, WINDOW)),
         vec![[0.0, 0.0, 300.0, 20.0], [0.0, 20.0, 80.0, 20.0]]
@@ -285,8 +288,16 @@ fn align_items_and_align_self_work_in_row_and_column() {
     let col = Column::new()
         .align_items(AlignItems::Start)
         .child(ColorRect::new(100.0, 20.0).with_key(1))
-        .child(ColorRect::new(40.0, 20.0).align_self(AlignItems::End).with_key(2))
-        .child(ColorRect::new(40.0, 20.0).align_self(AlignItems::Center).with_key(3));
+        .child(
+            ColorRect::new(40.0, 20.0)
+                .align_self(AlignItems::End)
+                .with_key(2),
+        )
+        .child(
+            ColorRect::new(40.0, 20.0)
+                .align_self(AlignItems::Center)
+                .with_key(3),
+        );
     assert_eq!(
         rects(&f.scene(col, WINDOW)),
         vec![
@@ -500,26 +511,30 @@ fn leaf_widgets_and_dyn_children_update_sizing_and_preserve_identity() {
                     .aspect_ratio(2.0)
                     .with_key(2),
             )
-            .child(
-                WrappableBox {
-                    key: 3,
-                    min_w: 30.0,
-                    pref_w: 60.0,
-                    line_height: 15.0,
-                    sizing: Sizing::default().height(col_height),
-                    log: Arc::clone(&probe_log),
-                },
-            )
+            .child(WrappableBox {
+                key: 3,
+                min_w: 30.0,
+                pref_w: 60.0,
+                line_height: 15.0,
+                sizing: Sizing::default().height(col_height),
+                log: Arc::clone(&probe_log),
+            })
     };
 
     let s1 = f.scene(make_row(Length::Auto, Length::Auto), WINDOW);
     // Child 1 (Padding) = 20x20 enclosing inner 10x10 at (5,5); Child 2 (Image) = 40x20 at x=20.
-    assert_eq!(rects(&s1), vec![[5.0, 5.0, 10.0, 10.0], [20.0, 0.0, 40.0, 20.0]]);
+    assert_eq!(
+        rects(&s1),
+        vec![[5.0, 5.0, 10.0, 10.0], [20.0, 0.0, 40.0, 20.0]]
+    );
     assert_eq!(probe_log.builds.load(Ordering::Relaxed), 1);
 
     // Re-declared Sizing change takes effect while preserving child identity (no rebuild).
     let s2 = f.scene(make_row(Length::Px(50.0), Length::Px(100.0)), WINDOW);
-    assert_eq!(rects(&s2), vec![[5.0, 5.0, 10.0, 10.0], [100.0, 0.0, 40.0, 20.0]]);
+    assert_eq!(
+        rects(&s2),
+        vec![[5.0, 5.0, 10.0, 10.0], [100.0, 0.0, 40.0, 20.0]]
+    );
     assert_eq!(probe_log.builds.load(Ordering::Relaxed), 1);
     assert_eq!(
         *probe_log.allocated.lock().unwrap().last().unwrap(),

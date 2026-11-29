@@ -6,15 +6,14 @@ use ::image::{DynamicImage, RgbaImage, imageops::FilterType};
 use matcha_better_tree::{
     context::{BuildContext, Context},
     metrics::{Bounds, Constraints, Measured},
-    sizing::Sizing,
     widget::{
-        Children, Draw, InputResult, LayoutResult, MeasureChildren, MouseRay, UpdateResult, View,
-        Widget,
+        Children, Dirty, Draw, InputEffect, LayoutEffect, MeasureChildren, MouseRay, View, Widget,
     },
 };
 use matcha_window::event::device_event::DeviceEvent;
 use render_interface::{PrepareOutputLayout, TextureDescriptor, TextureSource, upload_texture};
 
+use crate::sizing::Sizing;
 use crate::{fixed_bounds, quad};
 
 /// How an image fits the box assigned by its parent.
@@ -125,31 +124,27 @@ struct ImageWidget {
 impl Widget for ImageWidget {
     type V = Image;
 
-    fn update(&mut self, view: &Image, _: &mut Context) -> UpdateResult {
-        let mut update = UpdateResult::empty();
+    fn update(&mut self, view: &Image, _: &mut Context) -> Dirty {
+        let mut update = Dirty::empty();
         if !Arc::ptr_eq(&self.bytes, &view.bytes) {
             self.bytes = Arc::clone(&view.bytes);
             self.decoded.take();
-            update |= UpdateResult::RENDER;
+            update |= Dirty::RENDER;
         }
         if self.fit != view.fit {
             self.fit = view.fit;
-            update |= UpdateResult::RENDER;
+            update |= Dirty::RENDER;
         }
         if self.size != view.size || self.sizing != view.sizing {
             self.size = view.size;
             self.sizing = view.sizing;
-            update |= UpdateResult::LAYOUT;
+            update |= Dirty::LAYOUT;
         }
         update
     }
 
-    fn sizing(&self) -> Sizing {
-        self.sizing
-    }
-
-    fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputResult {
-        InputResult::default()
+    fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputEffect {
+        InputEffect::default()
     }
 
     fn hit_test(&self, _: Bounds, _: MouseRay, _: &mut Context) -> bool {
@@ -167,8 +162,8 @@ impl Widget for ImageWidget {
         self.sizing.measured(constraints, Measured::exact(content))
     }
 
-    fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutResult {
-        LayoutResult::Unchanged
+    fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutEffect {
+        LayoutEffect::Unchanged
     }
 
     fn render(&self, bounds: Bounds, _: &mut Context) -> Draw {

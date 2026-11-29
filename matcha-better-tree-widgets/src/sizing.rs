@@ -1,6 +1,6 @@
 //! CSS-style box sizing vocabulary and resolution helpers: [`Length`], [`AlignItems`], and [`Sizing`].
 
-use crate::metrics::{Bounds, Constraints, Measured, clamp_to_range, sanitize_range};
+use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 
 /// Cross-axis alignment of children inside a container or line. Default matches CSS `stretch`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -47,7 +47,7 @@ impl Length {
     }
 }
 
-/// Intrinsic and flex sizing hints reported by a widget via [`Widget::sizing`](crate::widget::Widget::sizing).
+/// Intrinsic and flex sizing hints.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Sizing {
     pub width: Length,
@@ -225,6 +225,22 @@ impl Sizing {
     pub fn resolve(&self, c: Constraints, content: Bounds) -> Bounds {
         self.measured(c, Measured::exact(content)).preferred
     }
+}
+
+fn sanitize_range(range: [f32; 2]) -> (f32, f32) {
+    let lo = if range[0].is_nan() { 0.0 } else { range[0] };
+    let hi = if range[1].is_nan() {
+        lo
+    } else {
+        range[1].max(lo)
+    };
+    (lo, hi)
+}
+
+fn clamp_to_range(value: f32, range: [f32; 2]) -> f32 {
+    let (lo, hi) = sanitize_range(range);
+    let value = if value.is_nan() { lo } else { value };
+    value.clamp(lo, hi)
 }
 
 #[cfg(test)]

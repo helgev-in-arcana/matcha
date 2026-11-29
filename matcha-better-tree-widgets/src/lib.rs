@@ -2,7 +2,7 @@
 
 use matcha_better_tree::{
     metrics::{Bounds, Constraints},
-    widget::Color,
+    widget::Paint,
 };
 use nalgebra::{Matrix4, Vector3};
 use render_interface::{TextureSource, unit_quad};
@@ -11,16 +11,14 @@ pub mod color_rect;
 pub mod image;
 pub mod layout;
 pub mod padding;
+pub mod sizing;
 
 pub use color_rect::ColorRect;
 pub use image::{Image, ObjectFit};
 pub use layout::{Column, Container, JustifyContent, Row, Wrap};
-pub use matcha_better_tree::{
-    metrics::Measured,
-    sizing::{AlignItems, Length, Sizing},
-    widget::AnyView,
-};
+pub use matcha_better_tree::{metrics::Measured, widget::AnyView};
 pub use padding::Padding;
+pub use sizing::{AlignItems, Length, Sizing};
 
 /// Generate fluent CSS box-sizing builder methods forwarding to a widget's [`Sizing`] field.
 #[macro_export]
@@ -124,8 +122,8 @@ pub(crate) fn bounds_max(a: Bounds, b: Bounds) -> Bounds {
     }
 }
 
-fn quad(texture: TextureSource, offset: [f32; 2], size: [f32; 2]) -> Color {
-    Color {
+fn quad(texture: TextureSource, offset: [f32; 2], size: [f32; 2]) -> Paint {
+    Paint {
         mesh: unit_quad(),
         texture,
         transform: Matrix4::new_translation(&Vector3::new(offset[0], offset[1], 0.0))

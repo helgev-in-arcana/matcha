@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use super::*;
 use crate::app::window_ui::WindowedUi;
-use crate::widget::{Lifecycle, NextPoll, PollInfo, WidgetPhase};
+use crate::widget::{PollEffect, NextPoll, PollInfo, WidgetPhase};
 use crate::window::Window;
 use web_time::Instant;
 
@@ -89,13 +89,13 @@ impl Drop for ItemWidget {
 impl Widget for ItemWidget {
     type V = Item;
 
-    fn update(&mut self, _: &Item, _: &mut Context) -> UpdateResult {
+    fn update(&mut self, _: &Item, _: &mut Context) -> Dirty {
         // A declaration revives an exiting item even if no Active poll runs before its next exit.
         self.exit_at = None;
-        UpdateResult::empty()
+        Dirty::empty()
     }
 
-    fn poll(&mut self, info: PollInfo, ctx: &mut Context) -> Lifecycle {
+    fn poll(&mut self, info: PollInfo, ctx: &mut Context) -> PollEffect {
         self.trace
             .lock()
             .unwrap()
@@ -105,8 +105,8 @@ impl Widget for ItemWidget {
             WidgetPhase::PendingEnter => {
                 let deadline = self.enter_at.unwrap();
                 if deadline <= ctx.frame_time() {
-                    return Lifecycle::Enter {
-                        update: UpdateResult::empty(),
+                    return PollEffect::Enter {
+                        dirty: Dirty::empty(),
                         next_poll: NextPoll::Wait,
                     };
                 }
@@ -117,15 +117,15 @@ impl Widget for ItemWidget {
                 let now = ctx.frame_time();
                 let deadline = *self.exit_at.get_or_insert(now + DELAY);
                 if deadline <= now {
-                    return Lifecycle::FinishExit;
+                    return PollEffect::FinishExit;
                 }
                 NextPoll::WaitUntil(deadline)
             }
-            phase => return phase.default_lifecycle(),
+            phase => return phase.default_effect(),
         };
-        Lifecycle::Keep {
+        PollEffect::Keep {
             next_poll: wake,
-            update: UpdateResult::empty(),
+            dirty: Dirty::empty(),
         }
     }
 
@@ -139,7 +139,7 @@ impl Widget for ItemWidget {
         _: Bounds,
         mut children: Children<'_, Slot>,
         ctx: &mut Context,
-    ) -> LayoutResult {
+    ) -> LayoutEffect {
         let len = children.len();
         assert_eq!(children.is_empty(), len == 0);
         let mut slots = Vec::new();
@@ -150,7 +150,7 @@ impl Widget for ItemWidget {
         });
         assert_eq!(slots.len(), len);
         self.trace.lock().unwrap().layouts.push(slots);
-        LayoutResult::Unchanged
+        LayoutEffect::Unchanged
     }
 
     fn render(&self, _: Bounds, _: &mut Context) -> Draw {
@@ -162,9 +162,9 @@ impl Widget for ItemWidget {
         HitPolicy::OPAQUE
     }
 
-    fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputResult {
+    fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputEffect {
         self.trace.lock().unwrap().inputs += 1;
-        InputResult::default()
+        InputEffect::default()
     }
 }
 
@@ -207,7 +207,7 @@ fn pending_subtree_enters_before_parent_poll_and_only_then_participates() {
 
     let due = env.with_frame_time(now + DELAY);
     let result = poll::poll(&mut tree, due, &mut services);
-    assert!(result.update.contains(UpdateResult::LAYOUT));
+    assert!(result.dirty.contains(Dirty::LAYOUT));
     assert_eq!(result.next_poll, NextPoll::Wait);
     assert_eq!(
         root.trace.lock().unwrap().polls.last(),
@@ -289,7 +289,7 @@ fn retirement_keeps_slot_and_order_blocks_subtree_input_and_discards_subtree_wak
         NextPoll::Wait,
         "the removed grandchild's deadline must not survive"
     );
-    assert!(result.update.contains(UpdateResult::LAYOUT));
+    assert!(result.dirty.contains(Dirty::LAYOUT));
     assert_eq!(departing.lock().unwrap().drops, 1);
     assert_eq!(leaf.lock().unwrap().drops, 1);
     assert_eq!(

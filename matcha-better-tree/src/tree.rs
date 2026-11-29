@@ -6,13 +6,13 @@ pub(crate) mod node;
 pub mod reconcile;
 
 use caches::InvalidatedCaches;
-use mount::AnyWidget;
+use mount::{AnyWidget, ChildLink};
 use node::UiNode;
 
 use crate::arena::{Arena, Id as NodeId};
 use crate::env::EnvMask;
 use crate::metrics::Bounds;
-use crate::widget::{ChildLink, UpdateResult};
+use crate::widget::Dirty;
 
 /// Owns a UI tree of retained widget nodes.
 /// Widget callbacks that panic can leave reconciliation incomplete; discard the tree
@@ -32,7 +32,7 @@ impl Tree {
 
     /// Immediately release selected CPU cache values without changing placement.
     /// Returned Scenes may still share their resources; GPU residency belongs to the renderer.
-    pub fn clear_caches(&mut self, flags: UpdateResult) {
+    pub fn clear_caches(&mut self, flags: Dirty) {
         if !flags.is_empty() {
             for node in self.nodes.values_mut() {
                 node.caches_mut().invalidate(flags);
@@ -93,21 +93,21 @@ impl Tree {
 
     /// Apply a mounted widget's update outside reconciliation. Drawing is local;
     /// measurement and layout propagate to the nearest window boundary or the root.
-    pub(crate) fn invalidate_node(&mut self, id: NodeId, mut flags: UpdateResult) {
+    pub(crate) fn invalidate_node(&mut self, id: NodeId, mut flags: Dirty) {
         let mut current = Some(id);
         while let Some(id) = current {
             let node = self.node_ref_mut(id).expect("live invalidation target");
             node.caches_mut().invalidate(flags);
-            if !flags.contains(UpdateResult::LAYOUT) || node.is_window() {
+            if !flags.contains(Dirty::LAYOUT) || node.is_window() {
                 break;
             }
             current = node.parent();
-            flags = UpdateResult::LAYOUT;
+            flags = Dirty::LAYOUT;
         }
     }
 
     /// Invalidate one scope, stopping at nested window boundaries.
-    pub(crate) fn invalidate_caches_from(&mut self, id: NodeId, flags: UpdateResult) {
+    pub(crate) fn invalidate_caches_from(&mut self, id: NodeId, flags: Dirty) {
         if !flags.is_empty() {
             self.node_ref_mut(id)
                 .expect("live invalidation root")

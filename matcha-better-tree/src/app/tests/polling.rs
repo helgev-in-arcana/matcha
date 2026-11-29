@@ -5,13 +5,13 @@ use matcha_window::application::Application;
 use web_time::Instant;
 
 use super::*;
-use crate::widget::{Lifecycle, NextPoll, PollInfo, WidgetPhase};
+use crate::widget::{PollEffect, NextPoll, PollInfo, WidgetPhase};
 
 struct State {
     next_poll: NextPoll,
     expire_timer_during_build: bool,
-    deadline_update: UpdateResult,
-    update: UpdateResult,
+    deadline_update: Dirty,
+    update: Dirty,
     input_request: Option<NextPoll>,
     polls: Vec<Instant>,
     layouts: Vec<Instant>,
@@ -24,8 +24,8 @@ impl State {
         Arc::new(Mutex::new(Self {
             next_poll,
             expire_timer_during_build: false,
-            deadline_update: UpdateResult::RENDER,
-            update: UpdateResult::empty(),
+            deadline_update: Dirty::RENDER,
+            update: Dirty::empty(),
             input_request: None,
             polls: Vec::new(),
             layouts: Vec::new(),
@@ -58,14 +58,14 @@ impl View for Probe {
 impl Widget for Probe {
     type V = Self;
 
-    fn update(&mut self, view: &Self, _: &mut Context) -> UpdateResult {
+    fn update(&mut self, view: &Self, _: &mut Context) -> Dirty {
         self.clone_from(view);
-        UpdateResult::empty()
+        Dirty::empty()
     }
 
-    fn poll(&mut self, info: PollInfo, ctx: &mut Context) -> Lifecycle {
+    fn poll(&mut self, info: PollInfo, ctx: &mut Context) -> PollEffect {
         if info.phase != WidgetPhase::Active {
-            return info.phase.default_lifecycle();
+            return info.phase.default_effect();
         }
         let now = ctx.frame_time();
         let mut state = self.0.lock().unwrap();
@@ -75,8 +75,8 @@ impl Widget for Probe {
             state.next_poll = NextPoll::Wait;
             update |= state.deadline_update;
         }
-        Lifecycle::Keep {
-            update,
+        PollEffect::Keep {
+            dirty: update,
             next_poll: state.next_poll,
         }
     }
@@ -85,14 +85,14 @@ impl Widget for Probe {
         HitPolicy::OPAQUE
     }
 
-    fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputResult {
+    fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputEffect {
         let mut state = self.0.lock().unwrap();
         let layouts = state.layouts.len();
         state.layouts_at_input.push(layouts);
         if let Some(next) = state.input_request.take() {
             state.next_poll = next;
         }
-        InputResult::default()
+        InputEffect::default()
     }
 
     fn measure(
@@ -104,9 +104,9 @@ impl Widget for Probe {
         crate::metrics::Measured::default()
     }
 
-    fn layout(&mut self, _: Bounds, _: Children<'_>, ctx: &mut Context) -> LayoutResult {
+    fn layout(&mut self, _: Bounds, _: Children<'_>, ctx: &mut Context) -> LayoutEffect {
         self.0.lock().unwrap().layouts.push(ctx.frame_time());
-        LayoutResult::Unchanged
+        LayoutEffect::Unchanged
     }
 
     fn render(&self, _: Bounds, ctx: &mut Context) -> Draw {
@@ -227,7 +227,7 @@ fn shared_deadline_only_requests_redraw_for_the_changed_window() {
     let deadline = Instant::now() + Duration::from_secs(3_600);
     let changed = State::new(NextPoll::WaitUntil(deadline));
     let unchanged = State::new(NextPoll::WaitUntil(deadline));
-    unchanged.lock().unwrap().deadline_update = UpdateResult::empty();
+    unchanged.lock().unwrap().deadline_update = Dirty::empty();
     let (mut app, event_loop) = setup(&[changed.clone(), unchanged.clone()]);
     let windows: [_; 2] = event_loop.created_window_ids().try_into().unwrap();
     let redraw_counts = || windows.map(|id| event_loop.redraw_request_count(id).unwrap());
@@ -278,7 +278,7 @@ fn poll_invalidation_is_applied_before_layout_and_render_with_one_timestamp() {
     let (mut app, event_loop) = setup(&[Arc::clone(&state)]);
     let window = event_loop.created_window_ids()[0];
     app.render(window);
-    state.lock().unwrap().update = UpdateResult::LAYOUT | UpdateResult::RENDER;
+    state.lock().unwrap().update = Dirty::LAYOUT | Dirty::RENDER;
     app.render(window);
     let state = state.lock().unwrap();
     assert_eq!(state.layouts.len(), 2);
@@ -297,7 +297,7 @@ fn input_uses_polled_layout_and_discovers_its_new_deadline() {
     {
         let mut state = state.lock().unwrap();
         assert_eq!(state.layouts.len(), 1);
-        state.update = UpdateResult::LAYOUT;
+        state.update = Dirty::LAYOUT;
         state.input_request = Some(NextPoll::WaitUntil(deadline));
     }
     app.device_event(

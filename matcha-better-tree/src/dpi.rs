@@ -6,6 +6,8 @@ use matcha_window::event::device_event::{
 use matcha_window::window::Window as OsWindow;
 use nalgebra::{Matrix4, Vector3};
 
+use crate::widget::ImeConfig;
+
 pub fn normalize_scale_factor(scale_factor: f64) -> f64 {
     if scale_factor.is_finite() && scale_factor > 0.0 {
         scale_factor
@@ -23,13 +25,12 @@ pub fn logical_size_from_physical(physical_size: [u32; 2], scale_factor: f64) ->
     physical_size.map(|pixels| (f64::from(pixels) / scale) as f32)
 }
 
-pub fn scale_ime_cursor_area(
-    position: [f32; 2],
-    size: [f32; 2],
-    scale_factor: f64,
-) -> ([f32; 2], [f32; 2]) {
+pub fn scale_ime_cursor_area(area: ImeConfig, scale_factor: f64) -> ImeConfig {
     let scale = normalize_scale_factor(scale_factor) as f32;
-    (position.map(|v| v * scale), size.map(|v| v * scale))
+    ImeConfig {
+        position: area.position.map(|v| v * scale),
+        size: area.size.map(|v| v * scale),
+    }
 }
 
 pub fn scale_device_event_to_logical(event: &DeviceEvent, scale_factor: f64) -> DeviceEvent {

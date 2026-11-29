@@ -9,14 +9,14 @@ const COLOR_SMALLVEC: usize = 2;
 /// with ties following the parent's child order.
 #[derive(Clone, Default)]
 pub struct Draw {
-    pub color: SmallVec<[Color; COLOR_SMALLVEC]>,
+    pub color: SmallVec<[Paint; COLOR_SMALLVEC]>,
     /// Coverage applied to this widget's colors and its entire descendant subtree.
     /// Nested coverage multiplies. This is a visual mask, not a pointer hit-test shape.
     pub mask: Option<Mask>,
 }
 
 #[derive(Clone)]
-pub struct Color {
+pub struct Paint {
     pub mesh: render_interface::MeshSource,
     pub texture: render_interface::TextureSource,
     /// Object-local -> widget-local; ancestors' placement is composed during Scene assembly.

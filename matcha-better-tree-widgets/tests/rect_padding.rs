@@ -156,8 +156,8 @@ fn a_replacement_and_its_exiting_predecessor_both_get_their_measured_space() {
     use matcha_better_tree::context::{BuildContext, Context};
     use matcha_better_tree::metrics::Constraints;
     use matcha_better_tree::widget::{
-        Children, Draw, InputResult, LayoutResult, Lifecycle, MeasureChildren, PollInfo,
-        UpdateResult, Widget,
+        Children, Draw, InputEffect, LayoutEffect, PollEffect, MeasureChildren, PollInfo,
+        Dirty, Widget,
     };
     use matcha_window::event::device_event::DeviceEvent;
     use std::sync::{Arc, Mutex};
@@ -179,11 +179,11 @@ fn a_replacement_and_its_exiting_predecessor_both_get_their_measured_space() {
     }
     impl Widget for Retained {
         type V = Self;
-        fn update(&mut self, _: &Self, _: &mut Context) -> UpdateResult {
-            UpdateResult::empty()
+        fn update(&mut self, _: &Self, _: &mut Context) -> Dirty {
+            Dirty::empty()
         }
-        fn poll(&mut self, _: PollInfo, _: &mut Context) -> Lifecycle {
-            Lifecycle::default() // Keep the old key alive during the replacement.
+        fn poll(&mut self, _: PollInfo, _: &mut Context) -> PollEffect {
+            PollEffect::default() // Keep the old key alive during the replacement.
         }
         fn measure(
             &self,
@@ -197,15 +197,15 @@ fn a_replacement_and_its_exiting_predecessor_both_get_their_measured_space() {
                 z: 0.0,
             })
         }
-        fn layout(&mut self, b: Bounds, _: Children<'_>, _: &mut Context) -> LayoutResult {
+        fn layout(&mut self, b: Bounds, _: Children<'_>, _: &mut Context) -> LayoutEffect {
             self.placements
                 .lock()
                 .expect("record placements")
                 .push((self.key, b.x));
-            LayoutResult::Unchanged
+            LayoutEffect::Unchanged
         }
-        fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputResult {
-            InputResult::default()
+        fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputEffect {
+            InputEffect::default()
         }
         fn render(&self, _: Bounds, _: &mut Context) -> Draw {
             Draw::default()
