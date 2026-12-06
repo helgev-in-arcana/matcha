@@ -8,6 +8,7 @@ publish = false
 matcha-better-tree = { path = "../matcha-better-tree", default-features = false }
 matcha-window = { path = "../matcha-window", default-features = false }
 render-interface = { workspace = true, features = ["scene-builder"] }
+utils.workspace = true
 bytemuck.workspace = true
 glyph-cache.workspace = true
 image.workspace = true

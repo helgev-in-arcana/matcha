@@ -10,6 +10,8 @@ mod raster;
 mod style;
 mod widget;
 
+pub(crate) use raster::build_text_paint;
+pub(crate) use style::TextContent;
 pub use engine::{
     ContentWidths, GenericFamily, TextAffinity, TextCursor, TextEngine, TextLayout, TextRect,
 };
