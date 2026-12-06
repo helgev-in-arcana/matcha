@@ -27,5 +27,9 @@ matcha-window = { path = "../matcha-window", default-features = false, features 
 [target.'cfg(not(all(target_arch = "wasm32", target_os = "unknown")))'.dependencies]
 image = { workspace = true, features = ["rayon"] }
 
+[target.'cfg(not(all(target_arch = "wasm32", target_os = "unknown")))'.dev-dependencies]
+matcha-better-tree = { path = "../matcha-better-tree", default-features = false, features = ["winit"] }
+matcha-window = { path = "../matcha-window", default-features = false, features = ["headless", "winit"] }
+
 [lints]
 workspace = true
