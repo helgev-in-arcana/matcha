@@ -8,10 +8,20 @@ publish = false
 matcha-better-tree = { path = "../matcha-better-tree", default-features = false }
 matcha-window = { path = "../matcha-window", default-features = false }
 render-interface = { workspace = true, features = ["scene-builder"] }
+bytemuck.workspace = true
+glyph-cache.workspace = true
 image.workspace = true
 log.workspace = true
 nalgebra.workspace = true
+parley.workspace = true
+swash.workspace = true
 wgpu.workspace = true
+
+[dev-dependencies]
+plain-renderer.workspace = true
+futures.workspace = true
+gpu-utils.workspace = true
+matcha-window = { path = "../matcha-window", default-features = false, features = ["headless"] }
 
 [target.'cfg(not(all(target_arch = "wasm32", target_os = "unknown")))'.dependencies]
 image = { workspace = true, features = ["rayon"] }
