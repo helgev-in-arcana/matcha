@@ -37,6 +37,7 @@ fn with_context(run: impl FnOnce(&UiContext<'_>)) {
     let sender = EventSender::new(sender);
     let registry = DashMap::new();
     let shared = SharedCtx {
+        renderer_factory: &plain_renderer::PlainRendererFactory::new(&gpu_device, &gpu_queue),
         runtime_handle: runtime.handle().clone(),
         event_sender: &sender,
         window_registry: &registry,

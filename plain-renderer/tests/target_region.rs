@@ -164,6 +164,15 @@ fn region(view: &wgpu::TextureView, origin: [u32; 2], size: [u32; 2]) -> Texture
 
 #[test]
 fn moving_resizing_masked_targets_and_failed_preparations_preserve_neighbors() {
+    check_masked_regions(1, 14);
+}
+
+#[test]
+fn multisampled_regions_preserve_neighbors() {
+    check_masked_regions(4, 64);
+}
+
+fn check_masked_regions(sample_count: u32, bytes_per_pixel: u64) {
     let _serial = GPU_LOCK.lock().expect("GPU lock");
     let gpu = gpu();
     let (device, queue) = gpu.context().expect("device");
@@ -232,7 +241,10 @@ fn moving_resizing_masked_targets_and_failed_preparations_preserve_neighbors() {
     scene.phases.push(Phase {
         objects: vec![Object::new(mesh, copied, transform(0., 0., 4., 3.))],
     });
-    let mut renderer = PlainRenderer::new(&device, &queue);
+    let mut renderer = plain_renderer::PlainRendererConfig { sample_count }
+        .bind(gpu.adapter(), &device, &queue)
+        .expect("portable sample count")
+        .create_renderer();
     for origin in [[2, 3], [15, 11]] {
         renderer
             .render(
@@ -253,7 +265,7 @@ fn moving_resizing_masked_targets_and_failed_preparations_preserve_neighbors() {
             }
         });
         assert_eq!(pixels(&device, &queue, &target), expected);
-        assert_eq!(renderer.stats().working_bytes, 8 * 6 * 14);
+        assert_eq!(renderer.stats().working_bytes, 8 * 6 * bytes_per_pixel);
         if origin == [15, 11] {
             assert_eq!(
                 renderer.stats().prepared,
@@ -299,7 +311,7 @@ fn moving_resizing_masked_targets_and_failed_preparations_preserve_neighbors() {
         [32, 64, 128, 128]
     });
     assert_eq!(pixels(&device, &queue, &target), expected);
-    assert_eq!(renderer.stats().working_bytes, 3 * 2 * 14);
+    assert_eq!(renderer.stats().working_bytes, 3 * 2 * bytes_per_pixel);
 
     let fail = Arc::new(AtomicBool::new(true));
     let flag = fail.clone();

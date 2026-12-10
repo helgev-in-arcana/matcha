@@ -409,11 +409,13 @@ impl Component for ShowcaseRoot {
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     use gpu_utils::gpu::{Gpu, GpuDescriptor};
-    use matcha_better_tree::app::App;
+    use matcha_better_tree::app::{App, PlainRendererConfig};
     use matcha_window::adapter::Adapter;
 
     let gpu = futures::executor::block_on(Gpu::new(GpuDescriptor::standard()))?;
-    Adapter::new(App::new(ShowcaseApp::default(), gpu)).run()?;
+    let config = PlainRendererConfig { sample_count: 4 };
+    let app = App::with_renderer_config(ShowcaseApp::default(), gpu, config)?;
+    Adapter::new(app).run()?;
     Ok(())
 }
 

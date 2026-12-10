@@ -36,6 +36,7 @@ use matcha_window::{
     window::{Window as OsWindow, WindowConfig, WindowId},
 };
 use parking_lot::Mutex;
+use plain_renderer::{PlainRendererConfig, UnsupportedSampleCount};
 
 use crate::{
     components::{
@@ -214,6 +215,20 @@ where
     /// Split out so the web can `await` the GPU on its own and then land here,
     /// while native keeps a blocking constructor.
     pub fn from_gpu(model: M, view_fn: F, reducer: R, gpu: Gpu) -> Self {
+        Self::from_gpu_with_sample_count(model, view_fn, reducer, gpu, 1)
+            .expect("single-sample rendering is always supported")
+    }
+
+    /// Creates the app with a fixed MSAA sample count for all its windows.
+    /// Pass `4` for WebGPU multisampling. Returns an error if the GPU cannot
+    /// render with the requested count.
+    pub fn from_gpu_with_sample_count(
+        model: M,
+        view_fn: F,
+        reducer: R,
+        gpu: Gpu,
+        sample_count: u32,
+    ) -> Result<Self, UnsupportedSampleCount> {
         // First-wins statics (T-1): initialise explicitly before any bevy_ecs
         // system (e.g. a future `par_iter`) has a chance to lazily default-init
         // `ComputeTaskPool` to an all-cores pool of its own choosing.
@@ -237,7 +252,10 @@ where
             .context()
             .expect("GPU device/queue available immediately after Gpu::new");
 
-        let core = Arc::new(Mutex::new(GuiRenderer::new(&device, &queue)));
+        let backend = PlainRendererConfig { sample_count }
+            .bind(gpu.adapter(), &device, &queue)?
+            .create_renderer();
+        let core = Arc::new(Mutex::new(GuiRenderer::with_backend(backend)));
 
         let mut world = World::new();
         world.insert_resource(GpuResource { gpu });
@@ -298,7 +316,7 @@ where
                 .in_set(MatchaSet::PreExtract),
         );
 
-        Self {
+        Ok(Self {
             world,
             view_fn,
             reducer,
@@ -313,7 +331,7 @@ where
             #[cfg(web)]
             render_driver: parking_lot::Mutex::new(Box::new(InlineDriver)),
             window_config: None,
-        }
+        })
     }
 
     /// Register systems into [`MatchaSet::PreLayout`] — the stage that settles

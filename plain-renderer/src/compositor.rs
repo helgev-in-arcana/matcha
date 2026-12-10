@@ -56,11 +56,14 @@ impl<'a> From<TextureRegion<'a>> for ImageRef<'a> {
 
 pub(crate) struct Compositor {
     pub(crate) device: wgpu::Device,
+    pub(crate) sample_count: u32,
     layout: wgpu::BindGroupLayout,
     pub(crate) pipeline_layout: wgpu::PipelineLayout,
     pub(crate) shader: wgpu::ShaderModule,
     sampler: wgpu::Sampler,
+    unused_coverage: wgpu::TextureView,
     pub(crate) color_pipeline: wgpu::RenderPipeline,
+    pub(crate) masked_color_pipeline: wgpu::RenderPipeline,
     pub(crate) mask_pipeline: wgpu::RenderPipeline,
     pub(crate) clear_pipeline: wgpu::RenderPipeline,
     pub(crate) outputs: HashMap<wgpu::TextureFormat, wgpu::RenderPipeline>,
@@ -71,7 +74,7 @@ pub(crate) struct Compositor {
     workspace: FrameWorkspace,
 }
 impl Compositor {
-    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, sample_count: u32) -> Self {
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("plain renderer resources"),
             entries: &[
@@ -85,15 +88,15 @@ impl Compositor {
                     },
                     count: None,
                 },
-                texture_binding(1, true),
+                texture_binding(1, true, false),
                 wgpu::BindGroupLayoutEntry {
                     binding: 2,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
-                texture_binding(3, false),
-                texture_binding(4, true),
+                texture_binding(3, false, sample_count > 1),
+                texture_binding(4, true, false),
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -101,27 +104,48 @@ impl Compositor {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
+        // Keep sample-rate shading out of modules used by single-sample devices.
+        let source = if sample_count == 1 {
+            concat!(
+                include_str!("compositor.wgsl"),
+                include_str!("compositor_single.wgsl")
+            )
+        } else {
+            concat!(
+                include_str!("compositor.wgsl"),
+                include_str!("compositor_multisample.wgsl")
+            )
+        };
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("plain renderer compositor"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("compositor.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
         });
-        let color_pipeline = pipeline(
-            device,
-            &pipeline_layout,
-            &shader,
-            COLOR,
-            "color",
-            Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-        );
+        let working_pipeline = |format, fragment, blend| {
+            pipeline(
+                device,
+                &pipeline_layout,
+                &shader,
+                format,
+                fragment,
+                blend,
+                sample_count,
+            )
+        };
+        let source_over = Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
+        let masked_color_pipeline = working_pipeline(COLOR, "masked_color", source_over);
+        // The unmasked MSAA path shades each pixel once, including an initial
+        // image whose texel-center samples must be broadcast to every sample.
+        let color_pipeline = if sample_count == 1 {
+            masked_color_pipeline.clone()
+        } else {
+            working_pipeline(COLOR, "color", source_over)
+        };
         let maximum = wgpu::BlendComponent {
             src_factor: wgpu::BlendFactor::One,
             dst_factor: wgpu::BlendFactor::One,
             operation: wgpu::BlendOperation::Max,
         };
-        let mask_pipeline = pipeline(
-            device,
-            &pipeline_layout,
-            &shader,
+        let mask_pipeline = working_pipeline(
             COVERAGE,
             "mask",
             Some(wgpu::BlendState {
@@ -129,7 +153,7 @@ impl Compositor {
                 alpha: maximum,
             }),
         );
-        let clear_pipeline = pipeline(device, &pipeline_layout, &shader, COVERAGE, "color", None);
+        let clear_pipeline = working_pipeline(COVERAGE, "color", None);
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("plain renderer clamp"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -186,13 +210,35 @@ impl Compositor {
             },
             extent([1, 1]),
         );
+        // Even draws without screen coverage use this layout. Its binding must
+        // have the declared sample type and must not alias the draw attachment.
+        let unused_coverage = if sample_count == 1 {
+            white.view.clone()
+        } else {
+            device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some("plain renderer unused multisampled coverage binding"),
+                    size: extent([1, 1]),
+                    mip_level_count: 1,
+                    sample_count,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: COVERAGE,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                        | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                })
+                .create_view(&Default::default())
+        };
         Self {
             device: device.clone(),
+            sample_count,
             layout,
             pipeline_layout,
             shader,
             sampler,
+            unused_coverage,
             color_pipeline,
+            masked_color_pipeline,
             mask_pipeline,
             clear_pipeline,
             outputs: HashMap::new(),
@@ -239,11 +285,11 @@ impl Compositor {
     pub(crate) fn draw(
         &self,
         frame: &mut DrawFrame,
-        destination: TextureRegion<'_>,
+        destination: &PassTarget,
         pipeline: &wgpu::RenderPipeline,
         mesh: &Mesh,
         image: ImageRef<'_>,
-        mask: &wgpu::TextureView,
+        mask: Option<&wgpu::TextureView>,
         params: Params,
         scissor: Option<[u32; 4]>,
         local: Option<ImageRef<'_>>,
@@ -260,6 +306,7 @@ impl Compositor {
             .bytes
             .extend_from_slice(bytemuck::bytes_of(&gpu_params));
         frame.storage.bytes.resize(offset + frame.stride, 0);
+        let mask = mask.unwrap_or(&self.unused_coverage);
         let key = (image.view.clone(), mask.clone(), local.view.clone());
         let generation = frame.storage.generation;
         let created = &mut frame.storage.bind_groups_created;
@@ -299,15 +346,10 @@ impl Compositor {
         });
         entry.generation = generation;
         let group = entry.group.clone();
-        let destination = PassTarget::from(destination);
-        if frame
-            .destination
-            .as_ref()
-            .is_some_and(|previous| previous != &destination)
-        {
+        if frame.destination.as_ref() != Some(destination) {
             flush(frame);
+            frame.destination = Some(destination.clone());
         }
-        frame.destination = Some(destination);
         frame.storage.pending.push(DrawCall {
             pipeline: pipeline.clone(),
             group,
@@ -333,10 +375,18 @@ pub(crate) struct DrawFrame {
 /// Owned attachment metadata for a pending batch. Work surfaces use origin zero;
 /// the final output uses the caller's region. Changing either view or rectangle
 /// starts a new pass, keeping viewport and scissor state coherent for the batch.
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 pub(crate) struct PassTarget {
     view: wgpu::TextureView,
     rect: [u32; 4],
+}
+impl PassTarget {
+    pub(crate) fn whole(view: &wgpu::TextureView, [width, height]: [u32; 2]) -> Self {
+        Self {
+            view: view.clone(),
+            rect: [0, 0, width, height],
+        }
+    }
 }
 impl From<TextureRegion<'_>> for PassTarget {
     fn from(region: TextureRegion<'_>) -> Self {
@@ -388,6 +438,9 @@ pub(crate) struct DrawCall {
     pub(crate) scissor: Option<[u32; 4]>,
 }
 pub(crate) fn flush(frame: &mut DrawFrame) {
+    flush_resolving(frame, None);
+}
+pub(crate) fn flush_resolving(frame: &mut DrawFrame, resolve: Option<&wgpu::TextureView>) {
     let Some(destination) = frame.destination.take() else {
         return;
     };
@@ -395,7 +448,7 @@ pub(crate) fn flush(frame: &mut DrawFrame) {
     let attachments = [Some(wgpu::RenderPassColorAttachment {
         view: &destination.view,
         depth_slice: None,
-        resolve_target: None,
+        resolve_target: resolve,
         ops: wgpu::Operations {
             load: wgpu::LoadOp::Load,
             store: wgpu::StoreOp::Store,
@@ -440,12 +493,13 @@ pub(crate) fn flush(frame: &mut DrawFrame) {
 pub(crate) fn clear(
     encoder: &mut wgpu::CommandEncoder,
     view: &wgpu::TextureView,
+    resolve: Option<&wgpu::TextureView>,
     color: wgpu::Color,
 ) {
     let attachments = [Some(wgpu::RenderPassColorAttachment {
         view,
         depth_slice: None,
-        resolve_target: None,
+        resolve_target: resolve,
         ops: wgpu::Operations {
             load: wgpu::LoadOp::Clear(color),
             store: wgpu::StoreOp::Store,
@@ -457,14 +511,18 @@ pub(crate) fn clear(
         ..Default::default()
     });
 }
-pub(crate) fn texture_binding(binding: u32, filterable: bool) -> wgpu::BindGroupLayoutEntry {
+fn texture_binding(
+    binding: u32,
+    filterable: bool,
+    multisampled: bool,
+) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
         visibility: wgpu::ShaderStages::FRAGMENT,
         ty: wgpu::BindingType::Texture {
             sample_type: wgpu::TextureSampleType::Float { filterable },
             view_dimension: wgpu::TextureViewDimension::D2,
-            multisampled: false,
+            multisampled,
         },
         count: None,
     }
@@ -476,6 +534,7 @@ pub(crate) fn pipeline(
     format: wgpu::TextureFormat,
     fragment: &str,
     blend: Option<wgpu::BlendState>,
+    sample_count: u32,
 ) -> wgpu::RenderPipeline {
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("plain renderer pipeline"),
@@ -502,7 +561,10 @@ pub(crate) fn pipeline(
         }),
         primitive: Default::default(),
         depth_stencil: None,
-        multisample: Default::default(),
+        multisample: wgpu::MultisampleState {
+            count: sample_count,
+            ..Default::default()
+        },
         multiview_mask: None,
         cache: None,
     })

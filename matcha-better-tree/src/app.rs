@@ -5,6 +5,7 @@ use matcha_window::adapter::{ControlFlow, EventLoop, EventLoopProxy};
 use matcha_window::application::Application;
 use matcha_window::event::{device_event::DeviceEvent, window_event::WindowEvent};
 use matcha_window::window::{Window as OsWindow, WindowId};
+pub use plain_renderer::{PlainRendererConfig, UnsupportedSampleCount};
 use web_time::Instant;
 
 use crate::widget::lifecycle::Dirty;
@@ -54,14 +55,34 @@ impl<M: Model + utils::MaybeSendSync + 'static> App<M> {
     /// # Panics
     /// On native targets, panics if the Tokio runtime cannot be created.
     pub fn new(model: M, gpu: Gpu) -> Self {
-        Self {
+        Self::with_renderer_config(model, gpu, PlainRendererConfig::default())
+            .expect("the default renderer uses one sample per pixel")
+    }
+
+    /// Uses the supplied configuration for the renderer shared by all app windows.
+    /// The configuration is validated against `gpu` before the app opens any windows.
+    ///
+    /// ```no_run
+    /// # use gpu_utils::gpu::Gpu;
+    /// # use matcha_better_tree::app::{App, PlainRendererConfig, UnsupportedSampleCount, model::Model};
+    /// # fn start<M: Model + utils::MaybeSendSync + 'static>(model: M, gpu: Gpu) -> Result<App<M>, UnsupportedSampleCount> {
+    /// let config = PlainRendererConfig { sample_count: 4 };
+    /// App::with_renderer_config(model, gpu, config)
+    /// # }
+    /// ```
+    pub fn with_renderer_config(
+        model: M,
+        gpu: Gpu,
+        config: PlainRendererConfig,
+    ) -> Result<Self, UnsupportedSampleCount> {
+        Ok(Self {
             model,
             ui: WindowedUi::new(),
             request: None,
-            presentation: Presentation::new(gpu),
+            presentation: Presentation::new(gpu, config)?,
             active_schedule: None,
             runtime: Runtime::new(),
-        }
+        })
     }
 
     fn with_model_context(&mut self, callback: impl FnOnce(&mut M, &ModelContext<'_>)) {

@@ -9,8 +9,10 @@
 //!
 //! Source images support R8Unorm, Rgba8Unorm, Rgba8UnormSrgb and Rgba16Float.
 //! Destinations additionally support Bgra8Unorm/Bgra8UnormSrgb, but not R8Unorm.
-//! The working colour image uses Rgba16Float; coverage uses R8Unorm. No optional
-//! device features are required. Final destinations are rectangular regions of
+//! The working colour image uses Rgba16Float; coverage uses R8Unorm.
+//! [`PlainRendererConfig`] enables MSAA on these working surfaces. The default
+//! single-sample mode and WebGPU's 4× mode need no optional device features.
+//! Final destinations are rectangular regions of
 //! single-layer/mip/sample 2D views. Composition and snapshots use region-local
 //! coordinates; only the final output is offset into the destination texture.
 //! Unsupported descriptors fail before source callbacks run.
@@ -26,11 +28,13 @@
 //! A renderer must be recreated when its device is replaced;
 //! providers capturing device-specific pipelines must also recreate those captures.
 mod compositor;
+mod config;
 mod frame;
 mod plan;
 mod resources;
 mod validation;
 use compositor::Compositor;
+pub use config::{PlainRendererConfig, PlainRendererFactory, UnsupportedSampleCount};
 use frame::Surfaces;
 use render_interface::*;
 use resources::ResourceStore;
@@ -95,7 +99,8 @@ pub struct RenderStats {
     /// Render passes containing compositor draws; attachment-only clears are excluded.
     pub draw_batches: usize,
     pub mask_passes: usize,
-    /// Backend snapshot materializations; zero for this ordered eager backend.
+    /// Extra image copies for phase snapshots. Resolving an MSAA attachment
+    /// in its render pass does not require a copy.
     pub snapshot_copies: usize,
     /// Logical resident content, excluding page slack and temporary outputs.
     pub cache_bytes: u64,
@@ -133,11 +138,20 @@ pub struct PlainRenderer {
     stats: RenderStats,
 }
 impl PlainRenderer {
+    /// Creates a single-sample renderer. Use [`PlainRendererConfig`] to select MSAA.
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+        Self::from_device(device, queue, PlainRendererConfig::default())
+    }
+
+    fn from_device(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        config: PlainRendererConfig,
+    ) -> Self {
         Self {
             device: device.clone(),
             queue: queue.clone(),
-            compositor: Compositor::new(device, queue),
+            compositor: Compositor::new(device, queue, config.sample_count),
             resources: ResourceStore::new(device),
             preparation: plan::FramePlan::default(),
             surfaces: None,
@@ -230,7 +244,11 @@ impl PlainRenderer {
         }
         let size = target.region.size();
         if self.surfaces.as_ref().is_none_or(|s| s.size != size) {
-            self.surfaces = Some(Surfaces::new(&self.device, size));
+            self.surfaces = Some(Surfaces::new(
+                &self.device,
+                size,
+                self.compositor.sample_count,
+            ));
         }
         let result = frame::encode(
             &self.device,
@@ -281,10 +299,7 @@ impl PlainRenderer {
         self.stats.over_budget_bytes = self.resources.over_budget_bytes();
         self.stats.cache_bytes = self.resources.cache_bytes();
         self.stats.placement = self.resources.placement_stats();
-        self.stats.working_bytes = self
-            .surfaces
-            .as_ref()
-            .map_or(0, |s| u64::from(s.size[0]) * u64::from(s.size[1]) * 14);
+        self.stats.working_bytes = self.surfaces.as_ref().map_or(0, |s| s.working_bytes);
         self.stats.parameter_bytes = self
             .compositor
             .parameter_buffer

@@ -27,6 +27,7 @@ use matcha_window::window::WindowId;
 use component::{Component, ComponentPod};
 use context::{AppContext, EventReceiver, EventSender, SharedCtx, UiContext};
 use gpu_utils::gpu::{Gpu, GpuDescriptor, GpuError};
+use plain_renderer::{PlainRendererConfig, PlainRendererFactory, UnsupportedSampleCount};
 use runtime::{JoinHandle, Runtime, RuntimeHandle};
 use shared_buffer::BufferContext;
 use widget::{View, WidgetPod, WidgetUpdateError};
@@ -42,6 +43,7 @@ pub struct UiTree<C: Component> {
 
     /// GPU device / queue / instance. Wrapped in Arc so render tasks can share it.
     gpu: Arc<Gpu>,
+    renderer_factory: PlainRendererFactory,
 
     root: ComponentPod<C>,
 
@@ -77,7 +79,20 @@ pub struct UiTree<C: Component> {
 impl<C: Component> UiTree<C> {
     /// Creates a `UiTree` with an already-initialised `Gpu`.
     pub fn new(root: C, gpu: Gpu) -> Self {
-        Self::with_runtime(root, gpu, Runtime::new())
+        Self::with_sample_count(root, gpu, 1).expect("single-sample rendering is always supported")
+    }
+
+    /// Creates the app with a fixed MSAA sample count for every window renderer.
+    /// Pass `4` for WebGPU multisampling. Returns an error if the GPU cannot
+    /// render with the requested count.
+    pub fn with_sample_count(
+        root: C,
+        gpu: Gpu,
+        sample_count: u32,
+    ) -> Result<Self, UnsupportedSampleCount> {
+        let (device, queue) = gpu.context().expect("new GPU has a device and queue");
+        let factory = PlainRendererConfig { sample_count }.bind(gpu.adapter(), &device, &queue)?;
+        Ok(Self::with_runtime(root, gpu, Runtime::new(), factory))
     }
 
     /// Creates a `UiTree` from a `GpuDescriptor`, initialising GPU and runtime internally.
@@ -88,7 +103,9 @@ impl<C: Component> UiTree<C> {
     pub fn new_with_descriptor(root: C, desc: GpuDescriptor) -> Result<Self, GpuError> {
         let runtime = Runtime::new();
         let gpu = runtime.block_on(Gpu::new(desc))?;
-        Ok(Self::with_runtime(root, gpu, runtime))
+        let (device, queue) = gpu.context().expect("new GPU has a device and queue");
+        let factory = PlainRendererFactory::new(&device, &queue);
+        Ok(Self::with_runtime(root, gpu, runtime, factory))
     }
 
     /// Creates the native application with the standard WebGPU feature set.
@@ -98,11 +115,17 @@ impl<C: Component> UiTree<C> {
         Self::new_with_descriptor(root, GpuDescriptor::standard())
     }
 
-    fn with_runtime(root: C, gpu: Gpu, runtime: Runtime) -> Self {
+    fn with_runtime(
+        root: C,
+        gpu: Gpu,
+        runtime: Runtime,
+        renderer_factory: PlainRendererFactory,
+    ) -> Self {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
 
         Self {
             runtime,
+            renderer_factory,
             gpu: Arc::new(gpu),
             root: ComponentPod::new(None, root),
             widget_pod: Mutex::new(None),
@@ -136,6 +159,7 @@ impl<C: Component> UiTree<C> {
 
         let shared = SharedCtx {
             runtime_handle: self.runtime_handle(),
+            renderer_factory: &self.renderer_factory,
             event_sender: &self.event_sender,
             window_registry: &self.window_registry,
             gpu_instance,
@@ -316,6 +340,7 @@ impl<C: Component> Application for UiTree<C> {
 
             // Clone Arcs to move into the spawned task.
             let gpu = Arc::clone(&self.gpu);
+            let renderer_factory = self.renderer_factory.clone();
             let window_registry = Arc::clone(&self.window_registry);
             let event_sender = self.event_sender.clone();
             let runtime_handle = self.runtime_handle();
@@ -331,6 +356,7 @@ impl<C: Component> Application for UiTree<C> {
                     };
                     let shared = SharedCtx {
                         runtime_handle,
+                        renderer_factory: &renderer_factory,
                         event_sender: &event_sender,
                         window_registry: &window_registry,
                         gpu_instance,
@@ -386,6 +412,7 @@ impl<C: Component> Application for UiTree<C> {
 
             let shared = SharedCtx {
                 runtime_handle: self.runtime_handle(),
+                renderer_factory: &self.renderer_factory,
                 event_sender: &self.event_sender,
                 window_registry: &self.window_registry,
                 gpu_instance,
@@ -428,6 +455,7 @@ impl<C: Component> Application for UiTree<C> {
 
                 let shared = SharedCtx {
                     runtime_handle: self.runtime_handle(),
+                    renderer_factory: &self.renderer_factory,
                     event_sender: &self.event_sender,
                     window_registry: &self.window_registry,
                     gpu_instance,

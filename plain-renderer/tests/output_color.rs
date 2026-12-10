@@ -114,6 +114,12 @@ fn close(actual: &[u8], expected: [u8; 4]) {
 
 #[test]
 fn linear_srgb_and_reinterpreted_outputs_preserve_their_numeric_and_alpha_contract() {
+    for sample_count in [1, 4] {
+        check_output_colors(sample_count);
+    }
+}
+
+fn check_output_colors(sample_count: u32) {
     let gpu = futures::executor::block_on(Gpu::new(GpuDescriptor {
         backends: match std::env::var("MATCHA_TEST_BACKEND").as_deref() {
             Ok("vulkan") => wgpu::Backends::VULKAN,
@@ -125,7 +131,10 @@ fn linear_srgb_and_reinterpreted_outputs_preserve_their_numeric_and_alpha_contra
     .expect("real GPU required for colour encoding proof");
     let (device, queue) = gpu.context().expect("GPU ready");
     let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
-    let mut renderer = PlainRenderer::new(&device, &queue);
+    let mut renderer = plain_renderer::PlainRendererConfig { sample_count }
+        .bind(gpu.adapter(), &device, &queue)
+        .expect("portable sample count")
+        .create_renderer();
     let mut scene = Scene::default();
     let mesh = scene
         .resources

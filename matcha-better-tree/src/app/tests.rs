@@ -128,6 +128,13 @@ impl Counter {
     }
 }
 
+#[test]
+fn app_validates_the_supplied_renderer_config() {
+    let (model, _events) = Counter::new();
+    let config = super::PlainRendererConfig { sample_count: 3 };
+    assert!(App::with_renderer_config(model, noop_gpu(), config).is_err());
+}
+
 impl Model for Counter {
     fn view(&mut self, ctx: &ModelContext<'_>) -> impl View {
         for action in self.pending.get_mut().unwrap().try_iter() {

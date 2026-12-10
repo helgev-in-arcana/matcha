@@ -5,7 +5,7 @@
 //! the fixed contract. They document those boundaries; they do not make invalid
 //! GPU commands or stale content IDs supported renderer inputs.
 use gpu_utils::gpu::{Gpu, GpuDescriptor};
-use plain_renderer::{PlainRenderer, PlainTarget};
+use plain_renderer::{PlainRenderer, PlainRendererConfig, PlainTarget};
 use render_interface::*;
 use std::sync::{
     Arc, Mutex, MutexGuard,
@@ -13,6 +13,8 @@ use std::sync::{
 };
 #[path = "../examples/support/effects.rs"]
 mod effects;
+#[path = "scene_contract/msaa.rs"]
+mod msaa;
 #[path = "../examples/support/private_3d.rs"]
 mod private_3d;
 #[path = "../examples/support/sources.rs"]
@@ -147,12 +149,30 @@ fn render(
 
 #[test]
 fn real_gpu_scene_contract() {
+    check_scene_contract(1);
+}
+
+#[test]
+fn multisampled_scene_contract() {
+    check_scene_contract(4);
+}
+
+fn check_scene_contract(sample_count: u32) {
     let _serial = gpu_test_lock();
     let gpu = futures::executor::block_on(Gpu::new(gpu_descriptor())).expect("real GPU required");
     eprintln!("Scene contract adapter: {:?}", gpu.adapter().get_info());
     let (device, queue) = gpu.context().expect("initialized GPU");
     let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
-    let mut renderer = PlainRenderer::new(&device, &queue);
+    let bind =
+        |sample_count| PlainRendererConfig { sample_count }.bind(gpu.adapter(), &device, &queue);
+    assert!(bind(3).is_err());
+    assert!(
+        bind(8).is_err(),
+        "native sample counts require a feature enabled on the device"
+    );
+    let mut renderer = bind(sample_count)
+        .expect("portable sample count")
+        .create_renderer();
     let target = output(&device);
     let mut scene = Scene::default();
     let quad = scene
@@ -257,6 +277,17 @@ fn real_gpu_scene_contract() {
         pixels(&device, &queue, &target),
         "mask mesh silhouette equals drawable mesh silhouette"
     );
+    // Coincident binary clips cover exactly the original samples, even at a diagonal.
+    scene.pixel_masks.push(PixelMask {
+        parent: Some(PixelMaskIndex(0)),
+        ..scene.pixel_masks[0].clone()
+    });
+    scene.phases[0].objects[0] = Object {
+        mask: Some(PixelMaskIndex(1)),
+        ..Object::new(triangle, red, rect(0., 0., 64., 64.))
+    };
+    render(&mut renderer, &scene, &target, [64., 64.]);
+    assert_eq!(triangle_pixels, pixels(&device, &queue, &target));
 
     // CPU generator counts, pool-only definitions, phase snapshot and first-use.
     let calls = Arc::new(AtomicUsize::new(0));
@@ -1318,27 +1349,24 @@ struct VsOut {
             min_filter: wgpu::FilterMode::Nearest,
             ..Default::default()
         });
-        let group = c
-            .gpu
-            .device
-            .create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("per-object backdrop"),
-                layout: &pipeline.get_bind_group_layout(0),
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: buffer.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(c.gpu.snapshot.view()),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::Sampler(&sampler),
-                    },
-                ],
-            });
+        let group = c.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("per-object backdrop"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(c.gpu.snapshot.view()),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&sampler),
+                },
+            ],
+        });
         let mut pass = c.target.region.begin_render_pass(
             &mut c.gpu,
             RegionRenderPassDescriptor {

@@ -2,7 +2,7 @@
 
 use gpu_utils::gpu::Gpu;
 use matcha_window::window::{Window, WindowConfig, WindowError};
-use plain_renderer::{PlainRenderer, PlainTarget};
+use plain_renderer::{PlainRenderer, PlainRendererConfig, PlainTarget, UnsupportedSampleCount};
 use render_interface::{Scene, TextureRegion};
 
 pub(super) struct Presentation {
@@ -13,9 +13,11 @@ pub(super) struct Presentation {
 }
 
 impl Presentation {
-    pub fn new(gpu: Gpu) -> Self {
+    pub fn new(gpu: Gpu, config: PlainRendererConfig) -> Result<Self, UnsupportedSampleCount> {
         let (device, queue) = gpu.context().expect("new GPU has a device and queue");
-        let renderer = PlainRenderer::new(&device, &queue);
+        let renderer = config
+            .bind(gpu.adapter(), &device, &queue)?
+            .create_renderer();
         let surface_config = WindowConfig::default().surface_config;
         // Web uses matcha-window's canvas format and its corresponding sRGB render view.
         #[cfg(not(web))]
@@ -23,12 +25,12 @@ impl Presentation {
             format: gpu.preferred_surface_format(),
             ..surface_config
         };
-        Self {
+        Ok(Self {
             instance: gpu.instance().clone(),
             device,
             renderer,
             surface_config,
-        }
+        })
     }
 
     pub fn surface_config(&self) -> &wgpu::SurfaceConfiguration {
