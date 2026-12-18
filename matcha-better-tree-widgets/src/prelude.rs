@@ -1,17 +1,29 @@
-//! Convenient re-exports of commonly used layout, visual, metrics, and interaction types.
+//! Convenient re-exports of commonly used layout, visual, metrics, interaction, and control types.
 //!
 //! Importing `matcha_better_tree_widgets::prelude::*` brings all core views, descriptors,
-//! and postfix extension traits ([`LayoutExt`], [`ModelExt`], [`FunctionExt`], and
-//! [`EventSenderExt`]) into scope without ambiguous names.
+//! standard controls, and postfix extension traits ([`LayoutExt`], [`ModelExt`],
+//! [`FunctionExt`], and [`EventSenderExt`]) into scope without ambiguous names.
 
+pub use crate::control::{
+    Accordion, AccordionItem, AccordionStyle, Alert, AlertStyle, AlertVariant, Badge, BadgeStyle,
+    BadgeVariant, Button, ButtonStyle, ButtonVariant, Card, CardStyle, CheckState, Checkbox,
+    CheckboxStyle, Collapsible, CollapsibleStyle, ControlPalette, Field, FieldStyle, ListBox,
+    ListBoxItem, ListBoxStyle, Meter, MeterStyle, MeterVariant, NumberInput, NumberInputStyle,
+    RadioGroup, RadioGroupStyle, RadioOption, RangeSlider, RangeSliderStyle, ScrollArea, Scrollbar,
+    ScrollbarStyle, SegmentOption, SegmentedControl, SegmentedControlStyle, Separator,
+    SeparatorStyle, Slider, SliderStyle, SortDirection, Spinner, SpinnerStyle, SplitPane,
+    SplitPaneStyle, Switch, SwitchStyle, TabItem, Table, TableColumn, TableRow, TableStyle, Tabs,
+    TabsStyle, TextField, TextFieldStyle, ToggleButton, ToggleButtonStyle, TreeNode, TreeView,
+    TreeViewStyle,
+};
 pub use crate::function::{
     ClickArea, ClickEvent, ClickState, DragArea, DragEvent, DragState, EventSenderExt,
     FocusChange, FunctionExt, HoverArea, HoverState, KeyArea, KeyState, ScrollAxis,
     ScrollMetrics, ScrollOffset, ScrollState, ScrollView, TextInput, TextSelection, TextState,
 };
 pub use crate::layout::{
-    Align, Empty, Flex, FlexItem, FlexSizing, LayoutExt, Padding, SizedBox, Stack, StackItem,
-    StackPlacement, Transform, column, row,
+    Align, AspectRatio, Empty, Flex, FlexItem, FlexSizing, Grid, GridItem, LayoutExt, Padding,
+    SizedBox, Stack, StackItem, StackPlacement, TrackSize, Transform, Wrap, column, row,
 };
 pub use crate::metrics::{
     Alignment, Axis, AxisAlign, CrossAlign, EdgeInsets, Length, MainAlign,

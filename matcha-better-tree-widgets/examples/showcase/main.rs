@@ -5,9 +5,10 @@
 //!
 //! Keyboard shortcuts:
 //! - `Alt+0`: show all sections
-//! - `Alt+1`..`Alt+4`: jump to Layout / Model / Interact / TextInput
+//! - `Alt+1`..`Alt+5`: jump to Layout / Model / Interact / TextInput / Controls
 //! - `Home` or `Alt+Home`: scroll back to the top
 
+mod sec_controls;
 mod sec_interact;
 mod sec_layout;
 mod sec_model;
@@ -31,15 +32,17 @@ enum ShowcaseTab {
     Model,
     Interact,
     TextInput,
+    Controls,
 }
 
 impl ShowcaseTab {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::All,
         Self::Layout,
         Self::Model,
         Self::Interact,
         Self::TextInput,
+        Self::Controls,
     ];
 
     const fn label(self) -> &'static str {
@@ -49,16 +52,18 @@ impl ShowcaseTab {
             Self::Model => "Model",
             Self::Interact => "Interact",
             Self::TextInput => "TextInput",
+            Self::Controls => "Controls",
         }
     }
 
     const fn status_badge(self) -> (&'static str, Color) {
         match self {
-            Self::All => ("ALL · 4 SECTIONS", theme::ACCENT),
+            Self::All => ("ALL · 5 SECTIONS", theme::ACCENT),
             Self::Layout => ("LAYOUT", theme::CYAN),
             Self::Model => ("MODEL & VISUALS", theme::PURPLE),
             Self::Interact => ("INTERACTION", theme::SUCCESS),
             Self::TextInput => ("TEXT INPUT", theme::WARNING),
+            Self::Controls => ("CONTROLS", theme::INFO),
         }
     }
 }
@@ -100,7 +105,7 @@ impl Model for ShowcaseApp {
     }
 }
 
-/// Root component holding section filter tabs, shared page scroll state, and all 4 section pods.
+/// Root component holding section filter tabs, shared page scroll state, and all 5 section pods.
 struct ShowcaseRoot {
     active_tab: ShowcaseTab,
     page_scroll: ScrollState,
@@ -109,6 +114,7 @@ struct ShowcaseRoot {
     model_pod: ComponentPod<sec_model::ModelSection>,
     interact_pod: ComponentPod<sec_interact::InteractSection>,
     text_input_pod: ComponentPod<sec_text_input::TextInputSection>,
+    controls_pod: ComponentPod<sec_controls::ControlsSection>,
 }
 
 impl Default for ShowcaseRoot {
@@ -127,6 +133,7 @@ impl ShowcaseRoot {
             model_pod: ComponentPod::new(sec_model::ModelSection::default()),
             interact_pod: ComponentPod::new(sec_interact::InteractSection::default()),
             text_input_pod: ComponentPod::new(sec_text_input::TextInputSection::default()),
+            controls_pod: ComponentPod::new(sec_controls::ControlsSection::default()),
         }
     }
 
@@ -145,6 +152,7 @@ impl ShowcaseRoot {
             Code::Digit2 => return Some(ShowcaseMsg::SelectTab(ShowcaseTab::Model)),
             Code::Digit3 => return Some(ShowcaseMsg::SelectTab(ShowcaseTab::Interact)),
             Code::Digit4 => return Some(ShowcaseMsg::SelectTab(ShowcaseTab::TextInput)),
+            Code::Digit5 => return Some(ShowcaseMsg::SelectTab(ShowcaseTab::Controls)),
             _ => {}
         }
         match key.logical_key() {
@@ -153,6 +161,7 @@ impl ShowcaseRoot {
             Key::Character(c) if c == "2" => Some(ShowcaseMsg::SelectTab(ShowcaseTab::Model)),
             Key::Character(c) if c == "3" => Some(ShowcaseMsg::SelectTab(ShowcaseTab::Interact)),
             Key::Character(c) if c == "4" => Some(ShowcaseMsg::SelectTab(ShowcaseTab::TextInput)),
+            Key::Character(c) if c == "5" => Some(ShowcaseMsg::SelectTab(ShowcaseTab::Controls)),
             Key::Named(NamedKey::Home) => Some(ShowcaseMsg::ScrollToTop),
             _ => None,
         }
@@ -184,7 +193,7 @@ impl ShowcaseRoot {
             .gap(10.0)
             .cross_align(CrossAlign::Center)
             .child(
-                Text::new("Alt+0..4 Tabs · Home Top")
+                Text::new("Alt+0..5 Tabs · Home Top")
                     .style(theme::caption_style())
                     .wrap(TextWrap::NoWrap),
             )
@@ -286,6 +295,11 @@ impl ShowcaseRoot {
                         SizedBox::new(self.text_input_pod.view(ctx))
                             .width(Length::FULL)
                             .key(4),
+                    )
+                    .child(
+                        SizedBox::new(self.controls_pod.view(ctx))
+                            .width(Length::FULL)
+                            .key(5),
                     );
             }
             ShowcaseTab::Layout => {
@@ -314,6 +328,13 @@ impl ShowcaseRoot {
                     SizedBox::new(self.text_input_pod.view(ctx))
                         .width(Length::FULL)
                         .key(4),
+                );
+            }
+            ShowcaseTab::Controls => {
+                stack = stack.child(
+                    SizedBox::new(self.controls_pod.view(ctx))
+                        .width(Length::FULL)
+                        .key(5),
                 );
             }
         }
@@ -597,6 +618,7 @@ mod tests {
             (Code::Digit2, Key::Character("2".into()), true),
             (Code::Digit3, Key::Character("3".into()), true),
             (Code::Digit4, Key::Character("4".into()), true),
+            (Code::Digit5, Key::Character("5".into()), true),
             (Code::Digit0, Key::Character("0".into()), true),
             (Code::Home, Key::Named(NamedKey::Home), false),
         ];

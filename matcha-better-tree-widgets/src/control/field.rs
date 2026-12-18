@@ -1,0 +1,805 @@
+//! Generic form-field wrapper ([`Field`] and [`FieldStyle`]).
+//!
+//! `Field<V>` composes an optional top label (with an optional required `*` indicator),
+//! any inner control `V`, and an optional bottom helper or error caption. Each slot carries
+//! an explicit sibling reconciliation key so toggling labels, helper captions, or validation
+//! errors never remounts the wrapped control or drops its focus or internal state.
+
+use std::fmt;
+use std::marker::PhantomData;
+use std::sync::OnceLock;
+
+use matcha_better_tree::context::{BuildContext, Context};
+use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
+use matcha_better_tree::tree::reconcile::DeclContext;
+use matcha_better_tree::widget::{
+    Children, Dirty, Draw, LayoutEffect, MeasureChildren, View, Widget,
+};
+use nalgebra::{Matrix4, Vector3};
+
+use crate::metrics::{sanitize_limit, sanitize_measured, sanitize_non_negative, sanitize_range};
+use crate::model::{Color, Text, TextSpan, TextStyle};
+
+use super::style::{ControlPalette, caption_text_style, label_text_style};
+
+const FIELD_LABEL_KEY: u64 = 1;
+const FIELD_CONTROL_KEY: u64 = 2;
+const FIELD_CAPTION_KEY: u64 = 3;
+
+/// Visual, spacing, and typography styling descriptor for [`Field`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct FieldStyle {
+    /// Vertical spacing in logical pixels between label, control, and caption (default `4.0`).
+    pub gap: f32,
+    /// Typography for the optional [`Field::field_label`] above the control.
+    pub label_style: TextStyle,
+    /// Foreground color applied to the required `" *"` marker appended to the label.
+    pub required_color: Color,
+    /// Typography for the optional [`Field::helper_text`] caption below the control.
+    pub helper_style: TextStyle,
+    /// Typography for the optional [`Field::error_text`] caption below the control.
+    pub error_style: TextStyle,
+}
+
+impl FieldStyle {
+    /// Derives a [`FieldStyle`] from `palette`.
+    #[must_use]
+    pub fn from_palette(palette: &ControlPalette) -> Self {
+        Self {
+            gap: 4.0,
+            label_style: label_text_style(palette.text),
+            required_color: palette.danger,
+            helper_style: caption_text_style(palette.text_muted),
+            error_style: caption_text_style(palette.danger),
+        }
+    }
+}
+
+impl Default for FieldStyle {
+    fn default() -> Self {
+        Self::from_palette(&ControlPalette::default())
+    }
+}
+
+struct FieldTextSlots {
+    label: Option<Text>,
+    caption: Option<Text>,
+}
+
+/// Generic form-field wrapper pairing an optional label, a keyed control `V`, and an
+/// optional helper or validation error caption.
+pub struct Field<V: View> {
+    control: FieldControlSlot<V>,
+    field_label: Option<String>,
+    required: bool,
+    helper_text: Option<String>,
+    error_text: Option<String>,
+    style: FieldStyle,
+    key: Option<u64>,
+    label: Option<String>,
+    slots: OnceLock<FieldTextSlots>,
+}
+
+impl<V: View + Clone> Clone for Field<V> {
+    fn clone(&self) -> Self {
+        Self {
+            control: self.control.clone(),
+            field_label: self.field_label.clone(),
+            required: self.required,
+            helper_text: self.helper_text.clone(),
+            error_text: self.error_text.clone(),
+            style: self.style.clone(),
+            key: self.key,
+            label: self.label.clone(),
+            slots: OnceLock::new(),
+        }
+    }
+}
+
+impl<V: View + fmt::Debug> fmt::Debug for Field<V> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Field")
+            .field("control", &self.control.0)
+            .field("field_label", &self.field_label)
+            .field("required", &self.required)
+            .field("helper_text", &self.helper_text)
+            .field("error_text", &self.error_text)
+            .field("style", &self.style)
+            .field("key", &self.key)
+            .field("label", &self.label)
+            .finish()
+    }
+}
+
+impl<V: View> Field<V> {
+    /// Wraps `control` in an unlabeled [`Field`] with default styling.
+    #[must_use]
+    pub fn new(control: V) -> Self {
+        Self {
+            control: FieldControlSlot(control),
+            field_label: None,
+            required: false,
+            helper_text: None,
+            error_text: None,
+            style: FieldStyle::default(),
+            key: None,
+            label: None,
+            slots: OnceLock::new(),
+        }
+    }
+
+    /// Wraps `control` in a [`Field`] with `field_label` displayed above it.
+    #[must_use]
+    pub fn labeled(field_label: impl Into<String>, control: V) -> Self {
+        Self::new(control).field_label(field_label)
+    }
+
+    /// Sets the label text displayed above the control.
+    #[must_use]
+    pub fn field_label(mut self, label: impl Into<String>) -> Self {
+        let _ = self.slots.take();
+        self.field_label = Some(label.into());
+        self
+    }
+
+    /// Marks the field as required, appending `" *"` in [`FieldStyle::required_color`]
+    /// whenever [`Self::field_label`] is present.
+    #[must_use]
+    pub fn required(mut self, required: bool) -> Self {
+        let _ = self.slots.take();
+        self.required = required;
+        self
+    }
+
+    /// Sets helper caption text displayed below the control when no error text is set.
+    #[must_use]
+    pub fn helper_text(mut self, text: impl Into<String>) -> Self {
+        let _ = self.slots.take();
+        self.helper_text = Some(text.into());
+        self
+    }
+
+    /// Sets validation error text displayed below the control (takes priority over
+    /// [`Self::helper_text`]).
+    #[must_use]
+    pub fn error_text(mut self, text: impl Into<String>) -> Self {
+        let _ = self.slots.take();
+        self.error_text = Some(text.into());
+        self
+    }
+
+    /// Replaces the [`FieldStyle`].
+    #[must_use]
+    pub fn style(mut self, style: FieldStyle) -> Self {
+        let _ = self.slots.take();
+        self.style = style;
+        self
+    }
+
+    /// Applies a [`FieldStyle`] derived from `palette`.
+    #[must_use]
+    pub fn palette(self, palette: &ControlPalette) -> Self {
+        self.style(FieldStyle::from_palette(palette))
+    }
+
+    /// Assigns an explicit sibling reconciliation key.
+    #[must_use]
+    pub fn key(mut self, key: u64) -> Self {
+        self.key = Some(key);
+        self
+    }
+
+    /// Assigns a diagnostic label for this node.
+    #[must_use]
+    pub fn label(mut self, label: impl Into<String>) -> Self {
+        self.label = Some(label.into());
+        self
+    }
+
+    #[must_use]
+    fn has_caption(&self) -> bool {
+        self.error_text.is_some() || self.helper_text.is_some()
+    }
+
+    #[must_use]
+    fn build_text_slots(&self) -> FieldTextSlots {
+        let label = self.field_label.as_ref().map(|text| {
+            let view = if self.required {
+                Text::rich(vec![
+                    TextSpan::new(text.clone()),
+                    TextSpan::new(" *").color(self.style.required_color),
+                ])
+            } else {
+                Text::new(text.clone())
+            };
+            view.style(self.style.label_style.clone())
+                .key(FIELD_LABEL_KEY)
+        });
+
+        let caption = if let Some(err) = &self.error_text {
+            Some(
+                Text::new(err.clone())
+                    .style(self.style.error_style.clone())
+                    .key(FIELD_CAPTION_KEY),
+            )
+        } else {
+            self.helper_text.as_ref().map(|helper| {
+                Text::new(helper.clone())
+                    .style(self.style.helper_style.clone())
+                    .key(FIELD_CAPTION_KEY)
+            })
+        };
+
+        FieldTextSlots { label, caption }
+    }
+}
+
+impl<V: View> View for Field<V> {
+    type ChildData = ();
+
+    fn label(&self) -> Option<&str> {
+        self.label.as_deref()
+    }
+
+    fn key(&self) -> Option<u64> {
+        self.key
+    }
+
+    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
+        FieldWidget::<V> {
+            has_label: self.field_label.is_some(),
+            has_caption: self.has_caption(),
+            gap: sanitize_non_negative(self.style.gap),
+            _marker: PhantomData,
+        }
+    }
+
+    fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
+        let slots = self.slots.get_or_init(|| self.build_text_slots());
+        if let Some(label) = &slots.label {
+            children.child(label);
+        }
+        children.child(&self.control);
+        if let Some(caption) = &slots.caption {
+            children.child(caption);
+        }
+    }
+}
+
+struct FieldWidget<V: View> {
+    has_label: bool,
+    has_caption: bool,
+    gap: f32,
+    _marker: PhantomData<fn() -> V>,
+}
+
+impl<V: View> FieldWidget<V> {
+    #[must_use]
+    fn slot_indices(&self) -> (Option<usize>, usize, Option<usize>) {
+        let label_idx = self.has_label.then_some(0);
+        let control_idx = usize::from(self.has_label);
+        let caption_idx = self.has_caption.then_some(control_idx + 1);
+        (label_idx, control_idx, caption_idx)
+    }
+}
+
+impl<V: View> Widget for FieldWidget<V> {
+    type V = Field<V>;
+
+    fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
+        let has_label = view.field_label.is_some();
+        let has_caption = view.has_caption();
+        let gap = sanitize_non_negative(view.style.gap);
+        if self.has_label != has_label || self.has_caption != has_caption || self.gap != gap {
+            self.has_label = has_label;
+            self.has_caption = has_caption;
+            self.gap = gap;
+            Dirty::LAYOUT
+        } else {
+            Dirty::empty()
+        }
+    }
+
+    fn measure(
+        &self,
+        constraints: Constraints,
+        mut children: MeasureChildren<'_, ()>,
+        ctx: &mut Context<'_>,
+    ) -> Measured {
+        let (label_idx, control_idx, caption_idx) = self.slot_indices();
+        let [_, max_x] = sanitize_range(constraints.x);
+        let [_, max_y] = sanitize_range(constraints.y);
+        let loose_x = [0.0, sanitize_limit(max_x)];
+        let text_constraints =
+            Constraints::new(loose_x, [0.0, Constraints::UNBOUNDED], constraints.z);
+
+        let mut label_m = Measured::default();
+        let mut caption_m = Measured::default();
+        let mut ctrl_m = Measured::default();
+
+        // Pass 1: measure label and caption to compute remaining vertical budget for control.
+        let mut idx = 0usize;
+        children.for_each(|_, mut child| {
+            if Some(idx) == label_idx {
+                label_m = child.measure(text_constraints, ctx);
+            } else if Some(idx) == caption_idx {
+                caption_m = child.measure(text_constraints, ctx);
+            }
+            idx += 1;
+        });
+
+        let extra_y = (if self.has_label {
+            sanitize_non_negative(label_m.preferred.y) + self.gap
+        } else {
+            0.0
+        }) + (if self.has_caption {
+            sanitize_non_negative(caption_m.preferred.y) + self.gap
+        } else {
+            0.0
+        });
+
+        // Pass loose vertical minimum so controls report natural height and never inflate
+        // to incoming finite vertical ceilings.
+        let control_constraints = Constraints::new(
+            constraints.x,
+            [0.0, sub_limit(max_y, extra_y)],
+            constraints.z,
+        );
+
+        // Pass 2: measure the wrapped control.
+        let mut idx = 0usize;
+        children.for_each(|_, mut child| {
+            if idx == control_idx {
+                ctrl_m = child.measure(control_constraints, ctx);
+            }
+            idx += 1;
+        });
+
+        let gaps = (usize::from(self.has_label) + usize::from(self.has_caption)) as f32 * self.gap;
+
+        let out_min_x = ctrl_m.min.x.max(label_m.min.x).max(caption_m.min.x);
+        let out_pref_x = ctrl_m
+            .preferred
+            .x
+            .max(label_m.preferred.x)
+            .max(caption_m.preferred.x);
+        let out_max_x = ctrl_m.max.x.max(label_m.max.x).max(caption_m.max.x);
+
+        let out_min_y = label_m.min.y + ctrl_m.min.y + caption_m.min.y + gaps;
+        let out_pref_y = label_m.preferred.y + ctrl_m.preferred.y + caption_m.preferred.y + gaps;
+        let out_max_y = add_limits(
+            add_limits(label_m.max.y, ctrl_m.max.y),
+            add_limits(caption_m.max.y, gaps),
+        );
+
+        let out_min_z = label_m.min.z.max(ctrl_m.min.z).max(caption_m.min.z);
+        let out_pref_z = label_m
+            .preferred
+            .z
+            .max(ctrl_m.preferred.z)
+            .max(caption_m.preferred.z);
+        let out_max_z = label_m.max.z.max(ctrl_m.max.z).max(caption_m.max.z);
+
+        sanitize_measured(
+            Bounds::new(out_min_x, out_min_y, out_min_z),
+            Bounds::new(out_pref_x, out_pref_y, out_pref_z),
+            Bounds::new(out_max_x, out_max_y, out_max_z),
+        )
+    }
+
+    fn layout(
+        &mut self,
+        bounds: Bounds,
+        mut children: Children<'_, ()>,
+        ctx: &mut Context<'_>,
+    ) -> LayoutEffect {
+        let w = sanitize_non_negative(bounds.x);
+        let h = sanitize_non_negative(bounds.y);
+        let z = sanitize_non_negative(bounds.z);
+        let (label_idx, control_idx, caption_idx) = self.slot_indices();
+
+        let text_constraints = Constraints::new([w, w], [0.0, Constraints::UNBOUNDED], [0.0, z]);
+        let mut label_h = 0.0_f32;
+        let mut caption_h = 0.0_f32;
+
+        // Pass 1: measure label and caption at the committed width.
+        let mut idx = 0usize;
+        children.for_each(|_, mut child| {
+            if Some(idx) == label_idx {
+                label_h = sanitize_non_negative(child.measure(text_constraints, ctx).preferred.y);
+            } else if Some(idx) == caption_idx {
+                caption_h = sanitize_non_negative(child.measure(text_constraints, ctx).preferred.y);
+            }
+            idx += 1;
+        });
+
+        let label_block = if self.has_label {
+            label_h + self.gap
+        } else {
+            0.0
+        };
+        let caption_block = if self.has_caption {
+            caption_h + self.gap
+        } else {
+            0.0
+        };
+        let avail_ctrl_h = (h - label_block - caption_block).max(0.0);
+        let control_constraints = Constraints::new([w, w], [0.0, avail_ctrl_h], [0.0, z]);
+
+        // Pass 2: place children top-to-bottom, stretching control width to `w` while keeping
+        // its natural height.
+        let mut y = 0.0_f32;
+        let mut idx = 0usize;
+        children.for_each(|_, mut child| {
+            if Some(idx) == label_idx {
+                child.layout(
+                    Position {
+                        bounds: Bounds::new(w, label_h, z),
+                        affine: Matrix4::new_translation(&Vector3::new(0.0, y, 0.0)),
+                    },
+                    ctx,
+                );
+                y += label_h + self.gap;
+            } else if idx == control_idx {
+                let ctrl_m = child.measure(control_constraints, ctx);
+                let natural_h = sanitize_non_negative(ctrl_m.preferred.y)
+                    .max(sanitize_non_negative(ctrl_m.min.y));
+                let ctrl_h = natural_h.min(avail_ctrl_h);
+                child.layout(
+                    Position {
+                        bounds: Bounds::new(w, ctrl_h, z),
+                        affine: Matrix4::new_translation(&Vector3::new(0.0, y, 0.0)),
+                    },
+                    ctx,
+                );
+                y += ctrl_h + self.gap;
+            } else if Some(idx) == caption_idx {
+                child.layout(
+                    Position {
+                        bounds: Bounds::new(w, caption_h, z),
+                        affine: Matrix4::new_translation(&Vector3::new(0.0, y, 0.0)),
+                    },
+                    ctx,
+                );
+            }
+            idx += 1;
+        });
+
+        LayoutEffect::Unchanged
+    }
+
+    fn render(&self, _bounds: Bounds, _ctx: &mut Context<'_>) -> Draw {
+        Draw::default()
+    }
+}
+
+/// Transparent single-child wrapper assigning [`FIELD_CONTROL_KEY`] so any wrapped `V`
+/// (even an unkeyed `Text` or a control with a colliding key) reconciles stably across
+/// label/caption toggles.
+#[derive(Debug, Clone)]
+struct FieldControlSlot<V: View>(V);
+
+impl<V: View> View for FieldControlSlot<V> {
+    type ChildData = ();
+
+    fn key(&self) -> Option<u64> {
+        Some(FIELD_CONTROL_KEY)
+    }
+
+    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
+        FieldControlSlotWidget::<V>(PhantomData)
+    }
+
+    fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
+        children.child(&self.0);
+    }
+}
+
+struct FieldControlSlotWidget<V: View>(PhantomData<fn() -> V>);
+
+impl<V: View> Widget for FieldControlSlotWidget<V> {
+    type V = FieldControlSlot<V>;
+
+    fn update(&mut self, _view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
+        Dirty::empty()
+    }
+
+    fn measure(
+        &self,
+        constraints: Constraints,
+        mut children: MeasureChildren<'_, ()>,
+        ctx: &mut Context<'_>,
+    ) -> Measured {
+        let mut measured = None;
+        children.for_each(|_, mut child| {
+            let m = child.measure(constraints, ctx);
+            if measured.is_none() {
+                measured = Some(m);
+            }
+        });
+        measured.unwrap_or_default()
+    }
+
+    fn layout(
+        &mut self,
+        bounds: Bounds,
+        mut children: Children<'_, ()>,
+        ctx: &mut Context<'_>,
+    ) -> LayoutEffect {
+        children.for_each(|_, mut child| {
+            child.layout(
+                Position {
+                    bounds,
+                    affine: Matrix4::identity(),
+                },
+                ctx,
+            );
+        });
+        LayoutEffect::Unchanged
+    }
+
+    fn render(&self, _bounds: Bounds, _ctx: &mut Context<'_>) -> Draw {
+        Draw::default()
+    }
+}
+
+fn sub_limit(limit: f32, sub: f32) -> f32 {
+    let limit = sanitize_limit(limit);
+    if limit.is_finite() {
+        (limit - sub).max(0.0)
+    } else {
+        Constraints::UNBOUNDED
+    }
+}
+
+fn add_limits(a: f32, b: f32) -> f32 {
+    let a = sanitize_limit(a);
+    let b = sanitize_limit(b);
+    if a.is_finite() && b.is_finite() {
+        a + b
+    } else {
+        Constraints::UNBOUNDED
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+    use std::sync::{Arc, Mutex};
+
+    use matcha_better_tree::env::FrameEnv;
+    use matcha_better_tree::pass::{input, layout, poll, render};
+    use matcha_better_tree::services::Services;
+    use matcha_better_tree::tree::Tree;
+    use matcha_window::event::device_event::{
+        Code, DeviceEvent, DeviceEventData, DeviceEventState, ElementState, Key, KeyInput,
+        KeyboardState, Location, NamedKey,
+    };
+
+    use super::super::text_field::TextField;
+    use crate::model::{GenericFamily, TextEngine};
+
+    fn test_services() -> Services {
+        let mut services = Services::new();
+        let font_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../matcha-web/src/assets/NotoSansJP-VF.ttf");
+        let engine = if let Ok(bytes) = std::fs::read(&font_path) {
+            let engine = TextEngine::empty();
+            let count = engine.register_font_bytes(bytes);
+            assert!(count > 0);
+            assert!(engine.set_generic_family(GenericFamily::SansSerif, "Noto Sans JP"));
+            engine
+        } else {
+            TextEngine::new()
+        };
+        services.insert_resource(engine);
+        services
+    }
+
+    fn setup_tree<V: View>(view: &V, bounds: Bounds) -> (Tree, Services, FrameEnv) {
+        let env = FrameEnv::default();
+        let mut services = test_services();
+        let mut tree = Tree::new();
+        tree.update(view, env, &mut services);
+        let _ = poll::poll(&mut tree, env, &mut services);
+        layout::layout(&mut tree, bounds, env, &mut services);
+        let _ = input::sync_input_state(&mut tree, env, &mut services);
+        (tree, services, env)
+    }
+
+    fn press_key(
+        device: &mut DeviceEventState,
+        tree: &mut Tree,
+        code: Code,
+        logical_key: Key,
+        text: Option<&str>,
+        env: FrameEnv,
+        services: &mut Services,
+    ) {
+        let ev = device
+            .process(DeviceEvent::stateless(DeviceEventData::Keyboard(KeyInput {
+                physical_key: code,
+                logical_key,
+                text: text.map(str::to_owned),
+                location: Location::Standard,
+                state: ElementState::Pressed(0),
+                repeat: false,
+                snapshot: KeyboardState::default(),
+            })))
+            .expect("key");
+        let _ = input::input(tree, &ev, env, services);
+    }
+
+    #[test]
+    fn field_style_and_required_label_and_error_priority() {
+        let light = ControlPalette::light();
+        let style = FieldStyle::from_palette(&light);
+        assert_eq!(style.gap, 4.0);
+        assert_eq!(style.label_style, label_text_style(light.text));
+        assert_eq!(style.required_color, light.danger);
+        assert_eq!(style.helper_style, caption_text_style(light.text_muted));
+        assert_eq!(style.error_style, caption_text_style(light.danger));
+
+        // Required label builds rich multi-span Text with `" *"` in required_color.
+        let required_field = Field::labeled("Email", TextField::new())
+            .palette(&light)
+            .required(true)
+            .helper_text("We never spam")
+            .error_text("Invalid address")
+            .key(9)
+            .label("email-field");
+        assert_eq!(View::key(&required_field), Some(9));
+        assert_eq!(View::label(&required_field), Some("email-field"));
+
+        let slots = required_field.build_text_slots();
+        assert_eq!(
+            slots.label,
+            Some(
+                Text::rich(vec![
+                    TextSpan::new("Email"),
+                    TextSpan::new(" *").color(light.danger),
+                ])
+                .style(style.label_style.clone())
+                .key(FIELD_LABEL_KEY)
+            )
+        );
+        // Error text takes priority over helper text.
+        assert_eq!(
+            slots.caption,
+            Some(
+                Text::new("Invalid address")
+                    .style(style.error_style.clone())
+                    .key(FIELD_CAPTION_KEY)
+            )
+        );
+
+        // Required without field_label produces no label text.
+        let unlabeled = Field::new(TextField::new()).required(true);
+        assert!(unlabeled.build_text_slots().label.is_none());
+    }
+
+    #[test]
+    fn toggling_error_text_and_label_preserves_text_field_focus_and_uncontrolled_buffer() {
+        let initial = Field::labeled("Email", TextField::new().initial_value("abc"))
+            .helper_text("We will never share your email.");
+
+        let (mut tree, mut services, env) = setup_tree(&initial, Bounds::xy(260.0, 120.0));
+        let mut device = DeviceEventState::default();
+
+        // Tab focuses the inner TextInput.
+        press_key(
+            &mut device,
+            &mut tree,
+            Code::Tab,
+            Key::Named(NamedKey::Tab),
+            None,
+            env,
+            &mut services,
+        );
+        // Type 'd' into uncontrolled buffer -> "abcd".
+        press_key(
+            &mut device,
+            &mut tree,
+            Code::KeyD,
+            Key::Character("d".into()),
+            Some("d"),
+            env,
+            &mut services,
+        );
+
+        // Update with error_text added and invalid(true) on TextField; keyed slots keep focus & buffer!
+        let observed = Arc::new(Mutex::new(Vec::<String>::new()));
+        let observed_c = Arc::clone(&observed);
+        let with_error = Field::labeled(
+            "Email",
+            TextField::new()
+                .initial_value("SHOULD_NOT_OVERWRITE")
+                .invalid(true)
+                .on_change(move |s| observed_c.lock().expect("obs").push(s)),
+        )
+        .helper_text("We will never share your email.")
+        .error_text("Invalid email address");
+
+        tree.update(&with_error, env, &mut services);
+        let _ = poll::poll(&mut tree, env, &mut services);
+        layout::layout(&mut tree, Bounds::xy(260.0, 120.0), env, &mut services);
+        let _ = input::sync_input_state(&mut tree, env, &mut services);
+
+        // Continue typing without re-focusing: proves focus and buffer ("abcd") survived!
+        press_key(
+            &mut device,
+            &mut tree,
+            Code::KeyE,
+            Key::Character("e".into()),
+            Some("e"),
+            env,
+            &mut services,
+        );
+        assert_eq!(*observed.lock().expect("obs"), vec![String::from("abcde")]);
+
+        // Removing label completely also preserves focus & buffer thanks to FIELD_CONTROL_KEY.
+        let observed2 = Arc::new(Mutex::new(Vec::<String>::new()));
+        let observed2_c = Arc::clone(&observed2);
+        let without_label = Field::new(
+            TextField::new()
+                .initial_value("ALSO_IGNORED")
+                .on_change(move |s| observed2_c.lock().expect("obs2").push(s)),
+        );
+        tree.update(&without_label, env, &mut services);
+        let _ = poll::poll(&mut tree, env, &mut services);
+        layout::layout(&mut tree, Bounds::xy(260.0, 120.0), env, &mut services);
+        let _ = input::sync_input_state(&mut tree, env, &mut services);
+
+        press_key(
+            &mut device,
+            &mut tree,
+            Code::KeyF,
+            Key::Character("f".into()),
+            Some("f"),
+            env,
+            &mut services,
+        );
+        assert_eq!(*observed2.lock().expect("obs2"), vec![String::from("abcdef")]);
+    }
+
+    #[test]
+    fn builder_mutation_invalidates_slot_cache_and_layout_keeps_natural_height() {
+        let base = Field::labeled("Name", TextField::new().value("Ada")).required(false);
+        let (mut tree, mut services, env) = setup_tree(&base, Bounds::xy(300.0, 400.0));
+        let initial_scene = render::render(&mut tree, env, &mut services).expect("initial render");
+        let initial_count = initial_scene.phases[0].objects.len();
+
+        // Mutate already-mounted Field via builders: must invalidate `OnceLock` cache.
+        let mutated = base.required(true).error_text("Required");
+        tree.update(&mutated, env, &mut services);
+        let _ = poll::poll(&mut tree, env, &mut services);
+        layout::layout(&mut tree, Bounds::xy(300.0, 400.0), env, &mut services);
+        let error_scene = render::render(&mut tree, env, &mut services).expect("error render");
+        assert!(
+            error_scene.phases[0].objects.len() > initial_count,
+            "error caption should render after builder mutation"
+        );
+
+        // Verify natural height is NOT inflated to finite container height (400px):
+        // check rendered caption y-offset stays near top (< 150px), not pushed to 380px.
+        let max_y = error_scene.phases[0]
+            .objects
+            .iter()
+            .map(|obj| obj.transform[(1, 3)])
+            .fold(0.0_f32, f32::max);
+        assert!(
+            max_y < 150.0,
+            "Field must keep natural control height instead of stretching to 400px (got max_y={max_y})"
+        );
+    }
+
+    #[test]
+    fn field_wraps_text_control_without_sibling_key_collision() {
+        let field = Field::labeled("Summary", Text::new("Read-only value").key(1))
+            .helper_text("Cannot be edited");
+        let (mut tree, mut services, env) = setup_tree(&field, Bounds::xy(240.0, 100.0));
+        let scene = render::render(&mut tree, env, &mut services).expect("render text control");
+        assert!(scene.phases[0].objects.len() >= 3);
+    }
+}

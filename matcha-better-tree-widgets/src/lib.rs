@@ -5,6 +5,7 @@
 //! size ranges (`min <= preferred <= max`) so containers can negotiate space cleanly
 //! before committing final placement transforms.
 
+pub mod control;
 pub mod function;
 pub mod layout;
 pub mod metrics;

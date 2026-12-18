@@ -1,0 +1,937 @@
+//! Styled text-input control ([`TextField`] and [`TextFieldStyle`]).
+//!
+//! `TextField` wraps [`TextInput`] directly in a reactive rounded input box. All text editing,
+//! selection, clipboard, caret blinking, and IME logic stays in [`TextInput`] as the single
+//! source of truth; the enclosing box listens for hover and descendant focus transitions
+//! directly so border state updates without rebuilding the parent component. Pair `TextField`
+//! with [`super::Field`] when a form label, required indicator, or helper/error caption is
+//! needed.
+
+use std::fmt;
+use std::sync::{Arc, OnceLock};
+
+use matcha_better_tree::context::{BuildContext, Context};
+use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
+use matcha_better_tree::tree::reconcile::DeclContext;
+use matcha_better_tree::widget::{
+    Children, CursorIcon, Dirty, Draw, FocusPolicy, HitPolicy, LayoutEffect, MeasureChildren,
+    MouseRay, View, Widget, WidgetEvent,
+};
+use nalgebra::{Matrix4, Vector3};
+
+use crate::function::{SharedCallback, TextInput, TextState};
+use crate::metrics::{EdgeInsets, sanitize_measured, sanitize_non_negative};
+use crate::model::{Color, CornerRadius, PaintSink, ShapeStyle, TextStyle, Visual};
+
+use super::style::{ControlPalette, control_text_style};
+
+const DEFAULT_PREFERRED_WIDTH: f32 = 200.0;
+
+/// Visual, spacing, and typography styling descriptor for [`TextField`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct TextFieldStyle {
+    /// Input box fill color when enabled.
+    pub background: Color,
+    /// Input box fill color when disabled.
+    pub disabled_background: Color,
+    /// Resting input box border color.
+    pub border_color: Color,
+    /// Input box border color while hovered (unfocused and valid).
+    pub hover_border_color: Color,
+    /// Input box border color while focused (valid).
+    pub focused_border_color: Color,
+    /// Input box border color when [`TextField::invalid`] is `true`.
+    pub error_border_color: Color,
+    /// Resting and hovered border thickness in logical pixels.
+    pub border_width: f32,
+    /// Border thickness in logical pixels while focused.
+    pub focused_border_width: f32,
+    /// Corner radii of the input box.
+    pub radius: CornerRadius,
+    /// Inner padding between the input box border and the [`TextInput`] text area.
+    pub padding: EdgeInsets,
+    /// Base typography for entered text.
+    pub text_style: TextStyle,
+    /// Foreground color applied to entered text when disabled.
+    pub disabled_text_color: Color,
+    /// Foreground color for placeholder text.
+    pub placeholder_color: Color,
+    /// Background highlight color for selected text and active IME clauses.
+    pub selection_color: Color,
+    /// Foreground color of the editing caret.
+    pub caret_color: Color,
+}
+
+impl TextFieldStyle {
+    /// Constructs a [`TextFieldStyle`] derived from `palette`.
+    #[must_use]
+    pub fn from_palette(palette: &ControlPalette) -> Self {
+        Self {
+            background: palette.well,
+            disabled_background: palette.disabled_bg,
+            border_color: palette.border,
+            hover_border_color: palette.border_strong,
+            focused_border_color: palette.accent,
+            error_border_color: palette.danger,
+            border_width: 1.0,
+            focused_border_width: 2.0,
+            radius: CornerRadius::all(6.0),
+            padding: EdgeInsets::symmetric(10.0, 8.0),
+            text_style: control_text_style(palette.text),
+            disabled_text_color: palette.disabled_fg,
+            placeholder_color: palette.text_muted,
+            selection_color: palette.accent.with_alpha(0.35),
+            caret_color: palette.accent,
+        }
+    }
+}
+
+impl Default for TextFieldStyle {
+    fn default() -> Self {
+        Self::from_palette(&ControlPalette::default())
+    }
+}
+
+#[derive(Debug, Clone)]
+enum TextFieldSource {
+    Initial(String),
+    Controlled(String),
+    Shared(TextState),
+}
+
+/// Styled text-input [`View`] wrapping [`TextInput`] in a reactive rounded box.
+///
+/// Supports uncontrolled ([`Self::new`] / [`Self::initial_value`]), controlled
+/// ([`Self::value`]), and shared single-source-of-truth ([`Self::with_state`]) modes.
+pub struct TextField {
+    source: TextFieldSource,
+    placeholder: String,
+    multiline: bool,
+    disabled: bool,
+    read_only: bool,
+    invalid: bool,
+    style: TextFieldStyle,
+    on_change: Option<SharedCallback<String>>,
+    on_submit: Option<SharedCallback<String>>,
+    key: Option<u64>,
+    label: Option<String>,
+    input: OnceLock<TextInput>,
+}
+
+impl Clone for TextField {
+    fn clone(&self) -> Self {
+        Self {
+            source: self.source.clone(),
+            placeholder: self.placeholder.clone(),
+            multiline: self.multiline,
+            disabled: self.disabled,
+            read_only: self.read_only,
+            invalid: self.invalid,
+            style: self.style.clone(),
+            on_change: self.on_change.clone(),
+            on_submit: self.on_submit.clone(),
+            key: self.key,
+            label: self.label.clone(),
+            input: OnceLock::new(),
+        }
+    }
+}
+
+impl fmt::Debug for TextField {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TextField")
+            .field("source", &self.source)
+            .field("placeholder", &self.placeholder)
+            .field("multiline", &self.multiline)
+            .field("disabled", &self.disabled)
+            .field("read_only", &self.read_only)
+            .field("invalid", &self.invalid)
+            .field("style", &self.style)
+            .field("has_on_change", &self.on_change.is_some())
+            .field("has_on_submit", &self.on_submit.is_some())
+            .field("key", &self.key)
+            .field("label", &self.label)
+            .finish()
+    }
+}
+
+impl Default for TextField {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TextField {
+    /// Creates an uncontrolled `TextField` initialized with an empty string.
+    ///
+    /// Chain [`Self::initial_value`] for a non-empty uncontrolled default, or [`Self::value`]
+    /// with [`Self::on_change`] for controlled synchronization.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::from_source(TextFieldSource::Initial(String::new()))
+    }
+
+    /// Creates a `TextField` bound to a shared [`TextState`] single source of truth.
+    #[must_use]
+    pub fn with_state(state: TextState) -> Self {
+        Self::from_source(TextFieldSource::Shared(state))
+    }
+
+    #[must_use]
+    fn from_source(source: TextFieldSource) -> Self {
+        Self {
+            source,
+            placeholder: String::new(),
+            multiline: false,
+            disabled: false,
+            read_only: false,
+            invalid: false,
+            style: TextFieldStyle::default(),
+            on_change: None,
+            on_submit: None,
+            key: None,
+            label: None,
+            input: OnceLock::new(),
+        }
+    }
+
+    /// Configures declarative controlled value synchronization on every view update.
+    #[must_use]
+    pub fn value(mut self, value: impl Into<String>) -> Self {
+        let _ = self.input.take();
+        self.source = TextFieldSource::Controlled(value.into());
+        self
+    }
+
+    /// Configures uncontrolled editing starting with `value` on initial widget build.
+    #[must_use]
+    pub fn initial_value(mut self, value: impl Into<String>) -> Self {
+        let _ = self.input.take();
+        self.source = TextFieldSource::Initial(value.into());
+        self
+    }
+
+    /// Sets placeholder text rendered when both the buffer and IME preedit are empty.
+    #[must_use]
+    pub fn placeholder(mut self, placeholder: impl Into<String>) -> Self {
+        let _ = self.input.take();
+        self.placeholder = placeholder.into();
+        self
+    }
+
+    /// Enables or disables multiline editing and soft line wrapping (default `false`).
+    #[must_use]
+    pub fn multiline(mut self, multiline: bool) -> Self {
+        let _ = self.input.take();
+        self.multiline = multiline;
+        self
+    }
+
+    /// Disables focus participation, pointer/keyboard editing, and IME (default `false`).
+    #[must_use]
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        let _ = self.input.take();
+        self.disabled = disabled;
+        self
+    }
+
+    /// Enables or disables read-only mode (default `false`).
+    #[must_use]
+    pub fn read_only(mut self, read_only: bool) -> Self {
+        let _ = self.input.take();
+        self.read_only = read_only;
+        self
+    }
+
+    /// Marks the input box as invalid, rendering [`TextFieldStyle::error_border_color`]
+    /// when enabled (default `false`).
+    #[must_use]
+    pub fn invalid(mut self, invalid: bool) -> Self {
+        let _ = self.input.take();
+        self.invalid = invalid;
+        self
+    }
+
+    /// Replaces the [`TextFieldStyle`].
+    #[must_use]
+    pub fn style(mut self, style: TextFieldStyle) -> Self {
+        let _ = self.input.take();
+        self.style = style;
+        self
+    }
+
+    /// Derives the [`TextFieldStyle`] from `palette`.
+    #[must_use]
+    pub fn palette(self, palette: &ControlPalette) -> Self {
+        self.style(TextFieldStyle::from_palette(palette))
+    }
+
+    /// Registers a callback invoked with the updated text whenever user input edits the field.
+    #[must_use]
+    pub fn on_change(
+        mut self,
+        callback: impl Fn(String) + utils::MaybeSendSync + 'static,
+    ) -> Self {
+        let _ = self.input.take();
+        self.on_change = Some(Arc::new(callback));
+        self
+    }
+
+    /// Registers a callback invoked on non-composing `Enter` in single-line mode.
+    #[must_use]
+    pub fn on_submit(
+        mut self,
+        callback: impl Fn(String) + utils::MaybeSendSync + 'static,
+    ) -> Self {
+        let _ = self.input.take();
+        self.on_submit = Some(Arc::new(callback));
+        self
+    }
+
+    /// Assigns an explicit sibling reconciliation key.
+    #[must_use]
+    pub fn key(mut self, key: u64) -> Self {
+        self.key = Some(key);
+        self
+    }
+
+    /// Assigns a diagnostic label for this node.
+    #[must_use]
+    pub fn label(mut self, label: impl Into<String>) -> Self {
+        self.label = Some(label.into());
+        self
+    }
+
+    #[must_use]
+    fn box_chrome(&self) -> BoxChrome {
+        BoxChrome {
+            background: self.style.background,
+            disabled_background: self.style.disabled_background,
+            border_color: self.style.border_color,
+            hover_border_color: self.style.hover_border_color,
+            focused_border_color: self.style.focused_border_color,
+            error_border_color: self.style.error_border_color,
+            border_width: sanitize_non_negative(self.style.border_width),
+            focused_border_width: sanitize_non_negative(self.style.focused_border_width),
+            radius: self.style.radius,
+            disabled: self.disabled,
+            invalid: self.invalid,
+        }
+    }
+
+    #[must_use]
+    fn build_input(&self) -> TextInput {
+        let mut input = match &self.source {
+            TextFieldSource::Initial(initial) => TextInput::new(initial.clone()),
+            TextFieldSource::Controlled(value) => TextInput::new("").value(value.clone()),
+            TextFieldSource::Shared(state) => TextInput::with_state(state.clone()),
+        };
+
+        let text_style = if self.disabled {
+            self.style
+                .text_style
+                .clone()
+                .color(self.style.disabled_text_color)
+        } else {
+            self.style.text_style.clone()
+        };
+
+        input = input
+            .multiline(self.multiline)
+            .disabled(self.disabled)
+            .read_only(self.read_only)
+            .placeholder(self.placeholder.clone())
+            .placeholder_color(self.style.placeholder_color)
+            .style(text_style)
+            .selection_color(self.style.selection_color)
+            .caret_color(self.style.caret_color);
+
+        if let Some(cb) = &self.on_change {
+            let cb = Arc::clone(cb);
+            input = input.on_change(move |text| cb(text));
+        }
+        if let Some(cb) = &self.on_submit {
+            let cb = Arc::clone(cb);
+            input = input.on_submit(move |text| cb(text));
+        }
+
+        input
+    }
+}
+
+impl View for TextField {
+    type ChildData = ();
+
+    fn label(&self) -> Option<&str> {
+        self.label.as_deref()
+    }
+
+    fn key(&self) -> Option<u64> {
+        self.key
+    }
+
+    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
+        let chrome = self.box_chrome();
+        let active_shape = chrome.resolve_shape(false, false);
+        TextFieldWidget {
+            chrome,
+            padding: self.style.padding,
+            hovered: false,
+            focused: false,
+            active_shape,
+        }
+    }
+
+    fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
+        let input = self.input.get_or_init(|| self.build_input());
+        children.child(input);
+    }
+}
+
+/// Pure chrome parameters used by [`TextFieldWidget`] to resolve its border and fill.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct BoxChrome {
+    background: Color,
+    disabled_background: Color,
+    border_color: Color,
+    hover_border_color: Color,
+    focused_border_color: Color,
+    error_border_color: Color,
+    border_width: f32,
+    focused_border_width: f32,
+    radius: CornerRadius,
+    disabled: bool,
+    invalid: bool,
+}
+
+impl BoxChrome {
+    #[must_use]
+    fn resolve_shape(&self, hovered: bool, focused: bool) -> ShapeStyle {
+        let bg = if self.disabled {
+            self.disabled_background
+        } else {
+            self.background
+        };
+        let border_color = if self.disabled {
+            self.border_color
+        } else if self.invalid {
+            self.error_border_color
+        } else if focused {
+            self.focused_border_color
+        } else if hovered {
+            self.hover_border_color
+        } else {
+            self.border_color
+        };
+        let border_width = if !self.disabled && focused {
+            self.focused_border_width
+        } else {
+            self.border_width
+        };
+
+        let mut shape = ShapeStyle::rounded_corners(self.radius).fill(bg);
+        if border_width > 0.0 {
+            shape = shape.stroke(border_width, border_color);
+        }
+        shape
+    }
+}
+
+struct TextFieldWidget {
+    chrome: BoxChrome,
+    padding: EdgeInsets,
+    hovered: bool,
+    focused: bool,
+    active_shape: ShapeStyle,
+}
+
+impl TextFieldWidget {
+    fn sync_shape(&mut self) -> Dirty {
+        let next = self.chrome.resolve_shape(self.hovered, self.focused);
+        if next != self.active_shape {
+            self.active_shape = next;
+            Dirty::RENDER
+        } else {
+            Dirty::empty()
+        }
+    }
+}
+
+impl Widget for TextFieldWidget {
+    type V = TextField;
+
+    fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
+        let padding_changed = self.padding != view.style.padding;
+        self.padding = view.style.padding;
+        self.chrome = view.box_chrome();
+
+        let mut dirty = self.sync_shape();
+        if padding_changed {
+            dirty |= Dirty::LAYOUT;
+        }
+        dirty
+    }
+
+    fn hit_policy(&self) -> HitPolicy {
+        HitPolicy::OPAQUE
+    }
+
+    fn focus_policy(&self) -> FocusPolicy {
+        FocusPolicy::None
+    }
+
+    fn cursor(&self, _bounds: Bounds, _ray: MouseRay, _ctx: &mut Context<'_>) -> Option<CursorIcon> {
+        if self.chrome.disabled {
+            None
+        } else {
+            Some(CursorIcon::Text)
+        }
+    }
+
+    fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context<'_>) -> bool {
+        self.active_shape.hit_test(bounds, ray, ctx)
+    }
+
+    fn notify(&mut self, event: WidgetEvent, _ctx: &mut Context<'_>) -> Dirty {
+        match event {
+            WidgetEvent::HoverChanged(presence) => {
+                self.hovered = presence.is_within();
+                self.sync_shape()
+            }
+            WidgetEvent::FocusChanged { presence, .. } => {
+                self.focused = presence.is_within();
+                self.sync_shape()
+            }
+            WidgetEvent::ActiveChanged(_) | WidgetEvent::CaptureLost => Dirty::empty(),
+        }
+    }
+
+    fn measure(
+        &self,
+        constraints: Constraints,
+        mut children: MeasureChildren<'_, ()>,
+        ctx: &mut Context<'_>,
+    ) -> Measured {
+        let inner_constraints = self.padding.deflate_constraints(constraints);
+        let mut child_m = Measured::default();
+        let mut seen = false;
+        children.for_each(|_, mut child| {
+            let m = child.measure(inner_constraints, ctx);
+            if !seen {
+                seen = true;
+                child_m = m;
+            }
+        });
+        let inflated = self.padding.inflate_measured(child_m);
+        sanitize_measured(
+            inflated.min,
+            Bounds::new(
+                inflated.preferred.x.max(DEFAULT_PREFERRED_WIDTH),
+                inflated.preferred.y,
+                inflated.preferred.z,
+            ),
+            inflated.max,
+        )
+    }
+
+    fn layout(
+        &mut self,
+        bounds: Bounds,
+        mut children: Children<'_, ()>,
+        ctx: &mut Context<'_>,
+    ) -> LayoutEffect {
+        let inner_bounds = self.padding.deflate_bounds(bounds);
+        let affine = Matrix4::new_translation(&Vector3::new(
+            self.padding.left(),
+            self.padding.top(),
+            0.0,
+        ));
+        children.for_each(|_, mut child| {
+            child.layout(
+                Position {
+                    bounds: inner_bounds,
+                    affine,
+                },
+                ctx,
+            );
+        });
+        LayoutEffect::Unchanged
+    }
+
+    fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
+        let mut draw = Draw::default();
+        self.active_shape
+            .paint(bounds, ctx, &mut PaintSink::new(&mut draw));
+        draw
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+    use std::sync::Mutex;
+
+    use matcha_better_tree::env::FrameEnv;
+    use matcha_better_tree::pass::{input, layout, poll, render};
+    use matcha_better_tree::services::Services;
+    use matcha_better_tree::tree::Tree;
+    use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
+    use matcha_window::event::device_event::{
+        Code, DeviceEvent, DeviceEventData, DeviceEventState, ElementState, Key, KeyInput,
+        KeyboardState, Location, MouseInput, NamedKey,
+    };
+
+    use crate::model::{GenericFamily, TextEngine};
+
+    fn test_services() -> Services {
+        let mut services = Services::new();
+        let font_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../matcha-web/src/assets/NotoSansJP-VF.ttf");
+        let engine = if let Ok(bytes) = std::fs::read(&font_path) {
+            let engine = TextEngine::empty();
+            let count = engine.register_font_bytes(bytes);
+            assert!(count > 0);
+            assert!(engine.set_generic_family(GenericFamily::SansSerif, "Noto Sans JP"));
+            engine
+        } else {
+            TextEngine::new()
+        };
+        services.insert_resource(engine);
+        services
+    }
+
+    fn setup_tree<V: View>(view: &V, bounds: Bounds) -> (Tree, Services, FrameEnv) {
+        let env = FrameEnv::default();
+        let mut services = test_services();
+        let mut tree = Tree::new();
+        tree.update(view, env, &mut services);
+        let _ = poll::poll(&mut tree, env, &mut services);
+        layout::layout(&mut tree, bounds, env, &mut services);
+        let _ = input::sync_input_state(&mut tree, env, &mut services);
+        (tree, services, env)
+    }
+
+    fn click_at(
+        device: &mut DeviceEventState,
+        tree: &mut Tree,
+        pos: [f32; 2],
+        env: FrameEnv,
+        services: &mut Services,
+    ) {
+        let mv = device
+            .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
+                dragging_from_primary: None,
+                dragging_from_secondary: None,
+                dragging_from_middle: None,
+                event: Some(MouseInput::Moved { position: pos }),
+            }))
+            .expect("move");
+        let _ = input::input(tree, &mv, env, services);
+
+        let down = device
+            .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
+                dragging_from_primary: None,
+                dragging_from_secondary: None,
+                dragging_from_middle: None,
+                event: Some(MouseInput::ButtonInput {
+                    state: ElementState::Pressed(0),
+                    button: PhysicalMouseButton::Left,
+                }),
+            }))
+            .expect("down");
+        let _ = input::input(tree, &down, env, services);
+
+        let up = device
+            .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
+                dragging_from_primary: None,
+                dragging_from_secondary: None,
+                dragging_from_middle: None,
+                event: Some(MouseInput::ButtonInput {
+                    state: ElementState::Released(0),
+                    button: PhysicalMouseButton::Left,
+                }),
+            }))
+            .expect("up");
+        let _ = input::input(tree, &up, env, services);
+    }
+
+    fn press_key(
+        device: &mut DeviceEventState,
+        tree: &mut Tree,
+        code: Code,
+        logical_key: Key,
+        text: Option<&str>,
+        env: FrameEnv,
+        services: &mut Services,
+    ) {
+        let ev = device
+            .process(DeviceEvent::stateless(DeviceEventData::Keyboard(KeyInput {
+                physical_key: code,
+                logical_key,
+                text: text.map(str::to_owned),
+                location: Location::Standard,
+                state: ElementState::Pressed(0),
+                repeat: false,
+                snapshot: KeyboardState::default(),
+            })))
+            .expect("key");
+        let _ = input::input(tree, &ev, env, services);
+    }
+
+    #[test]
+    fn shared_state_editing_submit_and_reactive_border_without_parent_rebuild() {
+        let state = TextState::with_text("hi");
+        let changes = Arc::new(Mutex::new(Vec::<String>::new()));
+        let submits = Arc::new(Mutex::new(Vec::<String>::new()));
+        let changes_c = Arc::clone(&changes);
+        let submits_c = Arc::clone(&submits);
+
+        let field = TextField::with_state(state.clone())
+            .placeholder("Type here")
+            .on_change(move |s| changes_c.lock().expect("changes").push(s))
+            .on_submit(move |s| submits_c.lock().expect("submits").push(s))
+            .key(11)
+            .label("username-field");
+
+        assert_eq!(View::key(&field), Some(11));
+        assert_eq!(View::label(&field), Some("username-field"));
+        assert!(format!("{field:?}").contains("TextField"));
+
+        let (mut tree, mut services, env) = setup_tree(&field, Bounds::xy(240.0, 44.0));
+        let resting_scene = render::render(&mut tree, env, &mut services).expect("render");
+        assert!(
+            resting_scene.phases[0].objects.len() >= 2,
+            "box fill and border should render"
+        );
+        let resting_border_tex = resting_scene.phases[0].objects[1].texture;
+
+        let mut device = DeviceEventState::default();
+        // Hovering over the input box changes border texture without calling tree.update().
+        let mv = device
+            .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
+                dragging_from_primary: None,
+                dragging_from_secondary: None,
+                dragging_from_middle: None,
+                event: Some(MouseInput::Moved {
+                    position: [40.0, 18.0],
+                }),
+            }))
+            .expect("move");
+        let _ = input::input(&mut tree, &mv, env, &mut services);
+        assert_eq!(services.cursor_icon(), CursorIcon::Text);
+
+        let hover_scene = render::render(&mut tree, env, &mut services).expect("hover render");
+        let hover_border_tex = hover_scene.phases[0].objects[1].texture;
+        assert_ne!(
+            hover_border_tex, resting_border_tex,
+            "hovering TextField should repaint border without parent rebuild"
+        );
+
+        // Clicking inside TextInput focuses it -> enclosing box receives descendant focus!
+        click_at(&mut device, &mut tree, [40.0, 18.0], env, &mut services);
+        let focused_scene = render::render(&mut tree, env, &mut services).expect("focus render");
+        let focused_border_tex = focused_scene.phases[0].objects[1].texture;
+        assert_ne!(
+            focused_border_tex, hover_border_tex,
+            "focusing TextInput should repaint outer box with focused border color"
+        );
+
+        // Typing updates shared TextState and invokes on_change; Enter invokes on_submit.
+        press_key(
+            &mut device,
+            &mut tree,
+            Code::KeyA,
+            Key::Character("!".into()),
+            Some("!"),
+            env,
+            &mut services,
+        );
+        press_key(
+            &mut device,
+            &mut tree,
+            Code::Enter,
+            Key::Named(NamedKey::Enter),
+            None,
+            env,
+            &mut services,
+        );
+
+        assert_eq!(state.text(), "hi!");
+        assert_eq!(*changes.lock().expect("changes"), vec![String::from("hi!")]);
+        assert_eq!(*submits.lock().expect("submits"), vec![String::from("hi!")]);
+    }
+
+    #[test]
+    fn invalid_flag_paints_error_border_and_preserves_uncontrolled_text_and_focus() {
+        let initial_field = TextField::new().initial_value("abc");
+        let (mut tree, mut services, env) = setup_tree(&initial_field, Bounds::xy(260.0, 44.0));
+        let mut device = DeviceEventState::default();
+
+        // Tab focuses the inner TextInput.
+        press_key(
+            &mut device,
+            &mut tree,
+            Code::Tab,
+            Key::Named(NamedKey::Tab),
+            None,
+            env,
+            &mut services,
+        );
+        // Type 'd' into uncontrolled buffer -> "abcd".
+        press_key(
+            &mut device,
+            &mut tree,
+            Code::KeyD,
+            Key::Character("d".into()),
+            Some("d"),
+            env,
+            &mut services,
+        );
+        layout::layout(&mut tree, Bounds::xy(260.0, 44.0), env, &mut services);
+        let valid_scene = render::render(&mut tree, env, &mut services).expect("render valid");
+        let valid_border_tex = valid_scene.phases[0].objects[1].texture;
+
+        // Toggle invalid(true): border switches to error_border_color while keeping focus & buffer.
+        let observed = Arc::new(Mutex::new(Vec::<String>::new()));
+        let observed_c = Arc::clone(&observed);
+        let invalid_field = TextField::new()
+            .initial_value("SHOULD_NOT_OVERWRITE")
+            .invalid(true)
+            .on_change(move |s| observed_c.lock().expect("obs").push(s));
+
+        tree.update(&invalid_field, env, &mut services);
+        let _ = poll::poll(&mut tree, env, &mut services);
+        layout::layout(&mut tree, Bounds::xy(260.0, 44.0), env, &mut services);
+        let _ = input::sync_input_state(&mut tree, env, &mut services);
+
+        let invalid_scene = render::render(&mut tree, env, &mut services).expect("render invalid");
+        assert_ne!(
+            invalid_scene.phases[0].objects[1].texture, valid_border_tex,
+            "invalid(true) should repaint border with error_border_color"
+        );
+
+        // Continue typing without re-focusing: proves focus and uncontrolled buffer ("abcd") survived!
+        press_key(
+            &mut device,
+            &mut tree,
+            Code::KeyE,
+            Key::Character("e".into()),
+            Some("e"),
+            env,
+            &mut services,
+        );
+        assert_eq!(*observed.lock().expect("obs"), vec![String::from("abcde")]);
+    }
+
+    #[test]
+    fn controlled_mode_read_only_and_disabled_behave_correctly() {
+        let state_changes = Arc::new(Mutex::new(Vec::<String>::new()));
+        let sc = Arc::clone(&state_changes);
+        let controlled = TextField::new()
+            .value("hello")
+            .on_change(move |s| sc.lock().expect("sc").push(s));
+
+        let (mut tree, mut services, env) = setup_tree(&controlled, Bounds::xy(240.0, 44.0));
+        let mut device = DeviceEventState::default();
+
+        press_key(
+            &mut device,
+            &mut tree,
+            Code::Tab,
+            Key::Named(NamedKey::Tab),
+            None,
+            env,
+            &mut services,
+        );
+        press_key(
+            &mut device,
+            &mut tree,
+            Code::KeyX,
+            Key::Character("x".into()),
+            Some("x"),
+            env,
+            &mut services,
+        );
+        assert_eq!(
+            *state_changes.lock().expect("sc"),
+            vec![String::from("hellox")]
+        );
+
+        // Read-only ignores edits.
+        let ro_changes = Arc::new(Mutex::new(Vec::<String>::new()));
+        let rc = Arc::clone(&ro_changes);
+        let read_only = TextField::new()
+            .value("locked")
+            .read_only(true)
+            .on_change(move |s| rc.lock().expect("rc").push(s));
+        tree.update(&read_only, env, &mut services);
+        let _ = poll::poll(&mut tree, env, &mut services);
+        layout::layout(&mut tree, Bounds::xy(240.0, 44.0), env, &mut services);
+        let _ = input::sync_input_state(&mut tree, env, &mut services);
+
+        press_key(
+            &mut device,
+            &mut tree,
+            Code::KeyY,
+            Key::Character("y".into()),
+            Some("y"),
+            env,
+            &mut services,
+        );
+        assert!(ro_changes.lock().expect("rc").is_empty());
+
+        // Disabled suppresses cursor override and focus/editing.
+        let disabled = TextField::new().value("off").disabled(true);
+        let (mut tree_d, mut services_d, env_d) = setup_tree(&disabled, Bounds::xy(240.0, 44.0));
+        let mv = device
+            .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
+                dragging_from_primary: None,
+                dragging_from_secondary: None,
+                dragging_from_middle: None,
+                event: Some(MouseInput::Moved {
+                    position: [40.0, 18.0],
+                }),
+            }))
+            .expect("move");
+        let _ = input::input(&mut tree_d, &mv, env_d, &mut services_d);
+        assert_eq!(services_d.cursor_icon(), CursorIcon::Default);
+    }
+
+    #[test]
+    fn builder_mutation_after_mount_invalidates_cache_and_palette_dims_disabled() {
+        let light = ControlPalette::light();
+        let themed = TextField::new().value("hello").palette(&light);
+        assert_eq!(themed.style, TextFieldStyle::from_palette(&light));
+        assert_eq!(themed.style.disabled_text_color, light.disabled_fg);
+
+        let (mut tree, mut services, env) = setup_tree(&themed, Bounds::xy(240.0, 44.0));
+        let initial_scene = render::render(&mut tree, env, &mut services).expect("initial render");
+        let initial_border_tex = initial_scene.phases[0].objects[1].texture;
+
+        // Mutating an already-mounted TextField via builder methods must update border & inner TextInput.
+        let invalid = themed.invalid(true);
+        tree.update(&invalid, env, &mut services);
+        let _ = poll::poll(&mut tree, env, &mut services);
+        layout::layout(&mut tree, Bounds::xy(240.0, 44.0), env, &mut services);
+        let error_scene = render::render(&mut tree, env, &mut services).expect("error render");
+        assert_ne!(
+            error_scene.phases[0].objects[1].texture, initial_border_tex,
+            "invalid(true) should repaint border color"
+        );
+
+        // Disabling applies disabled_text_color to the inner TextInput cleanly.
+        let disabled = invalid.disabled(true);
+        assert!(disabled.box_chrome().disabled);
+        assert_eq!(disabled.box_chrome().disabled_background, light.disabled_bg);
+        tree.update(&disabled, env, &mut services);
+        let _ = poll::poll(&mut tree, env, &mut services);
+        layout::layout(&mut tree, Bounds::xy(240.0, 44.0), env, &mut services);
+        let disabled_scene = render::render(&mut tree, env, &mut services).expect("disabled render");
+        assert_ne!(
+            disabled_scene.phases[0].objects[2].texture,
+            initial_scene.phases[0].objects[2].texture,
+            "disabled_text_color should repaint inner TextInput text"
+        );
+    }
+}

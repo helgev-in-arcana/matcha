@@ -319,6 +319,89 @@ impl PivotPreset {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum GridColsPreset {
+    #[default]
+    ThreeEqual,
+    SidebarMain,
+    AutoFlexAuto,
+}
+
+impl GridColsPreset {
+    fn tracks(self) -> Vec<TrackSize> {
+        match self {
+            Self::ThreeEqual => vec![TrackSize::fr(1.0), TrackSize::fr(1.0), TrackSize::fr(1.0)],
+            Self::SidebarMain => {
+                vec![TrackSize::px(96.0), TrackSize::fr(1.0), TrackSize::fr(2.0)]
+            }
+            Self::AutoFlexAuto => vec![TrackSize::Auto, TrackSize::fr(1.0), TrackSize::Auto],
+        }
+    }
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::ThreeEqual => "3 × 1fr",
+            Self::SidebarMain => "96px / 1fr / 2fr",
+            Self::AutoFlexAuto => "Auto / 1fr / Auto",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum WrapWidthPreset {
+    Compact,
+    #[default]
+    Medium,
+    Wide,
+}
+
+impl WrapWidthPreset {
+    const fn px(self) -> f32 {
+        match self {
+            Self::Compact => 250.0,
+            Self::Medium => 410.0,
+            Self::Wide => 600.0,
+        }
+    }
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Compact => "250px",
+            Self::Medium => "410px",
+            Self::Wide => "600px",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum AspectPreset {
+    #[default]
+    Widescreen,
+    Standard,
+    Square,
+    Ultrawide,
+}
+
+impl AspectPreset {
+    const fn ratio(self) -> f32 {
+        match self {
+            Self::Widescreen => 16.0 / 9.0,
+            Self::Standard => 4.0 / 3.0,
+            Self::Square => 1.0,
+            Self::Ultrawide => 21.0 / 9.0,
+        }
+    }
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Widescreen => "16:9",
+            Self::Standard => "4:3",
+            Self::Square => "1:1",
+            Self::Ultrawide => "21:9",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub enum LayoutMsg {
     SetAxis(FlexAxisChoice),
@@ -335,6 +418,11 @@ pub enum LayoutMsg {
     SetOffset(OffsetPreset),
     SetPivot(PivotPreset),
     ResetTransform,
+    SetGridCols(GridColsPreset),
+    SetGridGap(GapPreset),
+    SetWrapWidth(WrapWidthPreset),
+    SetWrapAlign(MainAlign),
+    SetAspect(AspectPreset),
 }
 
 /// Interactive showcase section for `matcha_better_tree_widgets::metrics` and `layout`.
@@ -352,6 +440,11 @@ pub struct LayoutSection {
     transform_scale: ScalePreset,
     transform_offset: OffsetPreset,
     transform_pivot: PivotPreset,
+    grid_cols: GridColsPreset,
+    grid_gap: GapPreset,
+    wrap_width: WrapWidthPreset,
+    wrap_align: MainAlign,
+    aspect_preset: AspectPreset,
 }
 
 impl Component for LayoutSection {
@@ -383,6 +476,11 @@ impl Component for LayoutSection {
                 self.transform_offset = OffsetPreset::Zero;
                 self.transform_pivot = PivotPreset::Center;
             }
+            LayoutMsg::SetGridCols(v) => self.grid_cols = v,
+            LayoutMsg::SetGridGap(v) => self.grid_gap = v,
+            LayoutMsg::SetWrapWidth(v) => self.wrap_width = v,
+            LayoutMsg::SetWrapAlign(v) => self.wrap_align = v,
+            LayoutMsg::SetAspect(v) => self.aspect_preset = v,
         }
     }
 
@@ -392,6 +490,7 @@ impl Component for LayoutSection {
             .cross_align(CrossAlign::Stretch)
             .child(self.view_flex_playground(&events))
             .child(self.view_flex_sizing(&events))
+            .child(self.view_grid_wrap_aspect(&events))
             .child(self.view_sized_and_padding())
             .child(self.view_align_grid(&events))
             .child(self.view_stack_layering(&events))
@@ -399,7 +498,7 @@ impl Component for LayoutSection {
 
         theme::section_card(
             "1. Layout & Metrics",
-            "Proposal-based sizing, Flex water-filling, SizedBox/Length/Padding, Align, Stack z_index, and Transform.",
+            "Proposal-based sizing, Flex water-filling, Grid, Wrap, AspectRatio, SizedBox/Length/Padding, Align, Stack z_index, and Transform.",
             body,
         )
     }
@@ -1164,6 +1263,220 @@ impl LayoutSection {
                 .child(control_row("Pivot", pivot_bar))
                 .child(stage)
                 .child(formula),
+        )
+    }
+
+    fn view_grid_wrap_aspect(&self, events: &EventSender<LayoutMsg>) -> impl View {
+        // --- Grid demo ---
+        let grid_col_presets = [
+            GridColsPreset::ThreeEqual,
+            GridColsPreset::SidebarMain,
+            GridColsPreset::AutoFlexAuto,
+        ];
+        let mut grid_cols_bar = row().gap(6.0);
+        for preset in grid_col_presets {
+            grid_cols_bar = grid_cols_bar.child(theme::pill_button(
+                preset.label(),
+                self.grid_cols == preset,
+                events.emit_any(LayoutMsg::SetGridCols(preset)),
+            ));
+        }
+        let grid_gap_bar = row()
+            .gap(6.0)
+            .child(theme::pill_button(
+                GapPreset::Zero.label(),
+                self.grid_gap == GapPreset::Zero,
+                events.emit_any(LayoutMsg::SetGridGap(GapPreset::Zero)),
+            ))
+            .child(theme::pill_button(
+                GapPreset::Medium.label(),
+                self.grid_gap == GapPreset::Medium,
+                events.emit_any(LayoutMsg::SetGridGap(GapPreset::Medium)),
+            ))
+            .child(theme::pill_button(
+                GapPreset::Wide.label(),
+                self.grid_gap == GapPreset::Wide,
+                events.emit_any(LayoutMsg::SetGridGap(GapPreset::Wide)),
+            ));
+
+        let grid_stage = Grid::with_columns(self.grid_cols.tracks())
+            .gap(self.grid_gap.px())
+            .label("layout-grid-demo")
+            .child_with(
+                growable_tile("Header Banner", "col_span(2)", theme::ACCENT)
+                    .height(Length::px(42.0)),
+                GridItem::default().col_span(2),
+            )
+            .child_with(
+                growable_tile("Rail", "row_span(2)", theme::PURPLE),
+                GridItem::default().row_span(2),
+            )
+            .child(growable_tile("Cell 1", "1×1", theme::INFO).height(Length::px(42.0)))
+            .child(growable_tile("Cell 2", "1×1", theme::SUCCESS).height(Length::px(42.0)))
+            .child(growable_tile("Footer A", "1×1", theme::CYAN).height(Length::px(38.0)))
+            .child_with(
+                growable_tile("Footer B", "col_span(2)", theme::WARNING).height(Length::px(38.0)),
+                GridItem::default().col_span(2),
+            )
+            .padding_all(10.0)
+            .width(Length::FULL)
+            .surface(well_style());
+
+        // --- Wrap demo ---
+        let wrap_widths = [
+            WrapWidthPreset::Compact,
+            WrapWidthPreset::Medium,
+            WrapWidthPreset::Wide,
+        ];
+        let mut wrap_width_bar = row().gap(6.0);
+        for w in wrap_widths {
+            wrap_width_bar = wrap_width_bar.child(theme::pill_button(
+                w.label(),
+                self.wrap_width == w,
+                events.emit_any(LayoutMsg::SetWrapWidth(w)),
+            ));
+        }
+        let wrap_aligns = [
+            ("Start", MainAlign::Start),
+            ("Center", MainAlign::Center),
+            ("SpaceBetween", MainAlign::SpaceBetween),
+        ];
+        let mut wrap_align_bar = row().gap(6.0);
+        for (lbl, align) in wrap_aligns {
+            wrap_align_bar = wrap_align_bar.child(theme::pill_button(
+                lbl,
+                self.wrap_align == align,
+                events.emit_any(LayoutMsg::SetWrapAlign(align)),
+            ));
+        }
+
+        let wrap_tags = [
+            ("Rust", theme::ACCENT),
+            ("Matcha UI", theme::INFO),
+            ("Proposal Sizing", theme::PURPLE),
+            ("Grid", theme::SUCCESS),
+            ("Wrap Flow", theme::CYAN),
+            ("AspectRatio", theme::WARNING),
+            ("Zero-Clamp", theme::ACCENT),
+            ("Retained Tree", theme::INFO),
+            ("WGPU", theme::PURPLE),
+        ];
+        let mut wrap_box = Wrap::horizontal()
+            .spacing(8.0)
+            .run_spacing(8.0)
+            .main_align(self.wrap_align)
+            .label("layout-wrap-demo");
+        for (tag, accent) in wrap_tags {
+            wrap_box = wrap_box.child(
+                Text::new(tag)
+                    .style(
+                        theme::caption_style()
+                            .color(theme::TEXT_PRIMARY)
+                            .font_weight(FontWeight::SEMI_BOLD),
+                    )
+                    .wrap(TextWrap::NoWrap)
+                    .padding_xy(10.0, 5.0)
+                    .surface(
+                        ShapeStyle::rounded(999.0)
+                            .fill(accent.with_alpha(0.24))
+                            .stroke(1.0, accent),
+                    ),
+            );
+        }
+        let wrap_stage = wrap_box
+            .padding_all(10.0)
+            .width(Length::px(self.wrap_width.px()))
+            .surface(well_style());
+
+        // --- AspectRatio demo ---
+        let aspect_presets = [
+            AspectPreset::Widescreen,
+            AspectPreset::Standard,
+            AspectPreset::Square,
+            AspectPreset::Ultrawide,
+        ];
+        let mut aspect_bar = row().gap(6.0);
+        for preset in aspect_presets {
+            aspect_bar = aspect_bar.child(theme::pill_button(
+                preset.label(),
+                self.aspect_preset == preset,
+                events.emit_any(LayoutMsg::SetAspect(preset)),
+            ));
+        }
+        let ratio = self.aspect_preset.ratio();
+        let target_w = 240.0;
+        let expected_h = target_w / ratio;
+        let aspect_card = column()
+            .gap(4.0)
+            .cross_align(CrossAlign::Center)
+            .child(
+                Text::new(format!("AspectRatio ({})", self.aspect_preset.label()))
+                    .style(
+                        theme::body_style()
+                            .color(theme::TEXT_PRIMARY)
+                            .font_weight(FontWeight::SEMI_BOLD),
+                    )
+                    .wrap(TextWrap::NoWrap),
+            )
+            .child(
+                Text::new(format!("{target_w:.0} × {expected_h:.0} px (ratio {ratio:.2})"))
+                    .style(theme::mono_style().color(theme::TEXT_SECONDARY))
+                    .wrap(TextWrap::NoWrap),
+            )
+            .center()
+            .surface(
+                ShapeStyle::rounded(8.0)
+                    .fill(theme::ACCENT.with_alpha(0.22))
+                    .stroke(1.5, theme::ACCENT),
+            )
+            .aspect_ratio(ratio)
+            .width(Length::px(target_w))
+            .padding_all(10.0)
+            .surface(well_style());
+
+        theme::sub_card(
+            "Grid, Wrap & AspectRatio",
+            column()
+                .gap(12.0)
+                .cross_align(CrossAlign::Stretch)
+                .child(
+                    Text::new("Grid — TrackSize (Fixed / Fraction / Auto) + col_span / row_span auto-placement:")
+                        .style(theme::caption_style().color(theme::TEXT_SECONDARY)),
+                )
+                .child(
+                    row()
+                        .gap(18.0)
+                        .cross_align(CrossAlign::Center)
+                        .child(control_row("Columns", grid_cols_bar))
+                        .child(control_row("Gap", grid_gap_bar)),
+                )
+                .child(grid_stage)
+                .child(
+                    Text::new("Wrap — Multi-line flow layout reacting to container width & MainAlign:")
+                        .style(theme::caption_style().color(theme::TEXT_SECONDARY)),
+                )
+                .child(
+                    row()
+                        .gap(18.0)
+                        .cross_align(CrossAlign::Center)
+                        .child(control_row("Width", wrap_width_bar))
+                        .child(control_row("MainAlign", wrap_align_bar)),
+                )
+                .child(
+                    row()
+                        .cross_align(CrossAlign::Start)
+                        .child(wrap_stage),
+                )
+                .child(
+                    Text::new("AspectRatio — LayoutExt::aspect_ratio(w / h) derives exact height from finite width:")
+                        .style(theme::caption_style().color(theme::TEXT_SECONDARY)),
+                )
+                .child(control_row("Ratio", aspect_bar))
+                .child(
+                    row()
+                        .cross_align(CrossAlign::Start)
+                        .child(aspect_card),
+                ),
         )
     }
 }

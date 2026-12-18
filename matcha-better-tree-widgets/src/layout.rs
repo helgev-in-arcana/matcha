@@ -6,24 +6,30 @@
 //! keeping tree reconciliation, cache invalidation, and child-link invariants encapsulated.
 
 mod align;
+mod aspect_ratio;
 mod empty;
 mod flex;
+mod grid;
 mod padding;
 mod sized;
 mod stack;
 mod transform;
+mod wrap;
 
 use matcha_better_tree::widget::View;
 
 use crate::metrics::{Alignment, EdgeInsets, Length};
 
 pub use align::Align;
+pub use aspect_ratio::AspectRatio;
 pub use empty::Empty;
 pub use flex::{Flex, FlexItem, FlexSizing, column, row};
+pub use grid::{Grid, GridItem, TrackSize};
 pub use padding::Padding;
 pub use sized::SizedBox;
 pub use stack::{Stack, StackItem, StackPlacement};
 pub use transform::Transform;
+pub use wrap::Wrap;
 
 /// Ergonomic postfix builders for wrapping any [`View`] in core layout containers.
 ///
@@ -89,6 +95,12 @@ pub trait LayoutExt: View + Sized {
     fn transform(self) -> Transform<Self> {
         Transform::new(self)
     }
+
+    /// Wraps `self` in an [`AspectRatio`] with the given `width / height` ratio.
+    #[must_use]
+    fn aspect_ratio(self, ratio: f32) -> AspectRatio<Self> {
+        AspectRatio::new(ratio, self)
+    }
 }
 
 impl<V: View + Sized> LayoutExt for V {}
@@ -140,6 +152,10 @@ mod tests {
         assert_eq!(
             Empty::new().transform().translate(5.0, 10.0),
             Transform::new(Empty::new()).translate(5.0, 10.0)
+        );
+        assert_eq!(
+            Empty::new().aspect_ratio(16.0 / 9.0),
+            AspectRatio::new(16.0 / 9.0, Empty::new())
         );
     }
 }
