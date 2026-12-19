@@ -2,6 +2,7 @@
 //! `matcha_better_tree_widgets::control` with live Dark / Light [`ControlPalette`] theming.
 
 use std::collections::BTreeSet;
+use std::time::Duration;
 
 use matcha_better_tree::app::model::ModelContext;
 use matcha_better_tree::component::{Component, EventSender};
@@ -30,6 +31,23 @@ const INITIAL_BADGE_TAGS: [(&str, BadgeVariant); 5] = [
     ("layout-safe", BadgeVariant::Info),
     ("experimental", BadgeVariant::Warning),
     ("breaking", BadgeVariant::Danger),
+];
+
+const EXPORT_PRESETS: [(&str, bool); 7] = [
+    ("PNG (Lossless)", false),
+    ("WebP (Balanced)", false),
+    ("AVIF (High Compression)", false),
+    ("SVG (Vector)", false),
+    ("PDF (Print CMYK)", false),
+    ("EXR (HDR · Enterprise only)", true),
+    ("RAW (Uncompressed)", false),
+];
+
+const DEPLOY_TARGETS: [(&str, bool); 4] = [
+    ("Staging (us-east)", false),
+    ("Canary (10% traffic)", false),
+    ("Production (global)", false),
+    ("Air-gapped (maintenance)", true),
 ];
 
 const TABLE_ROWS_DATA: [(u64, &str, &str, &str, u32); 5] = [
@@ -128,6 +146,15 @@ pub enum ControlsMsg {
     TreeGuidesChanged(bool),
     TreeExpandAll,
     TreeCollapseAll,
+
+    // Overlays & Floating Controls (Tooltip, Popover, Select, Dialog)
+    SetPopoverOpen(bool),
+    PopoverAutoCloseChanged(bool),
+    PopoverPinToolbarChanged(bool),
+    ExportPresetChanged(usize),
+    SetDialogOpen(bool),
+    DialogTargetEnvChanged(usize),
+    ConfirmDialog,
 }
 
 /// Section 5 showcase component demonstrating all standard controls and live
@@ -199,6 +226,16 @@ pub struct ControlsSection {
     tree_expanded: BTreeSet<u64>,
     tree_selected: Option<u64>,
     tree_show_guides: bool,
+
+    // Overlays & Floating Controls demo
+    popover_open: bool,
+    popover_auto_close: bool,
+    popover_pin_toolbar: bool,
+    export_preset: Option<usize>,
+    dialog_open: bool,
+    dialog_target_env: Option<usize>,
+    dialog_confirm_count: usize,
+    dialog_last_summary: String,
 }
 
 impl Default for ControlsSection {
@@ -260,6 +297,15 @@ impl Default for ControlsSection {
             tree_expanded: BTreeSet::from([1, 2, 3]),
             tree_selected: Some(31),
             tree_show_guides: true,
+
+            popover_open: false,
+            popover_auto_close: true,
+            popover_pin_toolbar: false,
+            export_preset: Some(1),
+            dialog_open: false,
+            dialog_target_env: Some(0),
+            dialog_confirm_count: 0,
+            dialog_last_summary: String::from("(not confirmed yet)"),
         }
     }
 }
@@ -2065,6 +2111,299 @@ impl ControlsSection {
         )
         .style(Self::inner_card_style(palette))
     }
+
+    fn build_overlays_card(
+        &self,
+        palette: &ControlPalette,
+        events: &EventSender<ControlsMsg>,
+    ) -> impl View {
+        // 1. Tooltip triggers (different placements, delays, and passthrough clip-escape).
+        let tooltip_row = Wrap::new()
+            .spacing(10.0)
+            .run_spacing(8.0)
+            .child(
+                Tooltip::new(
+                    Button::new("Hover (Instant · Top)")
+                        .variant(ButtonVariant::Secondary)
+                        .palette(palette)
+                        .on_click(events.emit(ControlsMsg::ButtonClicked("Tooltip Trigger"))),
+                    "Instant tooltip (Duration::ZERO) positioned above the trigger.",
+                )
+                .placement(AnchorPlacement::Top)
+                .delay(Duration::ZERO)
+                .palette(palette),
+            )
+            .child(
+                Tooltip::new(
+                    Button::new("Hover (300ms · Bottom)")
+                        .variant(ButtonVariant::Primary)
+                        .palette(palette)
+                        .on_click(events.emit(ControlsMsg::ButtonClicked("Delayed Tooltip"))),
+                    "Default 300ms hover delay · auto-flips if near viewport edge.",
+                )
+                .placement(AnchorPlacement::Bottom)
+                .palette(palette),
+            )
+            .child(
+                Tooltip::new(
+                    Badge::new("Hover Badge · Right")
+                        .variant(BadgeVariant::Info)
+                        .palette(palette),
+                    "Non-modal HitPolicy::PASSTHROUGH tooltip escaping ScrollView clip.",
+                )
+                .placement(AnchorPlacement::Right)
+                .delay(Duration::from_millis(120))
+                .palette(palette),
+            );
+
+        let tooltip_section = column()
+            .gap(8.0)
+            .cross_align(CrossAlign::Start)
+            .child(Self::palette_caption(
+                "Tooltip — uncontrolled hover pills escaping ScrollView clipping without blocking clicks:",
+                palette,
+            ))
+            .child(tooltip_row);
+
+        // 2. Popover (anchored floating panel with interactive controls & scroll tracking).
+        let popover_trigger = Button::new(if self.popover_open {
+            "Close Quick Settings Popover"
+        } else {
+            "Open Quick Settings Popover"
+        })
+        .variant(if self.popover_open {
+            ButtonVariant::Primary
+        } else {
+            ButtonVariant::Secondary
+        })
+        .palette(palette)
+        .on_click(events.emit(ControlsMsg::SetPopoverOpen(!self.popover_open)));
+
+        let popover_panel = column()
+            .gap(10.0)
+            .cross_align(CrossAlign::Stretch)
+            .child(Self::palette_title("Quick Settings", palette))
+            .child(
+                Checkbox::new(self.popover_auto_close)
+                    .text("Auto-close after apply")
+                    .palette(palette)
+                    .on_change(events.map(ControlsMsg::PopoverAutoCloseChanged)),
+            )
+            .child(
+                Switch::new(self.popover_pin_toolbar)
+                    .text("Pin floating toolbar")
+                    .palette(palette)
+                    .on_change(events.map(ControlsMsg::PopoverPinToolbarChanged)),
+            )
+            .child(Separator::horizontal().palette(palette))
+            .child(
+                row()
+                    .gap(8.0)
+                    .main_align(MainAlign::End)
+                    .child(
+                        Button::new("Done")
+                            .variant(ButtonVariant::Primary)
+                            .palette(palette)
+                            .on_click(events.emit(ControlsMsg::SetPopoverOpen(false))),
+                    ),
+            );
+
+        let popover_demo = Popover::new(self.popover_open, popover_trigger, popover_panel)
+            .placement(AnchorPlacement::BottomStart)
+            .on_dismiss(events.emit(ControlsMsg::SetPopoverOpen(false)))
+            .palette(palette);
+
+        let popover_section = column()
+            .gap(8.0)
+            .cross_align(CrossAlign::Start)
+            .child(Self::palette_caption(
+                "Popover — anchored overlay panel (scroll the page while open to test 0-frame-lag anchor tracking, click outside or press Escape to light-dismiss):",
+                palette,
+            ))
+            .child(
+                Wrap::new()
+                    .spacing(12.0)
+                    .run_spacing(8.0)
+                    .child(popover_demo)
+                    .child(Self::palette_caption(
+                        format!(
+                            "auto_close={} · pin_toolbar={}",
+                            self.popover_auto_close, self.popover_pin_toolbar
+                        ),
+                        palette,
+                    )),
+            );
+
+        // 3. Select (dropdown with disabled option, plus invalid and disabled previews).
+        let export_options: Vec<SelectOption> = EXPORT_PRESETS
+            .iter()
+            .map(|&(name, disabled)| SelectOption::new(name).disabled(disabled))
+            .collect();
+        let active_preset_label = self
+            .export_preset
+            .and_then(|idx| EXPORT_PRESETS.get(idx))
+            .map_or("(none)", |&(name, _)| name);
+
+        let select_row = Wrap::new()
+            .spacing(14.0)
+            .run_spacing(10.0)
+            .child(
+                Field::labeled(
+                    "Export Preset",
+                    Select::new(export_options)
+                        .selected(self.export_preset)
+                        .placeholder("Choose format...")
+                        .palette(palette)
+                        .on_change(events.map(ControlsMsg::ExportPresetChanged)),
+                )
+                .helper_text(format!("Selected: {active_preset_label}"))
+                .palette(palette),
+            )
+            .child(
+                Field::labeled(
+                    "Invalid Select",
+                    Select::new(["Low", "Medium", "High"])
+                        .placeholder("Required selection...")
+                        .invalid(true)
+                        .palette(palette),
+                )
+                .error_text("Select a priority level")
+                .palette(palette),
+            )
+            .child(
+                Field::labeled(
+                    "Disabled Select",
+                    Select::new(["Locked preset"])
+                        .selected(Some(0))
+                        .disabled(true)
+                        .palette(palette),
+                )
+                .helper_text("Read-only control")
+                .palette(palette),
+            );
+
+        let select_section = column()
+            .gap(8.0)
+            .cross_align(CrossAlign::Start)
+            .child(Self::palette_caption(
+                "Select — uncontrolled dropdown open state, anchor-width matching, keyboard navigation, disabled option skipping, and wheel scroll:",
+                palette,
+            ))
+            .child(select_row);
+
+        // 4. Modal Dialog containing a nested Select and nested Tooltip!
+        let deploy_options: Vec<SelectOption> = DEPLOY_TARGETS
+            .iter()
+            .map(|&(name, disabled)| SelectOption::new(name).disabled(disabled))
+            .collect();
+
+        let dialog_body = column()
+            .gap(14.0)
+            .cross_align(CrossAlign::Stretch)
+            .child(
+                Field::labeled(
+                    "Target Environment (Nested Select)",
+                    Select::new(deploy_options)
+                        .selected(self.dialog_target_env)
+                        .placeholder("Pick environment...")
+                        .palette(palette)
+                        .on_change(events.map(ControlsMsg::DialogTargetEnvChanged)),
+                )
+                .helper_text("Dropdown opens in a nested Overlay stacked above this modal.")
+                .palette(palette),
+            )
+            .child(
+                row()
+                    .gap(10.0)
+                    .cross_align(CrossAlign::Center)
+                    .child(
+                        Tooltip::new(
+                            Badge::new("Hover Nested Tooltip")
+                                .variant(BadgeVariant::Accent)
+                                .palette(palette),
+                            "Nested Tooltip inside Dialog renders & tracks above the modal panel.",
+                        )
+                        .placement(AnchorPlacement::Top)
+                        .delay(Duration::ZERO)
+                        .palette(palette),
+                    )
+                    .child(Self::palette_caption(
+                        "Nested overlays render & hit-test cleanly above the dialog.",
+                        palette,
+                    )),
+            )
+            .child(Separator::horizontal().palette(palette))
+            .child(
+                row()
+                    .gap(8.0)
+                    .main_align(MainAlign::End)
+                    .child(
+                        Button::new("Cancel")
+                            .variant(ButtonVariant::Secondary)
+                            .palette(palette)
+                            .on_click(events.emit(ControlsMsg::SetDialogOpen(false))),
+                    )
+                    .child(
+                        Button::new("Confirm Deploy")
+                            .variant(ButtonVariant::Primary)
+                            .palette(palette)
+                            .on_click(events.emit(ControlsMsg::ConfirmDialog)),
+                    ),
+            );
+
+        let modal_dialog = Dialog::new(self.dialog_open, dialog_body)
+            .title("Deploy Release Artifact")
+            .description(
+                "Choose a target environment and confirm deployment. Press Escape or click the dimmed backdrop to dismiss.",
+            )
+            .on_dismiss(events.emit(ControlsMsg::SetDialogOpen(false)))
+            .palette(palette);
+
+        let dialog_section = column()
+            .gap(8.0)
+            .cross_align(CrossAlign::Start)
+            .child(Self::palette_caption(
+                "Dialog — full-viewport modal scrim blocking background clicks, Escape dismissal, and nested Select + Tooltip stacking:",
+                palette,
+            ))
+            .child(
+                Wrap::new()
+                    .spacing(12.0)
+                    .run_spacing(8.0)
+                    .child(
+                        Button::new("Open Modal Dialog")
+                            .variant(ButtonVariant::Primary)
+                            .palette(palette)
+                            .on_click(events.emit(ControlsMsg::SetDialogOpen(true))),
+                    )
+                    .child(Self::palette_caption(
+                        format!(
+                            "Confirmed {}× · Last: {}",
+                            self.dialog_confirm_count, self.dialog_last_summary
+                        ),
+                        palette,
+                    )),
+            )
+            .child(modal_dialog);
+
+        Card::new(
+            column()
+                .gap(14.0)
+                .cross_align(CrossAlign::Stretch)
+                .child(Self::palette_title(
+                    "12. Overlays & Floating Controls: Tooltip, Popover, Select & Dialog",
+                    palette,
+                ))
+                .child(tooltip_section)
+                .child(Separator::horizontal().palette(palette))
+                .child(popover_section)
+                .child(Separator::horizontal().palette(palette))
+                .child(select_section)
+                .child(Separator::horizontal().palette(palette))
+                .child(dialog_section),
+        )
+        .style(Self::inner_card_style(palette))
+    }
 }
 
 impl Component for ControlsSection {
@@ -2253,6 +2592,33 @@ impl Component for ControlsSection {
             ControlsMsg::TreeCollapseAll => {
                 self.tree_expanded.clear();
             }
+            ControlsMsg::SetPopoverOpen(open) => {
+                self.popover_open = open;
+            }
+            ControlsMsg::PopoverAutoCloseChanged(on) => {
+                self.popover_auto_close = on;
+            }
+            ControlsMsg::PopoverPinToolbarChanged(on) => {
+                self.popover_pin_toolbar = on;
+            }
+            ControlsMsg::ExportPresetChanged(idx) => {
+                self.export_preset = Some(idx);
+            }
+            ControlsMsg::SetDialogOpen(open) => {
+                self.dialog_open = open;
+            }
+            ControlsMsg::DialogTargetEnvChanged(idx) => {
+                self.dialog_target_env = Some(idx);
+            }
+            ControlsMsg::ConfirmDialog => {
+                let target = self
+                    .dialog_target_env
+                    .and_then(|idx| DEPLOY_TARGETS.get(idx))
+                    .map_or("(none)", |&(name, _)| name);
+                self.dialog_confirm_count += 1;
+                self.dialog_last_summary = String::from(target);
+                self.dialog_open = false;
+            }
         }
     }
 
@@ -2278,7 +2644,8 @@ impl Component for ControlsSection {
                 .child(self.build_range_numeric_split_card(&palette, &events))
                 .child(self.build_navigation_disclosure_card(&palette, &events))
                 .child(self.build_feedback_status_card(&palette, &events))
-                .child(self.build_data_display_card(&palette, &events)),
+                .child(self.build_data_display_card(&palette, &events))
+                .child(self.build_overlays_card(&palette, &events)),
         )
         .palette(&palette)
         .padding(EdgeInsets::all(18.0))

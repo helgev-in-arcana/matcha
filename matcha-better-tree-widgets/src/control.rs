@@ -1,11 +1,12 @@
 //! Standard styled UI controls built on `matcha-better-tree-widgets`.
 //!
-//! `control` provides ready-to-use interactive, structural, navigation, feedback, and data
-//! display controls—including [`Button`], [`ToggleButton`], [`Card`], [`Checkbox`], [`Switch`],
-//! [`RadioGroup`], [`SegmentedControl`], [`ListBox`], [`Slider`], [`RangeSlider`],
-//! [`NumberInput`], [`Field`], [`TextField`], [`SplitPane`], [`ScrollArea`], [`Scrollbar`],
-//! [`Separator`], [`Tabs`], [`Collapsible`], [`Accordion`], [`Meter`], [`Spinner`], [`Badge`],
-//! [`Alert`], [`Table`], and [`TreeView`]—themed consistently from a single [`ControlPalette`]
+//! `control` provides ready-to-use interactive, structural, navigation, feedback, overlay,
+//! and data display controls—including [`Button`], [`ToggleButton`], [`Card`], [`Checkbox`],
+//! [`Switch`], [`RadioGroup`], [`SegmentedControl`], [`ListBox`], [`Select`], [`Slider`],
+//! [`RangeSlider`], [`NumberInput`], [`Field`], [`TextField`], [`SplitPane`], [`ScrollArea`],
+//! [`Scrollbar`], [`Separator`], [`Tabs`], [`Collapsible`], [`Accordion`], [`Meter`],
+//! [`Spinner`], [`Badge`], [`Alert`], [`Tooltip`], [`Popover`], [`Dialog`], [`Table`], and
+//! [`TreeView`]—themed consistently from a single [`ControlPalette`]
 //! (with built-in [`ControlPalette::dark`] and [`ControlPalette::light`] presets) and
 //! per-control `*Style` descriptors.
 //!
@@ -27,14 +28,17 @@ mod button;
 mod card;
 mod checkbox;
 mod collapsible;
+mod dialog;
 mod field;
 mod list_box;
 mod meter;
 mod number_input;
+mod popover;
 mod radio_group;
 mod range_slider;
 mod scrollbar;
 mod segmented_control;
+mod select;
 mod separator;
 mod slider;
 mod spinner;
@@ -45,6 +49,7 @@ mod table;
 mod tabs;
 mod text_field;
 mod toggle_button;
+mod tooltip;
 mod tree_view;
 
 pub use accordion::{Accordion, AccordionItem, AccordionStyle};
@@ -54,14 +59,17 @@ pub use button::{Button, ButtonStyle, ButtonVariant};
 pub use card::{Card, CardStyle};
 pub use checkbox::{CheckState, Checkbox, CheckboxStyle};
 pub use collapsible::{Collapsible, CollapsibleStyle};
+pub use dialog::{Dialog, DialogStyle};
 pub use field::{Field, FieldStyle};
 pub use list_box::{ListBox, ListBoxItem, ListBoxStyle};
 pub use meter::{Meter, MeterStyle, MeterVariant};
 pub use number_input::{NumberInput, NumberInputStyle};
+pub use popover::{Popover, PopoverStyle};
 pub use radio_group::{RadioGroup, RadioGroupStyle, RadioOption};
 pub use range_slider::{RangeSlider, RangeSliderStyle};
 pub use scrollbar::{ScrollArea, Scrollbar, ScrollbarStyle};
 pub use segmented_control::{SegmentOption, SegmentedControl, SegmentedControlStyle};
+pub use select::{Select, SelectOption, SelectStyle};
 pub use separator::{Separator, SeparatorStyle};
 pub use slider::{Slider, SliderStyle};
 pub use spinner::{Spinner, SpinnerStyle};
@@ -72,4 +80,5 @@ pub use table::{SortDirection, Table, TableColumn, TableRow, TableStyle};
 pub use tabs::{TabItem, Tabs, TabsStyle};
 pub use text_field::{TextField, TextFieldStyle};
 pub use toggle_button::{ToggleButton, ToggleButtonStyle};
+pub use tooltip::{Tooltip, TooltipStyle};
 pub use tree_view::{TreeNode, TreeView, TreeViewStyle};

@@ -6,6 +6,7 @@
 //! keeping tree reconciliation, cache invalidation, and child-link invariants encapsulated.
 
 mod align;
+mod anchored;
 mod aspect_ratio;
 mod empty;
 mod flex;
@@ -21,6 +22,7 @@ use matcha_better_tree::widget::View;
 use crate::metrics::{Alignment, EdgeInsets, Length};
 
 pub use align::Align;
+pub use anchored::{AnchorPlacement, Anchored};
 pub use aspect_ratio::AspectRatio;
 pub use empty::Empty;
 pub use flex::{Flex, FlexItem, FlexSizing, column, row};

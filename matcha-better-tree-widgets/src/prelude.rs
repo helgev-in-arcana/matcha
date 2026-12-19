@@ -4,16 +4,19 @@
 //! standard controls, and postfix extension traits ([`LayoutExt`], [`ModelExt`],
 //! [`FunctionExt`], and [`EventSenderExt`]) into scope without ambiguous names.
 
+pub use matcha_better_tree::layer::{Background, Layer, Overlay};
+
 pub use crate::control::{
     Accordion, AccordionItem, AccordionStyle, Alert, AlertStyle, AlertVariant, Badge, BadgeStyle,
     BadgeVariant, Button, ButtonStyle, ButtonVariant, Card, CardStyle, CheckState, Checkbox,
-    CheckboxStyle, Collapsible, CollapsibleStyle, ControlPalette, Field, FieldStyle, ListBox,
-    ListBoxItem, ListBoxStyle, Meter, MeterStyle, MeterVariant, NumberInput, NumberInputStyle,
-    RadioGroup, RadioGroupStyle, RadioOption, RangeSlider, RangeSliderStyle, ScrollArea, Scrollbar,
-    ScrollbarStyle, SegmentOption, SegmentedControl, SegmentedControlStyle, Separator,
-    SeparatorStyle, Slider, SliderStyle, SortDirection, Spinner, SpinnerStyle, SplitPane,
-    SplitPaneStyle, Switch, SwitchStyle, TabItem, Table, TableColumn, TableRow, TableStyle, Tabs,
-    TabsStyle, TextField, TextFieldStyle, ToggleButton, ToggleButtonStyle, TreeNode, TreeView,
+    CheckboxStyle, Collapsible, CollapsibleStyle, ControlPalette, Dialog, DialogStyle, Field,
+    FieldStyle, ListBox, ListBoxItem, ListBoxStyle, Meter, MeterStyle, MeterVariant, NumberInput,
+    NumberInputStyle, Popover, PopoverStyle, RadioGroup, RadioGroupStyle, RadioOption, RangeSlider,
+    RangeSliderStyle, ScrollArea, Scrollbar, ScrollbarStyle, SegmentOption, SegmentedControl,
+    SegmentedControlStyle, Select, SelectOption, SelectStyle, Separator, SeparatorStyle, Slider,
+    SliderStyle, SortDirection, Spinner, SpinnerStyle, SplitPane, SplitPaneStyle, Switch,
+    SwitchStyle, TabItem, Table, TableColumn, TableRow, TableStyle, Tabs, TabsStyle, TextField,
+    TextFieldStyle, ToggleButton, ToggleButtonStyle, Tooltip, TooltipStyle, TreeNode, TreeView,
     TreeViewStyle,
 };
 pub use crate::function::{
@@ -22,8 +25,9 @@ pub use crate::function::{
     ScrollMetrics, ScrollOffset, ScrollState, ScrollView, TextInput, TextSelection, TextState,
 };
 pub use crate::layout::{
-    Align, AspectRatio, Empty, Flex, FlexItem, FlexSizing, Grid, GridItem, LayoutExt, Padding,
-    SizedBox, Stack, StackItem, StackPlacement, TrackSize, Transform, Wrap, column, row,
+    Align, AnchorPlacement, Anchored, AspectRatio, Empty, Flex, FlexItem, FlexSizing, Grid,
+    GridItem, LayoutExt, Padding, SizedBox, Stack, StackItem, StackPlacement, TrackSize, Transform,
+    Wrap, column, row,
 };
 pub use crate::metrics::{
     Alignment, Axis, AxisAlign, CrossAlign, EdgeInsets, Length, MainAlign,
