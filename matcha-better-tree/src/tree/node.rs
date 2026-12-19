@@ -7,7 +7,8 @@ use nalgebra::Matrix4;
 use super::caches::NodeCaches;
 use super::mount::AnyWidget;
 use crate::arena::Id as NodeId;
-use crate::env::EnvMask;
+use crate::env::{EnvMask, PositionBits};
+use crate::layer::DetachedLayer;
 use crate::metrics::{Bounds, Position};
 use crate::widget::MouseRay;
 use crate::widget::draw::Draw;
@@ -17,6 +18,7 @@ use crate::widget::lifecycle::{PollInfo, Dirty, WidgetPhase};
 pub enum NodeKind {
     Widget,
     Window,
+    Layer(DetachedLayer),
 }
 
 /// Identity of a node among its siblings, used to match a new view against the old children.
@@ -125,6 +127,22 @@ impl UiNode {
 
     pub fn is_window(&self) -> bool {
         self.kind == NodeKind::Window
+    }
+
+    pub fn detached_layer(&self) -> Option<DetachedLayer> {
+        match self.kind {
+            NodeKind::Layer(layer) => Some(layer),
+            NodeKind::Widget | NodeKind::Window => None,
+        }
+    }
+
+    pub fn is_detached_layer(&self) -> bool {
+        matches!(self.kind, NodeKind::Layer(_))
+    }
+
+    /// Whether this node participates in its logical parent's `MeasureChildren` / `Children`.
+    pub fn participates_in_parent_layout(&self) -> bool {
+        self.is_participating() && !self.is_detached_layer()
     }
 
     #[cfg(test)]
@@ -238,10 +256,12 @@ impl UiNode {
     pub fn cached_or_render<E>(
         &mut self,
         bounds: Bounds,
+        anchor_bits: Option<PositionBits>,
         render: impl FnOnce(&dyn AnyWidget, Bounds) -> Result<(Draw, EnvMask), E>,
     ) -> Result<&Draw, E> {
         let body = self.body.as_deref().expect("live node has a mounted body");
-        self.caches.cached_or_render(|| render(body, bounds))
+        self.caches
+            .cached_or_render(anchor_bits, || render(body, bounds))
     }
 
     #[cfg(test)]

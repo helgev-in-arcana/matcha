@@ -84,11 +84,7 @@ impl<V: View> AnyView for V {
         let initial_phase = rec.can_poll().then_some(&mut phase);
         let widget = self.build(&mut BuildContext::new(rec.node_context(id), initial_phase));
         let declaration = DeclContext::from_view(self, id, old_children);
-        let kind = if declaration.is_window() {
-            NodeKind::Window
-        } else {
-            NodeKind::Widget
-        };
+        let kind = declaration.node_kind();
         let mut mounted = Mounted {
             widget,
             children: declaration.build_children(tree, rec),

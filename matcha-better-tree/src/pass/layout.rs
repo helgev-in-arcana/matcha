@@ -8,6 +8,7 @@ use crate::env::{EnvMask, FrameEnv};
 use crate::metrics::{Bounds, Constraints, Measured, Position};
 use crate::services::{PlatformState, Services, SharedServices};
 use crate::tree::Tree;
+use crate::tree::node::UiNode;
 use crate::widget::MouseRay;
 
 /// Environment dependencies of child geometry consumed by one widget callback.
@@ -81,6 +82,11 @@ pub fn layout(tree: &mut Tree, bounds: Bounds, env: FrameEnv, services: &mut Ser
     layout_subtree(tree, root, bounds, env, platform, shared);
 }
 
+struct PortalLayout {
+    portal: NodeId,
+    anchor: Option<Position>,
+}
+
 pub(crate) fn layout_subtree(
     tree: &mut Tree,
     root: NodeId,
@@ -90,15 +96,103 @@ pub(crate) fn layout_subtree(
     services: &mut SharedServices,
 ) {
     let mut ctx = Context::new(env, Some(platform), services);
-    layout_node(
-        tree,
-        root,
-        Position {
-            bounds,
-            affine: Matrix4::identity(),
-        },
-        &mut ctx,
-    );
+    let root_position = Position {
+        bounds,
+        affine: Matrix4::identity(),
+    };
+    let root_is_detached = tree.node_ref(root).is_some_and(UiNode::is_detached_layer);
+
+    // Pass 1: Lay out the Default tree (skipping detached layer portals).
+    if !root_is_detached {
+        layout_node(tree, root, root_position, &mut ctx);
+    }
+
+    // Pass 2: Lay out detached layer portals in declaration order with window bounds
+    // and their logical parent's composed window-space anchor.
+    layout_detached_portals_under(tree, root, root_position, &mut ctx);
+}
+
+fn layout_detached_portals_under(
+    tree: &mut Tree,
+    subtree_root: NodeId,
+    window_position: Position,
+    ctx: &mut Context,
+) {
+    let mut portals = Vec::new();
+    collect_direct_portals(tree, subtree_root, Matrix4::identity(), None, &mut portals);
+    for entry in portals {
+        layout_portal_node(tree, entry.portal, entry.anchor, window_position, ctx);
+    }
+}
+
+fn collect_direct_portals(
+    tree: &Tree,
+    id: NodeId,
+    parent_world: Matrix4<f32>,
+    parent_anchor: Option<Position>,
+    out: &mut Vec<PortalLayout>,
+) {
+    let Some(node) = tree.node_ref(id) else {
+        return;
+    };
+    if !node.is_participating() || node.is_window() {
+        return;
+    }
+    if node.is_detached_layer() {
+        out.push(PortalLayout {
+            portal: id,
+            anchor: parent_anchor,
+        });
+        return;
+    }
+    let (world, self_anchor) = match node.placement() {
+        Some(placement) => {
+            let world = parent_world * placement.affine();
+            let anchor = Position {
+                bounds: placement.bounds(),
+                affine: world,
+            };
+            (world, Some(anchor))
+        }
+        None => (parent_world, None),
+    };
+    for child in node.body().child_ids() {
+        collect_direct_portals(tree, child, world, self_anchor, out);
+    }
+}
+
+fn layout_portal_node(
+    tree: &mut Tree,
+    portal_id: NodeId,
+    anchor: Option<Position>,
+    window_position: Position,
+    ctx: &mut Context,
+) {
+    let content_count = tree
+        .node_ref(portal_id)
+        .map_or(0, |node| node.body().child_count());
+    for index in 0..content_count {
+        let Some(content_id) = tree
+            .node_ref(portal_id)
+            .map(|node| node.body().child_id(index))
+        else {
+            break;
+        };
+        let (is_detached, is_participating) = tree
+            .node_ref(content_id)
+            .map_or((false, false), |node| {
+                (node.is_detached_layer(), node.is_participating())
+            });
+        if is_detached {
+            if is_participating {
+                layout_portal_node(tree, content_id, None, window_position, ctx);
+            }
+        } else {
+            let mut portal_ctx = ctx.reborrow().with_anchor(anchor);
+            layout_node(tree, content_id, window_position, &mut portal_ctx);
+            layout_detached_portals_under(tree, content_id, window_position, ctx);
+        }
+    }
 }
 
 fn layout_node(tree: &mut Tree, id: NodeId, position: Position, ctx: &mut Context) -> EnvMask {
@@ -106,7 +200,7 @@ fn layout_node(tree: &mut Tree, id: NodeId, position: Position, ctx: &mut Contex
         return EnvMask::empty();
     };
     // Direct roots (including a Window's content) have no Children iterator to filter them.
-    if !node.is_participating() {
+    if !node.is_participating() || node.is_detached_layer() {
         return EnvMask::empty();
     }
     node.set_placement(position);

@@ -9,15 +9,18 @@ use matcha_window::window::CursorIcon;
 use smallvec::SmallVec;
 
 use super::routing::{
-    InputPhase, active_ancestor_path, deliver_direct, diff_and_notify_path, dispatch_normal_path,
-    hit_test_path, is_live_active_in_subtree, notify_if_present,
+    ActivePortals, InputPhase, active_visual_path, collect_active_portals, deliver_direct,
+    diff_and_notify_path, dispatch_normal_path, hit_test_path, is_live_active_in_subtree,
+    notify_if_present,
 };
 use crate::arena::Id as NodeId;
 use crate::context::Context;
 use crate::env::FrameEnv;
+use crate::layer::{DetachedLayer, Layer};
 use crate::metrics::Bounds;
 use crate::services::{PlatformState, SharedServices};
 use crate::tree::Tree;
+use crate::tree::node::UiNode;
 use crate::widget::input::{InputEffect, PointerCapture, WidgetEvent};
 use crate::widget::lifecycle::Dirty;
 
@@ -395,7 +398,7 @@ impl PointerState {
         if let Some(ButtonTransition::Pressed(pressed)) = event.button {
             self.record_button_pressed(pressed);
             if self.active_path.is_empty()
-                && let Some(path) = active_ancestor_path(tree, root, cap_id)
+                && let Some(path) = active_visual_path(tree, root, cap_id)
             {
                 result.dirty |= self.sync_active_path(tree, &path, ctx);
             }
@@ -469,7 +472,7 @@ impl PointerState {
                     .position
                     .last_known()
                     .and_then(|pos| {
-                        let path = active_ancestor_path(tree, root, *cap_id)?;
+                        let path = active_visual_path(tree, root, *cap_id)?;
                         query_cursor_along_path(tree, &path, pos, &mut ctx)
                     })
                     .unwrap_or(CursorIcon::Default),
@@ -494,34 +497,68 @@ impl PointerState {
     }
 }
 
-fn z_order_path(tree: &Tree, root: NodeId, id: NodeId) -> SmallVec<[usize; 8]> {
-    let mut path = SmallVec::new();
+fn paint_order_key(
+    tree: &Tree,
+    root: NodeId,
+    portals: &ActivePortals,
+    id: NodeId,
+) -> (Layer, usize, SmallVec<[usize; 8]>) {
+    let mut local_path = SmallVec::new();
     let mut current = id;
+    let mut enclosing_portal = None;
     while current != root {
-        let Some(parent_id) = tree.node_ref(current).and_then(|n| n.parent()) else {
+        let Some(parent_id) = tree.node_ref(current).and_then(UiNode::parent) else {
             break;
         };
         let Some(parent) = tree.node_ref(parent_id) else {
             break;
         };
+        if let Some(layer) = parent.detached_layer() {
+            if let Some(rank) = parent.body().child_ids().position(|child| child == current) {
+                local_path.push(rank);
+            }
+            enclosing_portal = Some((layer, parent_id));
+            break;
+        }
         let parent_body = parent.body();
         if let Some(rank) = (0..parent_body.child_count())
             .find(|&idx| parent_body.child_id_at_z_order_index(idx) == current)
         {
-            path.push(rank);
+            local_path.push(rank);
         }
         current = parent_id;
     }
-    path.reverse();
-    path
+    local_path.reverse();
+    let (layer, portal_order) = match enclosing_portal {
+        Some((DetachedLayer::Overlay, portal_id)) => {
+            let order = portals
+                .overlay
+                .iter()
+                .position(|&p| p == portal_id)
+                .unwrap_or(0);
+            (Layer::Overlay, order)
+        }
+        Some((DetachedLayer::Background, portal_id)) => {
+            let order = portals
+                .background
+                .iter()
+                .position(|&p| p == portal_id)
+                .unwrap_or(0);
+            (Layer::Background, order)
+        }
+        None => (Layer::Default, 0),
+    };
+    (layer, portal_order, local_path)
 }
 
 fn sort_reverse_paint_order(tree: &Tree, root: NodeId, nodes: &mut [NodeId]) {
     if nodes.len() <= 1 {
         return;
     }
-    // Opposite of lexicographic path order puts descendants ahead of their ancestors.
-    nodes.sort_by_cached_key(|&id| Reverse(z_order_path(tree, root, id)));
+    let portals = collect_active_portals(tree, root);
+    // Opposite of lexicographic paint order puts Overlay > Default > Background,
+    // later portals ahead of earlier ones, and descendants ahead of their ancestors.
+    nodes.sort_by_cached_key(|&id| Reverse(paint_order_key(tree, root, &portals, id)));
 }
 
 /// Map a root-local ray down a root-to-node chain, yielding each node's local coordinates.
@@ -559,7 +596,7 @@ fn query_cursor_for_node(
     root_ray: MouseRay,
     ctx: &mut Context,
 ) -> Option<CursorIcon> {
-    let path = active_ancestor_path(tree, root, id)?;
+    let path = active_visual_path(tree, root, id)?;
     let (mapped, bounds, ray) = local_rays_along_path(tree, &path, root_ray).last()?;
     if mapped != id {
         return None;

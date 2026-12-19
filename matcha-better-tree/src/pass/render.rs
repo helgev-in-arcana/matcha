@@ -6,6 +6,8 @@ use render_interface::{Object, Phase, PixelMask, PixelMaskIndex, Scene};
 use crate::arena::Id as NodeId;
 use crate::context::Context;
 use crate::env::FrameEnv;
+use crate::layer::DetachedLayer;
+use crate::metrics::Position;
 use crate::services::{PlatformState, Services, SharedServices};
 use crate::tree::Tree;
 use crate::widget::draw::{Draw, Mask};
@@ -41,6 +43,17 @@ pub fn render(
     render_subtree(tree, root, env, platform, shared)
 }
 
+struct PortalRender {
+    portal: NodeId,
+    anchor: Option<Position>,
+}
+
+#[derive(Default)]
+struct RenderPortals {
+    background: Vec<PortalRender>,
+    overlay: Vec<PortalRender>,
+}
+
 pub(crate) fn render_subtree(
     tree: &mut Tree,
     root: NodeId,
@@ -49,9 +62,17 @@ pub(crate) fn render_subtree(
     services: &mut SharedServices,
 ) -> Result<Scene, RenderError> {
     check_render_layout(tree, root)?;
+    let mut portals = RenderPortals::default();
+    collect_render_portals(tree, root, Matrix4::identity(), None, &mut portals);
+
     let mut scene = Scene::default();
     scene.phases.push(Phase::default());
     let mut ctx = Context::new(env, Some(platform), services);
+
+    // Paint strictly in window-global layer order: Background -> Default -> Overlay.
+    for entry in &portals.background {
+        render_portal(tree, entry.portal, entry.anchor, &mut ctx, &mut scene)?;
+    }
     render_node(
         tree,
         root,
@@ -60,7 +81,84 @@ pub(crate) fn render_subtree(
         &mut ctx,
         &mut scene,
     )?;
+    for entry in &portals.overlay {
+        render_portal(tree, entry.portal, entry.anchor, &mut ctx, &mut scene)?;
+    }
     Ok(scene)
+}
+
+fn collect_render_portals(
+    tree: &Tree,
+    id: NodeId,
+    parent_world: Matrix4<f32>,
+    parent_anchor: Option<Position>,
+    out: &mut RenderPortals,
+) {
+    let Some(node) = tree.node_ref(id) else {
+        return;
+    };
+    if !node.is_participating() || node.is_window() {
+        return;
+    }
+    if let Some(layer) = node.detached_layer() {
+        let entry = PortalRender {
+            portal: id,
+            anchor: parent_anchor,
+        };
+        match layer {
+            DetachedLayer::Background => out.background.push(entry),
+            DetachedLayer::Overlay => out.overlay.push(entry),
+        }
+        // Portal content starts at window identity; nested portals compose from there.
+        for child in node.body().child_ids() {
+            collect_render_portals(tree, child, Matrix4::identity(), None, out);
+        }
+        return;
+    }
+    let (world, self_anchor) = match node.placement() {
+        Some(placement) => {
+            let world = parent_world * placement.affine();
+            let anchor = Position {
+                bounds: placement.bounds(),
+                affine: world,
+            };
+            (world, Some(anchor))
+        }
+        None => (parent_world, None),
+    };
+    for child in node.body().child_ids() {
+        collect_render_portals(tree, child, world, self_anchor, out);
+    }
+}
+
+fn render_portal(
+    tree: &mut Tree,
+    portal_id: NodeId,
+    anchor: Option<Position>,
+    ctx: &mut Context,
+    scene: &mut Scene,
+) -> Result<(), RenderError> {
+    let mut portal_ctx = ctx.reborrow().with_anchor(anchor);
+    let child_count = tree
+        .node_ref(portal_id)
+        .map_or(0, |node| node.body().child_count());
+    for index in 0..child_count {
+        let Some(child) = tree
+            .node_ref(portal_id)
+            .map(|node| node.body().child_id(index))
+        else {
+            break;
+        };
+        render_node(
+            tree,
+            child,
+            Matrix4::identity(),
+            None,
+            &mut portal_ctx,
+            scene,
+        )?;
+    }
+    Ok(())
 }
 
 fn check_render_layout(tree: &Tree, id: NodeId) -> Result<(), RenderError> {
@@ -68,9 +166,8 @@ fn check_render_layout(tree: &Tree, id: NodeId) -> Result<(), RenderError> {
     if node.is_window() || !node.is_participating() {
         return Ok(());
     }
-    // A layout entry is published for the last placement, including any local
-    // environment supplied by its parent. Rendering uses that completed placement.
-    if !node.has_current_layout() {
+    // Detached layer wrappers are never placed by their logical parent; validate their contents.
+    if !node.is_detached_layer() && !node.has_current_layout() {
         return Err(RenderError::LayoutRequired);
     }
     for child in node.body().child_ids() {
@@ -88,14 +185,15 @@ fn render_node(
     scene: &mut Scene,
 ) -> Result<(), RenderError> {
     let node = tree.node_ref_mut(id).expect("live render tree");
-    if !node.is_participating() || node.is_window() {
+    if !node.is_participating() || node.is_window() || node.is_detached_layer() {
         return Ok(());
     }
     let placement = node.placement().expect("layout validated before rendering");
     let world = parent_transform * placement.affine();
     let child_count = node.body().child_count();
+    let anchor_bits = ctx.anchor_bits();
 
-    let draw = node.cached_or_render(placement.bounds(), |widget, bounds| {
+    let draw = node.cached_or_render(placement.bounds(), anchor_bits, |widget, bounds| {
         let (draw, reads) = ctx.observe_env_reads(|ctx| widget.render(bounds, ctx));
         resources::manage(draw).map(|draw| (draw, reads))
     })?;

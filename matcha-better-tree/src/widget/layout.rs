@@ -39,18 +39,18 @@ impl<'a, P> MeasureChildren<'a, P> {
     }
 
     pub fn len(&self) -> usize {
-        self.tree.participating_ids(self.links).count()
+        self.tree.parent_layout_ids(self.links).count()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.tree.participating_ids(self.links).next().is_none()
+        self.tree.parent_layout_ids(self.links).next().is_none()
     }
 
     /// The order is stable across multiple passes within a widget callback. A child handle
     /// can only be used during its visit.
     pub fn for_each(&mut self, mut visit: impl for<'child> FnMut(&'child P, MeasureChild<'child>)) {
         for link in self.links {
-            if !self.tree.participates(link.node) {
+            if !self.tree.participates_in_parent_layout(link.node) {
                 continue;
             }
             visit(

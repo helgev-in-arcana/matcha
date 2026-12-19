@@ -4,11 +4,43 @@ use matcha_window::event::device_event::DeviceEvent;
 
 use crate::arena::Id as NodeId;
 use crate::context::Context;
+use crate::layer::DetachedLayer;
 use crate::metrics::Bounds;
 use crate::tree::Tree;
 use crate::widget::MouseRay;
-use crate::widget::input::{Propagation, InputEffect, PointerCapture, Presence, WidgetEvent};
+use crate::widget::input::{InputEffect, PointerCapture, Presence, Propagation, WidgetEvent};
 use crate::widget::lifecycle::Dirty;
+
+/// Active detached layer portals under a window root, in strict pre-order DFS declaration order.
+#[derive(Default)]
+pub(super) struct ActivePortals {
+    pub background: Vec<NodeId>,
+    pub overlay: Vec<NodeId>,
+}
+
+pub(super) fn collect_active_portals(tree: &Tree, root: NodeId) -> ActivePortals {
+    fn visit(tree: &Tree, id: NodeId, out: &mut ActivePortals) {
+        let Some(node) = tree.node_ref(id) else {
+            return;
+        };
+        if !node.is_active() || node.is_window() {
+            return;
+        }
+        if let Some(layer) = node.detached_layer() {
+            match layer {
+                DetachedLayer::Background => out.background.push(id),
+                DetachedLayer::Overlay => out.overlay.push(id),
+            }
+        }
+        for child in node.body().child_ids() {
+            visit(tree, child, out);
+        }
+    }
+
+    let mut portals = ActivePortals::default();
+    visit(tree, root, &mut portals);
+    portals
+}
 
 /// Walk toward the root until a missing, inactive or window node ends the path.
 pub(super) fn active_ancestors(tree: &Tree, target: NodeId) -> impl Iterator<Item = NodeId> + '_ {
@@ -28,20 +60,44 @@ pub(super) fn is_live_active_in_subtree(tree: &Tree, root: NodeId, id: NodeId) -
     active_ancestors(tree, id).any(|ancestor| ancestor == root)
 }
 
-pub(super) fn active_ancestor_path(
+/// Return the active visual/event dispatch path `[visual_root, ..., target]` if `target`
+/// is live, active, and belongs to `window_root` (every logical ancestor up to `window_root`
+/// is active and no nested `Window` boundary is crossed).
+///
+/// `visual_root` is either `window_root` (for `Default` nodes) or the content root child of
+/// the nearest enclosing detached layer portal. Portal wrapper nodes themselves are never
+/// included in a visual path.
+pub(super) fn active_visual_path(
     tree: &Tree,
-    root: NodeId,
+    window_root: NodeId,
     target: NodeId,
 ) -> Option<Vec<NodeId>> {
-    let mut path = Vec::new();
+    let mut visual_path = Vec::new();
+    let mut hit_portal = false;
+    let mut reached_window_root = false;
+
     for id in active_ancestors(tree, target) {
-        path.push(id);
-        if id == root {
-            path.reverse();
-            return Some(path);
+        let node = tree.node_ref(id)?;
+        if node.is_detached_layer() {
+            if visual_path.is_empty() {
+                return None;
+            }
+            hit_portal = true;
+        } else if !hit_portal {
+            visual_path.push(id);
+        }
+
+        if id == window_root {
+            reached_window_root = true;
+            break;
         }
     }
-    None
+
+    if !reached_window_root || visual_path.is_empty() {
+        return None;
+    }
+    visual_path.reverse();
+    Some(visual_path)
 }
 
 /// Reverse paint order: frontmost child's subtree first, then this widget itself,
@@ -55,7 +111,7 @@ fn hit_path_from_leaf(
 ) -> Option<Vec<NodeId>> {
     let node = tree.node_ref(id)?;
     // Retiring widgets still paint, but the entire subtree stops receiving new input.
-    if !node.is_active() || node.is_window() {
+    if !node.is_active() || node.is_window() || node.is_detached_layer() {
         return None;
     }
     let mut scoped = ctx.unobserved();
@@ -82,16 +138,43 @@ fn hit_path_from_leaf(
     .then(|| vec![id])
 }
 
-/// Hit-test `ray` from `root` and return the resulting `root -> target` path (empty on miss).
+fn hit_test_portal_list(
+    tree: &Tree,
+    portals: &[NodeId],
+    ray: MouseRay,
+    ctx: &mut Context,
+) -> Option<Vec<NodeId>> {
+    for &portal_id in portals.iter().rev() {
+        let Some(portal) = tree.node_ref(portal_id) else {
+            continue;
+        };
+        for content_id in portal.body().child_ids().rev() {
+            if let Some(mut path) = hit_path_from_leaf(tree, content_id, ray, ctx) {
+                path.reverse();
+                return Some(path);
+            }
+        }
+    }
+    None
+}
+
+/// Hit-test `ray` in strict reverse paint order (`Overlay` -> `Default` -> `Background`)
+/// and return the resulting `[visual_root, ..., target]` path (empty on miss).
 pub(super) fn hit_test_path(
     tree: &Tree,
     root: NodeId,
     ray: MouseRay,
     ctx: &mut Context,
 ) -> Vec<NodeId> {
-    let mut path = hit_path_from_leaf(tree, root, ray, ctx).unwrap_or_default();
-    path.reverse();
-    path
+    let portals = collect_active_portals(tree, root);
+    if let Some(path) = hit_test_portal_list(tree, &portals.overlay, ray, ctx) {
+        return path;
+    }
+    if let Some(mut path) = hit_path_from_leaf(tree, root, ray, ctx) {
+        path.reverse();
+        return path;
+    }
+    hit_test_portal_list(tree, &portals.background, ray, ctx).unwrap_or_default()
 }
 
 fn presence_in_path(path: &[NodeId], id: NodeId) -> Presence {
@@ -178,7 +261,7 @@ pub(super) fn deliver_direct(
     event: &DeviceEvent,
     ctx: &mut Context,
 ) -> Option<InputEffect> {
-    let ids = active_ancestor_path(tree, root, id)?;
+    let ids = active_visual_path(tree, root, id)?;
     let (bounds, local_event) = local_event_for_path(tree, &ids, event)?;
     let mut node_ctx = ctx.for_focus_node(id);
     let response = tree

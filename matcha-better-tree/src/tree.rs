@@ -92,13 +92,13 @@ impl Tree {
     }
 
     /// Apply a mounted widget's update outside reconciliation. Drawing is local;
-    /// measurement and layout propagate to the nearest window boundary or the root.
+    /// measurement and layout propagate to the nearest window or detached layer boundary, or the root.
     pub(crate) fn invalidate_node(&mut self, id: NodeId, mut flags: Dirty) {
         let mut current = Some(id);
         while let Some(id) = current {
             let node = self.node_ref_mut(id).expect("live invalidation target");
             node.caches_mut().invalidate(flags);
-            if !flags.contains(Dirty::LAYOUT) || node.is_window() {
+            if !flags.contains(Dirty::LAYOUT) || node.is_window() || node.is_detached_layer() {
                 break;
             }
             current = node.parent();
@@ -129,12 +129,16 @@ impl Tree {
 
     fn invalidate_env_from(&mut self, id: NodeId, changed: EnvMask) -> InvalidatedCaches {
         let mut affected = InvalidatedCaches::empty();
+        let is_detached = self
+            .node_ref(id)
+            .expect("live window content")
+            .is_detached_layer();
         self.for_each_child_in_scope(id, |tree, child| {
             affected |= tree.invalidate_env_from(child, changed);
         });
         let node = self.node_ref_mut(id).expect("live window content");
         node.caches_mut().invalidate_env(changed, &mut affected);
-        if !node.is_participating() {
+        if !node.is_participating() || is_detached {
             return InvalidatedCaches::empty();
         }
         affected
@@ -151,11 +155,21 @@ impl Tree {
 
     pub(crate) fn is_subtree_resized(&self, root: NodeId, bounds: Bounds) -> bool {
         let node = self.node_ref(root).expect("live window content");
-        node.is_participating()
-            && !node.is_window()
-            && node
-                .placement()
-                .is_some_and(|placed| placed.bounds() != bounds)
+        if !node.is_participating() || node.is_window() {
+            return false;
+        }
+        if node.is_detached_layer() {
+            return node.body().child_ids().any(|child| {
+                let child_node = self.node_ref(child).expect("live portal content");
+                child_node.is_participating()
+                    && !child_node.is_window()
+                    && child_node
+                        .placement()
+                        .is_some_and(|placed| placed.bounds() != bounds)
+            });
+        }
+        node.placement()
+            .is_some_and(|placed| placed.bounds() != bounds)
     }
 
     /// Descend within this scope without holding a borrow across a recursive call.
@@ -185,20 +199,20 @@ impl Tree {
         self.nodes.get_mut(id)
     }
 
-    pub(crate) fn participates(&self, id: NodeId) -> bool {
+    pub(crate) fn participates_in_parent_layout(&self, id: NodeId) -> bool {
         self.node_ref(id)
             .expect("live child link")
-            .is_participating()
+            .participates_in_parent_layout()
     }
 
-    pub(crate) fn participating_ids<'a, P>(
+    pub(crate) fn parent_layout_ids<'a, P>(
         &'a self,
         links: &'a [ChildLink<P>],
     ) -> impl Iterator<Item = NodeId> + 'a {
         links
             .iter()
             .map(|link| link.node)
-            .filter(|&id| self.participates(id))
+            .filter(|&id| self.participates_in_parent_layout(id))
     }
 
     #[cfg(test)]

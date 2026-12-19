@@ -1,0 +1,1401 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use matcha_window::event::device_event::{
+    Code, DeviceEvent, DeviceEventData, ElementState, Key, KeyInput, KeyboardState, Location,
+    NamedKey, mouse_input::PhysicalMouseButton,
+};
+use matcha_window::event::window_event::WindowEvent;
+use matcha_window::headless_interface::HeadlessEventLoop;
+use matcha_window::window::CursorIcon;
+use render_interface::{
+    MaskDescriptor, MaskSource, MeshDescriptor, MeshSource, TextureDescriptor, TextureSource,
+};
+use web_time::Instant;
+
+use super::*;
+use crate::app::window_ui::WindowedUi;
+use crate::layer::{Background, Layer, Overlay};
+use crate::window::Window;
+use crate::window::config::{Apply, WindowConfig};
+
+fn dummy_mesh() -> MeshSource {
+    MeshSource::new(MeshDescriptor::triangles(3, 0), |_| Ok(()))
+}
+
+fn dummy_texture() -> TextureSource {
+    TextureSource::new(
+        TextureDescriptor::fixed([1, 1], wgpu::TextureFormat::Rgba8Unorm),
+        |_| Ok(()),
+    )
+}
+
+fn dummy_mask() -> MaskSource {
+    MaskSource::new(
+        MaskDescriptor::fixed([4, 4], wgpu::TextureFormat::R8Unorm),
+        |_| Ok(()),
+    )
+}
+
+/// Tag a Draw with a distinguishable opacity value (for asserting exact Scene paint order).
+fn tagged_draw(tag: f32, reads_backdrop: bool, with_mask: bool) -> Draw {
+    Draw {
+        mask: with_mask.then(|| Mask {
+            mesh: dummy_mesh(),
+            mask: dummy_mask(),
+            transform: Matrix4::identity(),
+        }),
+        color: vec![Paint {
+            mesh: dummy_mesh(),
+            texture: dummy_texture(),
+            transform: Matrix4::identity(),
+            opacity: tag,
+            mask: None,
+            reads_backdrop,
+        }]
+        .into(),
+    }
+}
+
+fn key_press(key: Key) -> DeviceEvent {
+    DeviceEvent::stateless(DeviceEventData::Keyboard(KeyInput {
+        logical_key: key,
+        physical_key: Code::Unidentified,
+        state: ElementState::Pressed(0),
+        location: Location::Standard,
+        text: None,
+        repeat: false,
+        snapshot: KeyboardState::default(),
+    }))
+}
+
+/// Wrapper that owns its `Overlay` / `Background` children so `View::children` can borrow them.
+struct LayeredHostView {
+    key: u64,
+    pos: Position,
+    draw: Draw,
+    hit_policy: HitPolicy,
+    focus_policy: FocusPolicy,
+    cursor: Option<CursorIcon>,
+    ime: Option<ImeConfig>,
+    read_anchor_in_layout: bool,
+    read_anchor_in_render: bool,
+    place_child_at_anchor: bool,
+    retain_on_exit: bool,
+    exit_duration: Duration,
+    normal_children: Vec<(LayeredHostView, i32)>,
+    overlays: Vec<Overlay<LayeredHostView>>,
+    backgrounds: Vec<Background<LayeredHostView>>,
+    /// Order in which to declare children: (kind, index) where kind: 0=normal, 1=overlay, 2=background.
+    order: Vec<(u8, usize)>,
+    on_input: Option<Arc<dyn Fn(&DeviceEvent, &mut Context) -> InputEffect + Send + Sync>>,
+    log: Arc<Mutex<Vec<(u64, &'static str, Option<[f32; 2]>)>>>,
+    seen_anchors: Arc<Mutex<Vec<Option<Position>>>>,
+    seen_child_counts: Arc<Mutex<Vec<(usize, usize)>>>,
+    layout_calls: Arc<AtomicUsize>,
+    render_calls: Arc<AtomicUsize>,
+    poll_events: Arc<Mutex<Vec<(WidgetPhase, bool)>>>,
+    notifications: Arc<Mutex<Vec<(u64, WidgetEvent)>>>,
+}
+
+impl LayeredHostView {
+    fn new(key: u64) -> Self {
+        Self {
+            key,
+            pos: Position {
+                bounds: Bounds::xy(100.0, 100.0),
+                affine: Matrix4::identity(),
+            },
+            draw: Draw::default(),
+            hit_policy: HitPolicy::PASSTHROUGH,
+            focus_policy: FocusPolicy::None,
+            cursor: None,
+            ime: None,
+            read_anchor_in_layout: false,
+            read_anchor_in_render: false,
+            place_child_at_anchor: false,
+            retain_on_exit: false,
+            exit_duration: Duration::from_millis(50),
+            normal_children: Vec::new(),
+            overlays: Vec::new(),
+            backgrounds: Vec::new(),
+            order: Vec::new(),
+            on_input: None,
+            log: Arc::default(),
+            seen_anchors: Arc::default(),
+            seen_child_counts: Arc::default(),
+            layout_calls: Arc::new(AtomicUsize::new(0)),
+            render_calls: Arc::new(AtomicUsize::new(0)),
+            poll_events: Arc::default(),
+            notifications: Arc::default(),
+        }
+    }
+
+    fn with_bounds(mut self, x: f32, y: f32) -> Self {
+        self.pos.bounds = Bounds::xy(x, y);
+        self
+    }
+
+    fn with_offset(mut self, x: f32, y: f32) -> Self {
+        self.pos.affine = translation(x, y, 0.0);
+        self
+    }
+
+    fn with_draw(mut self, draw: Draw) -> Self {
+        self.draw = draw;
+        self
+    }
+
+    fn with_hit_policy(mut self, policy: HitPolicy) -> Self {
+        self.hit_policy = policy;
+        self
+    }
+
+    fn with_focus_policy(mut self, policy: FocusPolicy) -> Self {
+        self.focus_policy = policy;
+        self
+    }
+
+    fn with_cursor(mut self, cursor: CursorIcon) -> Self {
+        self.cursor = Some(cursor);
+        self
+    }
+
+    fn with_ime(mut self, ime: ImeConfig) -> Self {
+        self.ime = Some(ime);
+        self
+    }
+
+    fn with_log(mut self, log: &Arc<Mutex<Vec<(u64, &'static str, Option<[f32; 2]>)>>>) -> Self {
+        self.log = Arc::clone(log);
+        self
+    }
+
+    fn with_notifications(mut self, notifications: &Arc<Mutex<Vec<(u64, WidgetEvent)>>>) -> Self {
+        self.notifications = Arc::clone(notifications);
+        self
+    }
+
+    fn with_on_input(
+        mut self,
+        f: impl Fn(&DeviceEvent, &mut Context) -> InputEffect + Send + Sync + 'static,
+    ) -> Self {
+        self.on_input = Some(Arc::new(f));
+        self
+    }
+
+    fn with_child(self, child: LayeredHostView) -> Self {
+        self.with_child_z(child, 0)
+    }
+
+    fn with_child_z(mut self, child: LayeredHostView, z_index: i32) -> Self {
+        let idx = self.normal_children.len();
+        self.normal_children.push((child, z_index));
+        self.order.push((0, idx));
+        self
+    }
+
+    fn with_overlay(mut self, child: LayeredHostView) -> Self {
+        let idx = self.overlays.len();
+        self.overlays.push(Overlay::new(child));
+        self.order.push((1, idx));
+        self
+    }
+
+    fn with_keyed_overlay(mut self, key: u64, child: LayeredHostView) -> Self {
+        let idx = self.overlays.len();
+        self.overlays.push(Overlay::new(child).with_key(key));
+        self.order.push((1, idx));
+        self
+    }
+
+    fn with_background(mut self, child: LayeredHostView) -> Self {
+        let idx = self.backgrounds.len();
+        self.backgrounds.push(Background::new(child));
+        self.order.push((2, idx));
+        self
+    }
+
+    fn with_keyed_background(mut self, key: u64, child: LayeredHostView) -> Self {
+        let idx = self.backgrounds.len();
+        self.backgrounds.push(Background::new(child).with_key(key));
+        self.order.push((2, idx));
+        self
+    }
+}
+
+struct LayeredHostWidget {
+    key: u64,
+    draw: Draw,
+    hit_policy: HitPolicy,
+    focus_policy: FocusPolicy,
+    cursor: Option<CursorIcon>,
+    ime: Option<ImeConfig>,
+    read_anchor_in_layout: bool,
+    read_anchor_in_render: bool,
+    place_child_at_anchor: bool,
+    retain_on_exit: bool,
+    exit_duration: Duration,
+    exit_deadline: Option<Instant>,
+    on_input: Option<Arc<dyn Fn(&DeviceEvent, &mut Context) -> InputEffect + Send + Sync>>,
+    log: Arc<Mutex<Vec<(u64, &'static str, Option<[f32; 2]>)>>>,
+    seen_anchors: Arc<Mutex<Vec<Option<Position>>>>,
+    seen_child_counts: Arc<Mutex<Vec<(usize, usize)>>>,
+    layout_calls: Arc<AtomicUsize>,
+    render_calls: Arc<AtomicUsize>,
+    poll_events: Arc<Mutex<Vec<(WidgetPhase, bool)>>>,
+    notifications: Arc<Mutex<Vec<(u64, WidgetEvent)>>>,
+}
+
+impl View for LayeredHostView {
+    type ChildData = Position;
+
+    fn key(&self) -> Option<u64> {
+        Some(self.key)
+    }
+
+    fn build(&self, _: &mut BuildContext<'_>) -> impl Widget<V = Self> {
+        LayeredHostWidget {
+            key: self.key,
+            draw: self.draw.clone(),
+            hit_policy: self.hit_policy,
+            focus_policy: self.focus_policy,
+            cursor: self.cursor,
+            ime: self.ime,
+            read_anchor_in_layout: self.read_anchor_in_layout,
+            read_anchor_in_render: self.read_anchor_in_render,
+            place_child_at_anchor: self.place_child_at_anchor,
+            retain_on_exit: self.retain_on_exit,
+            exit_duration: self.exit_duration,
+            exit_deadline: None,
+            on_input: self.on_input.clone(),
+            log: Arc::clone(&self.log),
+            seen_anchors: Arc::clone(&self.seen_anchors),
+            seen_child_counts: Arc::clone(&self.seen_child_counts),
+            layout_calls: Arc::clone(&self.layout_calls),
+            render_calls: Arc::clone(&self.render_calls),
+            poll_events: Arc::clone(&self.poll_events),
+            notifications: Arc::clone(&self.notifications),
+        }
+    }
+
+    fn children<'a>(&'a self, ctx: &mut DeclContext<'a, Position>) {
+        for &(kind, idx) in &self.order {
+            match kind {
+                0 => {
+                    let (child, z) = &self.normal_children[idx];
+                    ctx.child_with_z_index(child, child.pos, *z);
+                }
+                1 => {
+                    ctx.child_with(&self.overlays[idx], Position::default());
+                }
+                2 => {
+                    ctx.child_with(&self.backgrounds[idx], Position::default());
+                }
+                _ => unreachable!(),
+            }
+        }
+    }
+}
+
+impl Widget for LayeredHostWidget {
+    type V = LayeredHostView;
+
+    fn update(&mut self, view: &Self::V, _: &mut Context<'_>) -> Dirty {
+        self.exit_deadline = None;
+        self.hit_policy = view.hit_policy;
+        self.focus_policy = view.focus_policy;
+        self.cursor = view.cursor;
+        self.ime = view.ime;
+        self.read_anchor_in_layout = view.read_anchor_in_layout;
+        self.read_anchor_in_render = view.read_anchor_in_render;
+        self.place_child_at_anchor = view.place_child_at_anchor;
+        self.retain_on_exit = view.retain_on_exit;
+        self.exit_duration = view.exit_duration;
+        self.on_input = view.on_input.clone();
+        self.log = Arc::clone(&view.log);
+        self.seen_anchors = Arc::clone(&view.seen_anchors);
+        self.seen_child_counts = Arc::clone(&view.seen_child_counts);
+        self.layout_calls = Arc::clone(&view.layout_calls);
+        self.render_calls = Arc::clone(&view.render_calls);
+        self.poll_events = Arc::clone(&view.poll_events);
+        self.notifications = Arc::clone(&view.notifications);
+        Dirty::empty()
+    }
+
+    fn preview_input(
+        &mut self,
+        _: Bounds,
+        event: &DeviceEvent,
+        _: &mut Context,
+    ) -> InputEffect {
+        self.log
+            .lock()
+            .unwrap()
+            .push((self.key, "preview", event.mouse_position()));
+        InputEffect::default()
+    }
+
+    fn input(&mut self, _: Bounds, event: &DeviceEvent, ctx: &mut Context) -> InputEffect {
+        self.log
+            .lock()
+            .unwrap()
+            .push((self.key, "input", event.mouse_position()));
+        if let Some(handler) = &self.on_input {
+            handler(event, ctx)
+        } else {
+            InputEffect::default()
+        }
+    }
+
+    fn notify(&mut self, event: WidgetEvent, _: &mut Context) -> Dirty {
+        self.notifications.lock().unwrap().push((self.key, event));
+        Dirty::empty()
+    }
+
+    fn hit_policy(&self) -> HitPolicy {
+        self.hit_policy
+    }
+
+    fn focus_policy(&self) -> FocusPolicy {
+        self.focus_policy
+    }
+
+    fn cursor(&self, _: Bounds, _: MouseRay, _: &mut Context) -> Option<CursorIcon> {
+        self.cursor
+    }
+
+    fn ime(&self, _: Bounds, _: &mut Context) -> Option<ImeConfig> {
+        self.ime
+    }
+
+    fn poll(&mut self, info: PollInfo, ctx: &mut Context) -> PollEffect {
+        self.poll_events
+            .lock()
+            .unwrap()
+            .push((info.phase, info.active_children_changed));
+        if info.phase == WidgetPhase::Exiting && self.retain_on_exit {
+            let now = ctx.frame_time();
+            let deadline = *self.exit_deadline.get_or_insert(now + self.exit_duration);
+            if deadline <= now {
+                return PollEffect::FinishExit;
+            }
+            return PollEffect::Keep {
+                dirty: Dirty::empty(),
+                next_poll: NextPoll::WaitUntil(deadline),
+            };
+        }
+        info.phase.default_effect()
+    }
+
+    fn measure(
+        &self,
+        constraints: Constraints,
+        mut children: MeasureChildren<'_, Position>,
+        ctx: &mut Context,
+    ) -> Measured {
+        let len = children.len();
+        let mut visited = 0;
+        children.for_each(|_, mut child| {
+            visited += 1;
+            child.measure(constraints, ctx);
+        });
+        assert_eq!(len, visited);
+        Measured::exact(bounds())
+    }
+
+    fn layout(
+        &mut self,
+        _: Bounds,
+        mut children: Children<'_, Position>,
+        ctx: &mut Context,
+    ) -> LayoutEffect {
+        self.layout_calls.fetch_add(1, Ordering::Relaxed);
+        let anchor = if self.read_anchor_in_layout || self.place_child_at_anchor {
+            let anchor = ctx.anchor();
+            self.seen_anchors.lock().unwrap().push(anchor);
+            anchor
+        } else {
+            None
+        };
+        let len = children.len();
+        let mut visited = 0;
+        children.for_each(|pos, mut child| {
+            visited += 1;
+            let placed = if self.place_child_at_anchor {
+                if let Some(a) = anchor {
+                    Position {
+                        bounds: pos.bounds,
+                        affine: a.affine * translation(0.0, a.bounds.y, 0.0),
+                    }
+                } else {
+                    *pos
+                }
+            } else {
+                *pos
+            };
+            child.layout(placed, ctx);
+        });
+        assert_eq!(len, visited);
+        self.seen_child_counts.lock().unwrap().push((len, visited));
+        LayoutEffect::Unchanged
+    }
+
+    fn render(&self, _: Bounds, ctx: &mut Context) -> Draw {
+        self.render_calls.fetch_add(1, Ordering::Relaxed);
+        if self.read_anchor_in_render {
+            let anchor = ctx.anchor();
+            self.seen_anchors.lock().unwrap().push(anchor);
+        }
+        self.draw.clone()
+    }
+}
+
+fn scene_opacities(scene: &render_interface::Scene) -> Vec<f32> {
+    scene
+        .phases
+        .iter()
+        .flat_map(|phase| phase.objects.iter().map(|obj| obj.opacity))
+        .collect()
+}
+
+#[test]
+fn three_layer_paint_order_declaration_order_and_sibling_local_z_index() {
+    // Sibling A has z_index = 100 (declared first), Sibling B has z_index = -100 (declared second).
+    // Across layers: Background (B1, B2 in declaration order) < Default (B z=-100, A z=100)
+    // < Overlay (O1_back z=-10, O1_front z=10, O2).
+    let o1_front = LayeredHostView::new(11).with_draw(tagged_draw(0.52, false, false));
+    let o1_back = LayeredHostView::new(12).with_draw(tagged_draw(0.51, false, false));
+    let o1 = LayeredHostView::new(10)
+        .with_child_z(o1_front, 10)
+        .with_child_z(o1_back, -10);
+    let b1 = LayeredHostView::new(20).with_draw(tagged_draw(0.11, false, false));
+    let sib_a = LayeredHostView::new(1)
+        .with_draw(tagged_draw(0.32, false, false))
+        .with_overlay(o1)
+        .with_background(b1);
+
+    let o2 = LayeredHostView::new(13).with_draw(tagged_draw(0.53, true, false));
+    let b2 = LayeredHostView::new(21).with_draw(tagged_draw(0.12, false, false));
+    let sib_b = LayeredHostView::new(2)
+        .with_draw(tagged_draw(0.31, false, false))
+        .with_overlay(o2)
+        .with_background(b2);
+
+    let root = LayeredHostView::new(0)
+        .with_child_z(sib_a, 100)
+        .with_child_z(sib_b, -100);
+
+    let mut tree = Tree::new();
+    let mut services = Services::new();
+    let env = FrameEnv::default().with_viewport_size([400.0, 300.0]);
+    tree.update(&root, env, &mut services);
+    layout::layout(&mut tree, Bounds::xy(400.0, 300.0), env, &mut services);
+
+    let scene = render::render(&mut tree, env, &mut services).unwrap();
+    assert_eq!(
+        scene_opacities(&scene),
+        vec![0.11, 0.12, 0.31, 0.32, 0.51, 0.52, 0.53]
+    );
+    // O2 marked reads_backdrop = true -> opens a second phase after all earlier layers.
+    assert_eq!(scene.phases.len(), 2);
+    assert_eq!(scene.phases[0].objects.len(), 6);
+    assert_eq!(scene.phases[1].objects.len(), 1);
+    assert_eq!(scene.phases[1].objects[0].opacity, 0.53);
+    assert!(Layer::Background < Layer::Default && Layer::Default < Layer::Overlay);
+}
+
+#[test]
+fn overlay_escapes_ancestor_draw_mask_transform_and_hit_policy_clip() {
+    let log = Arc::default();
+    let popup = LayeredHostView::new(2)
+        .with_bounds(50.0, 40.0)
+        .with_offset(100.0, 80.0)
+        .with_hit_policy(HitPolicy::OPAQUE)
+        .with_draw(tagged_draw(0.9, false, false))
+        .with_log(&log);
+    let overlay_root = LayeredHostView::new(3)
+        .with_hit_policy(HitPolicy::PASSTHROUGH)
+        .with_child(popup)
+        .with_log(&log);
+    let clipped_parent = LayeredHostView::new(1)
+        .with_bounds(20.0, 20.0)
+        .with_offset(30.0, 40.0)
+        .with_hit_policy(HitPolicy::CLIP_OPAQUE)
+        .with_draw(tagged_draw(0.5, false, true))
+        .with_overlay(overlay_root)
+        .with_log(&log);
+    let root = LayeredHostView::new(0)
+        .with_bounds(400.0, 300.0)
+        .with_child(clipped_parent)
+        .with_log(&log);
+
+    let mut tree = Tree::new();
+    let mut services = Services::new();
+    let env = FrameEnv::default().with_viewport_size([400.0, 300.0]);
+    tree.update(&root, env, &mut services);
+    layout::layout(&mut tree, Bounds::xy(400.0, 300.0), env, &mut services);
+
+    let scene = render::render(&mut tree, env, &mut services).unwrap();
+    assert_eq!(scene.phases[0].objects.len(), 2);
+    // Clipped Default parent carries the mask and offset (30, 40).
+    let parent_obj = &scene.phases[0].objects[0];
+    assert!(parent_obj.mask.is_some());
+    assert_eq!(parent_obj.transform, translation(30.0, 40.0, 0.0));
+    // Overlay popup escapes both mask and parent transform -> exact (100, 80).
+    let overlay_obj = &scene.phases[0].objects[1];
+    assert_eq!(overlay_obj.mask, None);
+    assert_eq!(overlay_obj.transform, translation(100.0, 80.0, 0.0));
+
+    // Clicking (115, 92) is outside clipped_parent (30..50, 40..60), yet hits popup!
+    let _ = input::input(&mut tree, &mouse_event(115.0, 92.0), env, &mut services);
+    let events = log.lock().unwrap().clone();
+    // Preview: overlay_root(3) -> popup(2); Bubble: popup(2) -> overlay_root(3).
+    // Does NOT bubble to clipped_parent(1) or root(0)!
+    assert_eq!(
+        events,
+        vec![
+            (3, "preview", Some([115.0, 92.0])),
+            (2, "preview", Some([15.0, 12.0])),
+            (2, "input", Some([15.0, 12.0])),
+            (3, "input", Some([115.0, 92.0])),
+        ]
+    );
+}
+
+#[test]
+fn detached_portals_are_excluded_from_parent_layout_children_and_cache_invalidation() {
+    let child1 = LayeredHostView::new(1).with_bounds(20.0, 20.0);
+    let child2 = LayeredHostView::new(2).with_bounds(20.0, 20.0);
+    let overlay_content = LayeredHostView::new(10).with_bounds(50.0, 50.0);
+    let bg_content = LayeredHostView::new(20).with_bounds(50.0, 50.0);
+
+    let root = LayeredHostView::new(0)
+        .with_child(child1)
+        .with_keyed_overlay(100, overlay_content)
+        .with_keyed_background(200, bg_content)
+        .with_child(child2);
+    let counts = Arc::clone(&root.seen_child_counts);
+    let root_layouts = Arc::clone(&root.layout_calls);
+    let root_polls = Arc::clone(&root.poll_events);
+
+    let mut tree = Tree::new();
+    let mut services = Services::new();
+    let env = FrameEnv::default().with_viewport_size([200.0, 200.0]);
+    tree.update(&root, env, &mut services);
+
+    // Before layout, render must fail with LayoutRequired (validating portal content too).
+    assert!(matches!(
+        render::render(&mut tree, env, &mut services),
+        Err(RenderError::LayoutRequired)
+    ));
+
+    layout::layout(&mut tree, Bounds::xy(200.0, 200.0), env, &mut services);
+    render::render(&mut tree, env, &mut services).unwrap();
+    let _ = poll::poll(&mut tree, env, &mut services);
+
+    // Parent only saw the 2 normal children, never the Overlay or Background portals.
+    assert_eq!(*counts.lock().unwrap(), vec![(2, 2)]);
+    assert_eq!(root_layouts.load(Ordering::Relaxed), 1);
+
+    // Add a second overlay: parent's layout cache stays valid and active_children_changed is false!
+    let extra_overlay = LayeredHostView::new(11).with_bounds(30.0, 30.0);
+    let root_with_extra = LayeredHostView {
+        seen_child_counts: Arc::clone(&counts),
+        layout_calls: Arc::clone(&root_layouts),
+        poll_events: Arc::clone(&root_polls),
+        ..LayeredHostView::new(0)
+            .with_child(LayeredHostView::new(1).with_bounds(20.0, 20.0))
+            .with_keyed_overlay(100, LayeredHostView::new(10).with_bounds(50.0, 50.0))
+            .with_keyed_overlay(101, extra_overlay)
+            .with_keyed_background(200, LayeredHostView::new(20).with_bounds(50.0, 50.0))
+            .with_child(LayeredHostView::new(2).with_bounds(20.0, 20.0))
+    };
+    tree.update(&root_with_extra, env, &mut services);
+    // Newly added overlay has not been laid out yet -> LayoutRequired.
+    assert!(matches!(
+        render::render(&mut tree, env, &mut services),
+        Err(RenderError::LayoutRequired)
+    ));
+    let _ = poll::poll(&mut tree, env, &mut services);
+    assert_eq!(root_polls.lock().unwrap().last(), Some(&(WidgetPhase::Active, false)));
+
+    layout::layout(&mut tree, Bounds::xy(200.0, 200.0), env, &mut services);
+    render::render(&mut tree, env, &mut services).unwrap();
+    // Parent's own layout remained cached despite adding a detached Overlay child!
+    assert_eq!(root_layouts.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn zero_frame_lag_anchor_tracks_scroll_affine_while_caching_anchor_and_static_overlays() {
+    let anchored_anchors = Arc::default();
+    let anchored_layouts = Arc::new(AtomicUsize::new(0));
+    let render_anchor_seen = Arc::default();
+    let render_anchor_calls = Arc::new(AtomicUsize::new(0));
+    let static_layouts = Arc::new(AtomicUsize::new(0));
+    let static_renders = Arc::new(AtomicUsize::new(0));
+    let anchor_layouts = Arc::new(AtomicUsize::new(0));
+    let default_anchors = Arc::default();
+
+    let build_tree = |scroll_y: f32| {
+        let mut anchored_popup = LayeredHostView::new(10).with_bounds(40.0, 20.0);
+        anchored_popup.read_anchor_in_layout = true;
+        anchored_popup.seen_anchors = Arc::clone(&anchored_anchors);
+        anchored_popup.layout_calls = Arc::clone(&anchored_layouts);
+
+        let mut render_anchored = LayeredHostView::new(12).with_bounds(40.0, 20.0);
+        render_anchored.read_anchor_in_render = true;
+        render_anchored.seen_anchors = Arc::clone(&render_anchor_seen);
+        render_anchored.render_calls = Arc::clone(&render_anchor_calls);
+
+        let mut static_dialog = LayeredHostView::new(11).with_bounds(100.0, 100.0);
+        static_dialog.layout_calls = Arc::clone(&static_layouts);
+        static_dialog.render_calls = Arc::clone(&static_renders);
+
+        let mut anchor = LayeredHostView::new(2)
+            .with_bounds(60.0, 25.0)
+            .with_offset(20.0, 30.0)
+            .with_keyed_overlay(100, anchored_popup)
+            .with_keyed_overlay(101, static_dialog)
+            .with_keyed_overlay(102, render_anchored);
+        anchor.layout_calls = Arc::clone(&anchor_layouts);
+
+        let scroll_content = LayeredHostView::new(1)
+            .with_bounds(200.0, 200.0)
+            .with_offset(0.0, scroll_y)
+            .with_child(anchor);
+
+        let mut root = LayeredHostView::new(0)
+            .with_bounds(400.0, 300.0)
+            .with_child(scroll_content);
+        root.read_anchor_in_layout = true;
+        root.seen_anchors = Arc::clone(&default_anchors);
+        root
+    };
+
+    let mut tree = Tree::new();
+    let mut services = Services::new();
+    let env = FrameEnv::default().with_viewport_size([400.0, 300.0]);
+
+    // Frame 1: scroll_y = 0
+    tree.update(&build_tree(0.0), env, &mut services);
+    layout::layout(&mut tree, Bounds::xy(400.0, 300.0), env, &mut services);
+    render::render(&mut tree, env, &mut services).unwrap();
+
+    // Default tree sees anchor == None.
+    assert_eq!(*default_anchors.lock().unwrap(), vec![None]);
+    // Overlay sees anchor with 0-frame lag on the very first layout.
+    let expected_f1 = Some(Position {
+        bounds: Bounds::xy(60.0, 25.0),
+        affine: translation(20.0, 30.0, 0.0),
+    });
+    assert_eq!(*anchored_anchors.lock().unwrap(), vec![expected_f1]);
+    assert_eq!(*render_anchor_seen.lock().unwrap(), vec![expected_f1]);
+    assert_eq!(anchor_layouts.load(Ordering::Relaxed), 1);
+    assert_eq!(anchored_layouts.load(Ordering::Relaxed), 1);
+    assert_eq!(static_layouts.load(Ordering::Relaxed), 1);
+    assert_eq!(static_renders.load(Ordering::Relaxed), 1);
+    assert_eq!(render_anchor_calls.load(Ordering::Relaxed), 1);
+
+    // Frame 2: scroll_y = -15 -> ScrollView only changes scroll_content's placement affine.
+    // Anchor widget's own layout stays CACHED!
+    tree.update(&build_tree(-15.0), env, &mut services);
+    layout::layout(&mut tree, Bounds::xy(400.0, 300.0), env, &mut services);
+    render::render(&mut tree, env, &mut services).unwrap();
+
+    let expected_f2 = Some(Position {
+        bounds: Bounds::xy(60.0, 25.0),
+        affine: translation(20.0, 15.0, 0.0),
+    });
+    assert_eq!(
+        anchor_layouts.load(Ordering::Relaxed),
+        1,
+        "anchor layout must stay cached when only ancestor affine changes"
+    );
+    assert_eq!(
+        anchored_layouts.load(Ordering::Relaxed),
+        2,
+        "anchored overlay must re-layout with 0-frame lag"
+    );
+    assert_eq!(anchored_anchors.lock().unwrap().last(), Some(&expected_f2));
+    assert_eq!(
+        render_anchor_calls.load(Ordering::Relaxed),
+        2,
+        "overlay reading ctx.anchor() in render must re-render when anchor moves"
+    );
+    assert_eq!(render_anchor_seen.lock().unwrap().last(), Some(&expected_f2));
+    assert_eq!(
+        static_layouts.load(Ordering::Relaxed),
+        1,
+        "non-anchored overlay layout must remain cached"
+    );
+    assert_eq!(
+        static_renders.load(Ordering::Relaxed),
+        1,
+        "non-anchored overlay render must remain cached"
+    );
+}
+
+#[test]
+fn nested_overlays_resolve_anchors_with_zero_frame_lag_and_stack_in_declaration_order() {
+    let log = Arc::default();
+    let dropdown_anchors = Arc::default();
+
+    let dropdown_item = LayeredHostView::new(30)
+        .with_bounds(80.0, 20.0)
+        .with_hit_policy(HitPolicy::OPAQUE)
+        .with_draw(tagged_draw(0.9, false, false))
+        .with_log(&log);
+    let mut dropdown_root = LayeredHostView::new(29)
+        .with_hit_policy(HitPolicy::PASSTHROUGH)
+        .with_child(dropdown_item)
+        .with_log(&log);
+    dropdown_root.place_child_at_anchor = true;
+    dropdown_root.seen_anchors = Arc::clone(&dropdown_anchors);
+
+    let select_btn = LayeredHostView::new(20)
+        .with_bounds(80.0, 30.0)
+        .with_offset(100.0, 50.0)
+        .with_hit_policy(HitPolicy::OPAQUE)
+        .with_draw(tagged_draw(0.6, false, false))
+        .with_overlay(dropdown_root)
+        .with_log(&log);
+    let dialog_root = LayeredHostView::new(19)
+        .with_hit_policy(HitPolicy::OPAQUE)
+        .with_draw(tagged_draw(0.5, false, false))
+        .with_child(select_btn)
+        .with_log(&log);
+
+    let trigger = LayeredHostView::new(1)
+        .with_bounds(50.0, 20.0)
+        .with_offset(10.0, 10.0)
+        .with_hit_policy(HitPolicy::OPAQUE)
+        .with_draw(tagged_draw(0.2, false, false))
+        .with_overlay(dialog_root)
+        .with_log(&log);
+    let root = LayeredHostView::new(0)
+        .with_bounds(400.0, 300.0)
+        .with_child(trigger)
+        .with_log(&log);
+
+    let mut tree = Tree::new();
+    let mut services = Services::new();
+    let env = FrameEnv::default().with_viewport_size([400.0, 300.0]);
+    tree.update(&root, env, &mut services);
+    layout::layout(&mut tree, Bounds::xy(400.0, 300.0), env, &mut services);
+
+    // Dropdown received SelectBtn's exact window-space Position (100, 50) (not shifted by trigger's (10, 10)).
+    assert_eq!(
+        *dropdown_anchors.lock().unwrap(),
+        vec![Some(Position {
+            bounds: Bounds::xy(80.0, 30.0),
+            affine: translation(100.0, 50.0, 0.0),
+        })]
+    );
+
+    // Paint order: trigger(0.2) -> dialog(0.5) -> select_btn(0.6) -> dropdown_item(0.9).
+    let scene = render::render(&mut tree, env, &mut services).unwrap();
+    assert_eq!(scene_opacities(&scene), vec![0.2, 0.5, 0.6, 0.9]);
+
+    // Dropdown item was placed right below select_btn at (100, 80), size (80, 20).
+    // Clicking (110, 85) hits dropdown_item (above dialog_root) and bubbles only to dropdown_root(29)!
+    let _ = input::input(&mut tree, &mouse_event(110.0, 85.0), env, &mut services);
+    assert_eq!(
+        *log.lock().unwrap(),
+        vec![
+            (29, "preview", Some([110.0, 85.0])),
+            (30, "preview", Some([10.0, 5.0])),
+            (30, "input", Some([10.0, 5.0])),
+            (29, "input", Some([110.0, 85.0])),
+        ]
+    );
+}
+
+#[test]
+fn hit_test_reverse_order_opaque_blocking_and_passthrough_fallthrough() {
+    let log = Arc::default();
+
+    let bg = LayeredHostView::new(30)
+        .with_bounds(200.0, 200.0)
+        .with_hit_policy(HitPolicy::OPAQUE)
+        .with_log(&log);
+    let default_btn = LayeredHostView::new(10)
+        .with_bounds(100.0, 100.0)
+        .with_hit_policy(HitPolicy::OPAQUE)
+        .with_log(&log);
+    let overlay_panel = LayeredHostView::new(21)
+        .with_bounds(50.0, 50.0)
+        .with_hit_policy(HitPolicy::OPAQUE)
+        .with_log(&log);
+    let overlay_1 = LayeredHostView::new(20)
+        .with_hit_policy(HitPolicy::PASSTHROUGH)
+        .with_child(overlay_panel)
+        .with_log(&log);
+    let overlay_2_btn = LayeredHostView::new(23)
+        .with_bounds(25.0, 25.0)
+        .with_hit_policy(HitPolicy::OPAQUE)
+        .with_log(&log);
+    let overlay_2 = LayeredHostView::new(22)
+        .with_hit_policy(HitPolicy::PASSTHROUGH)
+        .with_child(overlay_2_btn)
+        .with_log(&log);
+
+    let root = LayeredHostView::new(0)
+        .with_bounds(200.0, 200.0)
+        .with_hit_policy(HitPolicy::PASSTHROUGH)
+        .with_background(bg)
+        .with_child(default_btn)
+        .with_overlay(overlay_1)
+        .with_overlay(overlay_2)
+        .with_log(&log);
+
+    let mut tree = Tree::new();
+    let mut services = Services::new();
+    let env = FrameEnv::default().with_viewport_size([200.0, 200.0]);
+    tree.update(&root, env, &mut services);
+    layout::layout(&mut tree, Bounds::xy(200.0, 200.0), env, &mut services);
+
+    // (10, 10): hits Overlay 2 (topmost) and stops at overlay_2(22).
+    let _ = input::input(&mut tree, &mouse_event(10.0, 10.0), env, &mut services);
+    assert_eq!(
+        *log.lock().unwrap(),
+        vec![
+            (22, "preview", Some([10.0, 10.0])),
+            (23, "preview", Some([10.0, 10.0])),
+            (23, "input", Some([10.0, 10.0])),
+            (22, "input", Some([10.0, 10.0])),
+        ]
+    );
+    log.lock().unwrap().clear();
+
+    // (35, 35): falls through Overlay 2 (PASSTHROUGH) -> hits Overlay 1 panel (21).
+    let _ = input::input(&mut tree, &mouse_event(35.0, 35.0), env, &mut services);
+    assert_eq!(
+        *log.lock().unwrap(),
+        vec![
+            (20, "preview", Some([35.0, 35.0])),
+            (21, "preview", Some([35.0, 35.0])),
+            (21, "input", Some([35.0, 35.0])),
+            (20, "input", Some([35.0, 35.0])),
+        ]
+    );
+    log.lock().unwrap().clear();
+
+    // (75, 75): falls through both Overlays -> hits Default btn (10) -> bubbles to root (0).
+    let _ = input::input(&mut tree, &mouse_event(75.0, 75.0), env, &mut services);
+    assert_eq!(
+        *log.lock().unwrap(),
+        vec![
+            (0, "preview", Some([75.0, 75.0])),
+            (10, "preview", Some([75.0, 75.0])),
+            (10, "input", Some([75.0, 75.0])),
+            (0, "input", Some([75.0, 75.0])),
+        ]
+    );
+    log.lock().unwrap().clear();
+
+    // (150, 150): falls through Overlays & Default -> hits Background (30), stops at bg root.
+    let _ = input::input(&mut tree, &mouse_event(150.0, 150.0), env, &mut services);
+    assert_eq!(
+        *log.lock().unwrap(),
+        vec![
+            (30, "preview", Some([150.0, 150.0])),
+            (30, "input", Some([150.0, 150.0])),
+        ]
+    );
+}
+
+#[test]
+fn focus_keyboard_tab_ime_cursor_and_programmatic_focus_in_overlay_without_double_transform() {
+    let log = Arc::default();
+    let notifications = Arc::default();
+
+    let default_tab = LayeredHostView::new(1)
+        .with_bounds(40.0, 20.0)
+        .with_offset(300.0, 400.0)
+        .with_hit_policy(HitPolicy::OPAQUE)
+        .with_focus_policy(FocusPolicy::TabStop)
+        .with_log(&log)
+        .with_notifications(&notifications);
+
+    let overlay_input = LayeredHostView::new(20)
+        .with_bounds(80.0, 30.0)
+        .with_offset(20.0, 30.0)
+        .with_hit_policy(HitPolicy::OPAQUE)
+        .with_focus_policy(FocusPolicy::TabStop)
+        .with_cursor(CursorIcon::Text)
+        .with_ime(ImeConfig {
+            position: [5.0, 7.0],
+            size: [12.0, 16.0],
+        })
+        .with_on_input(|ev, ctx| {
+            if let DeviceEventData::Keyboard(key) = ev.event()
+                && key.logical_key == Key::Named(NamedKey::Escape)
+            {
+                ctx.release_focus();
+            }
+            InputEffect::default()
+        })
+        .with_log(&log)
+        .with_notifications(&notifications);
+
+    let overlay_requester = LayeredHostView::new(21)
+        .with_bounds(40.0, 20.0)
+        .with_offset(120.0, 30.0)
+        .with_hit_policy(HitPolicy::OPAQUE)
+        .with_focus_policy(FocusPolicy::Focusable)
+        .with_on_input(|_, ctx| {
+            ctx.request_focus();
+            InputEffect::default()
+        })
+        .with_log(&log)
+        .with_notifications(&notifications);
+
+    let dialog = LayeredHostView::new(19)
+        .with_hit_policy(HitPolicy::PASSTHROUGH)
+        .with_child(overlay_input)
+        .with_child(overlay_requester)
+        .with_log(&log)
+        .with_notifications(&notifications);
+
+    let bg_tab = LayeredHostView::new(30)
+        .with_bounds(40.0, 20.0)
+        .with_offset(10.0, 200.0)
+        .with_hit_policy(HitPolicy::OPAQUE)
+        .with_focus_policy(FocusPolicy::TabStop)
+        .with_log(&log)
+        .with_notifications(&notifications);
+
+    // Put the Overlay under a heavily translated logical parent (300, 400)!
+    let shifted_parent = LayeredHostView::new(2)
+        .with_bounds(100.0, 100.0)
+        .with_offset(300.0, 400.0)
+        .with_overlay(dialog)
+        .with_log(&log)
+        .with_notifications(&notifications);
+
+    let root = LayeredHostView::new(0)
+        .with_bounds(600.0, 600.0)
+        .with_child(default_tab)
+        .with_child(shifted_parent)
+        .with_background(bg_tab)
+        .with_log(&log)
+        .with_notifications(&notifications);
+
+    let mut tree = Tree::new();
+    let mut services = Services::new();
+    let env = FrameEnv::default().with_viewport_size([600.0, 600.0]);
+    tree.update(&root, env, &mut services);
+    layout::layout(&mut tree, Bounds::xy(600.0, 600.0), env, &mut services);
+
+    // 1. Click overlay_input at (25, 35) -> focuses it, resolves cursor & IME without (300, 400) shift!
+    let click = mouse_click_event(
+        25.0,
+        35.0,
+        PhysicalMouseButton::Left,
+        ElementState::Pressed(0),
+    );
+    let _ = input::input(&mut tree, &click, env, &mut services);
+    assert_eq!(services.platform().cursor_icon(), CursorIcon::Text);
+    assert_eq!(
+        services.platform().ime_cursor_area(),
+        Some(ImeConfig {
+            position: [25.0, 37.0],
+            size: [12.0, 16.0],
+        }),
+        "IME rect must compose from portal visual root without logical parent (300, 400) offset"
+    );
+
+    // 2. Keyboard event dispatches to overlay_input(20) and bubbles only to dialog(19).
+    // (Notice local mouse position is [-20, -30], NOT [-320, -430] — no logical parent transform!)
+    log.lock().unwrap().clear();
+    let _ = input::input(
+        &mut tree,
+        &key_press(Key::Named(NamedKey::Enter)),
+        env,
+        &mut services,
+    );
+    assert_eq!(
+        *log.lock().unwrap(),
+        vec![
+            (19, "preview", Some([0.0, 0.0])),
+            (20, "preview", Some([-20.0, -30.0])),
+            (20, "input", Some([-20.0, -30.0])),
+            (19, "input", Some([0.0, 0.0])),
+        ]
+    );
+
+    // 3. Escape triggers ctx.release_focus() -> IME disabled.
+    let _ = input::input(
+        &mut tree,
+        &key_press(Key::Named(NamedKey::Escape)),
+        env,
+        &mut services,
+    );
+    assert_eq!(services.platform().ime_cursor_area(), None);
+
+    // 4. Tab traversal cycles through default_tab(1) -> overlay_input(20) -> bg_tab(30) -> default_tab(1).
+    notifications.lock().unwrap().clear();
+    let tab = key_press(Key::Named(NamedKey::Tab));
+    let _ = input::input(&mut tree, &tab, env, &mut services); // -> default_tab(1)
+    let _ = input::input(&mut tree, &tab, env, &mut services); // -> overlay_input(20)
+    assert!(services.platform().is_ime_allowed());
+    let _ = input::input(&mut tree, &tab, env, &mut services); // -> bg_tab(30)
+    assert!(!services.platform().is_ime_allowed());
+    let _ = input::input(&mut tree, &tab, env, &mut services); // -> wraps to default_tab(1)
+
+    let focused_keys: Vec<u64> = notifications
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|(k, ev)| match ev {
+            WidgetEvent::FocusChanged {
+                presence: Presence::Direct,
+                reason: FocusReason::Keyboard,
+            } => Some(*k),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(focused_keys, vec![1, 20, 30, 1]);
+
+    // 5. Programmatic request_focus() inside overlay works cleanly.
+    notifications.lock().unwrap().clear();
+    let _ = input::input(&mut tree, &mouse_event(130.0, 35.0), env, &mut services);
+    let direct_focus: Vec<u64> = notifications
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|(k, ev)| match ev {
+            WidgetEvent::FocusChanged {
+                presence: Presence::Direct,
+                reason: FocusReason::Programmatic,
+            } => Some(*k),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(direct_focus, vec![21]);
+}
+
+#[test]
+fn pointer_capture_exclusive_and_shared_respect_visual_transforms_and_three_layer_order() {
+    let log = Arc::default();
+
+    // Exclusive capture inside an Overlay under a shifted logical parent (500, 500).
+    let cap_widget = LayeredHostView::new(10)
+        .with_bounds(40.0, 40.0)
+        .with_offset(20.0, 30.0)
+        .with_hit_policy(HitPolicy::OPAQUE)
+        .with_cursor(CursorIcon::Grabbing)
+        .with_on_input(|ev, _| {
+            let capture = match ev.event() {
+                DeviceEventData::MouseInput {
+                    event:
+                        Some(matcha_window::event::device_event::MouseInput::Click {
+                            click_state: ElementState::Released(_),
+                            ..
+                        }),
+                    ..
+                } => PointerCapture::None,
+                _ => PointerCapture::Exclusive,
+            };
+            InputEffect {
+                capture,
+                ..InputEffect::default()
+            }
+        })
+        .with_log(&log);
+    let dialog = LayeredHostView::new(9).with_child(cap_widget);
+    let shifted = LayeredHostView::new(1)
+        .with_offset(500.0, 500.0)
+        .with_overlay(dialog);
+    let root = LayeredHostView::new(0)
+        .with_bounds(800.0, 800.0)
+        .with_child(shifted);
+
+    let mut tree = Tree::new();
+    let mut services = Services::new();
+    let env = FrameEnv::default().with_viewport_size([800.0, 800.0]);
+    tree.update(&root, env, &mut services);
+    layout::layout(&mut tree, Bounds::xy(800.0, 800.0), env, &mut services);
+
+    let press = mouse_click_event(25.0, 35.0, PhysicalMouseButton::Left, ElementState::Pressed(0));
+    let _ = input::input(&mut tree, &press, env, &mut services);
+    log.lock().unwrap().clear();
+
+    // Move far outside (100, 150) -> delivered directly to cap_widget with local (80, 120)!
+    let _ = input::input(&mut tree, &mouse_event(100.0, 150.0), env, &mut services);
+    assert_eq!(
+        *log.lock().unwrap(),
+        vec![(10, "input", Some([80.0, 120.0]))]
+    );
+    assert_eq!(services.platform().cursor_icon(), CursorIcon::Grabbing);
+
+    // Now test Shared capture reverse paint order across Overlay_2 > Overlay_1 > Default > Background!
+    let shared_log = Arc::default();
+    let make_shared = |key: u64, x: f32, cursor: CursorIcon| {
+        LayeredHostView::new(key)
+            .with_bounds(20.0, 20.0)
+            .with_offset(x, 0.0)
+            .with_hit_policy(HitPolicy::OPAQUE)
+            .with_cursor(cursor)
+            .with_on_input(|_, _| InputEffect {
+                capture: PointerCapture::Shared,
+                ..InputEffect::default()
+            })
+            .with_log(&shared_log)
+    };
+
+    let root_shared = LayeredHostView::new(0)
+        .with_bounds(400.0, 200.0)
+        .with_hit_policy(HitPolicy::PASSTHROUGH)
+        .with_background(
+            LayeredHostView::new(100).with_child(make_shared(1, 0.0, CursorIcon::Move)),
+        )
+        .with_child(make_shared(2, 40.0, CursorIcon::Pointer))
+        .with_overlay(
+            LayeredHostView::new(101).with_child(make_shared(3, 80.0, CursorIcon::Text)),
+        )
+        .with_overlay(
+            LayeredHostView::new(102).with_child(make_shared(4, 120.0, CursorIcon::Crosshair)),
+        );
+
+    let mut tree2 = Tree::new();
+    let mut services2 = Services::new();
+    tree2.update(&root_shared, env, &mut services2);
+    layout::layout(&mut tree2, Bounds::xy(400.0, 200.0), env, &mut services2);
+
+    // Acquire shared capture on all 4 in arbitrary order (Background, Default, Overlay1, Overlay2).
+    for x in [5.0, 45.0, 85.0, 125.0] {
+        let _ = input::input(&mut tree2, &mouse_event(x, 5.0), env, &mut services2);
+    }
+    shared_log.lock().unwrap().clear();
+
+    // Move to empty area (300, 100): all 4 receive direct input in strict reverse paint order:
+    // Overlay2(4) -> Overlay1(3) -> Default(2) -> Background(1).
+    let _ = input::input(&mut tree2, &mouse_event(300.0, 100.0), env, &mut services2);
+    let order: Vec<u64> = shared_log
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(k, _, _)| *k)
+        .collect();
+    assert_eq!(order, vec![4, 3, 2, 1]);
+    // Cursor falls back to highest-priority shared holder -> Overlay2's Crosshair!
+    assert_eq!(services2.platform().cursor_icon(), CursorIcon::Crosshair);
+}
+
+#[test]
+fn exiting_portal_content_and_exiting_logical_ancestor_render_without_input() {
+    let now = Instant::now();
+    let delay = Duration::from_millis(40);
+    let env = FrameEnv::default()
+        .with_viewport_size([200.0, 200.0])
+        .with_frame_time(now);
+
+    let log = Arc::default();
+    let notifications = Arc::default();
+
+    let overlay_btn = LayeredHostView::new(20)
+        .with_bounds(50.0, 50.0)
+        .with_hit_policy(HitPolicy::OPAQUE)
+        .with_focus_policy(FocusPolicy::Focusable)
+        .with_draw(tagged_draw(0.8, false, false))
+        .with_log(&log)
+        .with_notifications(&notifications);
+
+    let mut ancestor = LayeredHostView::new(1)
+        .with_bounds(50.0, 50.0)
+        .with_draw(tagged_draw(0.3, false, false))
+        .with_keyed_overlay(100, overlay_btn);
+    ancestor.retain_on_exit = true;
+    ancestor.exit_duration = delay;
+
+    let root = LayeredHostView::new(0)
+        .with_bounds(200.0, 200.0)
+        .with_child(ancestor);
+
+    let mut tree = Tree::new();
+    let mut services = Services::new();
+    tree.update(&root, env, &mut services);
+    let _ = poll::poll(&mut tree, env, &mut services);
+    layout::layout(&mut tree, Bounds::xy(200.0, 200.0), env, &mut services);
+
+    // Click overlay_btn while active -> hits & focuses it.
+    let click = mouse_click_event(10.0, 10.0, PhysicalMouseButton::Left, ElementState::Pressed(0));
+    let _ = input::input(&mut tree, &click, env, &mut services);
+    assert!(log.lock().unwrap().iter().any(|(k, _, _)| *k == 20));
+
+    // Now omit the logical ancestor! Ancestor enters Exiting (retaining for `delay`).
+    let empty_root = LayeredHostView::new(0).with_bounds(200.0, 200.0);
+    tree.update(&empty_root, env, &mut services);
+    assert_eq!(
+        poll::poll(&mut tree, env, &mut services).next_poll,
+        NextPoll::WaitUntil(now + delay)
+    );
+    let mid = env.with_frame_time(now + delay / 2);
+    assert_eq!(
+        poll::poll(&mut tree, mid, &mut services).next_poll,
+        NextPoll::WaitUntil(now + delay)
+    );
+    layout::layout(&mut tree, Bounds::xy(200.0, 200.0), mid, &mut services);
+
+    // Overlay still renders while its logical ancestor is animating out!
+    let scene = render::render(&mut tree, mid, &mut services).unwrap();
+    assert_eq!(scene_opacities(&scene), vec![0.3, 0.8]);
+
+    // Sync & input: exiting logical ancestor deactivates portal -> focus cleared, no hit!
+    log.lock().unwrap().clear();
+    let _ = input::sync_input_state(&mut tree, mid, &mut services);
+    let _ = input::input(&mut tree, &mouse_event(10.0, 10.0), mid, &mut services);
+    assert!(log.lock().unwrap().is_empty());
+
+    // Once exit animation completes, ancestor and its overlay are dropped.
+    let due = env.with_frame_time(now + delay);
+    let summary = poll::poll(&mut tree, due, &mut services);
+    assert_eq!(summary.next_poll, NextPoll::Wait);
+    layout::layout(&mut tree, Bounds::xy(200.0, 200.0), due, &mut services);
+    let scene = render::render(&mut tree, due, &mut services).unwrap();
+    assert!(scene_opacities(&scene).is_empty());
+}
+
+#[test]
+fn exiting_content_inside_overlay_continues_rendering_without_receiving_input() {
+    let now = Instant::now();
+    let delay = Duration::from_millis(40);
+    let env = FrameEnv::default()
+        .with_viewport_size([200.0, 200.0])
+        .with_frame_time(now);
+    let log = Arc::default();
+
+    let mut popup_child = LayeredHostView::new(50)
+        .with_bounds(40.0, 40.0)
+        .with_hit_policy(HitPolicy::OPAQUE)
+        .with_draw(tagged_draw(0.75, false, false))
+        .with_log(&log);
+    popup_child.retain_on_exit = true;
+    popup_child.exit_duration = delay;
+
+    let overlay_host_open = LayeredHostView::new(10)
+        .with_hit_policy(HitPolicy::PASSTHROUGH)
+        .with_child(popup_child);
+    let root_open = LayeredHostView::new(0)
+        .with_bounds(200.0, 200.0)
+        .with_keyed_overlay(100, overlay_host_open);
+
+    let mut tree = Tree::new();
+    let mut services = Services::new();
+    tree.update(&root_open, env, &mut services);
+    let _ = poll::poll(&mut tree, env, &mut services);
+    layout::layout(&mut tree, Bounds::xy(200.0, 200.0), env, &mut services);
+    let _ = input::input(&mut tree, &mouse_event(10.0, 10.0), env, &mut services);
+    assert!(log.lock().unwrap().iter().any(|(k, _, _)| *k == 50));
+
+    // Close popup_child inside Overlay -> popup_child enters Exiting and animates out.
+    let overlay_host_closed = LayeredHostView::new(10).with_hit_policy(HitPolicy::PASSTHROUGH);
+    let root_closed = LayeredHostView::new(0)
+        .with_bounds(200.0, 200.0)
+        .with_keyed_overlay(100, overlay_host_closed);
+    tree.update(&root_closed, env, &mut services);
+    assert_eq!(
+        poll::poll(&mut tree, env, &mut services).next_poll,
+        NextPoll::WaitUntil(now + delay)
+    );
+
+    let mid = env.with_frame_time(now + delay / 2);
+    assert_eq!(
+        poll::poll(&mut tree, mid, &mut services).next_poll,
+        NextPoll::WaitUntil(now + delay)
+    );
+    layout::layout(&mut tree, Bounds::xy(200.0, 200.0), mid, &mut services);
+    let scene = render::render(&mut tree, mid, &mut services).unwrap();
+    assert_eq!(scene_opacities(&scene), vec![0.75]);
+
+    log.lock().unwrap().clear();
+    let _ = input::input(&mut tree, &mouse_event(10.0, 10.0), mid, &mut services);
+    assert!(log.lock().unwrap().is_empty());
+
+    let due = env.with_frame_time(now + delay);
+    let summary = poll::poll(&mut tree, due, &mut services);
+    assert_eq!(summary.next_poll, NextPoll::Wait);
+    assert!(summary.dirty.contains(Dirty::LAYOUT));
+    layout::layout(&mut tree, Bounds::xy(200.0, 200.0), due, &mut services);
+    let scene = render::render(&mut tree, due, &mut services).unwrap();
+    assert!(scene_opacities(&scene).is_empty());
+}
+
+#[test]
+fn windowed_ui_supports_three_layers_anchors_and_resize() {
+    let event_loop = HeadlessEventLoop::new();
+    let mut open = windows::headless_factory(&event_loop);
+    let mut ui = WindowedUi::new();
+    let now = Instant::now();
+    let log = Arc::default();
+    let anchors = Arc::default();
+
+    let mut overlay_content = LayeredHostView::new(20)
+        .with_bounds(60.0, 30.0)
+        .with_hit_policy(HitPolicy::OPAQUE)
+        .with_draw(tagged_draw(0.9, false, false))
+        .with_log(&log);
+    overlay_content.read_anchor_in_layout = true;
+    overlay_content.seen_anchors = Arc::clone(&anchors);
+
+    let anchor = LayeredHostView::new(1)
+        .with_bounds(40.0, 20.0)
+        .with_offset(15.0, 25.0)
+        .with_draw(tagged_draw(0.5, false, false))
+        .with_overlay(overlay_content);
+
+    let bg = LayeredHostView::new(30)
+        .with_bounds(100.0, 80.0)
+        .with_draw(tagged_draw(0.1, false, false));
+
+    let view = Window::new(
+        LayeredHostView::new(0)
+            .with_background(bg)
+            .with_child(anchor),
+    )
+    .with_config(WindowConfig {
+        inner_size: Some(Apply::Init([200, 150].into())),
+        ..WindowConfig::default()
+    });
+
+    ui.try_update(&view, now, &mut open).unwrap();
+    let id = ui.window_ids()[0];
+    let _ = ui.poll_window(id, now);
+    assert!(ui.layout_window(id, now));
+    let scene = ui.render_window(id, now).unwrap().unwrap();
+    assert_eq!(scene_opacities(&scene), vec![0.1, 0.5, 0.9]);
+    assert_eq!(
+        *anchors.lock().unwrap(),
+        vec![Some(Position {
+            bounds: Bounds::xy(40.0, 20.0),
+            affine: translation(15.0, 25.0, 0.0),
+        })]
+    );
+
+    let _ = ui.input_window(id, &mouse_event(10.0, 10.0), now);
+    assert_eq!(
+        *log.lock().unwrap(),
+        vec![
+            (20, "preview", Some([10.0, 10.0])),
+            (20, "input", Some([10.0, 10.0])),
+        ]
+    );
+
+    // Resizing window triggers LayoutRequired until relaid out, then succeeds.
+    ui.window(id).unwrap().request_inner_size(320, 240);
+    let resize = WindowEvent::Resized {
+        inner_size: [320.0, 240.0],
+        outer_size: [320.0, 240.0],
+    };
+    assert!(ui.window_event(id, &resize).is_some());
+    assert!(matches!(
+        ui.render_window(id, now),
+        Err(RenderError::LayoutRequired)
+    ));
+    assert!(ui.layout_window(id, now));
+    let scene = ui.render_window(id, now).unwrap().unwrap();
+    assert_eq!(scene_opacities(&scene), vec![0.1, 0.5, 0.9]);
+}

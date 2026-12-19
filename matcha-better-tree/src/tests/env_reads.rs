@@ -13,6 +13,9 @@ fn read(flags: EnvMask, ctx: &mut Context) {
     if flags.contains(EnvMask::FRAME_TIME) {
         let _ = nested.frame_time();
     }
+    if flags.contains(EnvMask::ANCHOR) {
+        let _ = nested.anchor();
+    }
 }
 
 #[derive(Clone)]
@@ -241,8 +244,14 @@ fn caches_record_direct_reads_and_propagate_child_geometry_dependencies() {
     );
     assert_eq!(caches(2).render_deps(), Some(E::FRAME_TIME));
 
-    assert_eq!(caches(1).measure_deps(), Some(E::all()));
-    assert_eq!(caches(1).layout_deps(), Some(E::all()));
+    assert_eq!(
+        caches(1).measure_deps(),
+        Some(E::VIEWPORT_SIZE | E::FRAME_TIME)
+    );
+    assert_eq!(
+        caches(1).layout_deps(),
+        Some(E::VIEWPORT_SIZE | E::FRAME_TIME)
+    );
     assert_eq!(caches(1).render_deps(), Some(E::FRAME_TIME));
 
     assert_eq!(caches(4).measure_deps(), Some(E::empty()));

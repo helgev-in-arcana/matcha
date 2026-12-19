@@ -6,7 +6,7 @@ use matcha_window::event::device_event::{
 use nalgebra::{Matrix4, Vector4};
 
 use super::routing::{
-    active_ancestor_path, active_ancestors, deliver_direct, diff_and_notify_path,
+    active_ancestors, active_visual_path, deliver_direct, diff_and_notify_path,
     dispatch_normal_path,
 };
 use crate::arena::Id as NodeId;
@@ -15,6 +15,7 @@ use crate::env::FrameEnv;
 use crate::metrics::Bounds;
 use crate::services::{PlatformState, SharedServices};
 use crate::tree::Tree;
+use crate::tree::node::UiNode;
 use crate::widget::input::{FocusReason, ImeConfig, InputEffect, Propagation, WidgetEvent};
 use crate::widget::lifecycle::Dirty;
 
@@ -197,7 +198,7 @@ impl FocusState {
             let stops = collect_tab_stops(tree, root);
             let current = self.logical.as_ref().map(LogicalFocus::target);
             if let Some(next_id) = next_tab_stop(&stops, current, backward)
-                && let Some(path) = active_ancestor_path(tree, root, next_id)
+                && let Some(path) = active_visual_path(tree, root, next_id)
             {
                 result.dirty |= self.set_target(tree, Some(path), FocusReason::Keyboard, ctx);
                 result.dirty |= self.drain_pending(tree, root, ctx);
@@ -326,22 +327,45 @@ fn valid_focus_path(tree: &Tree, root: NodeId, id: NodeId) -> Option<Vec<NodeId>
     {
         return None;
     }
-    active_ancestor_path(tree, root, id)
+    active_visual_path(tree, root, id)
 }
 
-/// Zero-allocation fast-path verifying that a cached `root -> target` focus chain is still
-/// intact, active, non-window, and ends at a focusable widget.
+/// Zero-allocation fast-path verifying that a cached `visual_root -> target` focus chain is
+/// still intact, active, belongs to `root`'s window, and ends at a focusable widget.
 fn path_still_matches(tree: &Tree, root: NodeId, path: &[NodeId]) -> bool {
     let Some(&target) = path.last() else {
         return false;
     };
-    path.first() == Some(&root)
-        && active_ancestors(tree, target)
-            .take(path.len())
-            .eq(path.iter().rev().copied())
-        && tree
-            .node_ref(target)
-            .is_some_and(|node| node.body().focus_policy().is_focusable())
+    if !tree
+        .node_ref(target)
+        .is_some_and(|node| node.body().focus_policy().is_focusable())
+    {
+        return false;
+    }
+    let mut ancestors = active_ancestors(tree, target);
+    for &expected in path.iter().rev() {
+        let Some(actual) = ancestors.next() else {
+            return false;
+        };
+        if actual != expected || tree.node_ref(actual).is_none_or(UiNode::is_detached_layer) {
+            return false;
+        }
+    }
+    if path.first() == Some(&root) {
+        return true;
+    }
+    // Portal visual path: path[0] must sit directly under an active detached layer portal
+    // whose active logical ancestry reaches `root`.
+    let Some(portal_id) = ancestors.next() else {
+        return false;
+    };
+    if tree
+        .node_ref(portal_id)
+        .is_none_or(|node| !node.is_detached_layer())
+    {
+        return false;
+    }
+    portal_id == root || ancestors.any(|id| id == root)
 }
 
 /// Validate the previous focus target and, if it is gone or no longer focusable, fall back

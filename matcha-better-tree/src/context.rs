@@ -6,7 +6,8 @@ use matcha_window::window::CursorIcon;
 use web_time::Instant;
 
 use crate::arena::Id as NodeId;
-use crate::env::{EnvMask, FrameEnv, GeometryEnvironment};
+use crate::env::{EnvMask, FrameEnv, GeometryEnvironment, PositionBits};
+use crate::metrics::Position;
 use crate::services::{PlatformState, SharedServices};
 use crate::widget::{ImeConfig, WidgetPhase};
 
@@ -56,6 +57,7 @@ pub(crate) enum PendingFocusRequest {
 /// [`Widget::cursor`](crate::widget::Widget::cursor) and [`Widget::ime`](crate::widget::Widget::ime).
 pub struct Context<'a> {
     env: FrameEnv,
+    anchor: Option<Position>,
     overrides: EnvMask,
     env_reads: Option<&'a mut EnvMask>,
     platform: Option<&'a PlatformState>,
@@ -72,6 +74,7 @@ impl<'a> Context<'a> {
     ) -> Self {
         Self {
             env,
+            anchor: None,
             overrides: EnvMask::empty(),
             env_reads: None,
             platform,
@@ -111,6 +114,7 @@ impl<'a> Context<'a> {
     pub fn reborrow(&mut self) -> Context<'_> {
         Context {
             env: self.env,
+            anchor: self.anchor,
             overrides: self.overrides,
             env_reads: self.env_reads.as_deref_mut(),
             platform: self.platform,
@@ -152,7 +156,17 @@ impl<'a> Context<'a> {
     }
 
     pub(crate) fn geometry_environment(&self) -> GeometryEnvironment {
-        GeometryEnvironment::from_env(self.env, self.overrides)
+        GeometryEnvironment::from_env(self.env, self.anchor, self.overrides)
+    }
+
+    pub(crate) fn with_anchor(mut self, anchor: Option<Position>) -> Self {
+        self.anchor = anchor;
+        self.overrides.insert(EnvMask::ANCHOR);
+        self
+    }
+
+    pub(crate) fn anchor_bits(&self) -> Option<PositionBits> {
+        self.anchor.map(PositionBits::from_position)
     }
 
     pub fn with_viewport_size(mut self, viewport_size: [f32; 2]) -> Self {
@@ -179,6 +193,13 @@ impl Context<'_> {
     pub fn frame_time(&mut self) -> Instant {
         self.record_env_read(EnvMask::FRAME_TIME);
         self.env.frame_time
+    }
+
+    /// Composed window-space [`Position`] of the enclosing detached layer portal's
+    /// logical parent, or `None` outside a portal or when the logical parent has no layout.
+    pub fn anchor(&mut self) -> Option<Position> {
+        self.record_env_read(EnvMask::ANCHOR);
+        self.anchor
     }
 
     // --- Cursor ---

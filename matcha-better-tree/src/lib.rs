@@ -40,6 +40,7 @@ pub mod component;
 pub mod context;
 mod dpi;
 pub mod env;
+pub mod layer;
 pub mod metrics;
 pub mod pass;
 pub mod services;

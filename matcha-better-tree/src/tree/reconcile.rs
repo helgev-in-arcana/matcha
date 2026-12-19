@@ -6,9 +6,10 @@ use std::collections::HashMap;
 
 use super::Tree;
 use super::mount::{AnyView, AnyWidget, ChildLink};
-use super::node::{UiKey, UiNode};
+use super::node::{NodeKind, UiKey, UiNode};
 use crate::arena::Id as NodeId;
 use crate::env::FrameEnv;
+use crate::layer::DetachedLayer;
 use crate::services::Services;
 use crate::widget::{Dirty, View};
 use crate::window::config::WindowSpec;
@@ -21,13 +22,19 @@ use host::{ReconcileCtx, ReconcileHost};
 // - Unkeyed siblings of the same type are matched by order of appearance. Reordering them moves
 //   their state with the position, not with the view; give them explicit keys to reorder.
 
+enum DeclKind<'a> {
+    Widget,
+    Window(&'a WindowSpec),
+    Layer(DetachedLayer),
+}
+
 /// Direct children declared by a parent in [`View::children`]. Borrowed views
 /// live through this reconciliation. Each child carries its parent's data and z-index.
 pub struct DeclContext<'a, P = ()> {
     current: NodeId,
     old_children: Vec<Candidate>,
     queued: Vec<QueuedView<'a, P>>,
-    window: Option<&'a WindowSpec>,
+    kind: DeclKind<'a>,
 }
 
 pub(crate) struct Candidate {
@@ -60,14 +67,18 @@ impl<'a, P: PartialEq> DeclContext<'a, P> {
             current,
             old_children,
             queued: Vec::new(),
-            window: None,
+            kind: DeclKind::Widget,
         };
         view.children(&mut children);
         children
     }
 
-    pub(super) fn is_window(&self) -> bool {
-        self.window.is_some()
+    pub(super) fn node_kind(&self) -> NodeKind {
+        match self.kind {
+            DeclKind::Widget => NodeKind::Widget,
+            DeclKind::Window(_) => NodeKind::Window,
+            DeclKind::Layer(layer) => NodeKind::Layer(layer),
+        }
     }
 
     pub(super) fn build_children(
@@ -87,9 +98,9 @@ impl<'a, P: PartialEq> DeclContext<'a, P> {
         links: &mut Vec<ChildLink<P>>,
     ) -> bool {
         let parent = self.current;
-        let previous_active: Vec<_> = tree.participating_ids(links).collect();
+        let previous_active: Vec<_> = tree.parent_layout_ids(links).collect();
         let layout_changed = self.finish(tree, rec, links);
-        let membership_changed = tree.participating_ids(links).ne(previous_active);
+        let membership_changed = tree.parent_layout_ids(links).ne(previous_active);
         if membership_changed {
             tree.node_ref_mut(parent)
                 .expect("mounted parent")
@@ -106,7 +117,7 @@ impl<'a, P: PartialEq> DeclContext<'a, P> {
         rec: &mut ReconcileCtx<'_>,
         links: &mut Vec<ChildLink<P>>,
     ) -> bool {
-        if let Some(spec) = self.window {
+        if let DeclKind::Window(spec) = self.kind {
             if let Some(mut scope) = rec.enter_window(self.current, spec) {
                 return self.reconcile_children(tree, &mut scope.context(), links, false);
             }
@@ -153,7 +164,7 @@ impl<'a, P: PartialEq> DeclContext<'a, P> {
                     // replaced. A newly built parent inherits candidates but has no old links.
                     if let Some(link) = links.get_mut(old.index) {
                         link.node = change.node;
-                        if tree.participates(change.node) {
+                        if tree.participates_in_parent_layout(change.node) {
                             layout_changed |= change.layout_changed || link.data != child.data;
                         }
                     }
@@ -243,7 +254,12 @@ impl<'a> DeclContext<'a> {
     }
 
     pub(crate) fn declare_window<V: View>(&mut self, spec: &'a WindowSpec, content: &'a V) {
-        self.window = Some(spec);
+        self.kind = DeclKind::Window(spec);
+        self.child(content);
+    }
+
+    pub(crate) fn declare_layer<V: View>(&mut self, layer: DetachedLayer, content: &'a V) {
+        self.kind = DeclKind::Layer(layer);
         self.child(content);
     }
 }
@@ -331,6 +347,7 @@ impl Tree {
         let node = self.node_ref_mut(id).expect("live update node");
         let was_exiting = node.is_exiting();
         let was_window = node.is_window();
+        let was_detached_layer = node.is_detached_layer();
         let mut body = node.take_body();
         if let Some(result) = body.try_update(view, self, id, rec) {
             let node = self.node_ref_mut(id).expect("live update node");
@@ -338,10 +355,10 @@ impl Tree {
             node.set_identity(view.label(), view.ui_key());
             node.restore_body(body);
             node.caches_mut().invalidate(result);
-            // A native window's content cannot affect its parent's size.
+            // A native window's or detached layer portal's content cannot affect its logical parent's size.
             Reconciled {
                 node: id,
-                layout_changed: result.contains(Dirty::LAYOUT) && !was_window,
+                layout_changed: result.contains(Dirty::LAYOUT) && !was_window && !was_detached_layer,
             }
         } else {
             if was_window {
@@ -369,7 +386,11 @@ impl Tree {
                 .parent();
             let new_id = self.mount_node(parent, view, old_children, rec);
             let replacement = self.node_ref(new_id).expect("mounted replacement");
-            if was_window || replacement.is_window() {
+            if was_window
+                || replacement.is_window()
+                || was_detached_layer
+                || replacement.is_detached_layer()
+            {
                 self.invalidate_caches_from(new_id, Dirty::LAYOUT | Dirty::RENDER);
             }
             Reconciled {

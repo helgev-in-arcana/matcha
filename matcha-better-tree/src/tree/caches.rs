@@ -1,6 +1,6 @@
 //! Per-node measurement, layout, and render caches and environment invalidation tracking.
 
-use crate::env::{EnvMask, GeometryEnvironment};
+use crate::env::{EnvMask, GeometryEnvironment, PositionBits};
 use crate::metrics::{Bounds, Constraints, Measured};
 use crate::widget::LayoutEffect;
 use crate::widget::draw::Draw;
@@ -39,11 +39,36 @@ impl<T: PartialEq> GeometryInputs<T> {
     }
 }
 
+struct CachedRender {
+    draw: Draw,
+    reads: EnvMask,
+    /// Present iff `reads.contains(EnvMask::ANCHOR)` so non-anchored renders allocate nothing.
+    anchor: Option<Box<Option<PositionBits>>>,
+}
+
+impl CachedRender {
+    fn new(draw: Draw, reads: EnvMask, anchor_bits: Option<PositionBits>) -> Self {
+        Self {
+            draw,
+            reads,
+            anchor: reads
+                .contains(EnvMask::ANCHOR)
+                .then(|| Box::new(anchor_bits)),
+        }
+    }
+
+    fn matches_anchor(&self, anchor_bits: Option<PositionBits>) -> bool {
+        self.anchor
+            .as_deref()
+            .is_none_or(|cached| *cached == anchor_bits)
+    }
+}
+
 #[derive(Default)]
 pub struct NodeCaches {
     measure: Option<(GeometryInputs<Constraints>, Measured)>,
     layout: Option<GeometryInputs<Bounds>>,
-    render: Option<(Draw, EnvMask)>,
+    render: Option<CachedRender>,
 }
 
 impl NodeCaches {
@@ -103,13 +128,24 @@ impl NodeCaches {
 
     pub fn cached_or_render<E>(
         &mut self,
+        anchor_bits: Option<PositionBits>,
         render: impl FnOnce() -> Result<(Draw, EnvMask), E>,
     ) -> Result<&Draw, E> {
-        let (draw, _) = match &mut self.render {
+        if self
+            .render
+            .as_ref()
+            .is_some_and(|cached| !cached.matches_anchor(anchor_bits))
+        {
+            self.render = None;
+        }
+        let cached = match &mut self.render {
             Some(cached) => cached,
-            empty @ None => empty.insert(render()?),
+            empty @ None => {
+                let (draw, reads) = render()?;
+                empty.insert(CachedRender::new(draw, reads, anchor_bits))
+            }
         };
-        Ok(draw)
+        Ok(&cached.draw)
     }
 
     pub fn invalidate(&mut self, flags: Dirty) {
@@ -147,7 +183,7 @@ impl NodeCaches {
         }
         if self
             .render
-            .take_if(|(_, reads)| reads.intersects(changed))
+            .take_if(|cached| cached.reads.intersects(changed))
             .is_some()
         {
             affected.insert(InvalidatedCaches::RENDER);
@@ -181,6 +217,6 @@ impl NodeCaches {
 
     #[cfg(test)]
     pub fn render_deps(&self) -> Option<EnvMask> {
-        self.render.as_ref().map(|(_, deps)| *deps)
+        self.render.as_ref().map(|cached| cached.reads)
     }
 }

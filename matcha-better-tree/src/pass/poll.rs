@@ -47,7 +47,7 @@ pub(crate) fn poll_subtree(
     let mut ctx = Context::new(env, Some(platform), services).with_focus_slot(pending_focus);
     let mut root_poll =
         poll_node(tree, root, &mut ctx, changed).expect("poll roots cannot be retiring children");
-    if root_poll.work.dirty.contains(Dirty::LAYOUT) {
+    if root_poll.parent_layout_dirty {
         // Descendants have already propagated to this root. Complete its boundary once.
         tree.invalidate_node(root, Dirty::LAYOUT);
     }
@@ -62,6 +62,8 @@ struct PolledNode {
     work: PollSummary,
     env_update: InvalidatedCaches,
     entered: bool,
+    /// Layout invalidation that affects this node's logical parent (false for detached layers).
+    parent_layout_dirty: bool,
 }
 
 fn poll_node(
@@ -71,24 +73,42 @@ fn poll_node(
     changed: EnvMask,
 ) -> Option<PolledNode> {
     let mut polled = PolledNode::default();
-    if tree.node_ref(id).expect("live poll tree").is_window() {
+    let (is_window, is_detached) = {
+        let node = tree.node_ref(id).expect("live poll tree");
+        (node.is_window(), node.is_detached_layer())
+    };
+    if is_window {
         return Some(polled);
     }
 
     let mut children_changed = false;
+    let mut child_layout_dirty = false;
     let response = tree.with_body_mut(id, |tree, body| {
         body.retain_children(&mut |child| {
+            let child_is_detached = tree
+                .node_ref(child)
+                .expect("live child")
+                .is_detached_layer();
             if let Some(child_poll) = poll_node(tree, child, ctx, changed) {
                 polled.work.dirty |= child_poll.work.dirty;
                 polled.work.next_poll = polled.work.next_poll.merge(child_poll.work.next_poll);
-                polled.env_update |= child_poll.env_update;
-                children_changed |= child_poll.entered;
+                if child_is_detached {
+                    polled.work.dirty |= child_poll.env_update.update_result();
+                } else {
+                    polled.env_update |= child_poll.env_update;
+                    children_changed |= child_poll.entered;
+                    child_layout_dirty |= child_poll.parent_layout_dirty;
+                }
                 true
             } else {
                 tree.remove_subtree(child, &mut |_| {
                     debug_assert!(false, "exiting subtree must not contain windows");
                 });
-                children_changed = true;
+                if child_is_detached {
+                    polled.work.dirty |= Dirty::RENDER;
+                } else {
+                    children_changed = true;
+                }
                 false
             }
         });
@@ -109,19 +129,36 @@ fn poll_node(
         PollEffect::FinishExit if node.is_exiting() => return None,
         PollEffect::FinishExit => (Dirty::empty(), NextPoll::Wait),
     };
+    let local_layout_dirty = children_changed
+        || polled.entered
+        || child_layout_dirty
+        || local_update.contains(Dirty::LAYOUT);
     if children_changed || polled.entered {
         polled.work.dirty |= Dirty::LAYOUT;
     }
     node.caches_mut()
         .invalidate_env(changed, &mut polled.env_update);
-    node.caches_mut()
-        .invalidate(local_update | (polled.work.dirty & Dirty::LAYOUT));
+    node.caches_mut().invalidate(
+        local_update
+            | if local_layout_dirty {
+                Dirty::LAYOUT
+            } else {
+                Dirty::empty()
+            },
+    );
     polled.work.dirty |= local_update;
     polled.work.next_poll = polled.work.next_poll.merge(local_poll);
+    polled.parent_layout_dirty = local_layout_dirty && !is_detached;
+    if is_detached {
+        polled.work.dirty |= polled.env_update.update_result();
+        polled.env_update = InvalidatedCaches::empty();
+        polled.entered = false;
+    }
     // Hidden widgets still invalidate their own caches and wake the window.
     if !node.is_participating() {
         polled.work.dirty = Dirty::empty();
         polled.env_update = InvalidatedCaches::empty();
+        polled.parent_layout_dirty = false;
     }
     Some(polled)
 }
