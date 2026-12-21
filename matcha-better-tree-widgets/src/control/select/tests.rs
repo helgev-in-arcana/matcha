@@ -20,7 +20,9 @@ use matcha_window::event::device_event::{
 };
 use nalgebra::{Matrix4, Vector3};
 
+use crate::control::Button;
 use crate::function::KeyArea;
+use crate::layout::Stack;
 use crate::metrics::sanitize_range;
 
 /// Places a single `Select` at an explicit top-left window coordinate and optionally records
@@ -765,4 +767,211 @@ fn long_option_list_scrolls_within_menu_max_height() {
     click_at(&mut device, &mut tree, [150.0, 107.0], env, &mut services);
     let _ = settle_frame(&mut tree, viewport, env, &mut services);
     assert_eq!(*chosen.lock().expect("lock"), vec![5]);
+}
+
+#[test]
+fn tab_and_shift_tab_are_trapped_while_select_menu_is_open() {
+    let viewport = Bounds::xy(800.0, 600.0);
+    let before_clicks = Arc::new(AtomicUsize::new(0));
+    let after_clicks = Arc::new(AtomicUsize::new(0));
+    let chosen = Arc::new(Mutex::new(Vec::new()));
+
+    let before_c = Arc::clone(&before_clicks);
+    let after_c = Arc::clone(&after_clicks);
+    let chosen_c = Arc::clone(&chosen);
+
+    let root = Stack::new()
+        .positioned(
+            Button::new("Before").on_click(move || {
+                before_c.fetch_add(1, Ordering::Relaxed);
+            }),
+            Some(20.0),
+            Some(20.0),
+            None,
+            None,
+        )
+        .positioned(
+            Select::new(["Alpha", "Beta"]).on_change(move |idx| {
+                chosen_c.lock().expect("lock").push(idx);
+            }),
+            Some(20.0),
+            Some(80.0),
+            None,
+            None,
+        )
+        .positioned(
+            Button::new("After").on_click(move || {
+                after_c.fetch_add(1, Ordering::Relaxed);
+            }),
+            Some(20.0),
+            Some(140.0),
+            None,
+            None,
+        );
+
+    let (mut tree, mut services, env) = setup_tree(&root, viewport);
+
+    // Tab -> Before, Tab -> Select trigger.
+    let _ = press_key(&mut tree, Key::Named(NamedKey::Tab), Modifiers::empty(), env, &mut services);
+    let _ = press_key(&mut tree, Key::Named(NamedKey::Tab), Modifiers::empty(), env, &mut services);
+
+    // Open Select menu via Enter.
+    let open_eff = press_key(&mut tree, Key::Named(NamedKey::Enter), Modifiers::empty(), env, &mut services);
+    assert_eq!(open_eff.propagation, Propagation::Stop);
+    let _ = settle_frame(&mut tree, viewport, env, &mut services);
+
+    // While open, Tab and Shift+Tab must stay trapped inside the popup (never escape to Before/After).
+    let _ = press_key(&mut tree, Key::Named(NamedKey::Tab), Modifiers::empty(), env, &mut services);
+    let _ = press_key(&mut tree, Key::Named(NamedKey::Tab), Modifiers::empty(), env, &mut services);
+    let _ = press_key(&mut tree, Key::Named(NamedKey::Tab), Modifiers::SHIFT, env, &mut services);
+
+    // Pressing Enter must still commit option 0 in the open menu, NOT activate Before or After!
+    let commit_eff = press_key(&mut tree, Key::Named(NamedKey::Enter), Modifiers::empty(), env, &mut services);
+    assert_eq!(commit_eff.propagation, Propagation::Stop);
+    let _ = settle_frame(&mut tree, viewport, env, &mut services);
+    assert_eq!(*chosen.lock().expect("lock"), vec![0]);
+    assert_eq!(before_clicks.load(Ordering::Relaxed), 0);
+    assert_eq!(after_clicks.load(Ordering::Relaxed), 0);
+
+    // Now that the menu is closed, focus is back on Select trigger, so Tab moves to "After"!
+    let _ = press_key(&mut tree, Key::Named(NamedKey::Tab), Modifiers::empty(), env, &mut services);
+    let _ = press_key(&mut tree, Key::Named(NamedKey::Enter), Modifiers::empty(), env, &mut services);
+    assert_eq!(after_clicks.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn closing_select_via_escape_enter_space_option_click_and_backdrop_click_restores_trigger_focus() {
+    let viewport = Bounds::xy(800.0, 600.0);
+    let chosen = Arc::new(Mutex::new(Vec::new()));
+    let chosen_c = Arc::clone(&chosen);
+
+    let scene = SelectTestScene::new(
+        [100.0, 80.0],
+        Select::new(["Alpha", "Beta", "Gamma"]).on_change(move |idx| {
+            chosen_c.lock().expect("lock").push(idx);
+        }),
+    )
+    .with_trigger_size(200.0, 34.0);
+
+    let (mut tree, mut services, env) = setup_tree(&scene, viewport);
+    let mut device = DeviceEventState::default();
+
+    let closed_count = render::render(&mut tree, env, &mut services)
+        .expect("closed")
+        .phases[0]
+        .objects
+        .len();
+
+    let assert_trigger_focused_by_reopening =
+        |tree: &mut Tree, services: &mut Services, label: &str| {
+            let eff = press_key(
+                tree,
+                Key::Named(NamedKey::ArrowDown),
+                Modifiers::empty(),
+                env,
+                services,
+            );
+            assert_eq!(
+                eff.propagation,
+                Propagation::Stop,
+                "ArrowDown should be handled by focused trigger after {label}"
+            );
+            let _ = settle_frame(tree, viewport, env, services);
+            let open_objs = render::render(tree, env, services)
+                .expect("reopen")
+                .phases[0]
+                .objects
+                .len();
+            assert!(
+                open_objs > closed_count,
+                "menu should reopen via keyboard after focus returned on {label}"
+            );
+        };
+
+    // Focus trigger via Tab and open with ArrowDown.
+    let _ = press_key(&mut tree, Key::Named(NamedKey::Tab), Modifiers::empty(), env, &mut services);
+    assert_trigger_focused_by_reopening(&mut tree, &mut services, "initial Tab");
+
+    // 1. Escape -> closes and restores focus to trigger.
+    let esc_eff = press_key(&mut tree, Key::Named(NamedKey::Escape), Modifiers::empty(), env, &mut services);
+    assert_eq!(esc_eff.propagation, Propagation::Stop);
+    let _ = settle_frame(&mut tree, viewport, env, &mut services);
+    assert_trigger_focused_by_reopening(&mut tree, &mut services, "Escape");
+
+    // 2. Enter commit -> selects index 0, closes, and restores focus to trigger.
+    let enter_eff = press_key(&mut tree, Key::Named(NamedKey::Enter), Modifiers::empty(), env, &mut services);
+    assert_eq!(enter_eff.propagation, Propagation::Stop);
+    let _ = settle_frame(&mut tree, viewport, env, &mut services);
+    assert_eq!(*chosen.lock().expect("lock"), vec![0]);
+    assert_trigger_focused_by_reopening(&mut tree, &mut services, "Enter commit");
+
+    // 3. Space commit -> moves to index 1, commits with Space, closes, and restores focus to trigger.
+    let _ = press_key(&mut tree, Key::Named(NamedKey::ArrowDown), Modifiers::empty(), env, &mut services);
+    let space_eff = press_key(
+        &mut tree,
+        Key::Character(" ".into()),
+        Modifiers::empty(),
+        env,
+        &mut services,
+    );
+    assert_eq!(space_eff.propagation, Propagation::Stop);
+    let _ = settle_frame(&mut tree, viewport, env, &mut services);
+    assert_eq!(*chosen.lock().expect("lock"), vec![0, 1]);
+    assert_trigger_focused_by_reopening(&mut tree, &mut services, "Space commit");
+
+    // 4. Option pointer click -> selects option 2 (y = 80 + 34 + 4 + 4 + 60 + 15 = 197),
+    // closes, and restores focus to trigger.
+    click_at(&mut device, &mut tree, [150.0, 197.0], env, &mut services);
+    let _ = settle_frame(&mut tree, viewport, env, &mut services);
+    assert_eq!(*chosen.lock().expect("lock"), vec![0, 1, 2]);
+    assert_trigger_focused_by_reopening(&mut tree, &mut services, "option click");
+
+    // 5. Backdrop outside click -> dismisses and restores focus to trigger!
+    click_at(&mut device, &mut tree, [600.0, 450.0], env, &mut services);
+    let _ = settle_frame(&mut tree, viewport, env, &mut services);
+    assert_eq!(*chosen.lock().expect("lock"), vec![0, 1, 2]);
+    assert_trigger_focused_by_reopening(&mut tree, &mut services, "backdrop click");
+}
+
+#[test]
+fn disabling_select_while_open_closes_silently_without_stealing_focus() {
+    let viewport = Bounds::xy(800.0, 600.0);
+    let other_clicks = Arc::new(AtomicUsize::new(0));
+
+    let make = |disabled: bool| {
+        let other_c = Arc::clone(&other_clicks);
+        Stack::new()
+            .positioned(
+                Select::new(["One", "Two"]).disabled(disabled),
+                Some(20.0),
+                Some(20.0),
+                None,
+                None,
+            )
+            .positioned(
+                Button::new("Other").on_click(move || {
+                    other_c.fetch_add(1, Ordering::Relaxed);
+                }),
+                Some(260.0),
+                Some(20.0),
+                None,
+                None,
+            )
+    };
+
+    let (mut tree, mut services, env) = setup_tree(&make(false), viewport);
+    let mut device = DeviceEventState::default();
+
+    // Open Select via click.
+    click_at(&mut device, &mut tree, [80.0, 35.0], env, &mut services);
+    let _ = settle_frame(&mut tree, viewport, env, &mut services);
+
+    // Disable Select while open -> closes silently, releases Tab trap, and does not steal focus.
+    tree.update(&make(true), env, &mut services);
+    let _ = settle_frame(&mut tree, viewport, env, &mut services);
+
+    // Pressing Tab now reaches "Other" (Select is disabled & trap is released).
+    let _ = press_key(&mut tree, Key::Named(NamedKey::Tab), Modifiers::empty(), env, &mut services);
+    let _ = press_key(&mut tree, Key::Named(NamedKey::Enter), Modifiers::empty(), env, &mut services);
+    assert_eq!(other_clicks.load(Ordering::Relaxed), 1);
 }

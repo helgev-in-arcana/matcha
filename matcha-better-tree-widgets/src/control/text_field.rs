@@ -477,7 +477,11 @@ impl Widget for TextFieldWidget {
     }
 
     fn focus_policy(&self) -> FocusPolicy {
-        FocusPolicy::None
+        if self.chrome.disabled {
+            FocusPolicy::None
+        } else {
+            FocusPolicy::Delegate
+        }
     }
 
     fn cursor(&self, _bounds: Bounds, _ray: MouseRay, _ctx: &mut Context<'_>) -> Option<CursorIcon> {
@@ -933,5 +937,94 @@ mod tests {
             initial_scene.phases[0].objects[2].texture,
             "disabled_text_color should repaint inner TextInput text"
         );
+    }
+
+    #[test]
+    fn clicking_padding_focuses_text_input_without_blur_flicker_and_skips_disabled() {
+        use crate::function::{FocusChange, KeyArea};
+        use matcha_better_tree::widget::Presence;
+
+        let state = TextState::with_text("abc");
+        let events = Arc::new(Mutex::new(Vec::<FocusChange>::new()));
+        let events_c = Arc::clone(&events);
+
+        // Wrap TextField in a passive KeyArea to observe every descendant focus transition.
+        let view = KeyArea::new(TextField::with_state(state.clone()))
+            .hit_policy(HitPolicy::PASSTHROUGH)
+            .focus_policy(FocusPolicy::None)
+            .on_focus_change(move |fc| events_c.lock().expect("events").push(fc));
+
+        let (mut tree, mut services, env) = setup_tree(&view, Bounds::xy(240.0, 44.0));
+        let mut device = DeviceEventState::default();
+
+        // Default padding is EdgeInsets::symmetric(10.0, 8.0), so [3.0, 3.0] hits the
+        // outer TextField padding rather than the inner TextInput.
+        click_at(&mut device, &mut tree, [3.0, 3.0], env, &mut services);
+        assert_eq!(
+            events.lock().expect("events").len(),
+            1,
+            "clicking padding must focus inner TextInput"
+        );
+        assert_eq!(events.lock().expect("events")[0].presence, Presence::Descendant);
+
+        press_key(
+            &mut device,
+            &mut tree,
+            Code::KeyD,
+            Key::Character("d".into()),
+            Some("d"),
+            env,
+            &mut services,
+        );
+        assert_eq!(state.text(), "abcd");
+
+        // Clicking padding while TextInput is ALREADY focused must produce ZERO FocusChanged(None)
+        // blur flicker and keep focus cleanly.
+        events.lock().expect("events").clear();
+        click_at(&mut device, &mut tree, [4.0, 4.0], env, &mut services);
+        assert!(
+            events.lock().expect("events").is_empty(),
+            "clicking padding while already focused must produce zero FocusChanged events (got {:?})",
+            *events.lock().expect("events")
+        );
+
+        press_key(
+            &mut device,
+            &mut tree,
+            Code::KeyE,
+            Key::Character("e".into()),
+            Some("e"),
+            env,
+            &mut services,
+        );
+        assert_eq!(state.text(), "abcde");
+
+        // Clicking a disabled TextField (padding or interior) must not focus it.
+        let disabled_state = TextState::with_text("off");
+        let disabled_events = Arc::new(Mutex::new(Vec::<FocusChange>::new()));
+        let disabled_events_c = Arc::clone(&disabled_events);
+        let disabled_view = KeyArea::new(TextField::with_state(disabled_state.clone()).disabled(true))
+            .hit_policy(HitPolicy::PASSTHROUGH)
+            .focus_policy(FocusPolicy::None)
+            .on_focus_change(move |fc| disabled_events_c.lock().expect("disabled_events").push(fc));
+
+        let (mut tree_d, mut services_d, env_d) =
+            setup_tree(&disabled_view, Bounds::xy(240.0, 44.0));
+        click_at(&mut device, &mut tree_d, [3.0, 3.0], env_d, &mut services_d);
+        click_at(&mut device, &mut tree_d, [40.0, 18.0], env_d, &mut services_d);
+        press_key(
+            &mut device,
+            &mut tree_d,
+            Code::KeyZ,
+            Key::Character("z".into()),
+            Some("z"),
+            env_d,
+            &mut services_d,
+        );
+        assert!(
+            disabled_events.lock().expect("disabled_events").is_empty(),
+            "clicking disabled TextField must not focus it"
+        );
+        assert_eq!(disabled_state.text(), "off");
     }
 }

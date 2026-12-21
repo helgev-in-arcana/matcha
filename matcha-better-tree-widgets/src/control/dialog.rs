@@ -15,9 +15,9 @@ use matcha_better_tree::layer::Overlay;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::tree::reconcile::DeclContext;
 use matcha_better_tree::widget::{
-    Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, HitPolicy, InputEffect,
-    LayoutEffect, MeasureChildren, MouseRay, Paint, PointerCapture, PollEffect, PollInfo,
-    Propagation, View, Widget, WidgetEvent,
+    Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusScope, HitPolicy,
+    InputEffect, LayoutEffect, MeasureChildren, MouseRay, Paint, PointerCapture, PollEffect,
+    PollInfo, Propagation, View, Widget, WidgetEvent,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -363,7 +363,7 @@ impl<C: View> View for DialogSurface<C> {
     type ChildData = ();
 
     fn build(&self, ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        ctx.context().request_focus();
+        ctx.context().request_focus_within();
         let props = self.snapshot_props();
         DialogSurfaceWidget::<C> {
             title: props.title,
@@ -732,6 +732,10 @@ impl<C: View> Widget for DialogSurfaceWidget<C> {
 
     fn focus_policy(&self) -> FocusPolicy {
         FocusPolicy::Focusable
+    }
+
+    fn focus_scope(&self) -> FocusScope {
+        FocusScope::MODAL
     }
 
     fn cursor(&self, _bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> Option<CursorIcon> {
@@ -1163,7 +1167,7 @@ mod tests {
     };
 
     use crate::control::Button;
-    use crate::layout::{Empty, Stack, Transform};
+    use crate::layout::{Empty, Stack, Transform, column, row};
 
     const VIEWPORT: Bounds = Bounds::xy(800.0, 600.0);
 
@@ -1881,5 +1885,284 @@ mod tests {
             let _ = input::input(&mut tree, &esc, env, &mut services);
             assert_eq!(dismissals.load(Ordering::Relaxed), expected);
         }
+    }
+
+    fn press_key(
+        tree: &mut Tree,
+        logical_key: Key,
+        modifiers: Modifiers,
+        env: FrameEnv,
+        services: &mut Services,
+    ) -> InputEffect {
+        let down = key_event(logical_key.clone(), ElementState::Pressed(1), modifiers);
+        let eff = input::input(tree, &down, env, services);
+        let up = key_event(logical_key, ElementState::Released(1), modifiers);
+        let _ = input::input(tree, &up, env, services);
+        eff
+    }
+
+    fn update_and_sync<V: View>(
+        tree: &mut Tree,
+        view: &V,
+        bounds: Bounds,
+        env: FrameEnv,
+        services: &mut Services,
+    ) {
+        tree.update(view, env, services);
+        let _ = poll::poll(tree, env, services);
+        layout::layout(tree, bounds, env, services);
+        let _ = input::sync_input_state(tree, env, services);
+    }
+
+    #[test]
+    fn dialog_traps_tab_and_shift_tab_inside_content_and_focuses_first_tab_stop() {
+        let bg_clicks = Arc::new(AtomicUsize::new(0));
+        let first_clicks = Arc::new(AtomicUsize::new(0));
+        let second_clicks = Arc::new(AtomicUsize::new(0));
+        let bg_c = Arc::clone(&bg_clicks);
+        let first_c = Arc::clone(&first_clicks);
+        let second_c = Arc::clone(&second_clicks);
+
+        let root = Stack::new()
+            .positioned(
+                Button::new("Background").on_click(move || {
+                    bg_c.fetch_add(1, Ordering::Relaxed);
+                }),
+                Some(20.0),
+                Some(20.0),
+                None,
+                None,
+            )
+            .child(
+                Dialog::new(
+                    true,
+                    row()
+                        .child(Button::new("First").on_click(move || {
+                            first_c.fetch_add(1, Ordering::Relaxed);
+                        }))
+                        .child(Button::new("Second").on_click(move || {
+                            second_c.fetch_add(1, Ordering::Relaxed);
+                        })),
+                )
+                .title("Trapped"),
+            );
+
+        let (mut tree, mut services, env) = setup_tree(&root, VIEWPORT);
+
+        // Initial focus lands on the first TabStop ("First") via `request_focus_within()`.
+        let _ = press_key(&mut tree, Key::Named(NamedKey::Enter), Modifiers::empty(), env, &mut services);
+        assert_eq!(first_clicks.load(Ordering::Relaxed), 1);
+
+        // Tab -> "Second"
+        let _ = press_key(&mut tree, Key::Named(NamedKey::Tab), Modifiers::empty(), env, &mut services);
+        let _ = press_key(&mut tree, Key::Named(NamedKey::Enter), Modifiers::empty(), env, &mut services);
+        assert_eq!(second_clicks.load(Ordering::Relaxed), 1);
+
+        // Tab wraps back to "First" (never escapes to "Background")
+        let _ = press_key(&mut tree, Key::Named(NamedKey::Tab), Modifiers::empty(), env, &mut services);
+        let _ = press_key(&mut tree, Key::Named(NamedKey::Enter), Modifiers::empty(), env, &mut services);
+        assert_eq!(first_clicks.load(Ordering::Relaxed), 2);
+
+        // Shift+Tab wraps backwards to "Second"
+        let _ = press_key(&mut tree, Key::Named(NamedKey::Tab), Modifiers::SHIFT, env, &mut services);
+        let _ = press_key(&mut tree, Key::Named(NamedKey::Enter), Modifiers::empty(), env, &mut services);
+        assert_eq!(second_clicks.load(Ordering::Relaxed), 2);
+        assert_eq!(bg_clicks.load(Ordering::Relaxed), 0);
+
+        // Dialog with no focusable children still traps Tab (never escapes to background)
+        // and falls back to DialogSurfaceWidget so Escape still dismisses.
+        let bg_empty_clicks = Arc::new(AtomicUsize::new(0));
+        let bg_empty_c = Arc::clone(&bg_empty_clicks);
+        let empty_dismissals = Arc::new(AtomicUsize::new(0));
+        let empty_dismissals_c = Arc::clone(&empty_dismissals);
+
+        let empty_root = Stack::new()
+            .positioned(
+                Button::new("Background").on_click(move || {
+                    bg_empty_c.fetch_add(1, Ordering::Relaxed);
+                }),
+                Some(20.0),
+                Some(20.0),
+                None,
+                None,
+            )
+            .child(Dialog::new(true, Empty::new()).on_dismiss(move || {
+                empty_dismissals_c.fetch_add(1, Ordering::Relaxed);
+            }));
+
+        let (mut empty_tree, mut empty_services, env) = setup_tree(&empty_root, VIEWPORT);
+        let _ = press_key(&mut empty_tree, Key::Named(NamedKey::Tab), Modifiers::empty(), env, &mut empty_services);
+        let _ = press_key(&mut empty_tree, Key::Named(NamedKey::Tab), Modifiers::SHIFT, env, &mut empty_services);
+        let _ = press_key(&mut empty_tree, Key::Named(NamedKey::Enter), Modifiers::empty(), env, &mut empty_services);
+        assert_eq!(bg_empty_clicks.load(Ordering::Relaxed), 0);
+
+        let esc_res = press_key(&mut empty_tree, Key::Named(NamedKey::Escape), Modifiers::empty(), env, &mut empty_services);
+        assert_eq!(esc_res.propagation, Propagation::Stop);
+        assert_eq!(empty_dismissals.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn dialog_closing_via_escape_close_button_and_backdrop_restores_trigger_focus() {
+        let trigger_clicks = Arc::new(AtomicUsize::new(0));
+        let inside_clicks = Arc::new(AtomicUsize::new(0));
+        let dismissals = Arc::new(AtomicUsize::new(0));
+
+        let build = |open: bool| {
+            let trig_c = Arc::clone(&trigger_clicks);
+            let inside_c = Arc::clone(&inside_clicks);
+            let dism_c = Arc::clone(&dismissals);
+            Stack::new()
+                .positioned(
+                    Button::new("Open Dialog").on_click(move || {
+                        trig_c.fetch_add(1, Ordering::Relaxed);
+                    }),
+                    Some(20.0),
+                    Some(20.0),
+                    None,
+                    None,
+                )
+                .child(
+                    Dialog::new(
+                        open,
+                        Button::new("Inside Action").on_click(move || {
+                            inside_c.fetch_add(1, Ordering::Relaxed);
+                        }),
+                    )
+                    .max_width(400.0)
+                    .on_dismiss(move || {
+                        dism_c.fetch_add(1, Ordering::Relaxed);
+                    }),
+                )
+        };
+
+        let (mut tree, mut services, env) = setup_tree(&build(false), VIEWPORT);
+        let mut device = DeviceEventState::default();
+
+        // Focus trigger button via pointer click.
+        let _ = click_at(&mut device, &mut tree, [45.0, 35.0], env, &mut services);
+        assert_eq!(trigger_clicks.load(Ordering::Relaxed), 1);
+
+        // 1. Close via Escape -> restores focus to trigger.
+        update_and_sync(&mut tree, &build(true), VIEWPORT, env, &mut services);
+        let _ = press_key(&mut tree, Key::Named(NamedKey::Enter), Modifiers::empty(), env, &mut services);
+        assert_eq!(inside_clicks.load(Ordering::Relaxed), 1);
+
+        let _ = press_key(&mut tree, Key::Named(NamedKey::Escape), Modifiers::empty(), env, &mut services);
+        assert_eq!(dismissals.load(Ordering::Relaxed), 1);
+        update_and_sync(&mut tree, &build(false), VIEWPORT, env, &mut services);
+
+        let _ = press_key(&mut tree, Key::Named(NamedKey::Enter), Modifiers::empty(), env, &mut services);
+        assert_eq!(trigger_clicks.load(Ordering::Relaxed), 2);
+
+        // 2. Close via `×` close button -> restores focus to trigger.
+        let (probe, _, _) = LayoutProbe::new(Bounds::xy(100.0, 40.0));
+        let build_with_known_close = |open: bool| {
+            let trig_c = Arc::clone(&trigger_clicks);
+            let dism_c = Arc::clone(&dismissals);
+            Stack::new()
+                .positioned(
+                    Button::new("Open Dialog").on_click(move || {
+                        trig_c.fetch_add(1, Ordering::Relaxed);
+                    }),
+                    Some(20.0),
+                    Some(20.0),
+                    None,
+                    None,
+                )
+                .child(
+                    Dialog::new(open, probe.clone())
+                        .max_width(400.0)
+                        .on_dismiss(move || {
+                            dism_c.fetch_add(1, Ordering::Relaxed);
+                        }),
+                )
+        };
+        update_and_sync(&mut tree, &build_with_known_close(true), VIEWPORT, env, &mut services);
+        // Same geometry as `close_button_triggers_on_dismiss_and_drag_off_cancels`: close center [567, 272].
+        let _ = click_at(&mut device, &mut tree, [567.0, 272.0], env, &mut services);
+        assert_eq!(dismissals.load(Ordering::Relaxed), 2);
+        update_and_sync(&mut tree, &build_with_known_close(false), VIEWPORT, env, &mut services);
+
+        let _ = press_key(&mut tree, Key::Named(NamedKey::Enter), Modifiers::empty(), env, &mut services);
+        assert_eq!(trigger_clicks.load(Ordering::Relaxed), 3);
+
+        // 3. Close via backdrop click -> restores focus to trigger.
+        update_and_sync(&mut tree, &build(true), VIEWPORT, env, &mut services);
+        let _ = click_at(&mut device, &mut tree, [10.0, 10.0], env, &mut services);
+        assert_eq!(dismissals.load(Ordering::Relaxed), 3);
+        update_and_sync(&mut tree, &build(false), VIEWPORT, env, &mut services);
+
+        let _ = press_key(&mut tree, Key::Named(NamedKey::Enter), Modifiers::empty(), env, &mut services);
+        assert_eq!(trigger_clicks.load(Ordering::Relaxed), 4);
+    }
+
+    #[test]
+    fn nested_overlay_inside_dialog_restores_inner_then_outer_trigger() {
+        let outer_trigger_clicks = Arc::new(AtomicUsize::new(0));
+        let inner_trigger_clicks = Arc::new(AtomicUsize::new(0));
+        let inner_action_clicks = Arc::new(AtomicUsize::new(0));
+
+        let build = |outer_open: bool, inner_open: bool| {
+            let ot_c = Arc::clone(&outer_trigger_clicks);
+            let it_c = Arc::clone(&inner_trigger_clicks);
+            let ia_c = Arc::clone(&inner_action_clicks);
+            Stack::new()
+                .positioned(
+                    Button::new("Outside Trigger").on_click(move || {
+                        ot_c.fetch_add(1, Ordering::Relaxed);
+                    }),
+                    Some(20.0),
+                    Some(20.0),
+                    None,
+                    None,
+                )
+                .child(
+                    Dialog::new(
+                        outer_open,
+                        column()
+                            .child(Button::new("Inner Trigger").on_click(move || {
+                                it_c.fetch_add(1, Ordering::Relaxed);
+                            }))
+                            .child(
+                                Dialog::new(
+                                    inner_open,
+                                    Button::new("Inner Confirm").on_click(move || {
+                                        ia_c.fetch_add(1, Ordering::Relaxed);
+                                    }),
+                                )
+                                .title("Nested"),
+                            ),
+                    )
+                    .title("Outer"),
+                )
+        };
+
+        let (mut tree, mut services, env) = setup_tree(&build(false, false), VIEWPORT);
+        let mut device = DeviceEventState::default();
+
+        // Focus outside trigger.
+        let _ = click_at(&mut device, &mut tree, [45.0, 35.0], env, &mut services);
+        assert_eq!(outer_trigger_clicks.load(Ordering::Relaxed), 1);
+
+        // Open outer dialog -> focuses "Inner Trigger".
+        update_and_sync(&mut tree, &build(true, false), VIEWPORT, env, &mut services);
+        let _ = press_key(&mut tree, Key::Named(NamedKey::Enter), Modifiers::empty(), env, &mut services);
+        assert_eq!(inner_trigger_clicks.load(Ordering::Relaxed), 1);
+
+        // Open nested dialog -> focuses "Inner Confirm".
+        update_and_sync(&mut tree, &build(true, true), VIEWPORT, env, &mut services);
+        let _ = press_key(&mut tree, Key::Named(NamedKey::Enter), Modifiers::empty(), env, &mut services);
+        assert_eq!(inner_action_clicks.load(Ordering::Relaxed), 1);
+
+        // Close nested dialog -> restores focus to "Inner Trigger" inside outer dialog.
+        update_and_sync(&mut tree, &build(true, false), VIEWPORT, env, &mut services);
+        let _ = press_key(&mut tree, Key::Named(NamedKey::Enter), Modifiers::empty(), env, &mut services);
+        assert_eq!(inner_trigger_clicks.load(Ordering::Relaxed), 2);
+        assert_eq!(outer_trigger_clicks.load(Ordering::Relaxed), 1);
+
+        // Close outer dialog -> restores focus to "Outside Trigger".
+        update_and_sync(&mut tree, &build(false, false), VIEWPORT, env, &mut services);
+        let _ = press_key(&mut tree, Key::Named(NamedKey::Enter), Modifiers::empty(), env, &mut services);
+        assert_eq!(outer_trigger_clicks.load(Ordering::Relaxed), 2);
     }
 }

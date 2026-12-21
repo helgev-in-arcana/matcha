@@ -5,6 +5,7 @@
 //! [`FunctionExt`], and [`EventSenderExt`]) into scope without ambiguous names.
 
 pub use matcha_better_tree::layer::{Background, Layer, Overlay};
+pub use matcha_better_tree::widget::{FocusHandle, FocusScope, UiId};
 
 pub use crate::control::{
     Accordion, AccordionItem, AccordionStyle, Alert, AlertStyle, AlertVariant, Badge, BadgeStyle,
@@ -21,8 +22,9 @@ pub use crate::control::{
 };
 pub use crate::function::{
     ClickArea, ClickEvent, ClickState, DragArea, DragEvent, DragState, EventSenderExt,
-    FocusChange, FunctionExt, HoverArea, HoverState, KeyArea, KeyState, ScrollAxis,
-    ScrollMetrics, ScrollOffset, ScrollState, ScrollView, TextInput, TextSelection, TextState,
+    FocusChange, FocusRegion, FocusTarget, FunctionExt, HoverArea, HoverState, KeyArea, KeyState,
+    ScrollAxis, ScrollMetrics, ScrollOffset, ScrollState, ScrollView, TextInput, TextSelection,
+    TextState,
 };
 pub use crate::layout::{
     Align, AnchorPlacement, Anchored, AspectRatio, Empty, Flex, FlexItem, FlexSizing, Grid,

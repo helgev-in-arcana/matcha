@@ -197,12 +197,12 @@ impl SelectMenuWidget {
         self.scroll_offset = self.scroll_offset.clamp(0.0, self.max_scroll);
     }
 
-    fn select_and_close(&mut self, idx: usize) {
+    fn select_and_close(&mut self, idx: usize, ctx: &mut Context<'_>) {
         if !self.is_enabled(idx) {
             return;
         }
         self.active_index = Some(idx);
-        self.popup.commit_and_close(idx);
+        self.popup.commit_and_close(idx, ctx);
         if let Some(cb) = &self.on_change {
             cb(idx);
         }
@@ -231,6 +231,7 @@ impl SelectMenuWidget {
         &mut self,
         event: &DeviceEvent,
         mouse_event: Option<MouseInput>,
+        ctx: &mut Context<'_>,
     ) -> InputEffect {
         if !self.last_open {
             return InputEffect::default();
@@ -282,7 +283,7 @@ impl SelectMenuWidget {
                     .and_then(|pos| self.enabled_option_at_point(pos));
                 self.hovered_index = hovered;
                 if hovered == Some(pressed) && self.is_enabled(pressed) {
-                    self.select_and_close(pressed);
+                    self.select_and_close(pressed, ctx);
                 }
                 InputEffect {
                     dirty: Dirty::RENDER,
@@ -332,7 +333,7 @@ impl SelectMenuWidget {
         }
     }
 
-    fn handle_keyboard(&mut self, key: &KeyInput) -> InputEffect {
+    fn handle_keyboard(&mut self, key: &KeyInput, ctx: &mut Context<'_>) -> InputEffect {
         if !self.last_open
             || has_command_modifier(key)
             || !matches!(key.state(), ElementState::Pressed(_))
@@ -355,9 +356,9 @@ impl SelectMenuWidget {
             k if is_confirm_key(k) => {
                 if !key.is_repeat() {
                     if let Some(idx) = self.effective_active_index() {
-                        self.select_and_close(idx);
+                        self.select_and_close(idx, ctx);
                     } else {
-                        self.popup.dismiss();
+                        self.popup.dismiss(ctx);
                     }
                 }
                 InputEffect {
@@ -368,7 +369,7 @@ impl SelectMenuWidget {
             }
             Key::Named(NamedKey::Escape) => {
                 if !key.is_repeat() {
-                    self.popup.dismiss();
+                    self.popup.dismiss(ctx);
                 }
                 InputEffect {
                     dirty: Dirty::RENDER,
@@ -563,13 +564,13 @@ impl Widget for SelectMenuWidget {
         &mut self,
         _bounds: Bounds,
         event: &DeviceEvent,
-        _ctx: &mut Context<'_>,
+        ctx: &mut Context<'_>,
     ) -> InputEffect {
         match event.event() {
             DeviceEventData::MouseInput {
                 event: mouse_event, ..
-            } => self.handle_mouse(event, *mouse_event),
-            DeviceEventData::Keyboard(key) => self.handle_keyboard(key),
+            } => self.handle_mouse(event, *mouse_event, ctx),
+            DeviceEventData::Keyboard(key) => self.handle_keyboard(key, ctx),
             _ => InputEffect::default(),
         }
     }

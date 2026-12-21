@@ -4,9 +4,9 @@ use matcha_better_tree::context::{BuildContext, Context};
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::tree::reconcile::DeclContext;
 use matcha_better_tree::widget::{
-    Children, DeviceEvent, Dirty, Draw, FocusPolicy, HitPolicy, InputEffect, LayoutEffect,
-    MeasureChildren, MouseRay, PointerCapture, PollEffect, PollInfo, Propagation, View, Widget,
-    WidgetEvent,
+    Children, DeviceEvent, Dirty, Draw, FocusPolicy, FocusScope, HitPolicy, InputEffect,
+    LayoutEffect, MeasureChildren, MouseRay, PointerCapture, PollEffect, PollInfo, Propagation,
+    View, Widget, WidgetEvent,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, MouseInput, MouseLogicalButton, NamedKey,
@@ -63,14 +63,18 @@ impl SelectPopupBackdropWidget {
         }
     }
 
-    fn handle_mouse(&mut self, mouse_event: Option<MouseInput>) -> InputEffect {
+    fn handle_mouse(
+        &mut self,
+        mouse_event: Option<MouseInput>,
+        ctx: &mut Context<'_>,
+    ) -> InputEffect {
         match mouse_event {
             Some(MouseInput::Click {
                 click_state: ElementState::Pressed(_),
                 button: MouseLogicalButton::Primary,
             }) => {
                 self.pressed_backdrop = true;
-                self.popup.dismiss();
+                self.popup.dismiss(ctx);
                 InputEffect {
                     dirty: Dirty::RENDER,
                     propagation: Propagation::Stop,
@@ -140,7 +144,7 @@ impl Widget for SelectPopupBackdropWidget {
         &mut self,
         _bounds: Bounds,
         event: &DeviceEvent,
-        _ctx: &mut Context<'_>,
+        ctx: &mut Context<'_>,
     ) -> InputEffect {
         if !self.last_open {
             return InputEffect::default();
@@ -148,7 +152,7 @@ impl Widget for SelectPopupBackdropWidget {
         match event.event() {
             DeviceEventData::MouseInput {
                 event: mouse_event, ..
-            } => self.handle_mouse(*mouse_event),
+            } => self.handle_mouse(*mouse_event, ctx),
             DeviceEventData::Keyboard(key) => {
                 if has_command_modifier(key) {
                     return InputEffect::default();
@@ -157,7 +161,7 @@ impl Widget for SelectPopupBackdropWidget {
                     && matches!(key.state(), ElementState::Pressed(_))
                 {
                     if !key.is_repeat() {
-                        self.popup.dismiss();
+                        self.popup.dismiss(ctx);
                     }
                     return InputEffect {
                         dirty: Dirty::RENDER,
@@ -191,6 +195,14 @@ impl Widget for SelectPopupBackdropWidget {
             FocusPolicy::Focusable
         } else {
             FocusPolicy::None
+        }
+    }
+
+    fn focus_scope(&self) -> FocusScope {
+        if self.last_open {
+            FocusScope::TRAP
+        } else {
+            FocusScope::NONE
         }
     }
 

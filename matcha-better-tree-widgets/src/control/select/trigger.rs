@@ -5,7 +5,7 @@ use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy,
     InputEffect, LayoutEffect, MeasureChildren, MouseRay, PointerCapture, PollEffect, PollInfo,
-    Presence, Propagation, Widget, WidgetEvent,
+    Presence, Propagation, UiId, Widget, WidgetEvent,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -48,7 +48,8 @@ pub struct SelectWidget {
 
 impl SelectWidget {
     #[must_use]
-    pub fn from_view(view: &Select) -> Self {
+    pub fn from_view(view: &Select, trigger_id: Option<UiId>) -> Self {
+        view.popup.set_trigger_id(trigger_id);
         Self {
             options: view.options.clone(),
             selected: view.selected,
@@ -258,10 +259,7 @@ impl Widget for SelectWidget {
     }
 
     fn poll(&mut self, info: PollInfo, ctx: &mut Context<'_>) -> PollEffect {
-        let (open, request_focus) = self.popup.poll_trigger();
-        if request_focus && !self.disabled {
-            ctx.request_focus();
-        }
+        let open = self.popup.is_open();
 
         let mut extra_dirty = Dirty::empty();
         if open != self.last_open {

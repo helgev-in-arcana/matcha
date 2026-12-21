@@ -2,8 +2,9 @@
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::Bounds;
-use matcha_better_tree::widget::{Dirty, MouseRay, NextPoll, PollEffect};
+use matcha_better_tree::widget::{Dirty, MouseRay, NextPoll, PollEffect, UiId};
 use matcha_window::event::device_event::{Key, KeyInput, NamedKey};
 
 use crate::model::resources::has_positive_xy;
@@ -16,7 +17,7 @@ struct PopupInner {
     open: bool,
     active_index: Option<usize>,
     request_popup_focus: bool,
-    request_trigger_focus: bool,
+    trigger_id: Option<UiId>,
 }
 
 /// Thread-safe handle encapsulating all trigger <-> popup state and focus handoff invariants.
@@ -36,6 +37,11 @@ impl PopupState {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Records the retained trigger widget's [`UiId`] for owner-only focus return on close.
+    pub fn set_trigger_id(&self, id: Option<UiId>) {
+        self.lock().trigger_id = id;
+    }
+
     /// Returns whether the dropdown menu is currently open.
     #[must_use]
     pub fn is_open(&self) -> bool {
@@ -48,7 +54,6 @@ impl PopupState {
         inner.open = true;
         inner.active_index = initial_active;
         inner.request_popup_focus = true;
-        inner.request_trigger_focus = false;
     }
 
     /// Toggles the dropdown open state from the trigger.
@@ -57,12 +62,10 @@ impl PopupState {
         if inner.open {
             inner.open = false;
             inner.request_popup_focus = false;
-            inner.request_trigger_focus = false;
         } else {
             inner.open = true;
             inner.active_index = initial_active;
             inner.request_popup_focus = true;
-            inner.request_trigger_focus = false;
         }
     }
 
@@ -71,40 +74,40 @@ impl PopupState {
         let mut inner = self.lock();
         inner.open = false;
         inner.request_popup_focus = false;
-        inner.request_trigger_focus = false;
     }
 
-    /// Closes the dropdown from the overlay and schedules keyboard focus restoration to the trigger.
-    pub fn dismiss(&self) {
-        let mut inner = self.lock();
-        inner.open = false;
-        inner.request_popup_focus = false;
-        inner.request_trigger_focus = true;
+    /// Closes the dropdown from the overlay and transfers keyboard focus back to the trigger
+    /// if the caller still owns focus within the popup.
+    pub fn dismiss(&self, ctx: &mut Context<'_>) {
+        let trigger_id = {
+            let mut inner = self.lock();
+            inner.open = false;
+            inner.request_popup_focus = false;
+            inner.trigger_id
+        };
+        if let Some(id) = trigger_id {
+            ctx.transfer_focus_id(id);
+        }
     }
 
-    /// Records the chosen option index, closes the dropdown, and schedules trigger focus restoration.
-    pub fn commit_and_close(&self, idx: usize) {
-        let mut inner = self.lock();
-        inner.open = false;
-        inner.active_index = Some(idx);
-        inner.request_popup_focus = false;
-        inner.request_trigger_focus = true;
+    /// Records the chosen option index, closes the dropdown, and transfers keyboard focus
+    /// back to the trigger if the caller still owns focus within the popup.
+    pub fn commit_and_close(&self, idx: usize, ctx: &mut Context<'_>) {
+        let trigger_id = {
+            let mut inner = self.lock();
+            inner.open = false;
+            inner.active_index = Some(idx);
+            inner.request_popup_focus = false;
+            inner.trigger_id
+        };
+        if let Some(id) = trigger_id {
+            ctx.transfer_focus_id(id);
+        }
     }
 
     /// Updates the keyboard-highlighted option index while open.
     pub fn set_active(&self, active: Option<usize>) {
         self.lock().active_index = active;
-    }
-
-    /// Reads `(open, take_trigger_focus)` for the trigger widget's `poll` pass.
-    #[must_use]
-    pub fn poll_trigger(&self) -> (bool, bool) {
-        let mut inner = self.lock();
-        let take_focus = inner.request_trigger_focus;
-        if take_focus {
-            inner.request_trigger_focus = false;
-        }
-        (inner.open, take_focus)
     }
 
     /// Reads `(open, active_index, take_popup_focus)` for the menu widget's `poll` pass.

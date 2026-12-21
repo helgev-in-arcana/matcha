@@ -2,12 +2,19 @@
 //! `matcha_better_tree_widgets::control` with live Dark / Light [`ControlPalette`] theming.
 
 use std::collections::BTreeSet;
+use std::marker::PhantomData;
 use std::time::Duration;
 
 use matcha_better_tree::app::model::ModelContext;
 use matcha_better_tree::component::{Component, EventSender};
-use matcha_better_tree::widget::View;
+use matcha_better_tree::context::{BuildContext, Context};
+use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
+use matcha_better_tree::tree::reconcile::DeclContext;
+use matcha_better_tree::widget::{
+    Children, Dirty, Draw, HitPolicy, LayoutEffect, MeasureChildren, View, Widget,
+};
 use matcha_better_tree_widgets::prelude::*;
+use nalgebra::Matrix4;
 
 use crate::theme;
 
@@ -68,6 +75,96 @@ fn map2<A, B, M: Send + 'static>(
     }
 }
 
+/// Showcase-local headless wrapper that calls [`Context::request_focus_for`] whenever `seq`
+/// advances, letting a regular `Button` jump focus into a [`FocusTarget`] without stealing
+/// focus on initial mount.
+struct FocusJumpTrigger<V: View> {
+    target: FocusHandle,
+    seq: u64,
+    child: V,
+}
+
+impl<V: View> FocusJumpTrigger<V> {
+    #[must_use]
+    fn new(target: FocusHandle, seq: u64, child: V) -> Self {
+        Self { target, seq, child }
+    }
+}
+
+impl<V: View> View for FocusJumpTrigger<V> {
+    type ChildData = ();
+
+    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
+        FocusJumpTriggerWidget::<V> {
+            last_seq: self.seq,
+            _marker: PhantomData,
+        }
+    }
+
+    fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
+        children.child(&self.child);
+    }
+}
+
+struct FocusJumpTriggerWidget<V: View> {
+    last_seq: u64,
+    _marker: PhantomData<fn() -> V>,
+}
+
+impl<V: View> Widget for FocusJumpTriggerWidget<V> {
+    type V = FocusJumpTrigger<V>;
+
+    fn update(&mut self, view: &Self::V, ctx: &mut Context<'_>) -> Dirty {
+        if view.seq != self.last_seq {
+            self.last_seq = view.seq;
+            ctx.request_focus_for(view.target);
+        }
+        Dirty::empty()
+    }
+
+    fn hit_policy(&self) -> HitPolicy {
+        HitPolicy::PASSTHROUGH
+    }
+
+    fn measure(
+        &self,
+        constraints: Constraints,
+        mut children: MeasureChildren<'_, ()>,
+        ctx: &mut Context<'_>,
+    ) -> Measured {
+        let mut active_m = None;
+        children.for_each(|_, mut child| {
+            let m = child.measure(constraints, ctx);
+            if active_m.is_none() {
+                active_m = Some(m);
+            }
+        });
+        active_m.unwrap_or_default()
+    }
+
+    fn layout(
+        &mut self,
+        bounds: Bounds,
+        mut children: Children<'_, ()>,
+        ctx: &mut Context<'_>,
+    ) -> LayoutEffect {
+        children.for_each(|_, mut child| {
+            child.layout(
+                Position {
+                    bounds,
+                    affine: Matrix4::identity(),
+                },
+                ctx,
+            );
+        });
+        LayoutEffect::Unchanged
+    }
+
+    fn render(&self, _bounds: Bounds, _ctx: &mut Context<'_>) -> Draw {
+        Draw::default()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum ControlsMsg {
     // Palette theme toggle
@@ -103,6 +200,7 @@ pub enum ControlsMsg {
     // Field & TextFields
     ValidatedChanged(String),
     ValidatedSubmitted(String),
+    FocusProjectNameField,
     SharedChanged,
     SharedFillPreset,
     SharedReset,
@@ -189,6 +287,8 @@ pub struct ControlsSection {
     // TextField & Field demo
     validated_name: String,
     validated_submit_count: usize,
+    project_name_focus: FocusHandle,
+    project_name_focus_seq: u64,
     shared_text: TextState,
     multiline_value: String,
 
@@ -265,6 +365,8 @@ impl Default for ControlsSection {
 
             validated_name: String::from("Matcha"),
             validated_submit_count: 0,
+            project_name_focus: FocusHandle::new(),
+            project_name_focus_seq: 0,
             shared_text: TextState::with_text(SHARED_FIELD_INITIAL),
             multiline_value: String::from(MULTILINE_INITIAL),
 
@@ -1000,6 +1102,8 @@ impl ControlsSection {
             ));
         }
 
+        let validated_field = validated_field.focus_target(self.project_name_focus);
+
         // 2. Shared TextState + programmatic buttons
         let shared_len = self.shared_text.with_str(|s| s.chars().count());
         let shared_block = column()
@@ -1098,6 +1202,27 @@ impl ControlsSection {
                         .cross_align(CrossAlign::Start)
                         .expand(readonly_field, 1.0)
                         .expand(disabled_field, 1.0),
+                )
+                .child(Separator::horizontal().palette(palette))
+                .child(
+                    row()
+                        .gap(12.0)
+                        .cross_align(CrossAlign::Center)
+                        .child(FocusJumpTrigger::new(
+                            self.project_name_focus,
+                            self.project_name_focus_seq,
+                            Button::new("Focus Project Name (FocusTarget)")
+                                .variant(ButtonVariant::Secondary)
+                                .palette(palette)
+                                .on_click(events.emit(ControlsMsg::FocusProjectNameField)),
+                        ))
+                        .expand(
+                            Self::palette_caption(
+                                "FocusTarget + FocusHandle calls ctx.request_focus_for to jump straight into the wrapped Field/TextField. Click any Field label or TextField padding for flicker-free FocusPolicy::Delegate focus; Section 12 overlays use FocusScope for Tab trapping and automatic focus restore.",
+                                palette,
+                            ),
+                            1.0,
+                        ),
                 ),
         )
         .style(Self::inner_card_style(palette))
@@ -2483,6 +2608,9 @@ impl Component for ControlsSection {
             ControlsMsg::ValidatedSubmitted(text) => {
                 self.validated_name = text;
                 self.validated_submit_count += 1;
+            }
+            ControlsMsg::FocusProjectNameField => {
+                self.project_name_focus_seq = self.project_name_focus_seq.wrapping_add(1);
             }
             ControlsMsg::SharedChanged => {}
             ControlsMsg::SharedFillPreset => {

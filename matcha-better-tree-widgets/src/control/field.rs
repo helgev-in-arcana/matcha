@@ -3,7 +3,8 @@
 //! `Field<V>` composes an optional top label (with an optional required `*` indicator),
 //! any inner control `V`, and an optional bottom helper or error caption. Each slot carries
 //! an explicit sibling reconciliation key so toggling labels, helper captions, or validation
-//! errors never remounts the wrapped control or drops its focus or internal state.
+//! errors never remounts the wrapped control or drops its focus or internal state. Clicking the
+//! label delegates keyboard focus directly to the wrapped control via [`FocusPolicy::Delegate`].
 
 use std::fmt;
 use std::marker::PhantomData;
@@ -13,7 +14,8 @@ use matcha_better_tree::context::{BuildContext, Context};
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::tree::reconcile::DeclContext;
 use matcha_better_tree::widget::{
-    Children, Dirty, Draw, LayoutEffect, MeasureChildren, View, Widget,
+    Children, Dirty, Draw, FocusPolicy, HitPolicy, LayoutEffect, MeasureChildren, MouseRay, View,
+    Widget,
 };
 use nalgebra::{Matrix4, Vector3};
 
@@ -250,6 +252,7 @@ impl<V: View> View for Field<V> {
             has_label: self.field_label.is_some(),
             has_caption: self.has_caption(),
             gap: sanitize_non_negative(self.style.gap),
+            label_rect: None,
             _marker: PhantomData,
         }
     }
@@ -266,10 +269,29 @@ impl<V: View> View for Field<V> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct LabelRect {
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+}
+
+impl LabelRect {
+    #[must_use]
+    fn contains(self, [px, py]: [f32; 2]) -> bool {
+        self.width > 0.0
+            && self.height > 0.0
+            && (self.x..=self.x + self.width).contains(&px)
+            && (self.y..=self.y + self.height).contains(&py)
+    }
+}
+
 struct FieldWidget<V: View> {
     has_label: bool,
     has_caption: bool,
     gap: f32,
+    label_rect: Option<LabelRect>,
     _marker: PhantomData<fn() -> V>,
 }
 
@@ -290,6 +312,9 @@ impl<V: View> Widget for FieldWidget<V> {
         let has_label = view.field_label.is_some();
         let has_caption = view.has_caption();
         let gap = sanitize_non_negative(view.style.gap);
+        if !has_label {
+            self.label_rect = None;
+        }
         if self.has_label != has_label || self.has_caption != has_caption || self.gap != gap {
             self.has_label = has_label;
             self.has_caption = has_caption;
@@ -298,6 +323,21 @@ impl<V: View> Widget for FieldWidget<V> {
         } else {
             Dirty::empty()
         }
+    }
+
+    fn hit_policy(&self) -> HitPolicy {
+        HitPolicy::OPAQUE
+    }
+
+    fn focus_policy(&self) -> FocusPolicy {
+        FocusPolicy::Delegate
+    }
+
+    fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> bool {
+        bounds.z >= 0.0
+            && self
+                .label_rect
+                .is_some_and(|rect| ray.intersect_xy().is_some_and(|pos| rect.contains(pos)))
     }
 
     fn measure(
@@ -428,10 +468,17 @@ impl<V: View> Widget for FieldWidget<V> {
 
         // Pass 2: place children top-to-bottom, stretching control width to `w` while keeping
         // its natural height.
+        self.label_rect = None;
         let mut y = 0.0_f32;
         let mut idx = 0usize;
         children.for_each(|_, mut child| {
             if Some(idx) == label_idx {
+                self.label_rect = Some(LabelRect {
+                    x: 0.0,
+                    y,
+                    width: w,
+                    height: label_h,
+                });
                 child.layout(
                     Position {
                         bounds: Bounds::new(w, label_h, z),
@@ -801,5 +848,313 @@ mod tests {
         let (mut tree, mut services, env) = setup_tree(&field, Bounds::xy(240.0, 100.0));
         let scene = render::render(&mut tree, env, &mut services).expect("render text control");
         assert!(scene.phases[0].objects.len() >= 3);
+    }
+
+    fn click_at(
+        device: &mut DeviceEventState,
+        tree: &mut Tree,
+        pos: [f32; 2],
+        env: FrameEnv,
+        services: &mut Services,
+    ) {
+        use matcha_window::event::device_event::MouseInput;
+        use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
+
+        let mv = device
+            .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
+                dragging_from_primary: None,
+                dragging_from_secondary: None,
+                dragging_from_middle: None,
+                event: Some(MouseInput::Moved { position: pos }),
+            }))
+            .expect("move");
+        let _ = input::input(tree, &mv, env, services);
+
+        let down = device
+            .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
+                dragging_from_primary: None,
+                dragging_from_secondary: None,
+                dragging_from_middle: None,
+                event: Some(MouseInput::ButtonInput {
+                    state: ElementState::Pressed(0),
+                    button: PhysicalMouseButton::Left,
+                }),
+            }))
+            .expect("down");
+        let _ = input::input(tree, &down, env, services);
+
+        let up = device
+            .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
+                dragging_from_primary: None,
+                dragging_from_secondary: None,
+                dragging_from_middle: None,
+                event: Some(MouseInput::ButtonInput {
+                    state: ElementState::Released(0),
+                    button: PhysicalMouseButton::Left,
+                }),
+            }))
+            .expect("up");
+        let _ = input::input(tree, &up, env, services);
+    }
+
+    #[test]
+    fn clicking_label_focuses_control_without_blur_flicker_and_preserves_child_hits() {
+        use crate::function::{FocusChange, KeyArea, TextState};
+        use matcha_better_tree::widget::Presence;
+
+        let state = TextState::new();
+        let events = Arc::new(Mutex::new(Vec::<FocusChange>::new()));
+        let events_c = Arc::clone(&events);
+
+        let view = KeyArea::new(Field::labeled(
+            "Email",
+            TextField::with_state(state.clone()),
+        ))
+        .hit_policy(HitPolicy::PASSTHROUGH)
+        .focus_policy(FocusPolicy::None)
+        .on_focus_change(move |fc| events_c.lock().expect("events").push(fc));
+
+        let (mut tree, mut services, env) = setup_tree(&view, Bounds::xy(260.0, 160.0));
+        let mut device = DeviceEventState::default();
+
+        // Clicking the top label rect focuses the inner TextInput.
+        click_at(&mut device, &mut tree, [12.0, 6.0], env, &mut services);
+        assert_eq!(events.lock().expect("events").len(), 1);
+        assert_eq!(events.lock().expect("events")[0].presence, Presence::Descendant);
+        press_key(
+            &mut device,
+            &mut tree,
+            Code::KeyA,
+            Key::Character("a".into()),
+            Some("a"),
+            env,
+            &mut services,
+        );
+        assert_eq!(state.text(), "a");
+
+        // Clicking the label again while already focused produces ZERO FocusChanged(None) flicker.
+        events.lock().expect("events").clear();
+        click_at(&mut device, &mut tree, [24.0, 6.0], env, &mut services);
+        assert!(
+            events.lock().expect("events").is_empty(),
+            "clicking label while already focused must produce zero blur flicker (got {:?})",
+            *events.lock().expect("events")
+        );
+        press_key(
+            &mut device,
+            &mut tree,
+            Code::KeyB,
+            Key::Character("b".into()),
+            Some("b"),
+            env,
+            &mut services,
+        );
+        assert_eq!(state.text(), "ab");
+
+        // Blur via empty space below control, then verify clicking the wrapped TextField directly
+        // still works normally (HitPolicy::OPAQUE does not clip children).
+        click_at(&mut device, &mut tree, [12.0, 145.0], env, &mut services);
+        press_key(
+            &mut device,
+            &mut tree,
+            Code::KeyX,
+            Key::Character("x".into()),
+            Some("x"),
+            env,
+            &mut services,
+        );
+        assert_eq!(state.text(), "ab");
+
+        // Fresh DeviceEventState avoids synthetic sub-millisecond multi-click word selection.
+        let mut click_device = DeviceEventState::default();
+        click_at(&mut click_device, &mut tree, [40.0, 36.0], env, &mut services);
+        press_key(
+            &mut click_device,
+            &mut tree,
+            Code::KeyC,
+            Key::Character("c".into()),
+            Some("c"),
+            env,
+            &mut services,
+        );
+        assert_eq!(state.text(), "abc");
+    }
+
+    #[test]
+    fn clicking_caption_or_empty_space_does_not_hit_field_or_steal_focus() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use crate::function::{ClickArea, TextState};
+        use crate::layout::{Empty, LayoutExt, Stack};
+
+        let state = TextState::new();
+        let bg_clicks = Arc::new(AtomicUsize::new(0));
+        let build_scene = |error: Option<&str>| {
+            let bg_c = Arc::clone(&bg_clicks);
+            let mut field = Field::labeled("Email", TextField::with_state(state.clone()))
+                .helper_text("We never spam");
+            if let Some(err) = error {
+                field = field.error_text(err);
+            }
+            Stack::new()
+                .child(
+                    ClickArea::new(Empty::new().sized_px(260.0, 160.0)).on_click(move |_| {
+                        bg_c.fetch_add(1, Ordering::SeqCst);
+                    }),
+                )
+                .child(field)
+        };
+
+        let view_helper = build_scene(None);
+        let (mut tree, mut services, env) = setup_tree(&view_helper, Bounds::xy(260.0, 160.0));
+        let scene = render::render(&mut tree, env, &mut services).expect("render helper");
+        let caption_y = scene.phases[0]
+            .objects
+            .iter()
+            .map(|obj| obj.transform[(1, 3)])
+            .fold(0.0_f32, f32::max);
+        assert!(caption_y > 20.0, "expected caption below control, got {caption_y}");
+
+        let mut device = DeviceEventState::default();
+
+        // 1. Clicking helper caption passes through Field to background ClickArea and does not focus TextField.
+        click_at(
+            &mut device,
+            &mut tree,
+            [12.0, caption_y + 4.0],
+            env,
+            &mut services,
+        );
+        assert_eq!(
+            bg_clicks.load(Ordering::SeqCst),
+            1,
+            "helper caption click must pass through Field without hitting Field"
+        );
+        press_key(
+            &mut device,
+            &mut tree,
+            Code::KeyX,
+            Key::Character("x".into()),
+            Some("x"),
+            env,
+            &mut services,
+        );
+        assert_eq!(state.text(), "");
+
+        // 2. Clicking error caption also passes through Field and does not focus TextField.
+        let view_error = build_scene(Some("Invalid email"));
+        tree.update(&view_error, env, &mut services);
+        let _ = poll::poll(&mut tree, env, &mut services);
+        layout::layout(&mut tree, Bounds::xy(260.0, 160.0), env, &mut services);
+        let _ = input::sync_input_state(&mut tree, env, &mut services);
+
+        click_at(
+            &mut device,
+            &mut tree,
+            [12.0, caption_y + 4.0],
+            env,
+            &mut services,
+        );
+        assert_eq!(
+            bg_clicks.load(Ordering::SeqCst),
+            2,
+            "error caption click must pass through Field without hitting Field"
+        );
+        press_key(
+            &mut device,
+            &mut tree,
+            Code::KeyY,
+            Key::Character("y".into()),
+            Some("y"),
+            env,
+            &mut services,
+        );
+        assert_eq!(state.text(), "");
+
+        // 3. Clicking empty space below caption passes through Field and does not focus TextField.
+        click_at(&mut device, &mut tree, [12.0, 145.0], env, &mut services);
+        assert_eq!(
+            bg_clicks.load(Ordering::SeqCst),
+            3,
+            "empty space click must pass through Field without hitting Field"
+        );
+        press_key(
+            &mut device,
+            &mut tree,
+            Code::KeyZ,
+            Key::Character("z".into()),
+            Some("z"),
+            env,
+            &mut services,
+        );
+        assert_eq!(state.text(), "");
+
+        // 4. Clicking the label DOES hit Field (not background) and focuses TextField.
+        click_at(&mut device, &mut tree, [12.0, 6.0], env, &mut services);
+        assert_eq!(
+            bg_clicks.load(Ordering::SeqCst),
+            3,
+            "label click must be absorbed by Field and not pass to background"
+        );
+        press_key(
+            &mut device,
+            &mut tree,
+            Code::KeyK,
+            Key::Character("k".into()),
+            Some("k"),
+            env,
+            &mut services,
+        );
+        assert_eq!(state.text(), "k");
+
+        // 5. Unlabeled Field never hits itself even in the top-left gap/empty area.
+        let unlabeled_clicks = Arc::new(AtomicUsize::new(0));
+        let unlabeled_c = Arc::clone(&unlabeled_clicks);
+        let unlabeled = Stack::new()
+            .child(
+                ClickArea::new(Empty::new().sized_px(260.0, 160.0)).on_click(move |_| {
+                    unlabeled_c.fetch_add(1, Ordering::SeqCst);
+                }),
+            )
+            .child(Field::new(TextField::new()).helper_text("No label here"));
+        let (mut tree_u, mut services_u, env_u) = setup_tree(&unlabeled, Bounds::xy(260.0, 160.0));
+        click_at(&mut device, &mut tree_u, [12.0, 145.0], env_u, &mut services_u);
+        assert_eq!(unlabeled_clicks.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn clicking_label_when_wrapped_control_is_disabled_does_not_focus() {
+        use crate::function::{FocusChange, KeyArea, TextState};
+
+        let state = TextState::with_text("locked");
+        let events = Arc::new(Mutex::new(Vec::<FocusChange>::new()));
+        let events_c = Arc::clone(&events);
+
+        let view = KeyArea::new(Field::labeled(
+            "Email",
+            TextField::with_state(state.clone()).disabled(true),
+        ))
+        .hit_policy(HitPolicy::PASSTHROUGH)
+        .focus_policy(FocusPolicy::None)
+        .on_focus_change(move |fc| events_c.lock().expect("events").push(fc));
+
+        let (mut tree, mut services, env) = setup_tree(&view, Bounds::xy(260.0, 120.0));
+        let mut device = DeviceEventState::default();
+
+        click_at(&mut device, &mut tree, [12.0, 6.0], env, &mut services);
+        press_key(
+            &mut device,
+            &mut tree,
+            Code::KeyA,
+            Key::Character("a".into()),
+            Some("a"),
+            env,
+            &mut services,
+        );
+        assert!(
+            events.lock().expect("events").is_empty(),
+            "clicking label of disabled control must not focus it"
+        );
+        assert_eq!(state.text(), "locked");
     }
 }

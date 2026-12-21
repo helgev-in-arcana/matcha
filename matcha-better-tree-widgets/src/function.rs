@@ -1,5 +1,6 @@
 //! Interaction primitives (`ClickArea`, `HoverArea`, `DragArea`, `ScrollView`,
-//! `KeyArea`, `TextInput`), [`EventSenderExt`], and postfix [`FunctionExt`] combinators.
+//! `KeyArea`, `TextInput`, `FocusRegion`, `FocusTarget`), [`EventSenderExt`], and postfix
+//! [`FunctionExt`] combinators.
 //!
 //! Wrapper widgets in `function` default to **headless**—emitting no visual chrome—and
 //! optionally accept a state-driven `.visual(|state| ...)` resolver (with `PartialEq`-based
@@ -16,6 +17,8 @@
 mod click;
 mod drag;
 mod event_ext;
+mod focus_region;
+mod focus_target;
 mod hover;
 mod key;
 mod scroll;
@@ -24,7 +27,7 @@ mod visual_slot;
 
 use std::sync::Arc;
 
-use matcha_better_tree::widget::{FocusReason, Presence, View};
+use matcha_better_tree::widget::{FocusHandle, FocusReason, FocusScope, Presence, View};
 use utils::MaybeSendSync;
 
 use crate::model::ShapeStyle;
@@ -32,6 +35,8 @@ use crate::model::ShapeStyle;
 pub use click::{ClickArea, ClickEvent, ClickState};
 pub use drag::{DragArea, DragEvent, DragState};
 pub use event_ext::EventSenderExt;
+pub use focus_region::FocusRegion;
+pub use focus_target::FocusTarget;
 pub use hover::{HoverArea, HoverState};
 pub use key::{KeyArea, KeyState};
 pub use scroll::{ScrollAxis, ScrollMetrics, ScrollOffset, ScrollState, ScrollView};
@@ -142,6 +147,20 @@ pub trait FunctionExt: View + Sized {
     #[must_use]
     fn key_area(self) -> KeyArea<Self> {
         KeyArea::new(self)
+    }
+
+    /// Wraps `self` in a [`FocusRegion`] declaring a [`FocusScope`] (Tab trapping and/or focus
+    /// restoration) for its subtree.
+    #[must_use]
+    fn focus_region(self, scope: FocusScope) -> FocusRegion<Self> {
+        FocusRegion::new(self, scope)
+    }
+
+    /// Wraps `self` in a [`FocusTarget`] binding `handle` for programmatic focus requests and
+    /// transfers.
+    #[must_use]
+    fn focus_target(self, handle: FocusHandle) -> FocusTarget<Self> {
+        FocusTarget::new(handle, self)
     }
 }
 

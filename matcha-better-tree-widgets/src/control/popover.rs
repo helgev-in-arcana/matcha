@@ -16,8 +16,8 @@ use matcha_better_tree::layer::Overlay;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::tree::reconcile::DeclContext;
 use matcha_better_tree::widget::{
-    Children, DeviceEvent, Dirty, Draw, FocusPolicy, HitPolicy, InputEffect, LayoutEffect,
-    MeasureChildren, MouseRay, PointerCapture, Propagation, View, Widget,
+    Children, DeviceEvent, Dirty, Draw, FocusPolicy, FocusScope, HitPolicy, InputEffect,
+    LayoutEffect, MeasureChildren, MouseRay, PointerCapture, Propagation, View, Widget,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -84,6 +84,7 @@ struct PopoverConfig {
     match_anchor_width: bool,
     dismiss_on_outside_click: bool,
     dismiss_on_escape: bool,
+    trap_focus: bool,
     on_dismiss: Option<SharedCallback<()>>,
     style: PopoverStyle,
 }
@@ -95,6 +96,7 @@ impl Default for PopoverConfig {
             match_anchor_width: false,
             dismiss_on_outside_click: true,
             dismiss_on_escape: true,
+            trap_focus: true,
             on_dismiss: None,
             style: PopoverStyle::default(),
         }
@@ -128,6 +130,7 @@ impl<T: View, C: View> fmt::Debug for Popover<T, C> {
                 &self.config.dismiss_on_outside_click,
             )
             .field("dismiss_on_escape", &self.config.dismiss_on_escape)
+            .field("trap_focus", &self.config.trap_focus)
             .field("has_on_dismiss", &self.config.on_dismiss.is_some())
             .field("style", &self.config.style)
             .field("key", &self.key)
@@ -179,6 +182,14 @@ impl<T: View, C: View> Popover<T, C> {
     #[must_use]
     pub fn dismiss_on_escape(mut self, dismiss: bool) -> Self {
         self.config.dismiss_on_escape = dismiss;
+        self
+    }
+
+    /// Controls whether `Tab` / `Shift+Tab` traversal is trapped within the open popover
+    /// (default `true`). Prior focus is still restored on close when focus remains inside.
+    #[must_use]
+    pub fn trap_focus(mut self, trap: bool) -> Self {
+        self.config.trap_focus = trap;
         self
     }
 
@@ -256,6 +267,7 @@ impl<T: View, C: View> View for Popover<T, C> {
                 Overlay::new(PopoverBackdrop {
                     dismiss_on_outside_click: self.config.dismiss_on_outside_click,
                     dismiss_on_escape: self.config.dismiss_on_escape,
+                    trap_focus: self.config.trap_focus,
                     on_dismiss: self.config.on_dismiss.clone(),
                     anchored,
                 })
@@ -322,6 +334,7 @@ impl<T: View, C: View> Widget for PopoverWidget<T, C> {
 struct PopoverBackdrop<C: View> {
     dismiss_on_outside_click: bool,
     dismiss_on_escape: bool,
+    trap_focus: bool,
     on_dismiss: Option<SharedCallback<()>>,
     anchored: Anchored<PopoverPanel<C>>,
 }
@@ -330,10 +343,11 @@ impl<C: View> View for PopoverBackdrop<C> {
     type ChildData = ();
 
     fn build(&self, ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        ctx.context().request_focus();
+        ctx.context().request_focus_within();
         PopoverBackdropWidget::<C> {
             dismiss_on_outside_click: self.dismiss_on_outside_click,
             dismiss_on_escape: self.dismiss_on_escape,
+            trap_focus: self.trap_focus,
             on_dismiss: self.on_dismiss.clone(),
             _marker: PhantomData,
         }
@@ -347,6 +361,7 @@ impl<C: View> View for PopoverBackdrop<C> {
 struct PopoverBackdropWidget<C: View> {
     dismiss_on_outside_click: bool,
     dismiss_on_escape: bool,
+    trap_focus: bool,
     on_dismiss: Option<SharedCallback<()>>,
     _marker: PhantomData<fn() -> C>,
 }
@@ -385,6 +400,7 @@ impl<C: View> Widget for PopoverBackdropWidget<C> {
     fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
         self.dismiss_on_outside_click = view.dismiss_on_outside_click;
         self.dismiss_on_escape = view.dismiss_on_escape;
+        self.trap_focus = view.trap_focus;
         self.on_dismiss = view.on_dismiss.clone();
         Dirty::empty()
     }
@@ -399,6 +415,10 @@ impl<C: View> Widget for PopoverBackdropWidget<C> {
 
     fn focus_policy(&self) -> FocusPolicy {
         FocusPolicy::Focusable
+    }
+
+    fn focus_scope(&self) -> FocusScope {
+        FocusScope::new(self.trap_focus, true)
     }
 
     fn input(
@@ -699,7 +719,7 @@ mod tests {
 
     use crate::control::Button;
     use crate::function::{ScrollOffset, ScrollState, ScrollView};
-    use crate::layout::{Align, Empty, SizedBox, Stack};
+    use crate::layout::{Align, Empty, SizedBox, Stack, column};
     use crate::metrics::Alignment;
 
     fn click_at(
@@ -1070,5 +1090,302 @@ mod tests {
         assert_eq!(dark.offset, 6.0);
         assert_eq!(dark.viewport_margin, 8.0);
         assert_eq!(dark.max_width, 320.0);
+    }
+
+    fn key_event(logical_key: Key, state: ElementState, modifiers: Modifiers) -> DeviceEvent {
+        let mut snapshot = KeyboardState::new();
+        snapshot.modifiers_changed(modifiers);
+        DeviceEvent::stateless(DeviceEventData::Keyboard(KeyInput {
+            physical_key: Code::Unidentified,
+            logical_key,
+            text: None,
+            location: Location::Standard,
+            state,
+            repeat: false,
+            snapshot,
+        }))
+    }
+
+    fn press_key(
+        tree: &mut Tree,
+        logical_key: Key,
+        modifiers: Modifiers,
+        env: FrameEnv,
+        services: &mut Services,
+    ) -> InputEffect {
+        let down = key_event(logical_key.clone(), ElementState::Pressed(1), modifiers);
+        let eff = input::input(tree, &down, env, services);
+        let up = key_event(logical_key, ElementState::Released(1), modifiers);
+        let _ = input::input(tree, &up, env, services);
+        eff
+    }
+
+    fn update_and_sync<V: View>(
+        tree: &mut Tree,
+        view: &V,
+        viewport: Bounds,
+        env: FrameEnv,
+        services: &mut Services,
+    ) {
+        tree.update(view, env, services);
+        let _ = poll::poll(tree, env, services);
+        layout::layout(tree, viewport, env, services);
+        let _ = input::sync_input_state(tree, env, services);
+    }
+
+    #[test]
+    fn popover_traps_tab_and_shift_tab_and_focuses_first_tab_stop() {
+        let viewport = Bounds::xy(400.0, 300.0);
+        let env = FrameEnv::default().with_viewport_size([viewport.x, viewport.y]);
+        let bg_clicks = Arc::new(AtomicUsize::new(0));
+        let trigger_clicks = Arc::new(AtomicUsize::new(0));
+        let action1_clicks = Arc::new(AtomicUsize::new(0));
+        let action2_clicks = Arc::new(AtomicUsize::new(0));
+
+        let bg_c = Arc::clone(&bg_clicks);
+        let trig_c = Arc::clone(&trigger_clicks);
+        let a1_c = Arc::clone(&action1_clicks);
+        let a2_c = Arc::clone(&action2_clicks);
+
+        let root = Stack::new()
+            .positioned(
+                Button::new("Background").on_click(move || {
+                    bg_c.fetch_add(1, Ordering::Relaxed);
+                }),
+                Some(250.0),
+                Some(20.0),
+                None,
+                None,
+            )
+            .positioned(
+                Popover::new(
+                    true,
+                    Button::new("Trigger").on_click(move || {
+                        trig_c.fetch_add(1, Ordering::Relaxed);
+                    }),
+                    column()
+                        .child(Button::new("Action 1").on_click(move || {
+                            a1_c.fetch_add(1, Ordering::Relaxed);
+                        }))
+                        .child(Button::new("Action 2").on_click(move || {
+                            a2_c.fetch_add(1, Ordering::Relaxed);
+                        })),
+                ),
+                Some(20.0),
+                Some(20.0),
+                None,
+                None,
+            );
+
+        let mut services = Services::new();
+        let mut tree = Tree::new();
+        update_and_sync(&mut tree, &root, viewport, env, &mut services);
+
+        // Initial focus lands on the first TabStop ("Action 1") inside the popover.
+        let _ = press_key(&mut tree, Key::Named(NamedKey::Enter), Modifiers::empty(), env, &mut services);
+        assert_eq!(action1_clicks.load(Ordering::Relaxed), 1);
+
+        // Tab -> "Action 2"
+        let _ = press_key(&mut tree, Key::Named(NamedKey::Tab), Modifiers::empty(), env, &mut services);
+        let _ = press_key(&mut tree, Key::Named(NamedKey::Enter), Modifiers::empty(), env, &mut services);
+        assert_eq!(action2_clicks.load(Ordering::Relaxed), 1);
+
+        // Tab wraps back to "Action 1" (trapped; never escapes to Trigger or Background).
+        let _ = press_key(&mut tree, Key::Named(NamedKey::Tab), Modifiers::empty(), env, &mut services);
+        let _ = press_key(&mut tree, Key::Named(NamedKey::Enter), Modifiers::empty(), env, &mut services);
+        assert_eq!(action1_clicks.load(Ordering::Relaxed), 2);
+
+        // Shift+Tab wraps back to "Action 2".
+        let _ = press_key(&mut tree, Key::Named(NamedKey::Tab), Modifiers::SHIFT, env, &mut services);
+        let _ = press_key(&mut tree, Key::Named(NamedKey::Enter), Modifiers::empty(), env, &mut services);
+        assert_eq!(action2_clicks.load(Ordering::Relaxed), 2);
+        assert_eq!(bg_clicks.load(Ordering::Relaxed), 0);
+        assert_eq!(trigger_clicks.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn popover_closing_via_escape_backdrop_and_programmatic_close_restores_trigger_focus() {
+        let viewport = Bounds::xy(400.0, 300.0);
+        let env = FrameEnv::default().with_viewport_size([viewport.x, viewport.y]);
+        let trigger_clicks = Arc::new(AtomicUsize::new(0));
+        let inside_clicks = Arc::new(AtomicUsize::new(0));
+        let dismissals = Arc::new(AtomicUsize::new(0));
+
+        let build = |open: bool| {
+            let trig_c = Arc::clone(&trigger_clicks);
+            let inside_c = Arc::clone(&inside_clicks);
+            let dism_c = Arc::clone(&dismissals);
+            Stack::new().positioned(
+                Popover::new(
+                    open,
+                    Button::new("Trigger").on_click(move || {
+                        trig_c.fetch_add(1, Ordering::Relaxed);
+                    }),
+                    Button::new("Inside").on_click(move || {
+                        inside_c.fetch_add(1, Ordering::Relaxed);
+                    }),
+                )
+                .on_dismiss(move || {
+                    dism_c.fetch_add(1, Ordering::Relaxed);
+                }),
+                Some(20.0),
+                Some(20.0),
+                None,
+                None,
+            )
+        };
+
+        let mut services = Services::new();
+        let mut tree = Tree::new();
+        let mut event_state = DeviceEventState::default();
+        update_and_sync(&mut tree, &build(false), viewport, env, &mut services);
+
+        // Focus trigger via pointer click.
+        click_at(&mut tree, &mut event_state, [45.0, 35.0], env, &mut services);
+        assert_eq!(trigger_clicks.load(Ordering::Relaxed), 1);
+
+        // 1. Escape -> dismisses and restores focus to Trigger.
+        update_and_sync(&mut tree, &build(true), viewport, env, &mut services);
+        let _ = press_key(&mut tree, Key::Named(NamedKey::Enter), Modifiers::empty(), env, &mut services);
+        assert_eq!(inside_clicks.load(Ordering::Relaxed), 1);
+
+        let esc = input::input(&mut tree, &key_escape(Modifiers::empty()), env, &mut services);
+        assert_eq!(esc.propagation, Propagation::Stop);
+        assert_eq!(dismissals.load(Ordering::Relaxed), 1);
+        update_and_sync(&mut tree, &build(false), viewport, env, &mut services);
+
+        let _ = press_key(&mut tree, Key::Named(NamedKey::Enter), Modifiers::empty(), env, &mut services);
+        assert_eq!(trigger_clicks.load(Ordering::Relaxed), 2);
+
+        // 2. Backdrop (outside) click -> dismisses and restores focus to Trigger.
+        update_and_sync(&mut tree, &build(true), viewport, env, &mut services);
+        click_at(&mut tree, &mut event_state, [350.0, 250.0], env, &mut services);
+        assert_eq!(dismissals.load(Ordering::Relaxed), 2);
+        update_and_sync(&mut tree, &build(false), viewport, env, &mut services);
+
+        let _ = press_key(&mut tree, Key::Named(NamedKey::Enter), Modifiers::empty(), env, &mut services);
+        assert_eq!(trigger_clicks.load(Ordering::Relaxed), 3);
+
+        // 3. Programmatic close while focus is inside -> restores focus to Trigger.
+        update_and_sync(&mut tree, &build(true), viewport, env, &mut services);
+        let _ = press_key(&mut tree, Key::Named(NamedKey::Enter), Modifiers::empty(), env, &mut services);
+        assert_eq!(inside_clicks.load(Ordering::Relaxed), 2);
+        update_and_sync(&mut tree, &build(false), viewport, env, &mut services);
+
+        let _ = press_key(&mut tree, Key::Named(NamedKey::Enter), Modifiers::empty(), env, &mut services);
+        assert_eq!(trigger_clicks.load(Ordering::Relaxed), 4);
+    }
+
+    #[test]
+    fn popover_does_not_steal_focus_if_focus_moved_externally_before_close() {
+        let viewport = Bounds::xy(400.0, 300.0);
+        let env = FrameEnv::default().with_viewport_size([viewport.x, viewport.y]);
+        let trigger_clicks = Arc::new(AtomicUsize::new(0));
+        let external_clicks = Arc::new(AtomicUsize::new(0));
+
+        // Part A: External click with `dismiss_on_outside_click(false)` moves focus outside;
+        // closing the popover afterwards must NOT steal focus back to Trigger.
+        let build_click_out = |open: bool| {
+            let trig_c = Arc::clone(&trigger_clicks);
+            let ext_c = Arc::clone(&external_clicks);
+            Stack::new()
+                .positioned(
+                    Button::new("External").on_click(move || {
+                        ext_c.fetch_add(1, Ordering::Relaxed);
+                    }),
+                    Some(250.0),
+                    Some(20.0),
+                    None,
+                    None,
+                )
+                .positioned(
+                    Popover::new(
+                        open,
+                        Button::new("Trigger").on_click(move || {
+                            trig_c.fetch_add(1, Ordering::Relaxed);
+                        }),
+                        Button::new("Inside"),
+                    )
+                    .dismiss_on_outside_click(false),
+                    Some(20.0),
+                    Some(20.0),
+                    None,
+                    None,
+                )
+        };
+
+        let mut services = Services::new();
+        let mut tree = Tree::new();
+        let mut event_state = DeviceEventState::default();
+        update_and_sync(&mut tree, &build_click_out(false), viewport, env, &mut services);
+
+        // Focus trigger -> open popover -> click External button -> close popover.
+        click_at(&mut tree, &mut event_state, [45.0, 35.0], env, &mut services);
+        assert_eq!(trigger_clicks.load(Ordering::Relaxed), 1);
+
+        update_and_sync(&mut tree, &build_click_out(true), viewport, env, &mut services);
+        click_at(&mut tree, &mut event_state, [270.0, 32.0], env, &mut services);
+        assert_eq!(external_clicks.load(Ordering::Relaxed), 1);
+
+        update_and_sync(&mut tree, &build_click_out(false), viewport, env, &mut services);
+        let _ = press_key(&mut tree, Key::Named(NamedKey::Enter), Modifiers::empty(), env, &mut services);
+        assert_eq!(
+            external_clicks.load(Ordering::Relaxed),
+            2,
+            "focus must stay on External button instead of being stolen back to Trigger"
+        );
+        assert_eq!(trigger_clicks.load(Ordering::Relaxed), 1);
+
+        // Part B: Tabbing out with `trap_focus(false)` moves focus outside; closing must NOT steal focus.
+        let build_tab_out = |open: bool| {
+            let trig_c = Arc::clone(&trigger_clicks);
+            let ext_c = Arc::clone(&external_clicks);
+            Stack::new()
+                .positioned(
+                    Popover::new(
+                        open,
+                        Button::new("Trigger").on_click(move || {
+                            trig_c.fetch_add(1, Ordering::Relaxed);
+                        }),
+                        Button::new("Inside"),
+                    )
+                    .trap_focus(false),
+                    Some(20.0),
+                    Some(20.0),
+                    None,
+                    None,
+                )
+                .positioned(
+                    Button::new("External").on_click(move || {
+                        ext_c.fetch_add(1, Ordering::Relaxed);
+                    }),
+                    Some(250.0),
+                    Some(20.0),
+                    None,
+                    None,
+                )
+        };
+
+        let mut services2 = Services::new();
+        let mut tree2 = Tree::new();
+        let mut event_state2 = DeviceEventState::default();
+        update_and_sync(&mut tree2, &build_tab_out(false), viewport, env, &mut services2);
+
+        click_at(&mut tree2, &mut event_state2, [45.0, 35.0], env, &mut services2);
+        assert_eq!(trigger_clicks.load(Ordering::Relaxed), 2);
+
+        update_and_sync(&mut tree2, &build_tab_out(true), viewport, env, &mut services2);
+        // Declaration order of TabStops: Trigger -> Inside (via Overlay under Popover) -> External.
+        // Initial focus is on Inside; pressing Tab with `trap_focus(false)` moves to External!
+        let _ = press_key(&mut tree2, Key::Named(NamedKey::Tab), Modifiers::empty(), env, &mut services2);
+        update_and_sync(&mut tree2, &build_tab_out(false), viewport, env, &mut services2);
+
+        let _ = press_key(&mut tree2, Key::Named(NamedKey::Enter), Modifiers::empty(), env, &mut services2);
+        assert_eq!(
+            external_clicks.load(Ordering::Relaxed),
+            3,
+            "focus tabbed out with trap_focus(false) must remain on External after close"
+        );
+        assert_eq!(trigger_clicks.load(Ordering::Relaxed), 2);
     }
 }

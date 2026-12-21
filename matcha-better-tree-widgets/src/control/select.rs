@@ -375,8 +375,8 @@ impl View for Select {
         self.key
     }
 
-    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        SelectWidget::from_view(self)
+    fn build(&self, ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
+        SelectWidget::from_view(self, ctx.context().node_id())
     }
 
     fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
