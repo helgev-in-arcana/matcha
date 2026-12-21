@@ -25,6 +25,7 @@ mod child_properties;
 mod env_invalidation;
 mod env_override;
 mod env_reads;
+mod focus_extensions;
 #[path = "tests/input.rs"]
 mod input_tests;
 mod layers;

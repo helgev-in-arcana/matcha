@@ -1,8 +1,9 @@
 //! Mutable widget work before measurement, layout, and rendering.
 
 use crate::arena::Id as NodeId;
-use crate::context::{Context, PendingFocusRequest};
+use crate::context::Context;
 use crate::env::{EnvMask, FrameEnv};
+use crate::pass::input::InputState;
 use crate::services::{PlatformState, Services, SharedServices};
 use crate::tree::Tree;
 use crate::tree::caches::InvalidatedCaches;
@@ -24,15 +25,7 @@ pub fn poll(tree: &mut Tree, env: FrameEnv, services: &mut Services) -> PollSumm
         return PollSummary::default();
     };
     let (platform, shared, input) = services.input_parts_mut();
-    poll_subtree(
-        tree,
-        root,
-        env,
-        EnvMask::empty(),
-        platform,
-        shared,
-        input.pending_focus_mut(),
-    )
+    poll_subtree(tree, root, env, EnvMask::empty(), platform, shared, input)
 }
 
 pub(crate) fn poll_subtree(
@@ -42,9 +35,12 @@ pub(crate) fn poll_subtree(
     changed: EnvMask,
     platform: &PlatformState,
     services: &mut SharedServices,
-    pending_focus: &mut Option<PendingFocusRequest>,
+    input: &mut InputState,
 ) -> PollSummary {
-    let mut ctx = Context::new(env, Some(platform), services).with_focus_slot(pending_focus);
+    let focused = input.focused_node();
+    let mut ctx = Context::new(env, Some(platform), services)
+        .with_focus_slot(input.pending_focus_mut())
+        .with_focused_node(focused);
     let mut root_poll =
         poll_node(tree, root, &mut ctx, changed).expect("poll roots cannot be retiring children");
     if root_poll.parent_layout_dirty {

@@ -1,5 +1,9 @@
 //! Input policies, focus/pointer presence, IME configuration, and event result value types.
 
+use std::num::NonZeroU64;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use crate::arena::Id as NodeId;
 use super::lifecycle::Dirty;
 
 /// Controls how pointer hit-testing evaluates a widget and its descendants.
@@ -71,19 +75,104 @@ pub enum FocusPolicy {
     Focusable,
     /// Widget can receive focus and participates in Tab / Shift+Tab traversal.
     TabStop,
+    /// Widget cannot be directly focused, but delegates pointer press and programmatic
+    /// focus requests to its first focusable descendant.
+    Delegate,
 }
 
 impl FocusPolicy {
-    /// Whether this widget can receive keyboard focus.
+    /// Whether this widget can directly receive keyboard focus.
     #[must_use]
     pub const fn is_focusable(self) -> bool {
-        !matches!(self, Self::None)
+        matches!(self, Self::Focusable | Self::TabStop)
     }
 
     /// Whether this widget participates in Tab / Shift+Tab traversal.
     #[must_use]
     pub const fn is_tab_stop(self) -> bool {
         matches!(self, Self::TabStop)
+    }
+
+    /// Whether this widget delegates focus acquisition to its first focusable descendant.
+    #[must_use]
+    pub const fn is_delegate(self) -> bool {
+        matches!(self, Self::Delegate)
+    }
+}
+
+/// Configures focus scoping behavior (Tab trapping and focus restoration) for a widget subtree.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct FocusScope {
+    /// Restrict Tab / Shift+Tab traversal to descendants within this widget's subtree.
+    pub trap: bool,
+    /// Remember the previously focused widget when focus enters this subtree, and restore it
+    /// when this scope becomes inactive or unmounts while still holding focus.
+    pub restore_focus: bool,
+}
+
+impl FocusScope {
+    /// No focus trapping or restoration (the default).
+    pub const NONE: Self = Self::new(false, false);
+    /// Trap Tab / Shift+Tab within this subtree without automatic focus restoration.
+    pub const TRAP: Self = Self::new(true, false);
+    /// Restore prior focus when this scope closes, without trapping Tab traversal.
+    pub const RESTORE: Self = Self::new(false, true);
+    /// Both trap Tab traversal and restore prior focus on close (typical for modal dialogs).
+    pub const MODAL: Self = Self::new(true, true);
+
+    /// Construct a focus scope from its trap and restore flags.
+    #[must_use]
+    pub const fn new(trap: bool, restore_focus: bool) -> Self {
+        Self {
+            trap,
+            restore_focus,
+        }
+    }
+}
+
+/// Globally unique, lightweight handle identifying a widget for cross-subtree programmatic
+/// focus acquisition or transfer via [`Context::request_focus_for`](crate::context::Context::request_focus_for)
+/// and [`Context::transfer_focus_for`](crate::context::Context::transfer_focus_for).
+///
+/// Bind a handle to a widget by returning `Some(handle)` from [`super::Widget::focus_handle`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct FocusHandle(NonZeroU64);
+
+// `Default` is intentionally omitted so callers allocate handles explicitly with `FocusHandle::new()`
+// instead of accidentally creating mismatched throwaway handles via `#[derive(Default)]`.
+#[allow(clippy::new_without_default)]
+impl FocusHandle {
+    /// Allocate a fresh unique [`FocusHandle`].
+    #[must_use]
+    pub fn new() -> Self {
+        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+        loop {
+            let raw = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+            if let Some(id) = NonZeroU64::new(raw) {
+                return Self(id);
+            }
+        }
+    }
+}
+
+/// Opaque generational identifier for a retained widget node within its owning
+/// [`Tree`](crate::tree::Tree).
+///
+/// Obtained from [`Context::node_id`](crate::context::Context::node_id) or
+/// [`Context::focused_id`](crate::context::Context::focused_id). A `UiId` belongs strictly
+/// to the `Tree` instance that issued it and must not be passed to another `Tree`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct UiId(NodeId);
+
+impl UiId {
+    #[must_use]
+    pub(crate) const fn from_node_id(id: NodeId) -> Self {
+        Self(id)
+    }
+
+    #[must_use]
+    pub(crate) const fn node_id(self) -> NodeId {
+        self.0
     }
 }
 

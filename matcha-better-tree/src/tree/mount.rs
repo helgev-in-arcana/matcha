@@ -15,8 +15,8 @@ use crate::metrics::{Bounds, Constraints, Measured};
 use crate::pass::layout::ChildGeometry;
 use crate::widget::MouseRay;
 use crate::widget::{
-    Children, Dirty, Draw, FocusPolicy, HitPolicy, ImeConfig, InputEffect, LayoutEffect, PollEffect,
-    MeasureChildren, PollInfo, View, Widget, WidgetEvent, WidgetPhase,
+    Children, Dirty, Draw, FocusHandle, FocusPolicy, FocusScope, HitPolicy, ImeConfig, InputEffect,
+    LayoutEffect, MeasureChildren, PollEffect, PollInfo, View, Widget, WidgetEvent, WidgetPhase,
 };
 
 pub struct ChildLink<P> {
@@ -122,6 +122,8 @@ pub trait AnyWidget: utils::MaybeSendSync {
     fn poll(&mut self, info: PollInfo, ctx: &mut Context) -> PollEffect;
     fn hit_policy(&self) -> HitPolicy;
     fn focus_policy(&self) -> FocusPolicy;
+    fn focus_scope(&self) -> FocusScope;
+    fn focus_handle(&self) -> Option<FocusHandle>;
     fn cursor(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context) -> Option<CursorIcon>;
     fn ime(&self, bounds: Bounds, ctx: &mut Context) -> Option<ImeConfig>;
     fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context) -> bool;
@@ -215,6 +217,14 @@ impl<W: Widget> AnyWidget for Mounted<W> {
 
     fn focus_policy(&self) -> FocusPolicy {
         self.widget.focus_policy()
+    }
+
+    fn focus_scope(&self) -> FocusScope {
+        self.widget.focus_scope()
+    }
+
+    fn focus_handle(&self) -> Option<FocusHandle> {
+        self.widget.focus_handle()
     }
 
     fn cursor(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context) -> Option<CursorIcon> {

@@ -8,8 +8,8 @@ pub(crate) mod lifecycle;
 pub use crate::tree::mount::AnyView;
 pub use draw::{Paint, Draw, Mask};
 pub use input::{
-    FocusPolicy, FocusReason, HitPolicy, ImeConfig, Propagation, InputEffect, PointerCapture,
-    Presence, WidgetEvent,
+    FocusHandle, FocusPolicy, FocusReason, FocusScope, HitPolicy, ImeConfig, InputEffect,
+    PointerCapture, Presence, Propagation, UiId, WidgetEvent,
 };
 pub use layout::{Child, Children, LayoutEffect, MeasureChild, MeasureChildren};
 pub use lifecycle::{Dirty, PollEffect, NextPoll, PollInfo, WidgetPhase};
@@ -95,6 +95,20 @@ pub trait Widget: Any + utils::MaybeSendSync {
     /// Defaults to [`FocusPolicy::None`].
     fn focus_policy(&self) -> FocusPolicy {
         FocusPolicy::None
+    }
+
+    /// Focus scoping behavior (Tab trapping and focus restoration) for this widget's subtree.
+    ///
+    /// Defaults to [`FocusScope::NONE`].
+    fn focus_scope(&self) -> FocusScope {
+        FocusScope::NONE
+    }
+
+    /// Optional [`FocusHandle`] bound to this widget for cross-subtree focus requests and transfers.
+    ///
+    /// Defaults to `None`.
+    fn focus_handle(&self) -> Option<FocusHandle> {
+        None
     }
 
     /// Choose a cursor icon for the widget-local mouse ray. For 2D regions,

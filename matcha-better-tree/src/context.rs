@@ -9,7 +9,7 @@ use crate::arena::Id as NodeId;
 use crate::env::{EnvMask, FrameEnv, GeometryEnvironment, PositionBits};
 use crate::metrics::Position;
 use crate::services::{PlatformState, SharedServices};
-use crate::widget::{ImeConfig, WidgetPhase};
+use crate::widget::{FocusHandle, ImeConfig, UiId, WidgetPhase};
 
 /// Services and initial participation for a newly built widget.
 pub struct BuildContext<'a> {
@@ -39,11 +39,21 @@ impl<'a> BuildContext<'a> {
     }
 }
 
-/// Programmatic focus request recorded via [`Context::request_focus`] / [`Context::release_focus`].
+/// Programmatic focus request recorded via [`Context`] focus methods.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PendingFocusRequest {
+    /// Focus `node` directly, or if `Delegate`, its first focusable descendant.
     Request(NodeId),
-    Release(NodeId),
+    /// Focus the first focusable descendant of `container`, falling back to `container` if focusable.
+    RequestWithin(NodeId),
+    /// Focus the active node bound to `handle` (directly if focusable, else its first focusable descendant).
+    RequestHandle(FocusHandle),
+    /// Release focus if `caller` holds direct or descendant focus.
+    Release { caller: NodeId },
+    /// Transfer focus to `target` (direct or `Delegate`) if `caller` holds direct or descendant focus.
+    Transfer { caller: NodeId, target: NodeId },
+    /// Transfer focus to `handle` (direct or first focusable descendant) if `caller` holds direct or descendant focus.
+    TransferHandle { caller: NodeId, handle: FocusHandle },
 }
 
 /// Environment and service context supplied to widget callbacks.
@@ -64,6 +74,7 @@ pub struct Context<'a> {
     services: &'a mut SharedServices,
     focus_slot: Option<&'a mut Option<PendingFocusRequest>>,
     focus_node: Option<NodeId>,
+    focused_node: Option<NodeId>,
 }
 
 impl<'a> Context<'a> {
@@ -81,6 +92,7 @@ impl<'a> Context<'a> {
             services,
             focus_slot: None,
             focus_node: None,
+            focused_node: None,
         }
     }
 
@@ -92,6 +104,15 @@ impl<'a> Context<'a> {
     pub(crate) fn with_focus_node(mut self, node: NodeId) -> Self {
         self.focus_node = Some(node);
         self
+    }
+
+    pub(crate) fn with_focused_node(mut self, node: Option<NodeId>) -> Self {
+        self.focused_node = node;
+        self
+    }
+
+    pub(crate) fn set_focused_node(&mut self, node: Option<NodeId>) {
+        self.focused_node = node;
     }
 
     pub(crate) fn for_focus_node(&mut self, node: NodeId) -> Context<'_> {
@@ -121,6 +142,7 @@ impl<'a> Context<'a> {
             services: self.services,
             focus_slot: self.focus_slot.as_deref_mut(),
             focus_node: self.focus_node,
+            focused_node: self.focused_node,
         }
     }
 
@@ -211,8 +233,25 @@ impl Context<'_> {
 
     // --- Focus ---
 
+    /// Opaque identifier of the currently executing widget node, or `None` outside callbacks
+    /// that carry node identity (e.g. `measure`, `layout`, `render`, `hit_test`, `cursor`).
+    #[must_use]
+    pub fn node_id(&self) -> Option<UiId> {
+        self.focus_node.map(UiId::from_node_id)
+    }
+
+    /// Opaque identifier of the widget currently holding logical keyboard focus in the
+    /// enclosing window (or standalone tree), or `None` when no widget is focused or outside
+    /// focus-tracked callbacks.
+    #[must_use]
+    pub fn focused_id(&self) -> Option<UiId> {
+        self.focused_node.map(UiId::from_node_id)
+    }
+
     /// Request keyboard focus for the currently executing widget.
     ///
+    /// If this widget has [`FocusPolicy::Delegate`](crate::widget::FocusPolicy::Delegate),
+    /// focus is delegated to its first focusable descendant.
     /// Takes effect when called during `build`, `update`, `poll`, `input`, `preview_input`,
     /// or `notify` inside a window (or standalone tree). Calling this during `measure`,
     /// `layout`, `render`, or outside any window is a no-op. Last request wins within a pass.
@@ -220,16 +259,68 @@ impl Context<'_> {
         self.queue_focus(PendingFocusRequest::Request);
     }
 
-    /// Release keyboard focus if the currently executing widget holds it.
+    /// Request keyboard focus for the first focusable descendant of the currently executing
+    /// widget, falling back to this widget itself if it is directly focusable.
     ///
+    /// Takes effect in the same passes as [`Self::request_focus`]. Last request wins within a pass.
+    pub fn request_focus_within(&mut self) {
+        self.queue_focus(PendingFocusRequest::RequestWithin);
+    }
+
+    /// Request keyboard focus for the active widget bound to `handle` in the enclosing window.
+    ///
+    /// If the bound widget is directly focusable, it receives focus; otherwise its first
+    /// focusable descendant receives focus.
+    /// Takes effect in the same passes as [`Self::request_focus`]. Last request wins within a pass.
+    pub fn request_focus_for(&mut self, handle: FocusHandle) {
+        self.queue_focus(|_| PendingFocusRequest::RequestHandle(handle));
+    }
+
+    /// Request keyboard focus for the widget identified by `id` in the enclosing window.
+    ///
+    /// If the target widget is directly focusable, it receives focus; if it has
+    /// [`FocusPolicy::Delegate`](crate::widget::FocusPolicy::Delegate), its first focusable
+    /// descendant receives focus.
+    /// Takes effect in the same passes as [`Self::request_focus`]. Last request wins within a pass.
+    pub fn request_focus_id(&mut self, id: UiId) {
+        self.queue_focus(|_| PendingFocusRequest::Request(id.node_id()));
+    }
+
+    /// Release keyboard focus if the currently executing widget holds direct or descendant focus.
+    ///
+    /// Silent no-op if focus is held outside this widget's subtree.
     /// Takes effect when called during `build`, `update`, `poll`, `input`, `preview_input`,
     /// or `notify` inside a window (or standalone tree). Calling this during `measure`,
     /// `layout`, `render`, or outside any window is a no-op. Last request wins within a pass.
     pub fn release_focus(&mut self) {
-        self.queue_focus(PendingFocusRequest::Release);
+        self.queue_focus(|caller| PendingFocusRequest::Release { caller });
     }
 
-    fn queue_focus(&mut self, request: fn(NodeId) -> PendingFocusRequest) {
+    /// Transfer keyboard focus to `id` if the currently executing widget holds direct or
+    /// descendant focus.
+    ///
+    /// Silent no-op if focus is held outside this widget's subtree, or if `id` does not
+    /// resolve to an active focusable (or delegating) widget in the enclosing window.
+    /// Takes effect in the same passes as [`Self::request_focus`]. Last request wins within a pass.
+    pub fn transfer_focus_id(&mut self, id: UiId) {
+        self.queue_focus(|caller| PendingFocusRequest::Transfer {
+            caller,
+            target: id.node_id(),
+        });
+    }
+
+    /// Transfer keyboard focus to the active widget bound to `handle` if the currently
+    /// executing widget holds direct or descendant focus.
+    ///
+    /// Silent no-op if focus is held outside this widget's subtree, or if `handle` does not
+    /// resolve to an active focusable widget (or container with a focusable descendant) in
+    /// the enclosing window.
+    /// Takes effect in the same passes as [`Self::request_focus`]. Last request wins within a pass.
+    pub fn transfer_focus_for(&mut self, handle: FocusHandle) {
+        self.queue_focus(|caller| PendingFocusRequest::TransferHandle { caller, handle });
+    }
+
+    fn queue_focus(&mut self, request: impl FnOnce(NodeId) -> PendingFocusRequest) {
         if let (Some(node), Some(slot)) = (self.focus_node, self.focus_slot.as_deref_mut()) {
             *slot = Some(request(node));
         }

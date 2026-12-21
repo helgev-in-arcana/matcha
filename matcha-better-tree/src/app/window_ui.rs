@@ -44,8 +44,10 @@ impl ReconcileHost for WindowedReconcile<'_> {
                 .entry_mut(id)
                 .expect("active window scope must be registered")
                 .platform_and_input_mut();
+            let focused = input.focused_node();
             Context::new(env, Some(platform), self.shared)
                 .with_focus_slot(input.pending_focus_mut())
+                .with_focused_node(focused)
         } else {
             Context::new(env, None, self.shared)
         }
@@ -206,7 +208,7 @@ impl WindowedUi {
             changed,
             platform,
             &mut self.shared,
-            input.pending_focus_mut(),
+            input,
         );
         if changed.contains(EnvMask::VIEWPORT_SIZE)
             && self.tree.is_subtree_resized(content, env.bounds())

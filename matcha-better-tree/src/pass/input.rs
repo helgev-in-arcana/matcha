@@ -35,6 +35,10 @@ impl InputState {
     pub fn has_pending_focus(&self) -> bool {
         self.pending_focus.is_some()
     }
+
+    pub fn focused_node(&self) -> Option<NodeId> {
+        self.focus.logical_target()
+    }
 }
 
 /// Dispatch a device event (mouse, keyboard, modifiers, or IME) through the retained tree.
@@ -105,7 +109,9 @@ pub(crate) fn input_subtree(
         pending_focus,
     } = state;
 
-    let mut ctx = Context::new(env, Some(platform), services).with_focus_slot(pending_focus);
+    let mut ctx = Context::new(env, Some(platform), services)
+        .with_focus_slot(pending_focus)
+        .with_focused_node(focus.logical_target());
     let result = match event.event() {
         DeviceEventData::MouseInput {
             event: subevent, ..
@@ -115,7 +121,7 @@ pub(crate) fn input_subtree(
                 update |= focus.sync(tree, root, &mut ctx);
                 let mut result =
                     pointer.handle_mouse(tree, root, action, &mut ctx, |tree, path, ctx| {
-                        focus.focus_from_pointer_press(tree, path, ctx)
+                        focus.focus_from_pointer_press(tree, root, path, ctx)
                     });
                 result.dirty |= update | focus.drain_pending(tree, root, &mut ctx);
                 pointer.clear_outside_position_if_idle();
@@ -147,8 +153,10 @@ pub(crate) fn sync_input_state_subtree(
     services: &mut SharedServices,
     state: &mut InputState,
 ) -> Dirty {
-    let mut ctx =
-        Context::new(env, Some(platform), services).with_focus_slot(&mut state.pending_focus);
+    let focused = state.focus.logical_target();
+    let mut ctx = Context::new(env, Some(platform), services)
+        .with_focus_slot(&mut state.pending_focus)
+        .with_focused_node(focused);
     let mut update = state.pointer.prune_and_validate(tree, root, &mut ctx);
     update |= state.focus.sync(tree, root, &mut ctx);
     update |= state.pointer.sync_hover(tree, root, &mut ctx);
@@ -170,8 +178,10 @@ pub(crate) fn window_focus_changed_subtree(
     services: &mut SharedServices,
     state: &mut InputState,
 ) -> Dirty {
-    let mut ctx =
-        Context::new(env, Some(platform), services).with_focus_slot(&mut state.pending_focus);
+    let focused_node = state.focus.logical_target();
+    let mut ctx = Context::new(env, Some(platform), services)
+        .with_focus_slot(&mut state.pending_focus)
+        .with_focused_node(focused_node);
     let update = if focused {
         state.focus.on_window_focus_gained(tree, root, &mut ctx)
     } else {

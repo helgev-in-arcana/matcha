@@ -86,7 +86,10 @@ impl Drop for WindowScope<'_> {
 impl ReconcileHost for Services {
     fn widget_context(&mut self, env: FrameEnv) -> Context<'_> {
         let (platform, shared, input) = self.input_parts_mut();
-        Context::new(env, Some(platform), shared).with_focus_slot(input.pending_focus_mut())
+        let focused = input.focused_node();
+        Context::new(env, Some(platform), shared)
+            .with_focus_slot(input.pending_focus_mut())
+            .with_focused_node(focused)
     }
 
     fn enter_window(&mut self, _: NodeId, _: &WindowSpec, _: Instant) -> Option<FrameEnv> {
