@@ -1,6 +1,8 @@
-//! Per-node measurement, layout, and render caches and environment invalidation tracking.
+//! Per-node measurement, layout, and render caches and environment/inherited invalidation tracking.
 
-use crate::env::{EnvMask, GeometryEnvironment, PositionBits};
+use std::any::TypeId;
+
+use crate::env::{EnvMask, GeometryEnvironment, PositionBits, ReadDeps};
 use crate::metrics::{Bounds, Constraints, Measured};
 use crate::widget::LayoutEffect;
 use crate::widget::draw::Draw;
@@ -30,30 +32,32 @@ impl InvalidatedCaches {
 struct GeometryInputs<T> {
     input: T,
     env: GeometryEnvironment,
-    reads: EnvMask,
+    reads: ReadDeps,
 }
 
 impl<T: PartialEq> GeometryInputs<T> {
     fn matches(&self, input: T, env: &GeometryEnvironment) -> bool {
-        self.input == input && self.env.matches(env, self.reads)
+        self.input == input && self.env.matches(env, self.reads.env())
     }
 }
 
 struct CachedRender {
     draw: Draw,
-    reads: EnvMask,
-    /// Present iff `reads.contains(EnvMask::ANCHOR)` so non-anchored renders allocate nothing.
+    reads: ReadDeps,
+    /// Present iff `reads.env().contains(EnvMask::ANCHOR)` so non-anchored renders allocate nothing.
     anchor: Option<Box<Option<PositionBits>>>,
 }
 
 impl CachedRender {
-    fn new(draw: Draw, reads: EnvMask, anchor_bits: Option<PositionBits>) -> Self {
+    fn new(draw: Draw, reads: ReadDeps, anchor_bits: Option<PositionBits>) -> Self {
+        let anchor = reads
+            .env()
+            .contains(EnvMask::ANCHOR)
+            .then(|| Box::new(anchor_bits));
         Self {
             draw,
             reads,
-            anchor: reads
-                .contains(EnvMask::ANCHOR)
-                .then(|| Box::new(anchor_bits)),
+            anchor,
         }
     }
 
@@ -76,11 +80,11 @@ impl NodeCaches {
         &self,
         constraints: Constraints,
         env: &GeometryEnvironment,
-    ) -> Option<(Measured, EnvMask)> {
+    ) -> Option<(Measured, &ReadDeps)> {
         let (inputs, measured) = self.measure.as_ref()?;
         inputs
             .matches(constraints, env)
-            .then_some((*measured, inputs.reads))
+            .then_some((*measured, &inputs.reads))
     }
 
     pub fn store_measure(
@@ -88,7 +92,7 @@ impl NodeCaches {
         constraints: Constraints,
         env: GeometryEnvironment,
         measured: Measured,
-        dependencies: EnvMask,
+        dependencies: ReadDeps,
     ) {
         let inputs = GeometryInputs {
             input: constraints,
@@ -98,16 +102,16 @@ impl NodeCaches {
         self.measure = Some((inputs, measured));
     }
 
-    pub fn cached_layout(&self, bounds: Bounds, env: &GeometryEnvironment) -> Option<EnvMask> {
+    pub fn cached_layout(&self, bounds: Bounds, env: &GeometryEnvironment) -> Option<&ReadDeps> {
         let inputs = self.layout.as_ref()?;
-        inputs.matches(bounds, env).then_some(inputs.reads)
+        inputs.matches(bounds, env).then_some(&inputs.reads)
     }
 
     pub fn store_layout(
         &mut self,
         bounds: Bounds,
         env: GeometryEnvironment,
-        dependencies: EnvMask,
+        dependencies: ReadDeps,
         result: LayoutEffect,
     ) {
         self.layout = Some(GeometryInputs {
@@ -129,7 +133,7 @@ impl NodeCaches {
     pub fn cached_or_render<E>(
         &mut self,
         anchor_bits: Option<PositionBits>,
-        render: impl FnOnce() -> Result<(Draw, EnvMask), E>,
+        render: impl FnOnce() -> Result<(Draw, ReadDeps), E>,
     ) -> Result<&Draw, E> {
         if self
             .render
@@ -158,6 +162,12 @@ impl NodeCaches {
         }
     }
 
+    /// Reopen only the layout cache so the next layout pass visits descendants while
+    /// preserving valid measurement and render caches.
+    pub fn reopen_layout(&mut self) {
+        self.layout = None;
+    }
+
     /// Each entry records the environment used to compute that particular result.
     pub fn invalidate_env(&mut self, changed: EnvMask, affected: &mut InvalidatedCaches) {
         if changed.is_empty() {
@@ -165,7 +175,7 @@ impl NodeCaches {
         }
         if self
             .measure
-            .take_if(|(inputs, _)| inputs.reads.intersects(changed))
+            .take_if(|(inputs, _)| inputs.reads.env().intersects(changed))
             .is_some()
         {
             affected.insert(InvalidatedCaches::MEASURE);
@@ -175,7 +185,8 @@ impl NodeCaches {
         if self
             .layout
             .take_if(|layout| {
-                affected.contains(InvalidatedCaches::LAYOUT) || layout.reads.intersects(changed)
+                affected.contains(InvalidatedCaches::LAYOUT)
+                    || layout.reads.env().intersects(changed)
             })
             .is_some()
         {
@@ -183,7 +194,35 @@ impl NodeCaches {
         }
         if self
             .render
-            .take_if(|cached| cached.reads.intersects(changed))
+            .take_if(|cached| cached.reads.env().intersects(changed))
+            .is_some()
+        {
+            affected.insert(InvalidatedCaches::RENDER);
+        }
+    }
+
+    /// Selectively invalidate entries whose recorded inherited dependencies contain `ty`.
+    pub fn invalidate_inherited(&mut self, ty: TypeId, affected: &mut InvalidatedCaches) {
+        if self
+            .measure
+            .take_if(|(inputs, _)| inputs.reads.contains_inherited(ty))
+            .is_some()
+        {
+            affected.insert(InvalidatedCaches::MEASURE);
+        }
+        if self
+            .layout
+            .take_if(|layout| {
+                affected.contains(InvalidatedCaches::LAYOUT)
+                    || layout.reads.contains_inherited(ty)
+            })
+            .is_some()
+        {
+            affected.insert(InvalidatedCaches::LAYOUT);
+        }
+        if self
+            .render
+            .take_if(|cached| cached.reads.contains_inherited(ty))
             .is_some()
         {
             affected.insert(InvalidatedCaches::RENDER);
@@ -207,16 +246,37 @@ impl NodeCaches {
 
     #[cfg(test)]
     pub fn measure_deps(&self) -> Option<EnvMask> {
-        self.measure.as_ref().map(|(inputs, _)| inputs.reads)
+        self.measure.as_ref().map(|(inputs, _)| inputs.reads.env())
     }
 
     #[cfg(test)]
     pub fn layout_deps(&self) -> Option<EnvMask> {
-        self.layout.as_ref().map(|inputs| inputs.reads)
+        self.layout.as_ref().map(|inputs| inputs.reads.env())
     }
 
     #[cfg(test)]
     pub fn render_deps(&self) -> Option<EnvMask> {
-        self.render.as_ref().map(|cached| cached.reads)
+        self.render.as_ref().map(|cached| cached.reads.env())
+    }
+
+    #[cfg(test)]
+    pub fn measure_inherited_deps(&self) -> Option<&[TypeId]> {
+        self.measure
+            .as_ref()
+            .map(|(inputs, _)| inputs.reads.inherited_types())
+    }
+
+    #[cfg(test)]
+    pub fn layout_inherited_deps(&self) -> Option<&[TypeId]> {
+        self.layout
+            .as_ref()
+            .map(|inputs| inputs.reads.inherited_types())
+    }
+
+    #[cfg(test)]
+    pub fn render_inherited_deps(&self) -> Option<&[TypeId]> {
+        self.render
+            .as_ref()
+            .map(|cached| cached.reads.inherited_types())
     }
 }

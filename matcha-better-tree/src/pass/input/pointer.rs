@@ -18,6 +18,7 @@ use crate::context::Context;
 use crate::env::FrameEnv;
 use crate::layer::{DetachedLayer, Layer};
 use crate::metrics::Bounds;
+use crate::provide::InheritedScope;
 use crate::services::{PlatformState, SharedServices};
 use crate::tree::Tree;
 use crate::tree::node::UiNode;
@@ -580,11 +581,19 @@ fn query_cursor_along_path(
     root_ray: MouseRay,
     ctx: &mut Context,
 ) -> Option<CursorIcon> {
-    let mut scoped = ctx.unobserved();
+    let &first = nodes.first()?;
+    let mut scope = InheritedScope::resolve_ancestors(tree, first);
     let mut mapped = Vec::with_capacity(nodes.len());
-    mapped.extend(local_rays_along_path(tree, nodes, root_ray));
-    mapped.into_iter().rev().find_map(|(id, bounds, ray)| {
+    for (id, bounds, ray) in local_rays_along_path(tree, nodes, root_ray) {
+        let node_scope = scope.clone();
+        if let Some(node) = tree.node_ref(id) {
+            scope = scope.push_if_provided(node.provided_value());
+        }
+        mapped.push((id, bounds, ray, node_scope));
+    }
+    mapped.into_iter().rev().find_map(|(id, bounds, ray, node_scope)| {
         let node = tree.node_ref(id)?;
+        let mut scoped = ctx.unobserved().with_inherited(node_scope);
         node.body().cursor(bounds, ray, &mut scoped)
     })
 }
@@ -601,6 +610,7 @@ fn query_cursor_for_node(
     if mapped != id {
         return None;
     }
-    let mut scoped = ctx.unobserved();
+    let inherited = InheritedScope::resolve_ancestors(tree, id);
+    let mut scoped = ctx.unobserved().with_inherited(inherited);
     tree.node_ref(id)?.body().cursor(bounds, ray, &mut scoped)
 }

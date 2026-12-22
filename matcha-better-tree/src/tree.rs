@@ -5,9 +5,12 @@ pub(crate) mod mount;
 pub(crate) mod node;
 pub mod reconcile;
 
+use std::any::TypeId;
+
 use caches::InvalidatedCaches;
 use mount::{AnyWidget, ChildLink};
 use node::UiNode;
+use reconcile::host::ReconcileHost;
 
 use crate::arena::{Arena, Id as NodeId};
 use crate::env::EnvMask;
@@ -142,6 +145,144 @@ impl Tree {
             return InvalidatedCaches::empty();
         }
         affected
+    }
+
+    /// Push selective invalidation for an inherited value of type `ty` supplied at `root`.
+    ///
+    /// Walks logical descendants of `root`, pruning at inner shadowing `Provide<T, _>` nodes,
+    /// crossing detached layer portals and nested `Window` boundaries, notifying `host` for
+    /// any affected window, and reopening ancestor layout/measure caches up to the enclosing
+    /// window or detached layer boundary.
+    pub(crate) fn invalidate_inherited_from(
+        &mut self,
+        root: NodeId,
+        ty: TypeId,
+        host: &mut dyn ReconcileHost,
+    ) {
+        let mut subtree_affected = InvalidatedCaches::empty();
+        let mut window_scope_dirty = Dirty::empty();
+        let child_count = self
+            .node_ref(root)
+            .map_or(0, |node| node.body().child_count());
+        for index in 0..child_count {
+            let Some(child) = self.node_ref(root).map(|node| node.body().child_id(index)) else {
+                break;
+            };
+            self.invalidate_inherited_descendant(
+                child,
+                ty,
+                host,
+                &mut subtree_affected,
+                &mut window_scope_dirty,
+            );
+        }
+
+        let reopen_measure = subtree_affected.contains(InvalidatedCaches::MEASURE);
+        let reopen_layout = reopen_measure || subtree_affected.contains(InvalidatedCaches::LAYOUT);
+        window_scope_dirty |= subtree_affected.update_result();
+
+        if reopen_layout || !window_scope_dirty.is_empty() {
+            let mut current = Some(root);
+            let mut propagating_layout = reopen_layout;
+            while let Some(id) = current {
+                let Some(node) = self.node_ref_mut(id) else {
+                    break;
+                };
+                if node.is_window() {
+                    if !window_scope_dirty.is_empty() {
+                        host.on_window_invalidated(id, window_scope_dirty);
+                    }
+                    break;
+                }
+                if propagating_layout {
+                    if reopen_measure {
+                        node.caches_mut().invalidate(Dirty::LAYOUT);
+                    } else {
+                        node.caches_mut().reopen_layout();
+                    }
+                    if node.is_detached_layer() {
+                        propagating_layout = false;
+                    }
+                }
+                current = node.parent();
+            }
+        }
+    }
+
+    fn invalidate_inherited_descendant(
+        &mut self,
+        id: NodeId,
+        ty: TypeId,
+        host: &mut dyn ReconcileHost,
+        parent_layout_affected: &mut InvalidatedCaches,
+        enclosing_window_dirty: &mut Dirty,
+    ) {
+        let (is_window, is_detached, shadows_ty, child_count) = {
+            let Some(node) = self.node_ref(id) else {
+                return;
+            };
+            let shadows = node
+                .provided_value()
+                .is_some_and(|provided| provided.type_id() == ty);
+            (
+                node.is_window(),
+                node.is_detached_layer(),
+                shadows,
+                node.body().child_count(),
+            )
+        };
+
+        if shadows_ty {
+            return;
+        }
+
+        let mut local_affected = InvalidatedCaches::empty();
+        let mut nested_window_dirty = Dirty::empty();
+        {
+            let child_window_dirty = if is_window {
+                &mut nested_window_dirty
+            } else {
+                &mut *enclosing_window_dirty
+            };
+
+            for index in 0..child_count {
+                let Some(child) = self.node_ref(id).map(|node| node.body().child_id(index)) else {
+                    break;
+                };
+                self.invalidate_inherited_descendant(
+                    child,
+                    ty,
+                    host,
+                    &mut local_affected,
+                    child_window_dirty,
+                );
+            }
+        }
+
+        if is_window {
+            let dirty = nested_window_dirty | local_affected.update_result();
+            if !dirty.is_empty() {
+                host.on_window_invalidated(id, dirty);
+            }
+            return;
+        }
+
+        let Some(node) = self.node_ref_mut(id) else {
+            return;
+        };
+        node.caches_mut()
+            .invalidate_inherited(ty, &mut local_affected);
+
+        if !node.is_participating() {
+            return;
+        }
+
+        if is_detached {
+            *enclosing_window_dirty |= local_affected.update_result();
+            return;
+        }
+
+        *parent_layout_affected |= local_affected;
     }
 
     pub(crate) fn window_content(&self, window_node: NodeId) -> NodeId {

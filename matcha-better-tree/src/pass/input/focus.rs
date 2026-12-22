@@ -14,6 +14,7 @@ use crate::arena::Id as NodeId;
 use crate::context::{Context, PendingFocusRequest};
 use crate::env::FrameEnv;
 use crate::metrics::Bounds;
+use crate::provide::InheritedScope;
 use crate::services::{PlatformState, SharedServices};
 use crate::tree::Tree;
 use crate::tree::node::UiNode;
@@ -571,7 +572,9 @@ impl LogicalFocus {
             &rebuilt
         };
         let (bounds, world) = compose_path_affine(tree, path)?;
-        let config = tree.node_ref(target)?.body().ime(bounds, ctx)?;
+        let inherited = InheritedScope::resolve_ancestors(tree, target);
+        let mut ime_ctx = ctx.unobserved().with_inherited(inherited);
+        let config = tree.node_ref(target)?.body().ime(bounds, &mut ime_ctx)?;
         transform_rect_aabb(&world, config)
     }
 }

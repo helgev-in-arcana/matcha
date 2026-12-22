@@ -10,6 +10,7 @@ use super::node::{NodeKind, UiKey, UiNode};
 use crate::arena::Id as NodeId;
 use crate::env::FrameEnv;
 use crate::layer::DetachedLayer;
+use crate::provide::ProvidedValue;
 use crate::services::Services;
 use crate::widget::{Dirty, View};
 use crate::window::config::WindowSpec;
@@ -26,6 +27,7 @@ enum DeclKind<'a> {
     Widget,
     Window(&'a WindowSpec),
     Layer(DetachedLayer),
+    Provided(ProvidedValue),
 }
 
 /// Direct children declared by a parent in [`View::children`]. Borrowed views
@@ -75,9 +77,19 @@ impl<'a, P: PartialEq> DeclContext<'a, P> {
 
     pub(super) fn node_kind(&self) -> NodeKind {
         match self.kind {
-            DeclKind::Widget => NodeKind::Widget,
+            DeclKind::Widget | DeclKind::Provided(_) => NodeKind::Widget,
             DeclKind::Window(_) => NodeKind::Window,
             DeclKind::Layer(layer) => NodeKind::Layer(layer),
+        }
+    }
+
+    pub(super) fn take_provided(&mut self) -> Option<ProvidedValue> {
+        match std::mem::replace(&mut self.kind, DeclKind::Widget) {
+            DeclKind::Provided(provided) => Some(provided),
+            other => {
+                self.kind = other;
+                None
+            }
         }
     }
 
@@ -262,6 +274,11 @@ impl<'a> DeclContext<'a> {
         self.kind = DeclKind::Layer(layer);
         self.child(content);
     }
+
+    pub(crate) fn declare_provided<V: View>(&mut self, value: ProvidedValue, child: &'a V) {
+        self.kind = DeclKind::Provided(value);
+        self.child(child);
+    }
 }
 
 impl Tree {
@@ -349,12 +366,19 @@ impl Tree {
         let was_window = node.is_window();
         let was_detached_layer = node.is_detached_layer();
         let mut body = node.take_body();
+        let old_provided = body.provided_value();
         if let Some(result) = body.try_update(view, self, id, rec) {
+            let new_provided = body.provided_value();
             let node = self.node_ref_mut(id).expect("live update node");
             node.revive_if_needed(rec.can_poll());
             node.set_identity(view.label(), view.ui_key());
             node.restore_body(body);
             node.caches_mut().invalidate(result);
+            if let (Some(old), Some(new)) = (old_provided, new_provided)
+                && !old.same_value(&new)
+            {
+                self.invalidate_inherited_from(id, new.type_id(), rec.host());
+            }
             // A native window's or detached layer portal's content cannot affect its logical parent's size.
             Reconciled {
                 node: id,
@@ -376,6 +400,7 @@ impl Tree {
                     true
                 }
             });
+            let had_old_children = !old_children.is_empty();
             drop(body);
             // Release the old slot and reserve it immediately so the replacement reuses
             // the same slot with generation + 1, invalidating stale external NodeIds.
@@ -385,6 +410,26 @@ impl Tree {
                 .expect("live replacement node")
                 .parent();
             let new_id = self.mount_node(parent, view, old_children, rec);
+            let new_provided = self.node_ref(new_id).and_then(UiNode::provided_value);
+            match (old_provided, new_provided) {
+                (Some(old), Some(new)) => {
+                    if old.type_id() == new.type_id() {
+                        if !old.same_value(&new) {
+                            self.invalidate_inherited_from(new_id, new.type_id(), rec.host());
+                        }
+                    } else {
+                        self.invalidate_inherited_from(new_id, old.type_id(), rec.host());
+                        self.invalidate_inherited_from(new_id, new.type_id(), rec.host());
+                    }
+                }
+                (Some(old), None) => {
+                    self.invalidate_inherited_from(new_id, old.type_id(), rec.host());
+                }
+                (None, Some(new)) if had_old_children => {
+                    self.invalidate_inherited_from(new_id, new.type_id(), rec.host());
+                }
+                (None, Some(_)) | (None, None) => {}
+            }
             let replacement = self.node_ref(new_id).expect("mounted replacement");
             if was_window
                 || replacement.is_window()

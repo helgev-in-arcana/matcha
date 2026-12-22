@@ -1,4 +1,4 @@
-use std::any::Any;
+use std::any::{Any, TypeId};
 use std::sync::Arc;
 
 use matcha_window::clipboard::Clipboard;
@@ -6,8 +6,9 @@ use matcha_window::window::CursorIcon;
 use web_time::Instant;
 
 use crate::arena::Id as NodeId;
-use crate::env::{EnvMask, FrameEnv, GeometryEnvironment, PositionBits};
+use crate::env::{EnvMask, FrameEnv, GeometryEnvironment, PositionBits, ReadRecorder};
 use crate::metrics::Position;
+use crate::provide::{InheritedScope, ProvidedValue};
 use crate::services::{PlatformState, SharedServices};
 use crate::widget::{FocusHandle, ImeConfig, UiId, WidgetPhase};
 
@@ -69,7 +70,8 @@ pub struct Context<'a> {
     env: FrameEnv,
     anchor: Option<Position>,
     overrides: EnvMask,
-    env_reads: Option<&'a mut EnvMask>,
+    reads: Option<&'a mut ReadRecorder>,
+    inherited: InheritedScope,
     platform: Option<&'a PlatformState>,
     services: &'a mut SharedServices,
     focus_slot: Option<&'a mut Option<PendingFocusRequest>>,
@@ -87,13 +89,28 @@ impl<'a> Context<'a> {
             env,
             anchor: None,
             overrides: EnvMask::empty(),
-            env_reads: None,
+            reads: None,
+            inherited: InheritedScope::empty(),
             platform,
             services,
             focus_slot: None,
             focus_node: None,
             focused_node: None,
         }
+    }
+
+    pub(crate) fn with_inherited(mut self, inherited: InheritedScope) -> Self {
+        self.inherited = inherited;
+        self
+    }
+
+    pub(crate) fn with_provided(mut self, provided: ProvidedValue) -> Self {
+        self.inherited = self.inherited.push(provided);
+        self
+    }
+
+    pub(crate) fn inherited_scope(&self) -> &InheritedScope {
+        &self.inherited
     }
 
     pub(crate) fn with_focus_slot(mut self, slot: &'a mut Option<PendingFocusRequest>) -> Self {
@@ -137,7 +154,8 @@ impl<'a> Context<'a> {
             env: self.env,
             anchor: self.anchor,
             overrides: self.overrides,
-            env_reads: self.env_reads.as_deref_mut(),
+            reads: self.reads.as_deref_mut(),
+            inherited: self.inherited.clone(),
             platform: self.platform,
             services: self.services,
             focus_slot: self.focus_slot.as_deref_mut(),
@@ -150,14 +168,14 @@ impl<'a> Context<'a> {
     /// Nested observations are isolated; ordinary reborrows retain the current recorder.
     /// The parent's recorder is never replaced, including when the callback unwinds.
     #[must_use]
-    pub(crate) fn observe_env_reads<R>(
+    pub(crate) fn observe_reads<R>(
         &mut self,
         callback: impl FnOnce(&mut Context<'_>) -> R,
-    ) -> (R, EnvMask) {
-        let mut reads = EnvMask::empty();
+    ) -> (R, ReadRecorder) {
+        let mut reads = ReadRecorder::default();
         let result = {
             let mut scoped = self.reborrow();
-            scoped.env_reads = Some(&mut reads);
+            scoped.reads = Some(&mut reads);
             callback(&mut scoped)
         };
         (result, reads)
@@ -166,14 +184,20 @@ impl<'a> Context<'a> {
     /// Tree bookkeeping and unobserved callbacks must not add reads to their caller's record.
     pub(crate) fn unobserved(&mut self) -> Context<'_> {
         let mut context = self.reborrow();
-        context.env_reads = None;
+        context.reads = None;
         context.focus_node = None;
         context
     }
 
     fn record_env_read(&mut self, read: EnvMask) {
-        if let Some(reads) = self.env_reads.as_deref_mut() {
-            *reads |= read;
+        if let Some(reads) = self.reads.as_deref_mut() {
+            reads.record_env(read);
+        }
+    }
+
+    fn record_inherited_read(&mut self, ty: TypeId) {
+        if let Some(reads) = self.reads.as_deref_mut() {
+            reads.record_inherited(ty);
         }
     }
 
@@ -222,6 +246,19 @@ impl Context<'_> {
     pub fn anchor(&mut self) -> Option<Position> {
         self.record_env_read(EnvMask::ANCHOR);
         self.anchor
+    }
+
+    // --- Inherited Values ---
+
+    /// Read the nearest enclosing [`Provide`](crate::provide::Provide) value of type `T`,
+    /// or `None` if no logical ancestor provides `T`.
+    ///
+    /// Records a dependency on `T` for the active callback (`measure`, `layout`, or `render`)
+    /// so future updates to the enclosing `Provide<T, _>` selectively invalidate this cache.
+    #[must_use]
+    pub fn inherited<T: utils::MaybeSendSync + 'static>(&mut self) -> Option<Arc<T>> {
+        self.record_inherited_read(TypeId::of::<T>());
+        self.inherited.get::<T>()
     }
 
     // --- Cursor ---
@@ -379,7 +416,7 @@ mod tests {
         let mut root = Context::new(env, Some(platform), shared);
         let inherited = root.geometry_environment();
 
-        let ((), reads) = root.observe_env_reads(|ctx| {
+        let ((), reads) = root.observe_reads(|ctx| {
             let mut child = ctx.reborrow().with_viewport_size([80.0, 60.0]);
             let viewport = child.geometry_environment();
             assert!(viewport.matches(&inherited, EnvMask::all()));

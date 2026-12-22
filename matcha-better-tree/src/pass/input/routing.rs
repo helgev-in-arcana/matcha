@@ -6,6 +6,7 @@ use crate::arena::Id as NodeId;
 use crate::context::Context;
 use crate::layer::DetachedLayer;
 use crate::metrics::Bounds;
+use crate::provide::InheritedScope;
 use crate::tree::Tree;
 use crate::widget::MouseRay;
 use crate::widget::input::{InputEffect, PointerCapture, Presence, Propagation, WidgetEvent};
@@ -124,11 +125,22 @@ fn hit_path_from_leaf(
     }
 
     let body = node.body();
-    for index in (0..body.child_count()).rev() {
-        let child = body.child_id_at_z_order_index(index);
-        if let Some(mut path) = hit_path_from_leaf(tree, child, ray, &mut scoped) {
-            path.push(id);
-            return Some(path);
+    if let Some(provided) = body.provided_value() {
+        let mut child_ctx = scoped.reborrow().with_provided(provided);
+        for index in (0..body.child_count()).rev() {
+            let child = body.child_id_at_z_order_index(index);
+            if let Some(mut path) = hit_path_from_leaf(tree, child, ray, &mut child_ctx) {
+                path.push(id);
+                return Some(path);
+            }
+        }
+    } else {
+        for index in (0..body.child_count()).rev() {
+            let child = body.child_id_at_z_order_index(index);
+            if let Some(mut path) = hit_path_from_leaf(tree, child, ray, &mut scoped) {
+                path.push(id);
+                return Some(path);
+            }
         }
     }
 
@@ -148,8 +160,10 @@ fn hit_test_portal_list(
         let Some(portal) = tree.node_ref(portal_id) else {
             continue;
         };
+        let inherited = InheritedScope::resolve_ancestors(tree, portal_id);
+        let mut portal_ctx = ctx.unobserved().with_inherited(inherited);
         for content_id in portal.body().child_ids().rev() {
-            if let Some(mut path) = hit_path_from_leaf(tree, content_id, ray, ctx) {
+            if let Some(mut path) = hit_path_from_leaf(tree, content_id, ray, &mut portal_ctx) {
                 path.reverse();
                 return Some(path);
             }
@@ -170,7 +184,9 @@ pub(super) fn hit_test_path(
     if let Some(path) = hit_test_portal_list(tree, &portals.overlay, ray, ctx) {
         return path;
     }
-    if let Some(mut path) = hit_path_from_leaf(tree, root, ray, ctx) {
+    let root_inherited = InheritedScope::resolve_ancestors(tree, root);
+    let mut root_ctx = ctx.unobserved().with_inherited(root_inherited);
+    if let Some(mut path) = hit_path_from_leaf(tree, root, ray, &mut root_ctx) {
         path.reverse();
         return path;
     }
@@ -193,10 +209,14 @@ pub(super) fn notify_if_present(
     event: WidgetEvent,
     ctx: &mut Context,
 ) -> Dirty {
+    if tree.node_ref(id).is_none() {
+        return Dirty::empty();
+    }
+    let inherited = InheritedScope::resolve_ancestors(tree, id);
     let Some(node) = tree.node_ref_mut(id) else {
         return Dirty::empty();
     };
-    let mut node_ctx = ctx.for_focus_node(id);
+    let mut node_ctx = ctx.for_focus_node(id).with_inherited(inherited);
     let flags = node.body_mut().notify(event, &mut node_ctx);
     if !flags.is_empty() {
         tree.invalidate_node(id, flags);
@@ -263,7 +283,8 @@ pub(super) fn deliver_direct(
 ) -> Option<InputEffect> {
     let ids = active_visual_path(tree, root, id)?;
     let (bounds, local_event) = local_event_for_path(tree, &ids, event)?;
-    let mut node_ctx = ctx.for_focus_node(id);
+    let inherited = InheritedScope::resolve_ancestors(tree, id);
+    let mut node_ctx = ctx.for_focus_node(id).with_inherited(inherited);
     let response = tree
         .node_ref_mut(id)?
         .body_mut()
@@ -292,13 +313,19 @@ pub(super) fn dispatch_normal_path(
         return InputEffect::default();
     }
     let mut local_event = event.clone();
+    let mut scope = InheritedScope::resolve_ancestors(tree, ids[0]);
     let mut path = Vec::with_capacity(ids.len());
     for &id in ids {
-        let Some(placement) = tree.node_ref(id).and_then(|node| node.placement()) else {
+        let Some(node) = tree.node_ref(id) else {
             return InputEffect::default();
         };
+        let Some(placement) = node.placement() else {
+            return InputEffect::default();
+        };
+        let node_scope = scope.clone();
+        scope = scope.push_if_provided(node.provided_value());
         local_event = local_event.to_local(placement.affine_inverse());
-        path.push((id, placement.bounds(), local_event.clone()));
+        path.push((id, placement.bounds(), local_event.clone(), node_scope));
     }
 
     let mut result = InputEffect::default();
@@ -308,12 +335,12 @@ pub(super) fn dispatch_normal_path(
         .rev()
         .map(|index| (index, InputPhase::Bubble));
     for (index, phase) in preview.chain(bubble) {
-        let (id, bounds, event) = &path[index];
+        let (id, bounds, event, node_scope) = &path[index];
         let widget = tree
             .node_ref_mut(*id)
             .expect("input callbacks cannot remove nodes")
             .body_mut();
-        let mut node_ctx = ctx.for_focus_node(*id);
+        let mut node_ctx = ctx.for_focus_node(*id).with_inherited(node_scope.clone());
         let response = match phase {
             InputPhase::Preview => widget.preview_input(*bounds, event, &mut node_ctx),
             InputPhase::Bubble => widget.input(*bounds, event, &mut node_ctx),

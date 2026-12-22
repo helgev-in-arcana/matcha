@@ -4,6 +4,7 @@ use crate::arena::Id as NodeId;
 use crate::context::Context;
 use crate::env::{EnvMask, FrameEnv};
 use crate::pass::input::InputState;
+use crate::provide::InheritedScope;
 use crate::services::{PlatformState, Services, SharedServices};
 use crate::tree::Tree;
 use crate::tree::caches::InvalidatedCaches;
@@ -38,7 +39,9 @@ pub(crate) fn poll_subtree(
     input: &mut InputState,
 ) -> PollSummary {
     let focused = input.focused_node();
+    let inherited = InheritedScope::resolve_ancestors(tree, root);
     let mut ctx = Context::new(env, Some(platform), services)
+        .with_inherited(inherited)
         .with_focus_slot(input.pending_focus_mut())
         .with_focused_node(focused);
     let mut root_poll =
@@ -80,12 +83,16 @@ fn poll_node(
     let mut children_changed = false;
     let mut child_layout_dirty = false;
     let response = tree.with_body_mut(id, |tree, body| {
+        let mut child_ctx = match body.provided_value() {
+            Some(provided) => ctx.reborrow().with_provided(provided),
+            None => ctx.reborrow(),
+        };
         body.retain_children(&mut |child| {
             let child_is_detached = tree
                 .node_ref(child)
                 .expect("live child")
                 .is_detached_layer();
-            if let Some(child_poll) = poll_node(tree, child, ctx, changed) {
+            if let Some(child_poll) = poll_node(tree, child, &mut child_ctx, changed) {
                 polled.work.dirty |= child_poll.work.dirty;
                 polled.work.next_poll = polled.work.next_poll.merge(child_poll.work.next_poll);
                 if child_is_detached {
@@ -108,6 +115,7 @@ fn poll_node(
                 false
             }
         });
+        drop(child_ctx);
         let info = tree
             .node_ref_mut(id)
             .expect("children cannot remove their parent")

@@ -88,6 +88,15 @@ impl ReconcileHost for WindowedReconcile<'_> {
     fn remove_window(&mut self, node: NodeId) {
         self.windows.remove_node(node);
     }
+
+    fn on_window_invalidated(&mut self, node: NodeId, dirty: Dirty) {
+        if !dirty.is_empty()
+            && let Some(entry) = self.windows.entry_for_node_mut(node)
+        {
+            entry.note_dirty(dirty);
+            entry.window().request_redraw();
+        }
+    }
 }
 
 impl WindowedUi {
@@ -200,6 +209,7 @@ impl WindowedUi {
         let entry = self.windows.entry_mut(id)?;
         let content = self.tree.window_content(entry.node());
         let (env, changed) = entry.begin_pass(frame_time);
+        let pending_dirty = entry.take_pending_dirty();
         let (platform, input) = entry.platform_and_input_mut();
         let mut summary = poll_subtree(
             &mut self.tree,
@@ -210,6 +220,7 @@ impl WindowedUi {
             &mut self.shared,
             input,
         );
+        summary.dirty |= pending_dirty;
         if changed.contains(EnvMask::VIEWPORT_SIZE)
             && self.tree.is_subtree_resized(content, env.bounds())
         {
@@ -224,6 +235,7 @@ impl WindowedUi {
             return false;
         };
         let (content, env) = prepare_content(&mut self.tree, entry, frame_time);
+        entry.clear_pending_dirty(Dirty::LAYOUT);
         layout_subtree(
             &mut self.tree,
             content,
@@ -248,14 +260,15 @@ impl WindowedUi {
         if self.tree.is_subtree_resized(content, env.bounds()) {
             return Err(RenderError::LayoutRequired);
         }
-        render_subtree(
+        let scene = render_subtree(
             &mut self.tree,
             content,
             env,
             entry.platform(),
             &mut self.shared,
-        )
-        .map(Some)
+        )?;
+        entry.clear_pending_dirty(Dirty::RENDER);
+        Ok(Some(scene))
     }
 
     /// Dispatch input inside one native window; bubbling ends at its content root.
@@ -348,7 +361,9 @@ impl WindowedUi {
     ) -> crate::metrics::Measured {
         let entry = self.windows.entry(id).expect("registered window");
         let env = entry.frame_env(frame_time);
-        let mut ctx = Context::new(env, Some(entry.platform()), &mut self.shared);
+        let inherited = crate::provide::InheritedScope::resolve_ancestors(&self.tree, node);
+        let mut ctx = Context::new(env, Some(entry.platform()), &mut self.shared)
+            .with_inherited(inherited);
         crate::pass::layout::ChildGeometry::default().measure(
             &mut self.tree,
             node,

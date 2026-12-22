@@ -7,9 +7,10 @@ use nalgebra::Matrix4;
 use super::caches::NodeCaches;
 use super::mount::AnyWidget;
 use crate::arena::Id as NodeId;
-use crate::env::{EnvMask, PositionBits};
+use crate::env::{PositionBits, ReadDeps};
 use crate::layer::DetachedLayer;
 use crate::metrics::{Bounds, Position};
+use crate::provide::ProvidedValue;
 use crate::widget::MouseRay;
 use crate::widget::draw::Draw;
 use crate::widget::lifecycle::{PollInfo, Dirty, WidgetPhase};
@@ -232,6 +233,10 @@ impl UiNode {
         &mut self.caches
     }
 
+    pub fn provided_value(&self) -> Option<ProvidedValue> {
+        self.body.as_deref().and_then(AnyWidget::provided_value)
+    }
+
     pub fn body(&self) -> &dyn AnyWidget {
         self.body.as_deref().expect("live node has a mounted body")
     }
@@ -257,7 +262,7 @@ impl UiNode {
         &mut self,
         bounds: Bounds,
         anchor_bits: Option<PositionBits>,
-        render: impl FnOnce(&dyn AnyWidget, Bounds) -> Result<(Draw, EnvMask), E>,
+        render: impl FnOnce(&dyn AnyWidget, Bounds) -> Result<(Draw, ReadDeps), E>,
     ) -> Result<&Draw, E> {
         let body = self.body.as_deref().expect("live node has a mounted body");
         self.caches

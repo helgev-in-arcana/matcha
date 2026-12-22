@@ -26,6 +26,7 @@ mod env_invalidation;
 mod env_override;
 mod env_reads;
 mod focus_extensions;
+mod inherited_context;
 #[path = "tests/input.rs"]
 mod input_tests;
 mod layers;
@@ -260,8 +261,10 @@ fn measure_full_test(
     env: FrameEnv,
     services: &mut Services,
 ) -> Measured {
+    let inherited = crate::provide::InheritedScope::resolve_ancestors(tree, id);
     with_ctx(env, services, |ctx| {
-        ChildGeometry::default().measure(tree, id, constraints, ctx)
+        let mut ctx = ctx.reborrow().with_inherited(inherited);
+        ChildGeometry::default().measure(tree, id, constraints, &mut ctx)
     })
 }
 
@@ -272,8 +275,10 @@ fn layout_node_test(
     env: FrameEnv,
     services: &mut Services,
 ) {
+    let inherited = crate::provide::InheritedScope::resolve_ancestors(tree, id);
     with_ctx(env, services, |ctx| {
-        ChildGeometry::default().layout(tree, id, pos, ctx);
+        let mut ctx = ctx.reborrow().with_inherited(inherited);
+        ChildGeometry::default().layout(tree, id, pos, &mut ctx);
     });
 }
 

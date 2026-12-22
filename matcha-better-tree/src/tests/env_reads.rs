@@ -127,12 +127,12 @@ fn getters_share_the_callback_recorder_across_reborrows_and_isolate_nested_scope
         .with_frame_time(time);
     let (platform, shared) = services.parts();
     let mut parent = Context::new(env, Some(platform), shared);
-    let (viewport, reads) = parent.observe_env_reads(|ctx| ctx.viewport_size());
+    let (viewport, reads) = parent.observe_reads(|ctx| ctx.viewport_size());
     assert_eq!(viewport, [120.0, 80.0]);
-    assert_eq!(reads, EnvMask::VIEWPORT_SIZE);
-    let (child_reads, reads) = parent.observe_env_reads(|ctx| {
+    assert_eq!(reads.env(), EnvMask::VIEWPORT_SIZE);
+    let (child_reads, reads) = parent.observe_reads(|ctx| {
         assert_eq!(ctx.viewport_size(), [120.0, 80.0]);
-        let (frame_time, child_reads) = ctx.observe_env_reads(|child| {
+        let (frame_time, child_reads) = ctx.observe_reads(|child| {
             let frame_time = child.reborrow().frame_time();
             read(EnvMask::all(), &mut child.unobserved());
             frame_time
@@ -142,9 +142,9 @@ fn getters_share_the_callback_recorder_across_reborrows_and_isolate_nested_scope
         assert_eq!(ctx.reborrow().frame_time(), time);
         child_reads
     });
-    assert_eq!(reads, EnvMask::VIEWPORT_SIZE | EnvMask::FRAME_TIME);
-    assert_eq!(child_reads, EnvMask::FRAME_TIME);
-    let (resource, reads) = parent.observe_env_reads(|ctx| {
+    assert_eq!(reads.env(), EnvMask::VIEWPORT_SIZE | EnvMask::FRAME_TIME);
+    assert_eq!(child_reads.env(), EnvMask::FRAME_TIME);
+    let (resource, reads) = parent.observe_reads(|ctx| {
         ctx.insert_resource(42_u32);
         let resource = ctx.resource::<u32>();
         let _ = ctx.cursor_icon();
@@ -152,12 +152,12 @@ fn getters_share_the_callback_recorder_across_reborrows_and_isolate_nested_scope
         let _ = ctx.ime_cursor_area();
         resource
     });
-    assert_eq!(reads, EnvMask::empty());
+    assert_eq!(reads.env(), EnvMask::empty());
     assert_eq!(*resource.unwrap(), 42);
     assert_eq!(*parent.resource::<u32>().unwrap(), 42);
     read(EnvMask::all(), &mut parent);
-    let ((), reads) = parent.observe_env_reads(|_| ());
-    assert_eq!(reads, EnvMask::empty());
+    let ((), reads) = parent.observe_reads(|_| ());
+    assert_eq!(reads.env(), EnvMask::empty());
 }
 
 #[test]
@@ -167,9 +167,9 @@ fn observation_keeps_parent_state_after_unwind_and_returns_reads_with_error_resu
     let mut services = Services::new();
     let (platform, shared) = services.parts();
     let mut context = Context::new(FrameEnv::default(), Some(platform), shared);
-    let ((), reads) = context.observe_env_reads(|parent| {
+    let ((), reads) = context.observe_reads(|parent| {
         let failure = catch_unwind(AssertUnwindSafe(|| {
-            let _ = parent.observe_env_reads(|child| {
+            let _ = parent.observe_reads(|child| {
                 let _ = child.frame_time();
                 child.insert_resource(17_u32);
                 panic!("callback failed");
@@ -178,17 +178,17 @@ fn observation_keeps_parent_state_after_unwind_and_returns_reads_with_error_resu
         assert!(failure.is_err());
         let _ = parent.reborrow().viewport_size();
     });
-    assert_eq!(reads, EnvMask::VIEWPORT_SIZE);
+    assert_eq!(reads.env(), EnvMask::VIEWPORT_SIZE);
     // Observation isolates the recorder, not service side effects or the rest of the UI tree.
     assert_eq!(*context.resource::<u32>().unwrap(), 17);
-    let (result, reads) = context.observe_env_reads(|ctx| {
+    let (result, reads) = context.observe_reads(|ctx| {
         let _ = ctx.frame_time();
         Err::<(), _>("domain error")
     });
     assert_eq!(result, Err("domain error"));
-    assert_eq!(reads, EnvMask::FRAME_TIME);
-    let ((), reads) = context.observe_env_reads(|_| ());
-    assert_eq!(reads, EnvMask::empty());
+    assert_eq!(reads.env(), EnvMask::FRAME_TIME);
+    let ((), reads) = context.observe_reads(|_| ());
+    assert_eq!(reads.env(), EnvMask::empty());
 }
 
 #[test]
@@ -308,16 +308,16 @@ fn child_shape_queries_contribute_to_the_callers_cached_result() {
     };
     // The query can depend on the child's previous placement even when it has none yet.
     assert_eq!(query(&mut tree, &mut services, &mut geometry), None);
-    assert_eq!(geometry.dependencies, EnvMask::VIEWPORT_SIZE);
+    assert_eq!(geometry.dependencies.env(), EnvMask::VIEWPORT_SIZE);
     layout::layout(&mut tree, bounds(), env, &mut services);
     assert_eq!(query(&mut tree, &mut services, &mut geometry), Some(true));
     // ReadWidget::hit_test also reads frame_time; both affect the caller's result.
-    assert_eq!(geometry.dependencies, EnvMask::all());
+    assert_eq!(geometry.dependencies.env(), EnvMask::all());
 
     tree.node_ref_mut(leaf).unwrap().mark_exiting();
     let mut geometry = ChildGeometry::default();
     assert_eq!(query(&mut tree, &mut services, &mut geometry), Some(false));
-    assert_eq!(geometry.dependencies, EnvMask::VIEWPORT_SIZE);
+    assert_eq!(geometry.dependencies.env(), EnvMask::VIEWPORT_SIZE);
 }
 
 #[test]

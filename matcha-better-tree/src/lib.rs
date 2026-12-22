@@ -43,6 +43,7 @@ pub mod env;
 pub mod layer;
 pub mod metrics;
 pub mod pass;
+pub mod provide;
 pub mod services;
 pub mod tree;
 pub mod widget;

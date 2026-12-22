@@ -8,6 +8,7 @@ use crate::context::Context;
 use crate::env::FrameEnv;
 use crate::layer::DetachedLayer;
 use crate::metrics::Position;
+use crate::provide::InheritedScope;
 use crate::services::{PlatformState, Services, SharedServices};
 use crate::tree::Tree;
 use crate::widget::draw::{Draw, Mask};
@@ -46,6 +47,7 @@ pub fn render(
 struct PortalRender {
     portal: NodeId,
     anchor: Option<Position>,
+    inherited: InheritedScope,
 }
 
 #[derive(Default)]
@@ -62,16 +64,31 @@ pub(crate) fn render_subtree(
     services: &mut SharedServices,
 ) -> Result<Scene, RenderError> {
     check_render_layout(tree, root)?;
+    let root_inherited = InheritedScope::resolve_ancestors(tree, root);
     let mut portals = RenderPortals::default();
-    collect_render_portals(tree, root, Matrix4::identity(), None, &mut portals);
+    collect_render_portals(
+        tree,
+        root,
+        Matrix4::identity(),
+        None,
+        &root_inherited,
+        &mut portals,
+    );
 
     let mut scene = Scene::default();
     scene.phases.push(Phase::default());
-    let mut ctx = Context::new(env, Some(platform), services);
+    let mut ctx = Context::new(env, Some(platform), services).with_inherited(root_inherited);
 
     // Paint strictly in window-global layer order: Background -> Default -> Overlay.
     for entry in &portals.background {
-        render_portal(tree, entry.portal, entry.anchor, &mut ctx, &mut scene)?;
+        render_portal(
+            tree,
+            entry.portal,
+            entry.anchor,
+            &entry.inherited,
+            &mut ctx,
+            &mut scene,
+        )?;
     }
     render_node(
         tree,
@@ -82,7 +99,14 @@ pub(crate) fn render_subtree(
         &mut scene,
     )?;
     for entry in &portals.overlay {
-        render_portal(tree, entry.portal, entry.anchor, &mut ctx, &mut scene)?;
+        render_portal(
+            tree,
+            entry.portal,
+            entry.anchor,
+            &entry.inherited,
+            &mut ctx,
+            &mut scene,
+        )?;
     }
     Ok(scene)
 }
@@ -92,6 +116,7 @@ fn collect_render_portals(
     id: NodeId,
     parent_world: Matrix4<f32>,
     parent_anchor: Option<Position>,
+    inherited: &InheritedScope,
     out: &mut RenderPortals,
 ) {
     let Some(node) = tree.node_ref(id) else {
@@ -104,6 +129,7 @@ fn collect_render_portals(
         let entry = PortalRender {
             portal: id,
             anchor: parent_anchor,
+            inherited: inherited.clone(),
         };
         match layer {
             DetachedLayer::Background => out.background.push(entry),
@@ -111,10 +137,11 @@ fn collect_render_portals(
         }
         // Portal content starts at window identity; nested portals compose from there.
         for child in node.body().child_ids() {
-            collect_render_portals(tree, child, Matrix4::identity(), None, out);
+            collect_render_portals(tree, child, Matrix4::identity(), None, inherited, out);
         }
         return;
     }
+    let child_inherited = inherited.push_if_provided(node.provided_value());
     let (world, self_anchor) = match node.placement() {
         Some(placement) => {
             let world = parent_world * placement.affine();
@@ -127,7 +154,7 @@ fn collect_render_portals(
         None => (parent_world, None),
     };
     for child in node.body().child_ids() {
-        collect_render_portals(tree, child, world, self_anchor, out);
+        collect_render_portals(tree, child, world, self_anchor, &child_inherited, out);
     }
 }
 
@@ -135,10 +162,14 @@ fn render_portal(
     tree: &mut Tree,
     portal_id: NodeId,
     anchor: Option<Position>,
+    inherited: &InheritedScope,
     ctx: &mut Context,
     scene: &mut Scene,
 ) -> Result<(), RenderError> {
-    let mut portal_ctx = ctx.reborrow().with_anchor(anchor);
+    let mut portal_ctx = ctx
+        .reborrow()
+        .with_anchor(anchor)
+        .with_inherited(inherited.clone());
     let child_count = tree
         .node_ref(portal_id)
         .map_or(0, |node| node.body().child_count());
@@ -184,30 +215,46 @@ fn render_node(
     ctx: &mut Context,
     scene: &mut Scene,
 ) -> Result<(), RenderError> {
-    let node = tree.node_ref_mut(id).expect("live render tree");
-    if !node.is_participating() || node.is_window() || node.is_detached_layer() {
-        return Ok(());
-    }
-    let placement = node.placement().expect("layout validated before rendering");
-    let world = parent_transform * placement.affine();
-    let child_count = node.body().child_count();
-    let anchor_bits = ctx.anchor_bits();
+    let (world, subtree_mask, child_count, provided) = {
+        let node = tree.node_ref_mut(id).expect("live render tree");
+        if !node.is_participating() || node.is_window() || node.is_detached_layer() {
+            return Ok(());
+        }
+        let placement = node.placement().expect("layout validated before rendering");
+        let world = parent_transform * placement.affine();
+        let child_count = node.body().child_count();
+        let provided = node.provided_value();
+        let anchor_bits = ctx.anchor_bits();
 
-    let draw = node.cached_or_render(placement.bounds(), anchor_bits, |widget, bounds| {
-        let (draw, reads) = ctx.observe_env_reads(|ctx| widget.render(bounds, ctx));
-        resources::manage(draw).map(|draw| (draw, reads))
-    })?;
+        let draw = node.cached_or_render(placement.bounds(), anchor_bits, |widget, bounds| {
+            let (draw, reads) = ctx.observe_reads(|ctx| widget.render(bounds, ctx));
+            resources::manage(draw).map(|draw| (draw, reads.into_deps()))
+        })?;
 
-    let subtree_mask = append_draw(scene, draw, world, parent_mask)?;
+        let subtree_mask = append_draw(scene, draw, world, parent_mask)?;
+        (world, subtree_mask, child_count, provided)
+    };
     // Render callbacks cannot change topology. Copy one ID after each short borrow
     // instead of allocating a snapshot of the children for every rendered node.
-    for index in 0..child_count {
-        let child = tree
-            .node_ref(id)
-            .expect("live render tree")
-            .body()
-            .child_id_at_z_order_index(index);
-        render_node(tree, child, world, subtree_mask, ctx, scene)?;
+    if let Some(provided) = provided {
+        let mut child_ctx = ctx.reborrow().with_provided(provided);
+        for index in 0..child_count {
+            let child = tree
+                .node_ref(id)
+                .expect("live render tree")
+                .body()
+                .child_id_at_z_order_index(index);
+            render_node(tree, child, world, subtree_mask, &mut child_ctx, scene)?;
+        }
+    } else {
+        for index in 0..child_count {
+            let child = tree
+                .node_ref(id)
+                .expect("live render tree")
+                .body()
+                .child_id_at_z_order_index(index);
+            render_node(tree, child, world, subtree_mask, ctx, scene)?;
+        }
     }
     Ok(())
 }

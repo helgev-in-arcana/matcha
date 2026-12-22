@@ -1,5 +1,8 @@
-//! Environment metrics, dependency bitflags, and local geometry cache keys.
+//! Environment metrics, dependency tracking, and local geometry cache keys.
 
+use std::any::TypeId;
+
+use smallvec::SmallVec;
 use web_time::Instant;
 
 use crate::metrics::{Bounds, Position};
@@ -10,6 +13,91 @@ bitflags::bitflags! {
         const VIEWPORT_SIZE = 1 << 0;
         const FRAME_TIME = 1 << 1;
         const ANCHOR = 1 << 2;
+    }
+}
+
+/// Compact, immutable cache dependencies combining frame environment reads and inherited types.
+///
+/// `inherited` is `None` when empty so caches that do not read inherited values incur zero
+/// heap allocation.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct ReadDeps {
+    env: EnvMask,
+    inherited: Option<Box<[TypeId]>>,
+}
+
+impl ReadDeps {
+    pub fn env(&self) -> EnvMask {
+        self.env
+    }
+
+    pub fn contains_inherited(&self, ty: TypeId) -> bool {
+        self.inherited.as_deref().is_some_and(|tys| tys.contains(&ty))
+    }
+
+    pub fn inherited_types(&self) -> &[TypeId] {
+        self.inherited.as_deref().unwrap_or(&[])
+    }
+}
+
+/// Stack-friendly accumulator for environment and inherited reads during a single callback.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct ReadRecorder {
+    env: EnvMask,
+    inherited: SmallVec<[TypeId; 4]>,
+}
+
+impl ReadRecorder {
+    #[cfg(test)]
+    pub fn env(&self) -> EnvMask {
+        self.env
+    }
+
+    #[cfg(test)]
+    pub fn is_empty(&self) -> bool {
+        self.env.is_empty() && self.inherited.is_empty()
+    }
+
+    pub fn record_env(&mut self, mask: EnvMask) {
+        self.env |= mask;
+    }
+
+    pub fn record_inherited(&mut self, ty: TypeId) {
+        if !self.inherited.contains(&ty) {
+            self.inherited.push(ty);
+        }
+    }
+
+    pub fn merge_recorder(&mut self, other: &Self) {
+        self.env |= other.env;
+        for &ty in &other.inherited {
+            self.record_inherited(ty);
+        }
+    }
+
+    pub fn merge_deps(&mut self, deps: &ReadDeps) {
+        self.env |= deps.env;
+        for &ty in deps.inherited_types() {
+            self.record_inherited(ty);
+        }
+    }
+
+    pub fn remove_inherited(&mut self, ty: TypeId) {
+        self.inherited.retain(|existing| *existing != ty);
+    }
+
+    pub fn into_deps(mut self) -> ReadDeps {
+        let inherited = if self.inherited.is_empty() {
+            None
+        } else {
+            self.inherited.sort_unstable();
+            self.inherited.dedup();
+            Some(self.inherited.into_vec().into_boxed_slice())
+        };
+        ReadDeps {
+            env: self.env,
+            inherited,
+        }
     }
 }
 

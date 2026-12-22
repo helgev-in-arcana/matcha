@@ -11,6 +11,7 @@ use crate::dpi::{logical_size_from_physical, window_scale_factor};
 use crate::env::{EnvMask, FrameEnv};
 use crate::pass::input::InputState;
 use crate::services::PlatformState;
+use crate::widget::Dirty;
 use crate::window::config::CloseHandler;
 
 pub struct WindowEntry {
@@ -22,6 +23,7 @@ pub struct WindowEntry {
     // Logical viewport that the tree last applied to this window's caches.
     applied_viewport: [f32; 2],
     pending_changes: EnvMask,
+    pending_dirty: Dirty,
 }
 
 impl WindowEntry {
@@ -45,6 +47,18 @@ impl WindowEntry {
 
     pub fn note_env_change(&mut self, changed: EnvMask) {
         self.pending_changes |= changed;
+    }
+
+    pub fn note_dirty(&mut self, dirty: Dirty) {
+        self.pending_dirty |= dirty;
+    }
+
+    pub fn take_pending_dirty(&mut self) -> Dirty {
+        std::mem::take(&mut self.pending_dirty)
+    }
+
+    pub fn clear_pending_dirty(&mut self, flags: Dirty) {
+        self.pending_dirty.remove(flags);
     }
 
     fn logical_viewport(&self) -> [f32; 2] {
@@ -117,6 +131,7 @@ impl WindowManager {
                 input: InputState::default(),
                 applied_viewport,
                 pending_changes: EnvMask::empty(),
+                pending_dirty: Dirty::empty(),
             })
             .into_mut()
     }
