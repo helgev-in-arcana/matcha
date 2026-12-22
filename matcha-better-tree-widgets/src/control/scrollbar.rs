@@ -90,7 +90,7 @@ impl Default for ScrollbarStyle {
 pub struct Scrollbar {
     axis: Axis,
     state: ScrollState,
-    style: ScrollbarStyle,
+    style: Option<ScrollbarStyle>,
     auto_hide: bool,
     on_scroll: Option<SharedCallback<ScrollOffset>>,
     key: Option<u64>,
@@ -120,7 +120,7 @@ impl Scrollbar {
         Self {
             axis,
             state,
-            style: ScrollbarStyle::default(),
+            style: None,
             auto_hide: true,
             on_scroll: None,
             key: None,
@@ -143,7 +143,7 @@ impl Scrollbar {
     /// Replaces the [`ScrollbarStyle`].
     #[must_use]
     pub fn style(mut self, style: ScrollbarStyle) -> Self {
-        self.style = style;
+        self.style = Some(style);
         self
     }
 
@@ -316,7 +316,7 @@ impl ThumbGeometry {
 struct ScrollbarWidget {
     axis: Axis,
     state: ScrollState,
-    style: ScrollbarStyle,
+    style: Option<ScrollbarStyle>,
     auto_hide: bool,
     on_scroll: Option<SharedCallback<ScrollOffset>>,
     last_metrics: ScrollMetrics,
@@ -325,6 +325,24 @@ struct ScrollbarWidget {
 }
 
 impl ScrollbarWidget {
+    #[inline]
+    #[must_use]
+    fn layout_style(&self) -> ScrollbarStyle {
+        self.style.unwrap_or_default()
+    }
+
+    #[must_use]
+    fn resolve_render_style(&self, ctx: &mut Context<'_>) -> ScrollbarStyle {
+        match self.style {
+            Some(style) => style,
+            None => {
+                let palette = ctx
+                    .inherited::<ControlPalette>()
+                    .map_or_else(ControlPalette::default, |p| *p);
+                ScrollbarStyle::from_palette(&palette)
+            }
+        }
+    }
     #[must_use]
     fn axis_coord(&self, pos: [f32; 2]) -> f32 {
         match self.axis {
@@ -377,7 +395,8 @@ impl ScrollbarWidget {
         };
 
         let metrics = self.state.metrics();
-        let Some(geom) = ThumbGeometry::compute(self.axis, bounds, &self.style, metrics) else {
+        let style = self.layout_style();
+        let Some(geom) = ThumbGeometry::compute(self.axis, bounds, &style, metrics) else {
             return InputEffect::default();
         };
         if geom.max_offset <= 0.0 {
@@ -411,7 +430,8 @@ impl ScrollbarWidget {
         let mut dirty = Dirty::empty();
         if let Some(pos) = event.mouse_position() {
             let metrics = self.state.metrics();
-            if let Some(geom) = ThumbGeometry::compute(self.axis, bounds, &self.style, metrics)
+            let style = self.layout_style();
+            if let Some(geom) = ThumbGeometry::compute(self.axis, bounds, &style, metrics)
                 && geom.max_offset > 0.0
             {
                 let main_pos = self.axis_coord(pos);
@@ -448,8 +468,9 @@ impl Widget for ScrollbarWidget {
         self.on_scroll = view.on_scroll.clone();
         self.state = view.state.clone();
 
-        let layout_changed =
-            self.axis != view.axis || self.style.thickness != view.style.thickness;
+        let prev_thickness = self.layout_style().thickness;
+        let next_thickness = view.style.unwrap_or_default().thickness;
+        let layout_changed = self.axis != view.axis || prev_thickness != next_thickness;
         let style_or_hide_changed = self.style != view.style || self.auto_hide != view.auto_hide;
 
         if self.axis != view.axis {
@@ -606,7 +627,7 @@ impl Widget for ScrollbarWidget {
         _children: MeasureChildren<'_, ()>,
         _ctx: &mut Context<'_>,
     ) -> Measured {
-        let thickness = sanitize_non_negative(self.style.thickness);
+        let thickness = sanitize_non_negative(self.layout_style().thickness);
         match self.axis {
             Axis::Vertical => sanitize_measured(
                 Bounds::xy(thickness, 0.0),
@@ -638,7 +659,8 @@ impl Widget for ScrollbarWidget {
 
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         let metrics = self.state.metrics();
-        let Some(geom) = ThumbGeometry::compute(self.axis, bounds, &self.style, metrics) else {
+        let style = self.resolve_render_style(ctx);
+        let Some(geom) = ThumbGeometry::compute(self.axis, bounds, &style, metrics) else {
             return Draw::default();
         };
 
@@ -649,23 +671,23 @@ impl Widget for ScrollbarWidget {
         let mut draw = Draw::default();
 
         // 1. Track background.
-        let track_shape = ShapeStyle::rect().fill(self.style.track_color);
+        let track_shape = ShapeStyle::rect().fill(style.track_color);
         paint_visual_at(&track_shape, bounds, [0.0, 0.0], ctx, &mut draw);
 
         // 2. Thumb pill inset by `style.padding` on the cross axis.
         let cross_extent = sanitize_non_negative(self.axis.cross_of(bounds));
-        let cross_pad = sanitize_non_negative(self.style.padding).min(cross_extent * 0.5);
+        let cross_pad = sanitize_non_negative(style.padding).min(cross_extent * 0.5);
         let thumb_cross = (cross_extent - 2.0 * cross_pad).max(0.0);
 
         let thumb_color = if self.drag.is_some() {
-            self.style.thumb_dragging_color
+            style.thumb_dragging_color
         } else if self.hovered {
-            self.style.thumb_hover_color
+            style.thumb_hover_color
         } else {
-            self.style.thumb_color
+            style.thumb_color
         };
 
-        let thumb_shape = ShapeStyle::rounded(self.style.radius).fill(thumb_color);
+        let thumb_shape = ShapeStyle::rounded(style.radius).fill(thumb_color);
         let (x, y, w, h) = match self.axis {
             Axis::Vertical => (cross_pad, geom.thumb_start, thumb_cross, geom.thumb_length),
             Axis::Horizontal => (geom.thumb_start, cross_pad, geom.thumb_length, thumb_cross),
@@ -1324,11 +1346,11 @@ mod tests {
         let light = ControlPalette::light();
         let state = ScrollState::new();
         let bar = Scrollbar::vertical(state.clone()).palette(&light);
-        assert_eq!(bar.style, ScrollbarStyle::from_palette(&light));
+        assert_eq!(bar.style, Some(ScrollbarStyle::from_palette(&light)));
 
         let area = ScrollArea::vertical(state.clone(), FixedLeaf::new(100.0, 100.0)).palette(&light);
-        assert_eq!(area.v_bar.style, ScrollbarStyle::from_palette(&light));
-        assert_eq!(area.h_bar.style, ScrollbarStyle::from_palette(&light));
+        assert_eq!(area.v_bar.style, Some(ScrollbarStyle::from_palette(&light)));
+        assert_eq!(area.h_bar.style, Some(ScrollbarStyle::from_palette(&light)));
 
         // Overlay an auto-hidden Scrollbar (max_offset == 0) above a ClickArea in a Stack.
         let clicks = Arc::new(Mutex::new(0usize));
@@ -1348,5 +1370,100 @@ mod tests {
         press_mouse(&mut device, &mut tree, env, &mut services);
         release_mouse(&mut device, &mut tree, env, &mut services);
         assert_eq!(*clicks.lock().expect("clicks"), 1);
+    }
+
+    #[test]
+    fn scrollbar_and_scroll_area_inherit_palette_switch_live_shadow_and_respect_overrides() {
+        use matcha_better_tree::provide::Provide;
+
+        let env = FrameEnv::default();
+        let mut services = Services::new();
+        let bounds = Bounds::xy(160.0, 120.0);
+
+        let mut trackless = ControlPalette::light();
+        trackless.well = Color::TRANSPARENT;
+
+        // ScrollArea's inner Scrollbar inherits ControlPalette live Dark -> Light.
+        let state = ScrollState::new();
+        let make_area = || ScrollArea::vertical(state.clone(), FixedLeaf::new(120.0, 400.0));
+        let mut tree = Tree::new();
+        tree.update(&Provide::new(ControlPalette::dark(), make_area()), env, &mut services);
+        let _ = poll::poll(&mut tree, env, &mut services);
+        layout::layout(&mut tree, bounds, env, &mut services);
+        let dark_scene = render::render(&mut tree, env, &mut services).expect("dark");
+        assert_eq!(dark_scene.phases[0].objects.len(), 2);
+
+        tree.update(&Provide::new(ControlPalette::light(), make_area()), env, &mut services);
+        let _ = poll::poll(&mut tree, env, &mut services);
+        let light_scene = render::render(&mut tree, env, &mut services).expect("light");
+        assert_ne!(
+            dark_scene.phases[0].objects[0].texture,
+            light_scene.phases[0].objects[0].texture
+        );
+        assert_ne!(
+            dark_scene.phases[0].objects[1].texture,
+            light_scene.phases[0].objects[1].texture
+        );
+
+        tree.update(&Provide::new(trackless, make_area()), env, &mut services);
+        let _ = poll::poll(&mut tree, env, &mut services);
+        let trackless_scene = render::render(&mut tree, env, &mut services).expect("trackless");
+        assert_eq!(trackless_scene.phases[0].objects.len(), 1);
+
+        // Subtree shadowing: inner Provide overrides outer Provide and prunes outer changes.
+        let shadow_state = ScrollState::new();
+        let make_shadow = || ScrollArea::vertical(shadow_state.clone(), FixedLeaf::new(120.0, 400.0));
+        let mut shadow_tree = Tree::new();
+        shadow_tree.update(
+            &Provide::new(
+                ControlPalette::dark(),
+                Provide::new(trackless, make_shadow()),
+            ),
+            env,
+            &mut services,
+        );
+        let _ = poll::poll(&mut shadow_tree, env, &mut services);
+        layout::layout(&mut shadow_tree, bounds, env, &mut services);
+        let shadow_1 = render::render(&mut shadow_tree, env, &mut services).expect("shadow 1");
+        assert_eq!(shadow_1.phases[0].objects.len(), 1);
+
+        shadow_tree.update(
+            &Provide::new(
+                ControlPalette::light(),
+                Provide::new(trackless, make_shadow()),
+            ),
+            env,
+            &mut services,
+        );
+        let _ = poll::poll(&mut shadow_tree, env, &mut services);
+        let shadow_2 = render::render(&mut shadow_tree, env, &mut services).expect("shadow 2");
+        assert_eq!(
+            shadow_1.phases[0].objects[0].texture,
+            shadow_2.phases[0].objects[0].texture
+        );
+
+        // Explicit .palette(&dark) on ScrollArea ignores ancestor Provide switches.
+        let exp_state = ScrollState::new();
+        let make_explicit = || {
+            ScrollArea::vertical(exp_state.clone(), FixedLeaf::new(120.0, 400.0))
+                .palette(&ControlPalette::dark())
+        };
+        let mut exp_tree = Tree::new();
+        exp_tree.update(
+            &Provide::new(ControlPalette::dark(), make_explicit()),
+            env,
+            &mut services,
+        );
+        let _ = poll::poll(&mut exp_tree, env, &mut services);
+        layout::layout(&mut exp_tree, bounds, env, &mut services);
+        let exp_dark = render::render(&mut exp_tree, env, &mut services).expect("exp dark");
+        exp_tree.update(&Provide::new(trackless, make_explicit()), env, &mut services);
+        let _ = poll::poll(&mut exp_tree, env, &mut services);
+        let exp_light = render::render(&mut exp_tree, env, &mut services).expect("exp light");
+        assert_eq!(exp_light.phases[0].objects.len(), 2);
+        assert_eq!(
+            exp_dark.phases[0].objects[0].texture,
+            exp_light.phases[0].objects[0].texture
+        );
     }
 }

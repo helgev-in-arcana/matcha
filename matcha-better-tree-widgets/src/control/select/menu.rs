@@ -20,7 +20,7 @@ use crate::metrics::{
 use crate::model::resources::has_positive_xy;
 use crate::model::{Color, PaintSink, ShapeStyle, TextEngine, Visual};
 
-use super::super::style::FOCUS_RING_WIDTH;
+use super::super::style::{ControlPalette, FOCUS_RING_WIDTH};
 use super::paint::{
     build_checkmark_paint, measure_single_line_text, paint_single_line_label,
     paint_visual_at_masked, rounded_box_shape, select_text_style,
@@ -30,7 +30,7 @@ use super::state::{
     is_option_enabled, last_enabled_option, next_enabled_option, prev_enabled_option,
     rect_hit_test, sanitize_active_index,
 };
-use super::{SelectOption, SelectStyle};
+use super::{SelectOption, SelectStyle, apply_select_palette};
 
 const CHECK_BOX_SIZE: f32 = 14.0;
 const CHECK_GAP: f32 = 8.0;
@@ -42,6 +42,7 @@ pub struct SelectMenu {
     options: Vec<SelectOption>,
     selected: Option<usize>,
     style: SelectStyle,
+    explicit_palette: bool,
     on_change: Option<SharedCallback<usize>>,
 }
 
@@ -52,6 +53,7 @@ impl SelectMenu {
         options: Vec<SelectOption>,
         selected: Option<usize>,
         style: SelectStyle,
+        explicit_palette: bool,
         on_change: Option<SharedCallback<usize>>,
     ) -> Self {
         Self {
@@ -59,6 +61,7 @@ impl SelectMenu {
             options,
             selected,
             style,
+            explicit_palette,
             on_change,
         }
     }
@@ -73,6 +76,7 @@ impl View for SelectMenu {
             options: self.options.clone(),
             selected: self.selected,
             style: self.style,
+            explicit_palette: self.explicit_palette,
             on_change: self.on_change.clone(),
             last_open: false,
             active_index: None,
@@ -92,6 +96,7 @@ struct SelectMenuWidget {
     options: Vec<SelectOption>,
     selected: Option<usize>,
     style: SelectStyle,
+    explicit_palette: bool,
     on_change: Option<SharedCallback<usize>>,
     last_open: bool,
     active_index: Option<usize>,
@@ -105,6 +110,16 @@ struct SelectMenuWidget {
 }
 
 impl SelectMenuWidget {
+    #[must_use]
+    fn resolve_style(&self, ctx: &mut Context<'_>) -> SelectStyle {
+        if self.explicit_palette {
+            return self.style;
+        }
+        let palette = ctx
+            .inherited::<ControlPalette>()
+            .map_or_else(ControlPalette::default, |p| *p);
+        apply_select_palette(self.style, &palette)
+    }
     #[inline]
     #[must_use]
     fn is_enabled(&self, idx: usize) -> bool {
@@ -384,6 +399,7 @@ impl SelectMenuWidget {
     #[allow(clippy::too_many_arguments)]
     fn render_option_row(
         &self,
+        style: &SelectStyle,
         idx: usize,
         opt: &SelectOption,
         pad: f32,
@@ -405,15 +421,15 @@ impl SelectMenuWidget {
         let row_bg = if opt.disabled {
             Color::TRANSPARENT
         } else if is_selected {
-            self.style.item_selected_bg
+            style.item_selected_bg
         } else if is_hovered || is_active {
-            self.style.item_hover_bg
+            style.item_hover_bg
         } else {
             Color::TRANSPARENT
         };
 
         let needs_active_ring =
-            is_active && is_selected && !self.style.focus_border_color.is_transparent();
+            is_active && is_selected && !style.focus_border_color.is_transparent();
         if !row_bg.is_transparent() || needs_active_ring {
             let border_w = if needs_active_ring {
                 FOCUS_RING_WIDTH
@@ -424,7 +440,7 @@ impl SelectMenuWidget {
                 item_radius,
                 row_bg,
                 border_w,
-                self.style.focus_border_color,
+                style.focus_border_color,
             );
             paint_visual_at_masked(
                 &row_shape,
@@ -437,15 +453,15 @@ impl SelectMenuWidget {
         }
 
         let label_color = if opt.disabled {
-            self.style.item_disabled_text
+            style.item_disabled_text
         } else if is_selected {
-            self.style.item_selected_text
+            style.item_selected_text
         } else {
-            self.style.text_color
+            style.text_color
         };
         paint_single_line_label(
             &opt.label,
-            self.style.font_size,
+            style.font_size,
             label_color,
             [pad + item_pad_x, row_y],
             text_avail_w,
@@ -456,9 +472,9 @@ impl SelectMenuWidget {
         );
 
         let check_color = if opt.disabled {
-            self.style.item_disabled_text
+            style.item_disabled_text
         } else {
-            self.style.check_color
+            style.check_color
         };
         if is_selected
             && !check_color.is_transparent()
@@ -494,11 +510,15 @@ impl Widget for SelectMenuWidget {
                     != sanitize_non_negative(view.style.font_size));
 
         let render_changed = self.last_open
-            && (layout_changed || self.selected != view.selected || self.style != view.style);
+            && (layout_changed
+                || self.selected != view.selected
+                || self.style != view.style
+                || self.explicit_palette != view.explicit_palette);
 
         self.options = view.options.clone();
         self.selected = view.selected;
         self.style = view.style;
+        self.explicit_palette = view.explicit_palette;
         self.on_change = view.on_change.clone();
 
         if self.hovered_index.is_some_and(|i| !self.is_enabled(i)) {
@@ -727,18 +747,19 @@ impl Widget for SelectMenuWidget {
             return draw;
         }
 
-        let radius = sanitize_non_negative(self.style.menu_radius);
-        let border_w = sanitize_non_negative(self.style.menu_border_width);
+        let style = self.resolve_style(ctx);
+        let radius = sanitize_non_negative(style.menu_radius);
+        let border_w = sanitize_non_negative(style.menu_border_width);
         let pad = self.menu_padding();
         let item_h = self.item_height();
-        let item_pad_x = sanitize_non_negative(self.style.item_padding_x);
-        let item_radius = sanitize_non_negative(self.style.item_radius);
+        let item_pad_x = sanitize_non_negative(style.item_padding_x);
+        let item_radius = sanitize_non_negative(style.item_radius);
 
         rounded_box_shape(
             radius,
-            self.style.menu_background,
+            style.menu_background,
             border_w,
-            self.style.menu_border_color,
+            style.menu_border_color,
         )
         .paint(bounds, ctx, &mut PaintSink::new(&mut draw));
 
@@ -771,6 +792,7 @@ impl Widget for SelectMenuWidget {
             .take(last_visible.saturating_sub(first_visible))
         {
             self.render_option_row(
+                &style,
                 idx,
                 opt,
                 pad,

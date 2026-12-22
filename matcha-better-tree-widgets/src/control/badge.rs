@@ -26,11 +26,14 @@ use render_interface::Vertex;
 
 use crate::function::SharedCallback;
 use crate::metrics::{
-    EdgeInsets, sanitize_limit, sanitize_measured, sanitize_non_negative, sanitize_range,
+    EdgeInsets, sanitize_bounds, sanitize_limit, sanitize_measured, sanitize_non_negative,
+    sanitize_range,
 };
 use crate::model::resources::{has_positive_xy, mesh_from_triangles, solid_texture};
+use crate::model::text::TextContent;
 use crate::model::{
-    Color, CornerRadius, FontWeight, PaintSink, ShapeStyle, Text, TextStyle, TextWrap, Visual,
+    Color, CornerRadius, FontWeight, PaintSink, ShapeStyle, TextAlign, TextEngine, TextStyle,
+    TextVisual, TextWrap, Visual,
 };
 
 use super::style::{
@@ -140,6 +143,7 @@ impl Default for BadgeStyle {
 
 #[derive(Debug, Clone, PartialEq)]
 enum BadgeAppearance {
+    Inherited(BadgeVariant),
     Palette {
         palette: ControlPalette,
         variant: BadgeVariant,
@@ -148,12 +152,175 @@ enum BadgeAppearance {
 }
 
 impl BadgeAppearance {
+    #[cfg(test)]
     #[must_use]
-    fn resolve(&self) -> BadgeStyle {
+    fn resolve_with(&self, palette: &ControlPalette) -> BadgeStyle {
         match self {
+            Self::Inherited(variant) => BadgeStyle::from_palette(palette, *variant),
             Self::Palette { palette, variant } => BadgeStyle::from_palette(palette, *variant),
             Self::Custom(style) => style.clone(),
         }
+    }
+
+    #[must_use]
+    fn resolve_render(&self, ctx: &mut Context<'_>) -> BadgeStyle {
+        match self {
+            Self::Inherited(variant) => {
+                let palette = ctx
+                    .inherited::<ControlPalette>()
+                    .map_or_else(ControlPalette::default, |p| *p);
+                BadgeStyle::from_palette(&palette, *variant)
+            }
+            Self::Palette { palette, variant } => BadgeStyle::from_palette(palette, *variant),
+            Self::Custom(style) => style.clone(),
+        }
+    }
+
+    #[inline]
+    #[must_use]
+    fn padding(&self) -> EdgeInsets {
+        match self {
+            Self::Inherited(_) | Self::Palette { .. } => EdgeInsets::symmetric(8.0, 3.0),
+            Self::Custom(style) => style.padding,
+        }
+    }
+
+    #[inline]
+    #[must_use]
+    fn radius(&self) -> CornerRadius {
+        match self {
+            Self::Inherited(_) | Self::Palette { .. } => CornerRadius::all(999.0),
+            Self::Custom(style) => style.radius,
+        }
+    }
+
+    #[must_use]
+    fn text_style(&self) -> BadgeTextStyle {
+        match self {
+            Self::Inherited(variant) => BadgeTextStyle::Inherited(*variant),
+            Self::Palette { palette, variant } => {
+                BadgeTextStyle::Explicit(BadgeStyle::from_palette(palette, *variant).text_style)
+            }
+            Self::Custom(style) => BadgeTextStyle::Explicit(style.text_style.clone()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum BadgeTextStyle {
+    Inherited(BadgeVariant),
+    Explicit(TextStyle),
+}
+
+impl BadgeTextStyle {
+    #[must_use]
+    fn layout_style(&self) -> TextStyle {
+        match self {
+            Self::Inherited(_) => caption_text_style(Color::WHITE).font_weight(FontWeight::SEMI_BOLD),
+            Self::Explicit(style) => style.clone(),
+        }
+    }
+
+    #[must_use]
+    fn resolve_render(&self, ctx: &mut Context<'_>) -> TextStyle {
+        match self {
+            Self::Inherited(variant) => {
+                let palette = ctx
+                    .inherited::<ControlPalette>()
+                    .map_or_else(ControlPalette::default, |p| *p);
+                BadgeStyle::from_palette(&palette, *variant).text_style
+            }
+            Self::Explicit(style) => style.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct BadgeText {
+    content: String,
+    style: BadgeTextStyle,
+}
+
+impl View for BadgeText {
+    type ChildData = ();
+
+    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
+        BadgeTextWidget {
+            content: self.content.clone(),
+            style: self.style.clone(),
+        }
+    }
+}
+
+struct BadgeTextWidget {
+    content: String,
+    style: BadgeTextStyle,
+}
+
+impl Widget for BadgeTextWidget {
+    type V = BadgeText;
+
+    fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
+        let prev_layout = self.style.layout_style().color(Color::TRANSPARENT);
+        let next_layout = view.style.layout_style().color(Color::TRANSPARENT);
+        let layout_changed = self.content != view.content || prev_layout != next_layout;
+        let render_changed = layout_changed || self.style != view.style;
+
+        self.content = view.content.clone();
+        self.style = view.style.clone();
+
+        let mut dirty = Dirty::empty();
+        if layout_changed {
+            dirty |= Dirty::LAYOUT;
+        }
+        if render_changed {
+            dirty |= Dirty::RENDER;
+        }
+        dirty
+    }
+
+    fn hit_policy(&self) -> HitPolicy {
+        HitPolicy::PASSTHROUGH
+    }
+
+    fn measure(
+        &self,
+        _constraints: Constraints,
+        _children: MeasureChildren<'_, ()>,
+        ctx: &mut Context<'_>,
+    ) -> Measured {
+        if self.content.is_empty() {
+            return Measured::exact(Bounds::xy(0.0, 0.0));
+        }
+        let engine = ctx.get_or_init_resource(TextEngine::new);
+        let content = TextContent::Plain(self.content.clone());
+        let style = self.style.layout_style();
+        let mut shaped = engine.shape_content(&content, &style, TextWrap::NoWrap);
+        shaped.break_lines(None, TextAlign::Start, None);
+        let [w, h] = shaped.size();
+        Measured::exact(sanitize_bounds(Bounds::xy(w, h)))
+    }
+
+    fn layout(
+        &mut self,
+        _bounds: Bounds,
+        _children: Children<'_, ()>,
+        _ctx: &mut Context<'_>,
+    ) -> LayoutEffect {
+        LayoutEffect::Unchanged
+    }
+
+    fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
+        let mut draw = Draw::default();
+        if !has_positive_xy(bounds) || self.content.is_empty() {
+            return draw;
+        }
+        let style = self.style.resolve_render(ctx);
+        TextVisual::new(self.content.as_str())
+            .style(style)
+            .wrap(TextWrap::NoWrap)
+            .paint(bounds, ctx, &mut PaintSink::new(&mut draw));
+        draw
     }
 }
 
@@ -164,7 +331,7 @@ impl BadgeAppearance {
 /// `Enter` / `Space` / `Backspace` / `Delete` removal activation.
 #[derive(Clone)]
 pub struct Badge {
-    text: Text,
+    text: BadgeText,
     appearance: BadgeAppearance,
     on_remove: Option<SharedCallback<()>>,
     key: Option<u64>,
@@ -172,18 +339,16 @@ pub struct Badge {
 }
 
 impl Badge {
-    /// Creates a `Badge` displaying `text` with [`BadgeVariant::Neutral`] and the default
-    /// dark [`ControlPalette`].
+    /// Creates a `Badge` displaying `text` with [`BadgeVariant::Neutral`], inheriting
+    /// [`ControlPalette`] from the nearest ancestor [`Provide`](matcha_better_tree::provide::Provide)
+    /// or falling back to dark.
     #[must_use]
     pub fn new(text: impl Into<String>) -> Self {
-        let appearance = BadgeAppearance::Palette {
-            palette: ControlPalette::dark(),
-            variant: BadgeVariant::Neutral,
+        let appearance = BadgeAppearance::Inherited(BadgeVariant::Neutral);
+        let text = BadgeText {
+            content: text.into(),
+            style: appearance.text_style(),
         };
-        let style = appearance.resolve();
-        let text = Text::new(text)
-            .style(style.text_style)
-            .wrap(TextWrap::NoWrap);
         Self {
             text,
             appearance,
@@ -196,11 +361,14 @@ impl Badge {
     /// Selects a semantic [`BadgeVariant`], preserving any previously chosen palette.
     #[must_use]
     pub fn variant(mut self, variant: BadgeVariant) -> Self {
-        let palette = match self.appearance {
-            BadgeAppearance::Palette { palette, .. } => palette,
-            BadgeAppearance::Custom(_) => ControlPalette::dark(),
+        self.appearance = match self.appearance {
+            BadgeAppearance::Inherited(_) | BadgeAppearance::Custom(_) => {
+                BadgeAppearance::Inherited(variant)
+            }
+            BadgeAppearance::Palette { palette, .. } => {
+                BadgeAppearance::Palette { palette, variant }
+            }
         };
-        self.appearance = BadgeAppearance::Palette { palette, variant };
         self.sync_text_style();
         self
     }
@@ -209,7 +377,9 @@ impl Badge {
     #[must_use]
     pub fn palette(mut self, palette: &ControlPalette) -> Self {
         let variant = match self.appearance {
-            BadgeAppearance::Palette { variant, .. } => variant,
+            BadgeAppearance::Inherited(variant) | BadgeAppearance::Palette { variant, .. } => {
+                variant
+            }
             BadgeAppearance::Custom(_) => BadgeVariant::Neutral,
         };
         self.appearance = BadgeAppearance::Palette {
@@ -250,9 +420,7 @@ impl Badge {
     }
 
     fn sync_text_style(&mut self) {
-        let style = self.appearance.resolve();
-        let prev = std::mem::replace(&mut self.text, Text::new(""));
-        self.text = prev.style(style.text_style);
+        self.text.style = self.appearance.text_style();
     }
 }
 
@@ -260,7 +428,7 @@ impl fmt::Debug for Badge {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Badge")
             .field("text", &self.text)
-            .field("style", &self.appearance.resolve())
+            .field("appearance", &self.appearance)
             .field("has_on_remove", &self.on_remove.is_some())
             .field("key", &self.key)
             .field("label", &self.label)
@@ -281,7 +449,7 @@ impl View for Badge {
 
     fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
         BadgeWidget {
-            style: self.appearance.resolve(),
+            appearance: self.appearance.clone(),
             on_remove: self.on_remove.clone(),
             close_hovered: false,
             press_count: None,
@@ -304,7 +472,7 @@ struct BadgeVisualState {
 }
 
 struct BadgeWidget {
-    style: BadgeStyle,
+    appearance: BadgeAppearance,
     on_remove: Option<SharedCallback<()>>,
     close_hovered: bool,
     press_count: Option<u32>,
@@ -349,7 +517,7 @@ impl BadgeWidget {
     #[must_use]
     fn close_button_rect(&self, bounds: Bounds) -> [f32; 4] {
         let size = CLOSE_BUTTON_SIZE.min(bounds.y).min(bounds.x).max(0.0);
-        let x = (bounds.x - self.style.padding.right() - size).max(0.0);
+        let x = (bounds.x - self.appearance.padding().right() - size).max(0.0);
         let y = ((bounds.y - size) * 0.5).max(0.0);
         [x, y, size, size]
     }
@@ -372,16 +540,15 @@ impl BadgeWidget {
     }
 
     #[must_use]
-    fn pill_shape(&self) -> ShapeStyle {
+    fn pill_shape(&self, style: &BadgeStyle) -> ShapeStyle {
         let visual = self.visual_state();
-        let mut shape =
-            ShapeStyle::rounded_corners(self.style.radius).fill(self.style.background);
+        let mut shape = ShapeStyle::rounded_corners(style.radius).fill(style.background);
         if visual.focus_visible {
-            shape = shape.stroke(FOCUS_RING_WIDTH, self.style.focus_ring_color);
+            shape = shape.stroke(FOCUS_RING_WIDTH, style.focus_ring_color);
         } else {
-            let bw = sanitize_non_negative(self.style.border_width);
-            if bw > 0.0 && !self.style.border_color.is_transparent() {
-                shape = shape.stroke(bw, self.style.border_color);
+            let bw = sanitize_non_negative(style.border_width);
+            if bw > 0.0 && !style.border_color.is_transparent() {
+                shape = shape.stroke(bw, style.border_color);
             }
         }
         shape
@@ -538,15 +705,14 @@ impl Widget for BadgeWidget {
     type V = Badge;
 
     fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-        let next_style = view.appearance.resolve();
         let was_removable = self.is_removable();
         let now_removable = view.on_remove.is_some();
 
         let layout_changed =
-            self.style.padding != next_style.padding || was_removable != now_removable;
-        let render_changed = layout_changed || self.style != next_style;
+            self.appearance.padding() != view.appearance.padding() || was_removable != now_removable;
+        let render_changed = layout_changed || self.appearance != view.appearance;
 
-        self.style = next_style;
+        self.appearance = view.appearance.clone();
         self.on_remove = view.on_remove.clone();
 
         if was_removable && !now_removable {
@@ -637,7 +803,7 @@ impl Widget for BadgeWidget {
     }
 
     fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context<'_>) -> bool {
-        ShapeStyle::rounded_corners(self.style.radius).hit_test(bounds, ray, ctx)
+        ShapeStyle::rounded_corners(self.appearance.radius()).hit_test(bounds, ray, ctx)
     }
 
     fn measure(
@@ -646,7 +812,7 @@ impl Widget for BadgeWidget {
         mut children: MeasureChildren<'_, ()>,
         ctx: &mut Context<'_>,
     ) -> Measured {
-        let pad = self.style.padding;
+        let pad = self.appearance.padding();
         let suffix = if self.is_removable() {
             CLOSE_GAP + CLOSE_BUTTON_SIZE
         } else {
@@ -711,7 +877,7 @@ impl Widget for BadgeWidget {
         mut children: Children<'_, ()>,
         ctx: &mut Context<'_>,
     ) -> LayoutEffect {
-        let pad = self.style.padding;
+        let pad = self.appearance.padding();
         let suffix = if self.is_removable() {
             CLOSE_GAP + CLOSE_BUTTON_SIZE
         } else {
@@ -752,25 +918,26 @@ impl Widget for BadgeWidget {
             return draw;
         }
 
-        self.pill_shape()
+        let style = self.appearance.resolve_render(ctx);
+        self.pill_shape(&style)
             .paint(bounds, ctx, &mut PaintSink::new(&mut draw));
 
         if self.is_removable() {
             let [cx, cy, cw, ch] = self.close_button_rect(bounds);
             if cw > 0.0 && ch > 0.0 {
                 if self.visual_state().close_highlighted
-                    && !self.style.close_hover_bg.is_transparent()
+                    && !style.close_hover_bg.is_transparent()
                 {
-                    let hover_circle = ShapeStyle::circle().fill(self.style.close_hover_bg);
+                    let hover_circle = ShapeStyle::circle().fill(style.close_hover_bg);
                     paint_visual_at(&hover_circle, Bounds::xy(cw, ch), [cx, cy], ctx, &mut draw);
                 }
 
-                if !self.style.foreground.is_transparent() {
+                if !style.foreground.is_transparent() {
                     let center = [cx + cw * 0.5, cy + ch * 0.5];
                     let arm = cw.min(ch) * 0.30;
                     let half_stroke = (cw.min(ch) * 0.075).clamp(0.6, 1.4);
                     if let Some(paint) =
-                        build_close_cross_paint(center, arm, half_stroke, self.style.foreground, ctx)
+                        build_close_cross_paint(center, arm, half_stroke, style.foreground, ctx)
                     {
                         draw.color.push(paint);
                     }
@@ -954,7 +1121,10 @@ mod tests {
         let b = Badge::new("Beta")
             .variant(BadgeVariant::Warning)
             .palette(&light);
-        assert_eq!(a.appearance.resolve(), b.appearance.resolve());
+        assert_eq!(
+            a.appearance.resolve_with(&ControlPalette::dark()),
+            b.appearance.resolve_with(&ControlPalette::dark())
+        );
 
         let dark = ControlPalette::dark();
         let styles: Vec<_> = [
@@ -1054,5 +1224,103 @@ mod tests {
         );
         let _ = input::input(&mut tree, &backspace, env, &mut services);
         assert_eq!(removals.load(Ordering::Relaxed), 4);
+    }
+
+    #[test]
+    fn badge_inherits_palette_for_pill_and_text_switches_live_shadows_and_respects_overrides() {
+        use matcha_better_tree::provide::Provide;
+
+        let env = FrameEnv::default();
+        let mut services = Services::new();
+        let bounds = Bounds::xy(84.0, 24.0);
+
+        let mut borderless = ControlPalette::light();
+        borderless.border = Color::TRANSPARENT;
+
+        // Inherited Badge with variant override updates both pill & text live Dark -> Light.
+        let badge = Badge::new("Status").variant(BadgeVariant::Neutral);
+        let mut tree = Tree::new();
+        tree.update(&Provide::new(ControlPalette::dark(), badge.clone()), env, &mut services);
+        let _ = poll::poll(&mut tree, env, &mut services);
+        layout::layout(&mut tree, bounds, env, &mut services);
+        let dark_scene = render::render(&mut tree, env, &mut services).expect("dark");
+        let dark_count = dark_scene.phases[0].objects.len();
+
+        tree.update(&Provide::new(ControlPalette::light(), badge.clone()), env, &mut services);
+        let _ = poll::poll(&mut tree, env, &mut services);
+        let light_scene = render::render(&mut tree, env, &mut services).expect("light");
+
+        // Pill background and child text texture both update on live Provide switch.
+        assert_ne!(
+            dark_scene.phases[0].objects[0].texture,
+            light_scene.phases[0].objects[0].texture
+        );
+        assert_ne!(
+            dark_scene.phases[0].objects.last().expect("text").texture,
+            light_scene.phases[0].objects.last().expect("text").texture
+        );
+
+        // Transparent border in provided palette removes border paint object (actual color read).
+        tree.update(&Provide::new(borderless, badge), env, &mut services);
+        let _ = poll::poll(&mut tree, env, &mut services);
+        let borderless_scene = render::render(&mut tree, env, &mut services).expect("borderless");
+        assert_eq!(borderless_scene.phases[0].objects.len(), dark_count - 1);
+
+        // Subtree shadowing: outer Provide change is pruned by inner Provide.
+        let shadow_badge = Badge::new("Status").variant(BadgeVariant::Neutral);
+        let mut shadow_tree = Tree::new();
+        shadow_tree.update(
+            &Provide::new(
+                ControlPalette::dark(),
+                Provide::new(borderless, shadow_badge.clone()),
+            ),
+            env,
+            &mut services,
+        );
+        let _ = poll::poll(&mut shadow_tree, env, &mut services);
+        layout::layout(&mut shadow_tree, bounds, env, &mut services);
+        let shadow_1 = render::render(&mut shadow_tree, env, &mut services).expect("shadow 1");
+        assert_eq!(shadow_1.phases[0].objects.len(), dark_count - 1);
+
+        shadow_tree.update(
+            &Provide::new(
+                ControlPalette::light(),
+                Provide::new(borderless, shadow_badge),
+            ),
+            env,
+            &mut services,
+        );
+        let _ = poll::poll(&mut shadow_tree, env, &mut services);
+        let shadow_2 = render::render(&mut shadow_tree, env, &mut services).expect("shadow 2");
+        assert_eq!(
+            shadow_1.phases[0].objects[0].texture,
+            shadow_2.phases[0].objects[0].texture
+        );
+
+        // Explicit .palette(&dark) ignores ancestor Provide switches (including text child).
+        let explicit = Badge::new("Status")
+            .variant(BadgeVariant::Neutral)
+            .palette(&ControlPalette::dark());
+        let mut exp_tree = Tree::new();
+        exp_tree.update(
+            &Provide::new(ControlPalette::dark(), explicit.clone()),
+            env,
+            &mut services,
+        );
+        let _ = poll::poll(&mut exp_tree, env, &mut services);
+        layout::layout(&mut exp_tree, bounds, env, &mut services);
+        let exp_dark = render::render(&mut exp_tree, env, &mut services).expect("exp dark");
+        exp_tree.update(&Provide::new(borderless, explicit), env, &mut services);
+        let _ = poll::poll(&mut exp_tree, env, &mut services);
+        let exp_light = render::render(&mut exp_tree, env, &mut services).expect("exp light");
+        assert_eq!(exp_light.phases[0].objects.len(), dark_count);
+        assert_eq!(
+            exp_dark.phases[0].objects[0].texture,
+            exp_light.phases[0].objects[0].texture
+        );
+        assert_eq!(
+            exp_dark.phases[0].objects.last().expect("text").texture,
+            exp_light.phases[0].objects.last().expect("text").texture
+        );
     }
 }

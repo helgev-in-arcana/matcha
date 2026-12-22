@@ -5,15 +5,17 @@
 //! clickable and keyboard-focusable (`TabStop`), emitting the next boolean state on
 //! activation. Its retained `Widget` stays private behind [`View::build`].
 
+use std::borrow::Cow;
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use matcha_better_tree::context::{BuildContext, Context};
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::tree::reconcile::DeclContext;
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, HitPolicy, InputEffect,
-    LayoutEffect, MeasureChildren, MouseRay, Paint, View, Widget, WidgetEvent,
+    LayoutEffect, MeasureChildren, MouseRay, Paint, PollEffect, PollInfo, View, Widget,
+    WidgetEvent,
 };
 use nalgebra::{Matrix4, Vector3};
 use render_interface::Vertex;
@@ -23,7 +25,11 @@ use crate::metrics::{
     sanitize_limit, sanitize_measured, sanitize_non_negative, sanitize_range,
 };
 use crate::model::resources::{has_positive_xy, mesh_from_triangles, solid_texture};
-use crate::model::{Color, CornerRadius, ShapeStyle, Text, TextStyle};
+use crate::model::text::TextContent;
+use crate::model::{
+    Color, CornerRadius, PaintSink, ShapeStyle, TextAlign, TextEngine, TextStyle, TextVisual,
+    TextWrap, Visual,
+};
 
 use super::style::{
     ControlPalette, FOCUS_RING_WIDTH, PressableState, control_text_style, paint_visual_at,
@@ -132,17 +138,61 @@ impl Default for CheckboxStyle {
     }
 }
 
+#[derive(Debug, Clone, PartialEq)]
+enum CheckboxAppearance {
+    Inherited,
+    Explicit(Box<CheckboxStyle>),
+}
+
+impl CheckboxAppearance {
+    #[must_use]
+    fn layout_style(&self) -> Cow<'_, CheckboxStyle> {
+        match self {
+            Self::Inherited => Cow::Owned(CheckboxStyle::default()),
+            Self::Explicit(style) => Cow::Borrowed(style.as_ref()),
+        }
+    }
+
+    #[must_use]
+    fn resolve(&self, ctx: &mut Context<'_>) -> Cow<'_, CheckboxStyle> {
+        match self {
+            Self::Inherited => {
+                let palette = ctx
+                    .inherited::<ControlPalette>()
+                    .map_or_else(ControlPalette::default, |p| *p);
+                Cow::Owned(CheckboxStyle::from_palette(&palette))
+            }
+            Self::Explicit(style) => Cow::Borrowed(style.as_ref()),
+        }
+    }
+}
+
 /// Interactive checkbox supporting boolean ([`Checkbox::new`]) and tri-state
 /// ([`Checkbox::tristate`]) values with an optional adjacent label.
-#[derive(Clone)]
 pub struct Checkbox {
     state: CheckState,
-    text: Option<Text>,
+    text: Option<String>,
     disabled: bool,
-    style: CheckboxStyle,
+    appearance: CheckboxAppearance,
     on_change: Option<SharedCallback<bool>>,
     key: Option<u64>,
     label: Option<String>,
+    text_slot: OnceLock<CheckboxLabel>,
+}
+
+impl Clone for Checkbox {
+    fn clone(&self) -> Self {
+        Self {
+            state: self.state,
+            text: self.text.clone(),
+            disabled: self.disabled,
+            appearance: self.appearance.clone(),
+            on_change: self.on_change.clone(),
+            key: self.key,
+            label: self.label.clone(),
+            text_slot: OnceLock::new(),
+        }
+    }
 }
 
 impl Checkbox {
@@ -159,34 +209,35 @@ impl Checkbox {
             state,
             text: None,
             disabled: false,
-            style: CheckboxStyle::default(),
+            appearance: CheckboxAppearance::Inherited,
             on_change: None,
             key: None,
             label: None,
+            text_slot: OnceLock::new(),
         }
     }
 
     /// Attaches an optional text label rendered beside the checkbox indicator.
     #[must_use]
     pub fn text(mut self, text: impl Into<String>) -> Self {
-        let style = self.resolved_text_style();
-        self.text = Some(Text::new(text).style(style));
+        let _ = self.text_slot.take();
+        self.text = Some(text.into());
         self
     }
 
     /// Disables pointer and keyboard interaction.
     #[must_use]
     pub fn disabled(mut self, disabled: bool) -> Self {
+        let _ = self.text_slot.take();
         self.disabled = disabled;
-        self.sync_text_style();
         self
     }
 
     /// Replaces the [`CheckboxStyle`].
     #[must_use]
     pub fn style(mut self, style: CheckboxStyle) -> Self {
-        self.style = style;
-        self.sync_text_style();
+        let _ = self.text_slot.take();
+        self.appearance = CheckboxAppearance::Explicit(Box::new(style));
         self
     }
 
@@ -218,22 +269,6 @@ impl Checkbox {
         self.label = Some(label.into());
         self
     }
-
-    fn resolved_text_style(&self) -> TextStyle {
-        if self.disabled {
-            self.style.text_style.clone().color(self.style.disabled_text_color)
-        } else {
-            self.style.text_style.clone()
-        }
-    }
-
-    fn sync_text_style(&mut self) {
-        let resolved = self.resolved_text_style();
-        if let Some(text) = self.text.as_mut() {
-            let prev = std::mem::replace(text, Text::new(""));
-            *text = prev.style(resolved);
-        }
-    }
 }
 
 impl fmt::Debug for Checkbox {
@@ -242,7 +277,7 @@ impl fmt::Debug for Checkbox {
             .field("state", &self.state)
             .field("text", &self.text)
             .field("disabled", &self.disabled)
-            .field("style", &self.style)
+            .field("appearance", &self.appearance)
             .field("has_on_change", &self.on_change.is_some())
             .field("key", &self.key)
             .field("label", &self.label)
@@ -264,7 +299,7 @@ impl View for Checkbox {
     fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
         CheckboxWidget {
             state: self.state,
-            style: self.style.clone(),
+            appearance: self.appearance.clone(),
             pressable: PressableState::new(self.disabled),
             on_change: self.on_change.clone(),
         }
@@ -272,57 +307,224 @@ impl View for Checkbox {
 
     fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
         if let Some(text) = &self.text {
-            children.child(text);
+            let slot = self.text_slot.get_or_init(|| CheckboxLabel {
+                text: text.clone(),
+                disabled: self.disabled,
+                appearance: self.appearance.clone(),
+            });
+            children.child(slot);
         }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct CheckboxLabel {
+    text: String,
+    disabled: bool,
+    appearance: CheckboxAppearance,
+}
+
+impl View for CheckboxLabel {
+    type ChildData = ();
+
+    fn build(&self, ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
+        let initial_version = ctx
+            .context()
+            .resource::<TextEngine>()
+            .map(|engine| engine.version());
+        CheckboxLabelWidget {
+            text: self.text.clone(),
+            disabled: self.disabled,
+            appearance: self.appearance.clone(),
+            font_version: Mutex::new(initial_version),
+        }
+    }
+}
+
+struct CheckboxLabelWidget {
+    text: String,
+    disabled: bool,
+    appearance: CheckboxAppearance,
+    font_version: Mutex<Option<(u64, u64)>>,
+}
+
+impl CheckboxLabelWidget {
+    fn check_font_generation(&self, ctx: &Context<'_>) -> bool {
+        let Some(engine) = ctx.resource::<TextEngine>() else {
+            return false;
+        };
+        let current = engine.version();
+        let mut version = self
+            .font_version
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *version != Some(current) {
+            let had_prev = version.is_some();
+            *version = Some(current);
+            had_prev
+        } else {
+            false
+        }
+    }
+}
+
+impl Widget for CheckboxLabelWidget {
+    type V = CheckboxLabel;
+
+    fn update(&mut self, view: &Self::V, ctx: &mut Context<'_>) -> Dirty {
+        let font_changed = self.check_font_generation(ctx);
+        let text_changed = self.text != view.text;
+        let layout_style_changed =
+            self.appearance.layout_style().text_style != view.appearance.layout_style().text_style;
+        let visual_changed =
+            self.appearance != view.appearance || self.disabled != view.disabled;
+        self.text.clone_from(&view.text);
+        self.disabled = view.disabled;
+        self.appearance = view.appearance.clone();
+
+        if font_changed || text_changed || layout_style_changed {
+            Dirty::LAYOUT | Dirty::RENDER
+        } else if visual_changed {
+            Dirty::RENDER
+        } else {
+            Dirty::empty()
+        }
+    }
+
+    fn poll(&mut self, info: PollInfo, ctx: &mut Context<'_>) -> PollEffect {
+        let font_changed = self.check_font_generation(ctx);
+        match info.phase.default_effect() {
+            PollEffect::Keep { dirty, next_poll } => PollEffect::Keep {
+                dirty: if font_changed {
+                    dirty | Dirty::LAYOUT | Dirty::RENDER
+                } else {
+                    dirty
+                },
+                next_poll,
+            },
+            PollEffect::Enter { dirty, next_poll } => PollEffect::Enter {
+                dirty: if font_changed {
+                    dirty | Dirty::LAYOUT | Dirty::RENDER
+                } else {
+                    dirty
+                },
+                next_poll,
+            },
+            PollEffect::FinishExit => PollEffect::FinishExit,
+        }
+    }
+
+    fn hit_policy(&self) -> HitPolicy {
+        HitPolicy::PASSTHROUGH
+    }
+
+    fn measure(
+        &self,
+        constraints: Constraints,
+        _children: MeasureChildren<'_, ()>,
+        ctx: &mut Context<'_>,
+    ) -> Measured {
+        if self.text.is_empty() {
+            return Measured::exact(Bounds::xy(0.0, 0.0));
+        }
+        let engine = ctx.get_or_init_resource(TextEngine::new);
+        {
+            let mut version = self
+                .font_version
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if version.is_none() {
+                *version = Some(engine.version());
+            }
+        }
+        let style = self.appearance.layout_style();
+        let content = TextContent::Plain(self.text.clone());
+        let mut shaped = engine.shape_content(&content, &style.text_style, TextWrap::Wrap);
+        let max_x = sanitize_limit(constraints.max_x());
+        let hint_w = max_x.is_finite().then_some(max_x);
+        shaped.break_lines(hint_w, TextAlign::Start, None);
+        let [raw_w, raw_h] = shaped.size();
+        let pref_w = sanitize_non_negative(raw_w);
+        let pref_h = sanitize_non_negative(raw_h);
+        let cw = shaped.content_widths();
+        let min_x = sanitize_non_negative(cw.min).min(pref_w);
+        let max_w = sanitize_non_negative(cw.max).max(pref_w);
+        sanitize_measured(
+            Bounds::xy(min_x, pref_h),
+            Bounds::xy(pref_w, pref_h),
+            Bounds::xy(max_w, pref_h),
+        )
+    }
+
+    fn layout(
+        &mut self,
+        _bounds: Bounds,
+        _children: Children<'_, ()>,
+        _ctx: &mut Context<'_>,
+    ) -> LayoutEffect {
+        LayoutEffect::Unchanged
+    }
+
+    fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
+        let style = self.appearance.resolve(ctx);
+        let text_style = if self.disabled {
+            style.text_style.clone().color(style.disabled_text_color)
+        } else {
+            style.text_style.clone()
+        };
+        let visual = TextVisual::new(self.text.clone()).style(text_style);
+        let mut draw = Draw::default();
+        visual.paint(bounds, ctx, &mut PaintSink::new(&mut draw));
+        draw
     }
 }
 
 struct CheckboxWidget {
     state: CheckState,
-    style: CheckboxStyle,
+    appearance: CheckboxAppearance,
     pressable: PressableState,
     on_change: Option<SharedCallback<bool>>,
 }
 
 impl CheckboxWidget {
     fn box_size(&self) -> f32 {
-        sanitize_non_negative(self.style.box_size)
+        sanitize_non_negative(self.appearance.layout_style().box_size)
     }
 
     fn gap(&self) -> f32 {
-        sanitize_non_negative(self.style.gap)
+        sanitize_non_negative(self.appearance.layout_style().gap)
     }
 
-    fn box_shape(&self) -> ShapeStyle {
+    fn box_shape(&self, style: &CheckboxStyle) -> ShapeStyle {
         let click = self.pressable.click_state();
         let active = matches!(self.state, CheckState::Checked | CheckState::Indeterminate);
 
         let fill = if click.disabled {
-            self.style.disabled_bg
+            style.disabled_bg
         } else if active {
             if click.pressed {
-                self.style.checked_bg.lerp(Color::BLACK, 0.14)
+                style.checked_bg.lerp(Color::BLACK, 0.14)
             } else if click.hovered {
-                self.style.checked_bg.lerp(Color::WHITE, 0.10)
+                style.checked_bg.lerp(Color::WHITE, 0.10)
             } else {
-                self.style.checked_bg
+                style.checked_bg
             }
         } else if click.hovered || click.pressed {
-            self.style.hover_bg
+            style.hover_bg
         } else {
-            self.style.unchecked_bg
+            style.unchecked_bg
         };
 
-        let mut shape = ShapeStyle::rounded_corners(self.style.radius).fill(fill);
+        let mut shape = ShapeStyle::rounded_corners(style.radius).fill(fill);
         if click.focus_visible {
-            shape = shape.stroke(FOCUS_RING_WIDTH, self.style.focus_ring_color);
+            shape = shape.stroke(FOCUS_RING_WIDTH, style.focus_ring_color);
         } else if click.disabled {
-            shape = shape.stroke(1.5, self.style.disabled_border_color);
+            shape = shape.stroke(1.5, style.disabled_border_color);
         } else if !active {
             let border_color = if click.hovered || click.pressed {
-                self.style.hover_border_color
+                style.hover_border_color
             } else {
-                self.style.border_color
+                style.border_color
             };
             shape = shape.stroke(1.5, border_color);
         }
@@ -334,13 +536,15 @@ impl Widget for CheckboxWidget {
     type V = Checkbox;
 
     fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-        let layout_changed = sanitize_non_negative(self.style.box_size)
-            != sanitize_non_negative(view.style.box_size)
-            || sanitize_non_negative(self.style.gap) != sanitize_non_negative(view.style.gap);
-        let render_changed = self.state != view.state || self.style != view.style;
+        let prev_layout = self.appearance.layout_style();
+        let next_layout = view.appearance.layout_style();
+        let layout_changed = sanitize_non_negative(prev_layout.box_size)
+            != sanitize_non_negative(next_layout.box_size)
+            || sanitize_non_negative(prev_layout.gap) != sanitize_non_negative(next_layout.gap);
+        let render_changed = self.state != view.state || self.appearance != view.appearance;
 
         self.state = view.state;
-        self.style = view.style.clone();
+        self.appearance = view.appearance.clone();
         self.on_change = view.on_change.clone();
 
         let mut dirty = self.pressable.set_disabled(view.disabled);
@@ -474,19 +678,20 @@ impl Widget for CheckboxWidget {
 
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         let mut draw = Draw::default();
-        let box_size = self.box_size();
+        let style = self.appearance.resolve(ctx);
+        let box_size = sanitize_non_negative(style.box_size);
         if !has_positive_xy(bounds) || box_size <= 0.0 {
             return draw;
         }
 
         let box_y = ((bounds.y - box_size) * 0.5).max(0.0);
         let box_bounds = Bounds::xy(box_size, box_size);
-        paint_visual_at(&self.box_shape(), box_bounds, [0.0, box_y], ctx, &mut draw);
+        paint_visual_at(&self.box_shape(&style), box_bounds, [0.0, box_y], ctx, &mut draw);
 
         let glyph_color = if self.pressable.click_state().disabled {
-            self.style.disabled_check_color
+            style.disabled_check_color
         } else {
-            self.style.check_color
+            style.check_color
         };
 
         if glyph_color.is_transparent() {
@@ -761,5 +966,84 @@ mod tests {
         let mut device = DeviceEventState::default();
         click_at(&mut device, &mut tree, [9.0, 9.0], env, &mut services);
         assert!(emitted.lock().expect("lock").is_empty());
+    }
+
+    #[test]
+    fn checkbox_inherits_provided_control_palette_and_respects_explicit_override() {
+        use std::path::Path;
+
+        use matcha_better_tree::provide::Provide;
+
+        use crate::model::{GenericFamily, TextEngine};
+
+        let setup_with_font = |view: &Provide<ControlPalette, Checkbox>| {
+            let env = FrameEnv::default();
+            let mut services = Services::new();
+            let font_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../matcha-web/src/assets/NotoSansJP-VF.ttf");
+            let engine = if let Ok(bytes) = std::fs::read(&font_path) {
+                let engine = TextEngine::empty();
+                assert!(engine.register_font_bytes(bytes) > 0);
+                assert!(engine.set_generic_family(GenericFamily::SansSerif, "Noto Sans JP"));
+                engine
+            } else {
+                TextEngine::new()
+            };
+            services.insert_resource(engine);
+            let mut tree = Tree::new();
+            tree.update(view, env, &mut services);
+            let _ = poll::poll(&mut tree, env, &mut services);
+            layout::layout(&mut tree, Bounds::xy(180.0, 24.0), env, &mut services);
+            (tree, services, env)
+        };
+
+        let dark = ControlPalette::dark();
+        let light = ControlPalette::light();
+
+        let make_inherited = || Checkbox::new(false).text("Enable notifications");
+        let (mut tree, mut services, env) = setup_with_font(&Provide::new(dark, make_inherited()));
+        let dark_textures: Vec<_> = render::render(&mut tree, env, &mut services)
+            .expect("dark")
+            .phases[0]
+            .objects
+            .iter()
+            .map(|o| o.texture)
+            .collect();
+        assert_eq!(dark_textures.len(), 3);
+
+        tree.update(&Provide::new(light, make_inherited()), env, &mut services);
+        let _ = poll::poll(&mut tree, env, &mut services);
+        let light_textures: Vec<_> = render::render(&mut tree, env, &mut services)
+            .expect("light")
+            .phases[0]
+            .objects
+            .iter()
+            .map(|o| o.texture)
+            .collect();
+        assert_eq!(light_textures.len(), 3);
+        assert_ne!(light_textures[0], dark_textures[0], "box fill must update");
+        assert_ne!(light_textures[1], dark_textures[1], "box border must update");
+        assert_ne!(light_textures[2], dark_textures[2], "label text must update");
+
+        let make_explicit = || Checkbox::new(false).text("Enable notifications").palette(&dark);
+        let (mut ov_tree, mut ov_services, ov_env) =
+            setup_with_font(&Provide::new(light, make_explicit()));
+        let ov_1: Vec<_> = render::render(&mut ov_tree, ov_env, &mut ov_services)
+            .expect("ov1")
+            .phases[0]
+            .objects
+            .iter()
+            .map(|o| o.texture)
+            .collect();
+        ov_tree.update(&Provide::new(dark, make_explicit()), ov_env, &mut ov_services);
+        let _ = poll::poll(&mut ov_tree, ov_env, &mut ov_services);
+        let ov_2: Vec<_> = render::render(&mut ov_tree, ov_env, &mut ov_services)
+            .expect("ov2")
+            .phases[0]
+            .objects
+            .iter()
+            .map(|o| o.texture)
+            .collect();
+        assert_eq!(ov_1, ov_2, "explicit .palette() must override Provide");
     }
 }

@@ -6,6 +6,7 @@
 //! (single source of truth), emitting proposed index changes through [`Tabs::on_change`].
 //! Its retained `Widget` implementations stay private behind [`View::build`].
 
+use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
 
@@ -14,8 +15,8 @@ use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::tree::reconcile::DeclContext;
 use matcha_better_tree::widget::{
     AnyView, Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy,
-    InputEffect, LayoutEffect, MeasureChildren, MouseRay, Paint, PointerCapture, Presence,
-    Propagation, View, Widget, WidgetEvent,
+    InputEffect, LayoutEffect, MeasureChildren, MouseRay, Paint, PointerCapture, PollEffect,
+    PollInfo, Presence, Propagation, View, Widget, WidgetEvent,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -28,7 +29,10 @@ use crate::metrics::{
     EdgeInsets, sanitize_limit, sanitize_measured, sanitize_non_negative, sanitize_range,
 };
 use crate::model::resources::{has_positive_xy, solid_texture};
-use crate::model::{Color, CornerRadius, FontWeight, ShapeStyle, Text, TextStyle, TextWrap};
+use crate::model::{
+    Color, CornerRadius, FontWeight, ShapeStyle, TextAlign, TextEngine, TextStyle, TextVisual,
+    TextWrap,
+};
 
 use super::style::{
     ControlPalette, FOCUS_RING_WIDTH, control_text_style, paint_visual_at, resolve_axis_fit,
@@ -152,7 +156,7 @@ impl Tabs {
             bar: TabBar {
                 tabs: Vec::new(),
                 selected,
-                style: TabsStyle::default(),
+                explicit_style: None,
                 on_change: None,
             },
             panels: Vec::new(),
@@ -171,7 +175,10 @@ impl Tabs {
     #[must_use]
     pub fn tab_item(mut self, item: TabItem) -> Self {
         let index = self.panels.len();
-        self.bar.push_tab(index, item.label, item.disabled);
+        self.bar.tabs.push(TabHeader {
+            label: item.label,
+            disabled: item.disabled,
+        });
         self.panels.push(TabPanelSlot {
             index,
             content: item.content,
@@ -182,8 +189,7 @@ impl Tabs {
     /// Replaces the [`TabsStyle`].
     #[must_use]
     pub fn style(mut self, style: TabsStyle) -> Self {
-        self.bar.style = style;
-        self.bar.sync_label_styles();
+        self.bar.explicit_style = Some(style);
         self
     }
 
@@ -223,7 +229,7 @@ impl fmt::Debug for Tabs {
         f.debug_struct("Tabs")
             .field("selected", &self.bar.selected)
             .field("tab_count", &self.panels.len())
-            .field("style", &self.bar.style)
+            .field("explicit_style", &self.bar.explicit_style)
             .field("has_on_change", &self.bar.on_change.is_some())
             .field("key", &self.key)
             .field("label", &self.label)
@@ -247,7 +253,7 @@ impl View for Tabs {
 
     fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
         TabsWidget {
-            panel_padding: self.bar.style.panel_padding,
+            panel_padding: self.bar.panel_padding(),
         }
     }
 
@@ -269,8 +275,9 @@ impl Widget for TabsWidget {
     type V = Tabs;
 
     fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-        if self.panel_padding != view.bar.style.panel_padding {
-            self.panel_padding = view.bar.style.panel_padding;
+        let next_padding = view.bar.panel_padding();
+        if self.panel_padding != next_padding {
+            self.panel_padding = next_padding;
             Dirty::LAYOUT
         } else {
             Dirty::empty()
@@ -462,15 +469,16 @@ impl Widget for TabPanelSlotWidget {
     }
 }
 
+#[derive(Clone, PartialEq, Eq)]
 struct TabHeader {
-    label: Text,
+    label: String,
     disabled: bool,
 }
 
 struct TabBar {
     tabs: Vec<TabHeader>,
     selected: usize,
-    style: TabsStyle,
+    explicit_style: Option<TabsStyle>,
     on_change: Option<SharedCallback<usize>>,
 }
 
@@ -481,80 +489,29 @@ impl TabBar {
     }
 
     #[must_use]
-    fn resolved_label_style(&self, active: bool, disabled: bool) -> TextStyle {
-        if disabled {
-            self.style
-                .text_style
-                .clone()
-                .color(self.style.disabled_text_color)
-        } else if active {
-            self.style
-                .text_style
-                .clone()
-                .color(self.style.active_text_color)
-        } else {
-            self.style.text_style.clone()
-        }
-    }
-
-    fn restyle_tab(&mut self, index: usize, active: bool) {
-        let Some(disabled) = self.tabs.get(index).map(|tab| tab.disabled) else {
-            return;
-        };
-        let style = self.resolved_label_style(active, disabled);
-        if let Some(tab) = self.tabs.get_mut(index) {
-            let prev = std::mem::replace(&mut tab.label, Text::new(""));
-            tab.label = prev.style(style);
-        }
-    }
-
-    fn push_tab(&mut self, index: usize, label: String, disabled: bool) {
-        let prev_active = self.active_index();
-        let text = Text::new(label)
-            .wrap(TextWrap::NoWrap)
-            .key(index as u64);
-        self.tabs.push(TabHeader {
-            label: text,
-            disabled,
-        });
-        let new_active = self.active_index();
-        if prev_active != new_active
-            && let Some(prev_idx) = prev_active
-        {
-            self.restyle_tab(prev_idx, false);
-        }
-        self.restyle_tab(index, new_active == Some(index));
-    }
-
-    fn sync_label_styles(&mut self) {
-        let active = self.active_index();
-        for index in 0..self.tabs.len() {
-            self.restyle_tab(index, active == Some(index));
-        }
+    fn panel_padding(&self) -> EdgeInsets {
+        self.explicit_style
+            .as_ref()
+            .map_or_else(|| TabsStyle::default().panel_padding, |s| s.panel_padding)
     }
 }
 
 impl View for TabBar {
-    type ChildData = usize;
+    type ChildData = ();
 
     fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
         TabBarWidget {
-            tab_disabled: self.tabs.iter().map(|t| t.disabled).collect(),
+            tabs: self.tabs.clone(),
             selected: self.active_index(),
-            style: self.style.clone(),
+            explicit_style: self.explicit_style.clone(),
             on_change: self.on_change.clone(),
             tab_rects: Vec::new(),
+            font_version: None,
             hovered_tab: None,
             pressed_tab: None,
             pointer_inside_pressed: false,
             focus_presence: Presence::None,
             focus_reason: None,
-        }
-    }
-
-    fn children<'a>(&'a self, children: &mut DeclContext<'a, Self::ChildData>) {
-        for (index, tab) in self.tabs.iter().enumerate() {
-            children.child_with(&tab.label, index);
         }
     }
 }
@@ -564,6 +521,10 @@ struct TabRect {
     x: f32,
     width: f32,
     height: f32,
+    label_x: f32,
+    label_y: f32,
+    label_w: f32,
+    label_h: f32,
 }
 
 impl TabRect {
@@ -581,11 +542,12 @@ impl TabRect {
 }
 
 struct TabBarWidget {
-    tab_disabled: Vec<bool>,
+    tabs: Vec<TabHeader>,
     selected: Option<usize>,
-    style: TabsStyle,
+    explicit_style: Option<TabsStyle>,
     on_change: Option<SharedCallback<usize>>,
     tab_rects: Vec<TabRect>,
+    font_version: Option<(u64, u64)>,
     hovered_tab: Option<usize>,
     pressed_tab: Option<usize>,
     pointer_inside_pressed: bool,
@@ -594,22 +556,37 @@ struct TabBarWidget {
 }
 
 impl TabBarWidget {
-    #[inline]
     #[must_use]
-    fn gap(&self) -> f32 {
-        sanitize_non_negative(self.style.tab_gap)
+    fn layout_style(&self) -> Cow<'_, TabsStyle> {
+        match &self.explicit_style {
+            Some(style) => Cow::Borrowed(style),
+            None => Cow::Owned(TabsStyle::default()),
+        }
+    }
+
+    #[must_use]
+    fn resolve_style(&self, ctx: &mut Context<'_>) -> Cow<'_, TabsStyle> {
+        match &self.explicit_style {
+            Some(style) => Cow::Borrowed(style),
+            None => {
+                let palette = ctx
+                    .inherited::<ControlPalette>()
+                    .map_or_else(ControlPalette::default, |p| *p);
+                Cow::Owned(TabsStyle::from_palette(&palette))
+            }
+        }
     }
 
     #[inline]
     #[must_use]
     fn has_enabled_tab(&self) -> bool {
-        self.tab_disabled.iter().any(|&disabled| !disabled)
+        self.tabs.iter().any(|tab| !tab.disabled)
     }
 
     #[inline]
     #[must_use]
     fn is_enabled(&self, index: usize) -> bool {
-        self.tab_disabled.get(index).is_some_and(|&disabled| !disabled)
+        self.tabs.get(index).is_some_and(|tab| !tab.disabled)
     }
 
     #[inline]
@@ -644,17 +621,17 @@ impl TabBarWidget {
 
     #[must_use]
     fn first_enabled(&self) -> Option<usize> {
-        self.tab_disabled.iter().position(|&disabled| !disabled)
+        self.tabs.iter().position(|tab| !tab.disabled)
     }
 
     #[must_use]
     fn last_enabled(&self) -> Option<usize> {
-        self.tab_disabled.iter().rposition(|&disabled| !disabled)
+        self.tabs.iter().rposition(|tab| !tab.disabled)
     }
 
     #[must_use]
     fn next_enabled(&self, from: usize) -> Option<usize> {
-        let len = self.tab_disabled.len();
+        let len = self.tabs.len();
         if len == 0 {
             return None;
         }
@@ -670,7 +647,7 @@ impl TabBarWidget {
 
     #[must_use]
     fn prev_enabled(&self, from: usize) -> Option<usize> {
-        let len = self.tab_disabled.len();
+        let len = self.tabs.len();
         if len == 0 {
             return None;
         }
@@ -828,20 +805,36 @@ impl Widget for TabBarWidget {
     type V = TabBar;
 
     fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-        let next_disabled: Vec<bool> = view.tabs.iter().map(|t| t.disabled).collect();
         let next_selected = view.active_index();
+        let prev_layout = self.layout_style();
+        let next_layout = match &view.explicit_style {
+            Some(style) => Cow::Borrowed(style),
+            None => Cow::Owned(TabsStyle::default()),
+        };
 
-        let layout_changed = self.style.tab_padding != view.style.tab_padding
-            || sanitize_non_negative(self.style.tab_gap)
-                != sanitize_non_negative(view.style.tab_gap)
-            || self.tab_disabled.len() != next_disabled.len();
-        let render_changed = self.selected != next_selected
-            || self.tab_disabled != next_disabled
-            || self.style != view.style;
+        let labels_changed = self.tabs.len() != view.tabs.len()
+            || self
+                .tabs
+                .iter()
+                .zip(&view.tabs)
+                .any(|(a, b)| a.label != b.label);
+        let text_metrics_changed =
+            !text_style_same_layout(&prev_layout.text_style, &next_layout.text_style);
+        let layout_changed = prev_layout.tab_padding != next_layout.tab_padding
+            || sanitize_non_negative(prev_layout.tab_gap)
+                != sanitize_non_negative(next_layout.tab_gap)
+            || sanitize_non_negative(prev_layout.indicator_height)
+                != sanitize_non_negative(next_layout.indicator_height)
+            || labels_changed
+            || text_metrics_changed;
+        let render_changed = layout_changed
+            || self.selected != next_selected
+            || self.tabs != view.tabs
+            || self.explicit_style != view.explicit_style;
 
-        self.tab_disabled = next_disabled;
+        self.tabs = view.tabs.clone();
         self.selected = next_selected;
-        self.style = view.style.clone();
+        self.explicit_style = view.explicit_style.clone();
         self.on_change = view.on_change.clone();
 
         if let Some(pressed) = self.pressed_tab
@@ -864,6 +857,25 @@ impl Widget for TabBarWidget {
             dirty |= Dirty::RENDER;
         }
         dirty
+    }
+
+    fn poll(&mut self, info: PollInfo, ctx: &mut Context<'_>) -> PollEffect {
+        let mut effect = info.phase.default_effect();
+        if !self.tabs.is_empty()
+            && let Some(engine) = ctx.resource::<TextEngine>()
+        {
+            let version = engine.version();
+            if self.font_version.is_some() && self.font_version != Some(version) {
+                self.font_version = Some(version);
+                match &mut effect {
+                    PollEffect::Keep { dirty, .. } | PollEffect::Enter { dirty, .. } => {
+                        *dirty |= Dirty::LAYOUT | Dirty::RENDER;
+                    }
+                    PollEffect::FinishExit => {}
+                }
+            }
+        }
+        effect
     }
 
     fn input(
@@ -941,77 +953,70 @@ impl Widget for TabBarWidget {
 
     fn measure(
         &self,
-        constraints: Constraints,
-        mut children: MeasureChildren<'_, usize>,
+        _constraints: Constraints,
+        _children: MeasureChildren<'_, ()>,
         ctx: &mut Context<'_>,
     ) -> Measured {
-        if children.is_empty() {
+        if self.tabs.is_empty() {
             return Measured::exact(Bounds::default());
         }
 
-        let pad = self.style.tab_padding;
-        let gap = self.gap();
-        let cy_max = sanitize_limit(constraints.y[1]);
-        let label_y_max = if cy_max.is_finite() {
-            (cy_max - pad.vertical()).max(0.0)
-        } else {
-            Constraints::UNBOUNDED
-        };
-        let label_constraints = Constraints::new(
-            [0.0, Constraints::UNBOUNDED],
-            [0.0, label_y_max],
-            constraints.z,
-        );
+        let style = self.layout_style();
+        let pad = style.tab_padding;
+        let gap = sanitize_non_negative(style.tab_gap);
+        let engine = ctx.get_or_init_resource(TextEngine::new);
 
-        let mut count: usize = 0;
-        let mut total_min_x = 0.0_f32;
-        let mut total_pref_x = 0.0_f32;
+        let mut total_x = 0.0_f32;
         let mut max_label_h = 0.0_f32;
-        let mut max_z = 0.0_f32;
 
-        children.for_each(|_, mut child| {
-            let m = child.measure(label_constraints, ctx);
-            if count > 0 {
-                total_min_x += gap;
-                total_pref_x += gap;
+        for (index, tab) in self.tabs.iter().enumerate() {
+            let sz = measure_nowrap_text(&engine, &tab.label, &style.text_style);
+            if index > 0 {
+                total_x += gap;
             }
-            total_min_x += m.min.x + pad.horizontal();
-            total_pref_x += m.preferred.x + pad.horizontal();
-            max_label_h = max_label_h.max(m.preferred.y);
-            max_z = max_z.max(m.preferred.z);
-            count += 1;
-        });
+            total_x += sz.x + pad.horizontal();
+            max_label_h = max_label_h.max(sz.y);
+        }
 
         let bar_h = (max_label_h + pad.vertical())
-            .max(sanitize_non_negative(self.style.indicator_height));
+            .max(sanitize_non_negative(style.indicator_height));
         sanitize_measured(
-            Bounds::new(total_min_x, bar_h, max_z),
-            Bounds::new(total_pref_x, bar_h, max_z),
-            Bounds::new(Constraints::UNBOUNDED, bar_h, max_z),
+            Bounds::xy(total_x, bar_h),
+            Bounds::xy(total_x, bar_h),
+            Bounds::xy(Constraints::UNBOUNDED, bar_h),
         )
     }
 
     fn layout(
         &mut self,
         bounds: Bounds,
-        mut children: Children<'_, usize>,
+        _children: Children<'_, ()>,
         ctx: &mut Context<'_>,
     ) -> LayoutEffect {
-        let pad = self.style.tab_padding;
-        let gap = self.gap();
+        let style = self.layout_style();
+        let pad = style.tab_padding;
+        let gap = sanitize_non_negative(style.tab_gap);
         let avail_w = bounds.x.max(0.0);
         let avail_h = bounds.y.max(0.0);
         let inner_h = (avail_h - pad.vertical()).max(0.0);
-        let label_constraints = Constraints::new(
-            [0.0, Constraints::UNBOUNDED],
-            [0.0, inner_h],
-            [0.0, bounds.z.max(0.0)],
-        );
 
-        let mut label_sizes: Vec<Measured> = Vec::with_capacity(children.len());
-        children.for_each(|_, mut child| {
-            label_sizes.push(child.measure(label_constraints, ctx));
-        });
+        let (label_sizes, next_font_version): (Vec<Bounds>, Option<(u64, u64)>) =
+            if self.tabs.is_empty() {
+                (Vec::new(), None)
+            } else {
+                let engine = ctx.get_or_init_resource(TextEngine::new);
+                let ver = Some(engine.version());
+                let sizes = self
+                    .tabs
+                    .iter()
+                    .map(|tab| measure_nowrap_text(&engine, &tab.label, &style.text_style))
+                    .collect();
+                (sizes, ver)
+            };
+        drop(style);
+        if let Some(ver) = next_font_version {
+            self.font_version = Some(ver);
+        }
 
         let count = label_sizes.len();
         let total_gaps = if count > 1 {
@@ -1019,10 +1024,7 @@ impl Widget for TabBarWidget {
         } else {
             0.0
         };
-        let total_pref: f32 = label_sizes
-            .iter()
-            .map(|m| m.preferred.x + pad.horizontal())
-            .sum();
+        let total_pref: f32 = label_sizes.iter().map(|sz| sz.x + pad.horizontal()).sum();
         let scale = if total_pref > 0.0 && total_pref + total_gaps > avail_w {
             ((avail_w - total_gaps).max(0.0) / total_pref).clamp(0.0, 1.0)
         } else {
@@ -1031,36 +1033,26 @@ impl Widget for TabBarWidget {
 
         let mut next_rects = Vec::with_capacity(count);
         let mut cursor_x = 0.0_f32;
-        let mut idx = 0_usize;
 
-        children.for_each(|_, mut child| {
-            let Some(m) = label_sizes.get(idx).copied() else {
-                return;
-            };
-            let tab_w = ((m.preferred.x + pad.horizontal()) * scale).max(0.0);
+        for sz in label_sizes {
+            let tab_w = ((sz.x + pad.horizontal()) * scale).max(0.0);
+            let label_avail_w = (tab_w - pad.horizontal()).max(0.0);
+            let lw = resolve_axis_fit(label_avail_w, sz.x, sz.x);
+            let lh = resolve_axis_fit(inner_h, sz.y, sz.y);
+            let lx = cursor_x + pad.left() + ((label_avail_w - lw) * 0.5).max(0.0);
+            let ly = ((avail_h - lh) * 0.5).max(0.0);
+
             next_rects.push(TabRect {
                 x: cursor_x,
                 width: tab_w,
                 height: avail_h,
+                label_x: lx,
+                label_y: ly,
+                label_w: lw,
+                label_h: lh,
             });
-
-            let label_avail_w = (tab_w - pad.horizontal()).max(0.0);
-            let lw = resolve_axis_fit(label_avail_w, m.min.x, m.max.x);
-            let lh = resolve_axis_fit(inner_h, m.min.y, m.max.y);
-            let lx = cursor_x + pad.left() + ((label_avail_w - lw) * 0.5).max(0.0);
-            let ly = ((avail_h - lh) * 0.5).max(0.0);
-
-            child.layout(
-                Position {
-                    bounds: Bounds::new(lw, lh, m.preferred.z),
-                    affine: Matrix4::new_translation(&Vector3::new(lx, ly, 0.0)),
-                },
-                ctx,
-            );
-
             cursor_x += tab_w + gap;
-            idx += 1;
-        });
+        }
 
         if self.tab_rects != next_rects {
             self.tab_rects = next_rects;
@@ -1076,12 +1068,14 @@ impl Widget for TabBarWidget {
             return draw;
         }
 
-        if !self.style.bar_bg.is_transparent() {
-            let bg = ShapeStyle::rect().fill(self.style.bar_bg);
+        let style = self.resolve_style(ctx);
+
+        if !style.bar_bg.is_transparent() {
+            let bg = ShapeStyle::rect().fill(style.bar_bg);
             paint_visual_at(&bg, bounds, [0.0, 0.0], ctx, &mut draw);
         }
 
-        if !self.style.bar_border.is_transparent() && bounds.y >= TAB_BAR_HAIRLINE_HEIGHT {
+        if !style.bar_border.is_transparent() && bounds.y >= TAB_BAR_HAIRLINE_HEIGHT {
             let border_y = (bounds.y - TAB_BAR_HAIRLINE_HEIGHT).max(0.0);
             let transform = Matrix4::new_translation(&Vector3::new(0.0, border_y, 0.0))
                 * Matrix4::new_nonuniform_scaling(&Vector3::new(
@@ -1091,7 +1085,7 @@ impl Widget for TabBarWidget {
                 ));
             draw.color.push(Paint {
                 mesh: unit_quad(),
-                texture: solid_texture(self.style.bar_border, ctx),
+                texture: solid_texture(style.bar_border, ctx),
                 transform,
                 opacity: 1.0,
                 mask: None,
@@ -1100,7 +1094,7 @@ impl Widget for TabBarWidget {
         }
 
         let focus_visible = self.focus_visible();
-        let indicator_h = sanitize_non_negative(self.style.indicator_height).min(bounds.y);
+        let indicator_h = sanitize_non_negative(style.indicator_height).min(bounds.y);
 
         for (index, rect) in self.tab_rects.iter().enumerate() {
             if rect.width <= 0.0 || rect.height <= 0.0 {
@@ -1110,7 +1104,7 @@ impl Widget for TabBarWidget {
             let is_active = self.selected == Some(index);
             let is_hovered = !disabled && self.hovered_tab == Some(index);
 
-            if is_hovered && !self.style.hover_bg.is_transparent() {
+            if is_hovered && !style.hover_bg.is_transparent() {
                 let hover_h = (rect.height - TAB_BAR_HAIRLINE_HEIGHT).max(0.0);
                 if hover_h > 0.0 {
                     let hover_shape = ShapeStyle::rounded_corners(CornerRadius::new(
@@ -1119,7 +1113,7 @@ impl Widget for TabBarWidget {
                         0.0,
                         0.0,
                     ))
-                    .fill(self.style.hover_bg);
+                    .fill(style.hover_bg);
                     paint_visual_at(
                         &hover_shape,
                         Bounds::xy(rect.width, hover_h),
@@ -1130,13 +1124,13 @@ impl Widget for TabBarWidget {
                 }
             }
 
-            if is_active && indicator_h > 0.0 && !self.style.indicator_color.is_transparent() {
+            if is_active && indicator_h > 0.0 && !style.indicator_color.is_transparent() {
                 let ind_y = (rect.height - indicator_h).max(0.0);
                 let transform = Matrix4::new_translation(&Vector3::new(rect.x, ind_y, 0.0))
                     * Matrix4::new_nonuniform_scaling(&Vector3::new(rect.width, indicator_h, 1.0));
                 draw.color.push(Paint {
                     mesh: unit_quad(),
-                    texture: solid_texture(self.style.indicator_color, ctx),
+                    texture: solid_texture(style.indicator_color, ctx),
                     transform,
                     opacity: 1.0,
                     mask: None,
@@ -1144,9 +1138,9 @@ impl Widget for TabBarWidget {
                 });
             }
 
-            if is_active && focus_visible && !self.style.focus_ring_color.is_transparent() {
+            if is_active && focus_visible && !style.focus_ring_color.is_transparent() {
                 let ring = ShapeStyle::rounded(TAB_FOCUS_RING_RADIUS)
-                    .stroke(FOCUS_RING_WIDTH, self.style.focus_ring_color);
+                    .stroke(FOCUS_RING_WIDTH, style.focus_ring_color);
                 paint_visual_at(
                     &ring,
                     Bounds::xy(rect.width, rect.height),
@@ -1155,10 +1149,61 @@ impl Widget for TabBarWidget {
                     &mut draw,
                 );
             }
+
+            if let Some(tab) = self.tabs.get(index)
+                && !tab.label.is_empty()
+                && rect.label_w > 0.0
+                && rect.label_h > 0.0
+            {
+                let label_style = resolved_tab_label_style(&style, is_active, disabled);
+                let visual = TextVisual::new(&tab.label)
+                    .style(label_style)
+                    .wrap(TextWrap::NoWrap);
+                paint_visual_at(
+                    &visual,
+                    Bounds::xy(rect.label_w, rect.label_h),
+                    [rect.label_x, rect.label_y],
+                    ctx,
+                    &mut draw,
+                );
+            }
         }
 
         draw
     }
+}
+
+#[must_use]
+fn resolved_tab_label_style(style: &TabsStyle, active: bool, disabled: bool) -> TextStyle {
+    if disabled {
+        style.text_style.clone().color(style.disabled_text_color)
+    } else if active {
+        style.text_style.clone().color(style.active_text_color)
+    } else {
+        style.text_style.clone()
+    }
+}
+
+#[must_use]
+fn measure_nowrap_text(engine: &TextEngine, text: &str, style: &TextStyle) -> Bounds {
+    if text.is_empty() {
+        return Bounds::default();
+    }
+    let mut layout = engine.shape_plain(text, style);
+    layout.break_lines(None, TextAlign::Start, None);
+    let [w, h] = layout.size();
+    Bounds::xy(sanitize_non_negative(w), sanitize_non_negative(h))
+}
+
+#[must_use]
+fn text_style_same_layout(a: &TextStyle, b: &TextStyle) -> bool {
+    a.family() == b.family()
+        && a.fallback_families() == b.fallback_families()
+        && a.size().to_bits() == b.size().to_bits()
+        && a.weight() == b.weight()
+        && a.style() == b.style()
+        && a.height() == b.height()
+        && a.spacing().to_bits() == b.spacing().to_bits()
 }
 
 #[cfg(test)]
@@ -1170,6 +1215,7 @@ mod tests {
 
     use matcha_better_tree::env::FrameEnv;
     use matcha_better_tree::pass::{input, layout, poll, render};
+    use matcha_better_tree::provide::Provide;
     use matcha_better_tree::services::Services;
     use matcha_better_tree::tree::Tree;
     use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
@@ -1177,6 +1223,8 @@ mod tests {
         Code, DeviceEventData, DeviceEventState, ElementState, Key, KeyInput, KeyboardState,
         Location, Modifiers, MouseInput, NamedKey,
     };
+
+    use crate::model::Text;
 
     #[derive(Clone)]
     struct FixedPanel {
@@ -1630,5 +1678,98 @@ mod tests {
         let m = observed.lock().expect("probe lock").expect("measured");
         // Natural height = tab bar (~34px) + panel (70px) + panel padding (24px) << 1000px.
         assert!(m.preferred.y > 94.0 && m.preferred.y < 200.0);
+    }
+
+    fn scene_textures(scene: &render_interface::Scene) -> Vec<render_interface::TextureId> {
+        scene
+            .phases
+            .iter()
+            .flat_map(|p| p.objects.iter().map(|o| o.texture))
+            .collect()
+    }
+
+    #[test]
+    fn tabs_inherits_provided_palette_switches_live_and_respects_explicit_override() {
+        let bounds = Bounds::xy(360.0, 160.0);
+        let env = FrameEnv::default();
+        let mut services = Services::new();
+        let dark = ControlPalette::dark();
+        let light = ControlPalette::light();
+        let probe = ControlPalette {
+            surface_subtle: Color::TRANSPARENT,
+            border: Color::TRANSPARENT,
+            accent: Color::TRANSPARENT,
+            ..light
+        };
+
+        let make_inherited = |palette: ControlPalette| {
+            Provide::new(
+                palette,
+                Tabs::new(0)
+                    .tab("Overview", crate::layout::Empty::new())
+                    .tab("Settings", crate::layout::Empty::new()),
+            )
+        };
+
+        let mut tree = Tree::new();
+        tree.update(&make_inherited(dark), env, &mut services);
+        let _ = poll::poll(&mut tree, env, &mut services);
+        layout::layout(&mut tree, bounds, env, &mut services);
+        let dark_tex = scene_textures(&render::render(&mut tree, env, &mut services).expect("dark"));
+        assert!(!dark_tex.is_empty());
+
+        // Equal Provide preserves cached draw textures without spurious invalidation.
+        tree.update(&make_inherited(dark), env, &mut services);
+        let _ = poll::poll(&mut tree, env, &mut services);
+        layout::layout(&mut tree, bounds, env, &mut services);
+        assert_eq!(
+            dark_tex,
+            scene_textures(&render::render(&mut tree, env, &mut services).expect("dark eq"))
+        );
+
+        // Live switch Dark -> Light invalidates and re-renders bar chrome and tab labels.
+        tree.update(&make_inherited(light), env, &mut services);
+        let _ = poll::poll(&mut tree, env, &mut services);
+        layout::layout(&mut tree, bounds, env, &mut services);
+        let light_tex =
+            scene_textures(&render::render(&mut tree, env, &mut services).expect("light"));
+        assert_eq!(light_tex.len(), dark_tex.len());
+        assert_ne!(light_tex, dark_tex);
+
+        // Transparent probe palette proves inherited palette colors are actually applied.
+        tree.update(&make_inherited(probe), env, &mut services);
+        let _ = poll::poll(&mut tree, env, &mut services);
+        layout::layout(&mut tree, bounds, env, &mut services);
+        let probe_tex =
+            scene_textures(&render::render(&mut tree, env, &mut services).expect("probe"));
+        assert_eq!(probe_tex.len() + 3, dark_tex.len());
+
+        // Explicit .palette(&dark) inside Provide(probe) keeps all dark chrome objects
+        // and does NOT re-render when outer Provide flips probe -> light.
+        let make_explicit = |outer: ControlPalette| {
+            Provide::new(
+                outer,
+                Tabs::new(0)
+                    .palette(&dark)
+                    .tab("Overview", crate::layout::Empty::new())
+                    .tab("Settings", crate::layout::Empty::new()),
+            )
+        };
+        let mut explicit_tree = Tree::new();
+        explicit_tree.update(&make_explicit(probe), env, &mut services);
+        let _ = poll::poll(&mut explicit_tree, env, &mut services);
+        layout::layout(&mut explicit_tree, bounds, env, &mut services);
+        let explicit_tex_1 = scene_textures(
+            &render::render(&mut explicit_tree, env, &mut services).expect("explicit probe"),
+        );
+        assert_eq!(explicit_tex_1.len(), dark_tex.len());
+
+        explicit_tree.update(&make_explicit(light), env, &mut services);
+        let _ = poll::poll(&mut explicit_tree, env, &mut services);
+        layout::layout(&mut explicit_tree, bounds, env, &mut services);
+        let explicit_tex_2 = scene_textures(
+            &render::render(&mut explicit_tree, env, &mut services).expect("explicit light"),
+        );
+        assert_eq!(explicit_tex_1, explicit_tex_2);
     }
 }

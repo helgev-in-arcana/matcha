@@ -6,6 +6,7 @@
 //! padding; when `open` is `false`, the content view is unmounted cleanly. Its retained
 //! `Widget` implementations stay private behind [`View::build`].
 
+use std::borrow::Cow;
 use std::fmt;
 use std::marker::PhantomData;
 use std::sync::Arc;
@@ -15,7 +16,8 @@ use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::tree::reconcile::DeclContext;
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, HitPolicy, InputEffect,
-    LayoutEffect, MeasureChildren, MouseRay, Paint, View, Widget, WidgetEvent,
+    LayoutEffect, MeasureChildren, MouseRay, Paint, PollEffect, PollInfo, View, Widget,
+    WidgetEvent,
 };
 use nalgebra::{Matrix4, Vector3};
 use render_interface::Vertex;
@@ -26,7 +28,8 @@ use crate::metrics::{
 };
 use crate::model::resources::{has_positive_xy, mesh_from_triangles, solid_texture};
 use crate::model::{
-    Color, CornerRadius, FontWeight, PaintSink, ShapeStyle, Text, TextStyle, Visual,
+    Color, CornerRadius, FontWeight, PaintSink, ShapeStyle, TextAlign, TextEngine, TextStyle,
+    TextVisual, TextWrap, Visual,
 };
 
 use super::style::{
@@ -108,14 +111,12 @@ impl<C: View> Collapsible<C> {
     /// Creates a controlled `Collapsible` section with `title`, `open` state, and `content`.
     #[must_use]
     pub fn new(title: impl Into<String>, open: bool, content: C) -> Self {
-        let style = CollapsibleStyle::default();
-        let text = Text::new(title).style(style.text_style.clone());
         Self {
             header: CollapsibleHeader {
-                title: text,
+                title: title.into(),
                 open,
                 disabled: false,
-                style,
+                explicit_style: None,
                 on_toggle: None,
             },
             content,
@@ -128,15 +129,13 @@ impl<C: View> Collapsible<C> {
     #[must_use]
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.header.disabled = disabled;
-        self.header.sync_title_style();
         self
     }
 
     /// Replaces the [`CollapsibleStyle`].
     #[must_use]
     pub fn style(mut self, style: CollapsibleStyle) -> Self {
-        self.header.style = style;
-        self.header.sync_title_style();
+        self.header.explicit_style = Some(style);
         self
     }
 
@@ -176,7 +175,7 @@ impl<C: View> fmt::Debug for Collapsible<C> {
         f.debug_struct("Collapsible")
             .field("open", &self.header.open)
             .field("disabled", &self.header.disabled)
-            .field("style", &self.header.style)
+            .field("explicit_style", &self.header.explicit_style)
             .field("has_on_toggle", &self.header.on_toggle.is_some())
             .field("key", &self.key)
             .field("label", &self.label)
@@ -200,11 +199,7 @@ impl<C: View> View for Collapsible<C> {
 
     fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
         CollapsibleWidget::<C> {
-            background: self.header.style.background,
-            border_width: self.header.style.border_width,
-            border_color: self.header.style.border_color,
-            radius: self.header.style.radius,
-            content_padding: self.header.style.content_padding,
+            explicit_style: self.header.explicit_style.clone(),
             _marker: PhantomData,
         }
     }
@@ -218,41 +213,55 @@ impl<C: View> View for Collapsible<C> {
 }
 
 struct CollapsibleWidget<C: View> {
-    background: Color,
-    border_width: f32,
-    border_color: Color,
-    radius: CornerRadius,
-    content_padding: EdgeInsets,
+    explicit_style: Option<CollapsibleStyle>,
     _marker: PhantomData<fn() -> C>,
 }
 
 impl<C: View> CollapsibleWidget<C> {
-    fn surface_shape(&self) -> ShapeStyle {
-        let mut shape = ShapeStyle::rounded_corners(self.radius).fill(self.background);
-        let bw = sanitize_non_negative(self.border_width);
-        if bw > 0.0 && !self.border_color.is_transparent() {
-            shape = shape.stroke(bw, self.border_color);
-        }
-        shape
+    #[must_use]
+    fn content_padding(&self) -> EdgeInsets {
+        self.explicit_style.as_ref().map_or_else(
+            || CollapsibleStyle::default().content_padding,
+            |s| s.content_padding,
+        )
     }
+
+    #[must_use]
+    fn resolve_style(&self, ctx: &mut Context<'_>) -> Cow<'_, CollapsibleStyle> {
+        match &self.explicit_style {
+            Some(style) => Cow::Borrowed(style),
+            None => {
+                let palette = ctx
+                    .inherited::<ControlPalette>()
+                    .map_or_else(ControlPalette::default, |p| *p);
+                Cow::Owned(CollapsibleStyle::from_palette(&palette))
+            }
+        }
+    }
+}
+
+fn surface_shape(style: &CollapsibleStyle) -> ShapeStyle {
+    let mut shape = ShapeStyle::rounded_corners(style.radius).fill(style.background);
+    let bw = sanitize_non_negative(style.border_width);
+    if bw > 0.0 && !style.border_color.is_transparent() {
+        shape = shape.stroke(bw, style.border_color);
+    }
+    shape
 }
 
 impl<C: View> Widget for CollapsibleWidget<C> {
     type V = Collapsible<C>;
 
     fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-        let style = &view.header.style;
-        let layout_changed = self.content_padding != style.content_padding;
-        let render_changed = self.background != style.background
-            || sanitize_non_negative(self.border_width) != sanitize_non_negative(style.border_width)
-            || self.border_color != style.border_color
-            || self.radius != style.radius;
+        let prev_padding = self.content_padding();
+        let next_padding = view.header.explicit_style.as_ref().map_or_else(
+            || CollapsibleStyle::default().content_padding,
+            |s| s.content_padding,
+        );
+        let layout_changed = prev_padding != next_padding;
+        let render_changed = self.explicit_style != view.header.explicit_style;
 
-        self.background = style.background;
-        self.border_width = style.border_width;
-        self.border_color = style.border_color;
-        self.radius = style.radius;
-        self.content_padding = style.content_padding;
+        self.explicit_style = view.header.explicit_style.clone();
 
         let mut dirty = Dirty::empty();
         if layout_changed {
@@ -277,6 +286,7 @@ impl<C: View> Widget for CollapsibleWidget<C> {
         let [cx_min, cx_max] = sanitize_range(constraints.x);
         let cy_max = sanitize_limit(constraints.y[1]);
         let header_constraints = Constraints::new([cx_min, cx_max], [0.0, cy_max], constraints.z);
+        let content_padding = self.content_padding();
 
         let mut header_m = Measured::default();
         let mut content_m = None;
@@ -292,10 +302,9 @@ impl<C: View> Widget for CollapsibleWidget<C> {
                 };
                 let content_outer =
                     Constraints::new([cx_min, cx_max], [0.0, rem_y_max], constraints.z);
-                let content_inner = self.content_padding.deflate_constraints(content_outer);
+                let content_inner = content_padding.deflate_constraints(content_outer);
                 content_m = Some(
-                    self.content_padding
-                        .inflate_measured(child.measure(content_inner, ctx)),
+                    content_padding.inflate_measured(child.measure(content_inner, ctx)),
                 );
             }
             _ => {}
@@ -341,6 +350,7 @@ impl<C: View> Widget for CollapsibleWidget<C> {
         let avail_h = bounds.y.max(0.0);
         let z_range = [0.0, bounds.z.max(0.0)];
         let header_constraints = Constraints::new([0.0, avail_w], [0.0, avail_h], z_range);
+        let content_padding = self.content_padding();
 
         let mut header_h = 0.0;
         children.for_each(|&role, mut child| match role {
@@ -357,12 +367,10 @@ impl<C: View> Widget for CollapsibleWidget<C> {
             }
             CHILD_CONTENT => {
                 let rem_h = (avail_h - header_h).max(0.0);
-                let inner = self
-                    .content_padding
-                    .deflate_bounds(Bounds::new(avail_w, rem_h, bounds.z));
+                let inner = content_padding.deflate_bounds(Bounds::new(avail_w, rem_h, bounds.z));
                 let affine = Matrix4::new_translation(&Vector3::new(
-                    self.content_padding.left(),
-                    header_h + self.content_padding.top(),
+                    content_padding.left(),
+                    header_h + content_padding.top(),
                     0.0,
                 ));
                 child.layout(
@@ -383,33 +391,18 @@ impl<C: View> Widget for CollapsibleWidget<C> {
         if !has_positive_xy(bounds) {
             return draw;
         }
-        self.surface_shape()
-            .paint(bounds, ctx, &mut PaintSink::new(&mut draw));
+        let style = self.resolve_style(ctx);
+        surface_shape(&style).paint(bounds, ctx, &mut PaintSink::new(&mut draw));
         draw
     }
 }
 
 struct CollapsibleHeader {
-    title: Text,
+    title: String,
     open: bool,
     disabled: bool,
-    style: CollapsibleStyle,
+    explicit_style: Option<CollapsibleStyle>,
     on_toggle: Option<SharedCallback<bool>>,
-}
-
-impl CollapsibleHeader {
-    fn sync_title_style(&mut self) {
-        let resolved = if self.disabled {
-            self.style
-                .text_style
-                .clone()
-                .color(self.style.disabled_text_color)
-        } else {
-            self.style.text_style.clone()
-        };
-        let prev = std::mem::replace(&mut self.title, Text::new(""));
-        self.title = prev.style(resolved);
-    }
 }
 
 impl View for CollapsibleHeader {
@@ -417,34 +410,57 @@ impl View for CollapsibleHeader {
 
     fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
         CollapsibleHeaderWidget {
+            title: self.title.clone(),
             open: self.open,
-            style: self.style.clone(),
+            explicit_style: self.explicit_style.clone(),
             pressable: PressableState::new(self.disabled),
             on_toggle: self.on_toggle.clone(),
+            title_rect: None,
+            font_version: None,
         }
-    }
-
-    fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
-        children.child(&self.title);
     }
 }
 
 struct CollapsibleHeaderWidget {
+    title: String,
     open: bool,
-    style: CollapsibleStyle,
+    explicit_style: Option<CollapsibleStyle>,
     pressable: PressableState,
     on_toggle: Option<SharedCallback<bool>>,
+    title_rect: Option<[f32; 4]>,
+    font_version: Option<(u64, u64)>,
 }
 
 impl CollapsibleHeaderWidget {
-    fn header_corners(&self, inset: f32) -> CornerRadius {
-        let tl = (self.style.radius.top_left() - inset).max(0.0);
-        let tr = (self.style.radius.top_right() - inset).max(0.0);
+    #[must_use]
+    fn layout_style(&self) -> Cow<'_, CollapsibleStyle> {
+        match &self.explicit_style {
+            Some(style) => Cow::Borrowed(style),
+            None => Cow::Owned(CollapsibleStyle::default()),
+        }
+    }
+
+    #[must_use]
+    fn resolve_style(&self, ctx: &mut Context<'_>) -> Cow<'_, CollapsibleStyle> {
+        match &self.explicit_style {
+            Some(style) => Cow::Borrowed(style),
+            None => {
+                let palette = ctx
+                    .inherited::<ControlPalette>()
+                    .map_or_else(ControlPalette::default, |p| *p);
+                Cow::Owned(CollapsibleStyle::from_palette(&palette))
+            }
+        }
+    }
+
+    fn header_corners(&self, style: &CollapsibleStyle, inset: f32) -> CornerRadius {
+        let tl = (style.radius.top_left() - inset).max(0.0);
+        let tr = (style.radius.top_right() - inset).max(0.0);
         if self.open {
             CornerRadius::new(tl, tr, 0.0, 0.0)
         } else {
-            let br = (self.style.radius.bottom_right() - inset).max(0.0);
-            let bl = (self.style.radius.bottom_left() - inset).max(0.0);
+            let br = (style.radius.bottom_right() - inset).max(0.0);
+            let bl = (style.radius.bottom_left() - inset).max(0.0);
             CornerRadius::new(tl, tr, br, bl)
         }
     }
@@ -454,11 +470,21 @@ impl Widget for CollapsibleHeaderWidget {
     type V = CollapsibleHeader;
 
     fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-        let layout_changed = self.style.header_padding != view.style.header_padding;
-        let render_changed = self.open != view.open || self.style != view.style;
+        let prev_layout = self.layout_style();
+        let next_layout = match &view.explicit_style {
+            Some(style) => Cow::Borrowed(style),
+            None => Cow::Owned(CollapsibleStyle::default()),
+        };
+        let layout_changed = self.title != view.title
+            || prev_layout.header_padding != next_layout.header_padding
+            || !text_style_same_layout(&prev_layout.text_style, &next_layout.text_style);
+        let render_changed = layout_changed
+            || self.open != view.open
+            || self.explicit_style != view.explicit_style;
 
+        self.title = view.title.clone();
         self.open = view.open;
-        self.style = view.style.clone();
+        self.explicit_style = view.explicit_style.clone();
         self.on_toggle = view.on_toggle.clone();
 
         let mut dirty = self.pressable.set_disabled(view.disabled);
@@ -469,6 +495,25 @@ impl Widget for CollapsibleHeaderWidget {
             dirty |= Dirty::RENDER;
         }
         dirty
+    }
+
+    fn poll(&mut self, info: PollInfo, ctx: &mut Context<'_>) -> PollEffect {
+        let mut effect = info.phase.default_effect();
+        if !self.title.is_empty()
+            && let Some(engine) = ctx.resource::<TextEngine>()
+        {
+            let version = engine.version();
+            if self.font_version.is_some() && self.font_version != Some(version) {
+                self.font_version = Some(version);
+                match &mut effect {
+                    PollEffect::Keep { dirty, .. } | PollEffect::Enter { dirty, .. } => {
+                        *dirty |= Dirty::LAYOUT | Dirty::RENDER;
+                    }
+                    PollEffect::FinishExit => {}
+                }
+            }
+        }
+        effect
     }
 
     fn input(
@@ -513,35 +558,26 @@ impl Widget for CollapsibleHeaderWidget {
     fn measure(
         &self,
         constraints: Constraints,
-        mut children: MeasureChildren<'_, ()>,
+        _children: MeasureChildren<'_, ()>,
         ctx: &mut Context<'_>,
     ) -> Measured {
-        let pad = self.style.header_padding;
+        let style = self.layout_style();
+        let pad = style.header_padding;
         let prefix = pad.left() + CHEVRON_BOX_SIZE + CHEVRON_GAP;
         let horizontal_overhead = prefix + pad.right();
-        let [cx_min, cx_max] = sanitize_range(constraints.x);
-        let child_x_min = (cx_min - horizontal_overhead).max(0.0);
+        let [_, cx_max] = sanitize_range(constraints.x);
         let child_x_max = if cx_max.is_finite() {
             (cx_max - horizontal_overhead).max(0.0)
         } else {
             Constraints::UNBOUNDED
         };
-        let cy_max = sanitize_limit(constraints.y[1]);
-        let child_y_max = if cy_max.is_finite() {
-            (cy_max - pad.vertical()).max(0.0)
-        } else {
-            Constraints::UNBOUNDED
-        };
-        let child_constraints = Constraints::new(
-            [child_x_min.min(child_x_max), child_x_max],
-            [0.0, child_y_max],
-            constraints.z,
-        );
 
-        let mut tm = Measured::default();
-        children.for_each(|_, mut child| {
-            tm = child.measure(child_constraints, ctx);
-        });
+        let tm = if self.title.is_empty() {
+            Measured::default()
+        } else {
+            let engine = ctx.get_or_init_resource(TextEngine::new);
+            measure_wrapped_text(&engine, &self.title, &style.text_style, child_x_max)
+        };
 
         let header_h = tm.preferred.y.max(CHEVRON_BOX_SIZE) + pad.vertical();
         let min_h = tm.min.y.max(CHEVRON_BOX_SIZE) + pad.vertical();
@@ -555,30 +591,37 @@ impl Widget for CollapsibleHeaderWidget {
     fn layout(
         &mut self,
         bounds: Bounds,
-        mut children: Children<'_, ()>,
+        _children: Children<'_, ()>,
         ctx: &mut Context<'_>,
     ) -> LayoutEffect {
-        let pad = self.style.header_padding;
+        let style = self.layout_style();
+        let pad = style.header_padding;
         let title_x = pad.left() + CHEVRON_BOX_SIZE + CHEVRON_GAP;
         let avail_w = (bounds.x - title_x - pad.right()).max(0.0);
         let avail_h = (bounds.y - pad.vertical()).max(0.0);
-        let child_constraints =
-            Constraints::new([0.0, avail_w], [0.0, avail_h], [0.0, bounds.z.max(0.0)]);
 
-        children.for_each(|_, mut child| {
-            let tm = child.measure(child_constraints, ctx);
+        let (next_rect, next_font_version) = if self.title.is_empty() {
+            (None, None)
+        } else {
+            let engine = ctx.get_or_init_resource(TextEngine::new);
+            let ver = Some(engine.version());
+            let tm = measure_wrapped_text(&engine, &self.title, &style.text_style, avail_w);
             let tw = resolve_axis_fit(avail_w, tm.min.x, tm.max.x);
             let th = resolve_axis_fit(avail_h, tm.min.y, tm.max.y);
             let ty = ((bounds.y - th) * 0.5).max(0.0);
-            child.layout(
-                Position {
-                    bounds: Bounds::new(tw, th, tm.preferred.z),
-                    affine: Matrix4::new_translation(&Vector3::new(title_x, ty, 0.0)),
-                },
-                ctx,
-            );
-        });
-        LayoutEffect::Unchanged
+            (Some([title_x, ty, tw, th]), ver)
+        };
+        drop(style);
+        if let Some(ver) = next_font_version {
+            self.font_version = Some(ver);
+        }
+
+        if self.title_rect != next_rect {
+            self.title_rect = next_rect;
+            LayoutEffect::RenderChanged
+        } else {
+            LayoutEffect::Unchanged
+        }
     }
 
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
@@ -587,9 +630,10 @@ impl Widget for CollapsibleHeaderWidget {
             return draw;
         }
 
+        let style = self.resolve_style(ctx);
         let click = self.pressable.click_state();
-        let bw = if !self.style.border_color.is_transparent() {
-            sanitize_non_negative(self.style.border_width)
+        let bw = if !style.border_color.is_transparent() {
+            sanitize_non_negative(style.border_width)
         } else {
             0.0
         };
@@ -597,9 +641,9 @@ impl Widget for CollapsibleHeaderWidget {
         let fill = if click.disabled {
             Color::TRANSPARENT
         } else if click.pressed {
-            self.style.header_pressed_bg
+            style.header_pressed_bg
         } else if click.hovered {
-            self.style.header_hover_bg
+            style.header_hover_bg
         } else {
             Color::TRANSPARENT
         };
@@ -609,24 +653,24 @@ impl Widget for CollapsibleHeaderWidget {
             let fw = (bounds.x - 2.0 * bw).max(0.0);
             let fh = (bounds.y - bw - inset_bottom).max(0.0);
             if fw > 0.0 && fh > 0.0 {
-                let shape = ShapeStyle::rounded_corners(self.header_corners(bw)).fill(fill);
+                let shape = ShapeStyle::rounded_corners(self.header_corners(&style, bw)).fill(fill);
                 paint_visual_at(&shape, Bounds::xy(fw, fh), [bw, bw], ctx, &mut draw);
             }
         }
 
-        if click.focus_visible && !self.style.focus_ring_color.is_transparent() {
-            let ring = ShapeStyle::rounded_corners(self.header_corners(0.0))
-                .stroke(FOCUS_RING_WIDTH, self.style.focus_ring_color);
+        if click.focus_visible && !style.focus_ring_color.is_transparent() {
+            let ring = ShapeStyle::rounded_corners(self.header_corners(&style, 0.0))
+                .stroke(FOCUS_RING_WIDTH, style.focus_ring_color);
             paint_visual_at(&ring, bounds, [0.0, 0.0], ctx, &mut draw);
         }
 
         let chevron_color = if click.disabled {
-            self.style.disabled_text_color
+            style.disabled_text_color
         } else {
-            self.style.chevron_color
+            style.chevron_color
         };
         if !chevron_color.is_transparent() {
-            let cx = self.style.header_padding.left();
+            let cx = style.header_padding.left();
             let cy = ((bounds.y - CHEVRON_BOX_SIZE) * 0.5).max(0.0);
             if let Some(paint) =
                 build_chevron_paint(CHEVRON_BOX_SIZE, [cx, cy], self.open, chevron_color, ctx)
@@ -635,8 +679,62 @@ impl Widget for CollapsibleHeaderWidget {
             }
         }
 
+        if !self.title.is_empty()
+            && let Some([tx, ty, tw, th]) = self.title_rect
+            && tw > 0.0
+            && th > 0.0
+        {
+            let title_style = if click.disabled {
+                style.text_style.clone().color(style.disabled_text_color)
+            } else {
+                style.text_style.clone()
+            };
+            let visual = TextVisual::new(&self.title)
+                .style(title_style)
+                .wrap(TextWrap::Wrap);
+            paint_visual_at(&visual, Bounds::xy(tw, th), [tx, ty], ctx, &mut draw);
+        }
+
         draw
     }
+}
+
+#[must_use]
+pub(super) fn measure_wrapped_text(
+    engine: &TextEngine,
+    text: &str,
+    style: &TextStyle,
+    max_x: f32,
+) -> Measured {
+    if text.is_empty() {
+        return Measured::exact(Bounds::default());
+    }
+    let clean_max_x = sanitize_limit(max_x);
+    let hint_w = clean_max_x.is_finite().then_some(clean_max_x);
+    let mut shaped = engine.shape_plain(text, style);
+    shaped.break_lines(hint_w, TextAlign::Start, None);
+    let [raw_w, raw_h] = shaped.size();
+    let pref_w = sanitize_non_negative(raw_w);
+    let pref_h = sanitize_non_negative(raw_h);
+    let cw = shaped.content_widths();
+    let min_x = sanitize_non_negative(cw.min).min(pref_w);
+    let max_w = sanitize_non_negative(cw.max).max(pref_w);
+    sanitize_measured(
+        Bounds::xy(min_x, pref_h),
+        Bounds::xy(pref_w, pref_h),
+        Bounds::xy(max_w, pref_h),
+    )
+}
+
+#[must_use]
+pub(super) fn text_style_same_layout(a: &TextStyle, b: &TextStyle) -> bool {
+    a.family() == b.family()
+        && a.fallback_families() == b.fallback_families()
+        && a.size().to_bits() == b.size().to_bits()
+        && a.weight() == b.weight()
+        && a.style() == b.style()
+        && a.height() == b.height()
+        && a.spacing().to_bits() == b.spacing().to_bits()
 }
 
 #[inline]
@@ -715,6 +813,7 @@ mod tests {
 
     use matcha_better_tree::env::FrameEnv;
     use matcha_better_tree::pass::{input, layout, poll, render};
+    use matcha_better_tree::provide::Provide;
     use matcha_better_tree::services::Services;
     use matcha_better_tree::tree::Tree;
     use matcha_better_tree::widget::Propagation;
@@ -723,6 +822,8 @@ mod tests {
         Code, DeviceEventData, DeviceEventState, ElementState, Key, KeyInput, KeyboardState,
         Location, Modifiers, MouseInput, NamedKey,
     };
+
+    use crate::model::Text;
 
     #[derive(Clone)]
     struct CountingPanel {
@@ -1083,5 +1184,89 @@ mod tests {
         assert!(cm.preferred.y > 20.0 && cm.preferred.y < 60.0);
         // Open height = header height + 100px content + 12px bottom padding.
         assert!((om.preferred.y - (cm.preferred.y + 112.0)).abs() < 1.0);
+    }
+
+    fn scene_textures(scene: &render_interface::Scene) -> Vec<render_interface::TextureId> {
+        scene
+            .phases
+            .iter()
+            .flat_map(|p| p.objects.iter().map(|o| o.texture))
+            .collect()
+    }
+
+    #[test]
+    fn collapsible_inherits_provided_palette_switches_live_and_respects_explicit_override() {
+        let bounds = Bounds::xy(300.0, 160.0);
+        let env = FrameEnv::default();
+        let mut services = Services::new();
+        let dark = ControlPalette::dark();
+        let light = ControlPalette::light();
+        let probe = ControlPalette {
+            border: Color::TRANSPARENT,
+            text_muted: Color::TRANSPARENT,
+            ..light
+        };
+
+        let make_inherited = |palette: ControlPalette| {
+            Provide::new(
+                palette,
+                Collapsible::new("Details", false, crate::layout::Empty::new()),
+            )
+        };
+
+        let mut tree = Tree::new();
+        tree.update(&make_inherited(dark), env, &mut services);
+        let _ = poll::poll(&mut tree, env, &mut services);
+        layout::layout(&mut tree, bounds, env, &mut services);
+        let dark_tex = scene_textures(&render::render(&mut tree, env, &mut services).expect("dark"));
+        assert!(!dark_tex.is_empty());
+
+        // Equal Provide preserves cached textures.
+        tree.update(&make_inherited(dark), env, &mut services);
+        let _ = poll::poll(&mut tree, env, &mut services);
+        layout::layout(&mut tree, bounds, env, &mut services);
+        assert_eq!(
+            dark_tex,
+            scene_textures(&render::render(&mut tree, env, &mut services).expect("dark eq"))
+        );
+
+        // Live switch Dark -> Light invalidates and re-renders container surface, chevron, and title.
+        tree.update(&make_inherited(light), env, &mut services);
+        let _ = poll::poll(&mut tree, env, &mut services);
+        layout::layout(&mut tree, bounds, env, &mut services);
+        let light_tex =
+            scene_textures(&render::render(&mut tree, env, &mut services).expect("light"));
+        assert_eq!(light_tex.len(), dark_tex.len());
+        assert_ne!(light_tex, dark_tex);
+
+        // Transparent border + chevron probe confirms inherited palette colors are applied.
+        tree.update(&make_inherited(probe), env, &mut services);
+        let _ = poll::poll(&mut tree, env, &mut services);
+        layout::layout(&mut tree, bounds, env, &mut services);
+        let probe_tex =
+            scene_textures(&render::render(&mut tree, env, &mut services).expect("probe"));
+        assert_eq!(probe_tex.len() + 2, dark_tex.len());
+
+        // Explicit .palette(&dark) override ignores enclosing Provide(probe) and does not re-render.
+        let make_explicit = |outer: ControlPalette| {
+            Provide::new(
+                outer,
+                Collapsible::new("Details", false, crate::layout::Empty::new()).palette(&dark),
+            )
+        };
+        let mut explicit_tree = Tree::new();
+        explicit_tree.update(&make_explicit(probe), env, &mut services);
+        let _ = poll::poll(&mut explicit_tree, env, &mut services);
+        layout::layout(&mut explicit_tree, bounds, env, &mut services);
+        let tex1 =
+            scene_textures(&render::render(&mut explicit_tree, env, &mut services).expect("exp 1"));
+        assert_eq!(tex1.len(), dark_tex.len());
+
+        explicit_tree.update(&make_explicit(light), env, &mut services);
+        let _ = poll::poll(&mut explicit_tree, env, &mut services);
+        layout::layout(&mut explicit_tree, bounds, env, &mut services);
+        let tex2 =
+            scene_textures(&render::render(&mut explicit_tree, env, &mut services).expect("exp 2"));
+        assert_eq!(tex1, tex2);
     }
 }

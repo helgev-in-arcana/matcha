@@ -975,3 +975,153 @@ fn disabling_select_while_open_closes_silently_without_stealing_focus() {
     let _ = press_key(&mut tree, Key::Named(NamedKey::Enter), Modifiers::empty(), env, &mut services);
     assert_eq!(other_clicks.load(Ordering::Relaxed), 1);
 }
+
+fn scene_textures(scene: &render_interface::Scene) -> Vec<render_interface::TextureId> {
+    scene
+        .phases
+        .iter()
+        .flat_map(|p| p.objects.iter().map(|o| o.texture))
+        .collect()
+}
+
+#[test]
+fn select_inherits_provided_palette_on_trigger_and_open_menu_with_live_switch_and_override() {
+    use matcha_better_tree::provide::Provide;
+
+    let viewport = Bounds::xy(600.0, 400.0);
+    let env = FrameEnv::default().with_viewport_size([viewport.x, viewport.y]);
+    let mut services = Services::new();
+    let dark = ControlPalette::dark();
+    let light = ControlPalette::light();
+    let probe = ControlPalette {
+        surface: Color::TRANSPARENT,
+        surface_hover: Color::TRANSPARENT,
+        border_strong: Color::TRANSPARENT,
+        focus_ring: Color::TRANSPARENT,
+        ..light
+    };
+
+    let make = |palette: ControlPalette| {
+        Provide::new(
+            palette,
+            SelectTestScene::new(
+                [40.0, 40.0],
+                Select::new(["Alpha", "Beta", "Gamma"])
+                    .selected(Some(0))
+                    .placement(AnchorPlacement::BottomStart),
+            )
+            .with_trigger_size(180.0, 34.0),
+        )
+    };
+
+    let mut tree = Tree::new();
+    let mut device = DeviceEventState::default();
+    tree.update(&make(dark), env, &mut services);
+    let _ = settle_frame(&mut tree, viewport, env, &mut services);
+
+    // Click trigger to open popup menu under Dark palette.
+    click_at(&mut device, &mut tree, [100.0, 55.0], env, &mut services);
+    let _ = settle_frame(&mut tree, viewport, env, &mut services);
+    let dark_tex = scene_textures(&render::render(&mut tree, env, &mut services).expect("dark"));
+    assert!(dark_tex.len() >= 6);
+
+    // Live-switch Provide Dark -> Light while dropdown menu Overlay is STILL OPEN!
+    tree.update(&make(light), env, &mut services);
+    let _ = settle_frame(&mut tree, viewport, env, &mut services);
+    let light_tex = scene_textures(&render::render(&mut tree, env, &mut services).expect("light"));
+    assert_eq!(light_tex.len(), dark_tex.len());
+    assert!(
+        dark_tex.iter().zip(&light_tex).all(|(a, b)| a != b),
+        "both trigger and open popup menu must re-render on live palette switch"
+    );
+
+    // Transparent probe drops trigger fill/focus-border + menu bg/border/active-ring objects.
+    tree.update(&make(probe), env, &mut services);
+    let _ = settle_frame(&mut tree, viewport, env, &mut services);
+    let probe_tex = scene_textures(&render::render(&mut tree, env, &mut services).expect("probe"));
+    assert!(probe_tex.len() + 4 <= dark_tex.len());
+
+    // Explicit .palette(&dark) inside Provide(probe) keeps full dark trigger + open menu
+    // and keeps cached textures untouched when outer Provide switches.
+    let make_explicit = |outer: ControlPalette| {
+        Provide::new(
+            outer,
+            SelectTestScene::new(
+                [40.0, 40.0],
+                Select::new(["Alpha", "Beta", "Gamma"])
+                    .selected(Some(0))
+                    .palette(&dark),
+            )
+            .with_trigger_size(180.0, 34.0),
+        )
+    };
+    let mut exp_tree = Tree::new();
+    let mut exp_device = DeviceEventState::default();
+    exp_tree.update(&make_explicit(probe), env, &mut services);
+    let _ = settle_frame(&mut exp_tree, viewport, env, &mut services);
+    click_at(&mut exp_device, &mut exp_tree, [100.0, 55.0], env, &mut services);
+    let _ = settle_frame(&mut exp_tree, viewport, env, &mut services);
+    let exp_tex_1 = scene_textures(&render::render(&mut exp_tree, env, &mut services).expect("e1"));
+    assert_eq!(exp_tex_1.len(), dark_tex.len());
+
+    exp_tree.update(&make_explicit(light), env, &mut services);
+    let _ = settle_frame(&mut exp_tree, viewport, env, &mut services);
+    let exp_tex_2 = scene_textures(&render::render(&mut exp_tree, env, &mut services).expect("e2"));
+    assert_eq!(exp_tex_1, exp_tex_2);
+}
+
+#[test]
+fn select_nested_inside_dialog_inherits_provided_palette_across_both_overlays() {
+    use crate::control::Dialog;
+    use matcha_better_tree::provide::Provide;
+
+    let viewport = Bounds::xy(800.0, 600.0);
+    let env = FrameEnv::default().with_viewport_size([viewport.x, viewport.y]);
+    let mut services = Services::new();
+    let dark = ControlPalette::dark();
+    let light = ControlPalette::light();
+    let probe = ControlPalette {
+        surface: Color::TRANSPARENT,
+        surface_hover: Color::TRANSPARENT,
+        border_strong: Color::TRANSPARENT,
+        focus_ring: Color::TRANSPARENT,
+        ..light
+    };
+
+    let make = |palette: ControlPalette| {
+        Provide::new(
+            palette,
+            Dialog::new(
+                true,
+                Select::new(["Staging", "Canary", "Production"]).selected(Some(0)),
+            )
+            .title("Deploy"),
+        )
+    };
+
+    let mut tree = Tree::new();
+    tree.update(&make(dark), env, &mut services);
+    let _ = settle_frame(&mut tree, viewport, env, &mut services);
+
+    // Dialog focuses the Select inside it; press ArrowDown to open the nested Select menu Overlay.
+    let _ = press_key(&mut tree, Key::Named(NamedKey::ArrowDown), Modifiers::empty(), env, &mut services);
+    let _ = settle_frame(&mut tree, viewport, env, &mut services);
+    let dark_tex = scene_textures(&render::render(&mut tree, env, &mut services).expect("dark nested"));
+    assert!(dark_tex.len() >= 10);
+
+    // Switch Provide Dark -> Light while Dialog + nested Select menu are BOTH open!
+    tree.update(&make(light), env, &mut services);
+    let _ = settle_frame(&mut tree, viewport, env, &mut services);
+    let light_tex = scene_textures(&render::render(&mut tree, env, &mut services).expect("light nested"));
+    assert_eq!(light_tex.len(), dark_tex.len());
+    assert!(
+        dark_tex.iter().zip(&light_tex).all(|(a, b)| a != b),
+        "dialog, select trigger, and nested select menu must all re-render on live switch"
+    );
+
+    // Probe confirms Dialog + Select trigger + Select menu all read the inherited palette.
+    tree.update(&make(probe), env, &mut services);
+    let _ = settle_frame(&mut tree, viewport, env, &mut services);
+    let probe_tex = scene_textures(&render::render(&mut tree, env, &mut services).expect("probe nested"));
+    assert!(probe_tex.len() + 6 <= dark_tex.len());
+}

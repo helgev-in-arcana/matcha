@@ -87,6 +87,7 @@ struct PopoverConfig {
     trap_focus: bool,
     on_dismiss: Option<SharedCallback<()>>,
     style: PopoverStyle,
+    explicit_palette: bool,
 }
 
 impl Default for PopoverConfig {
@@ -99,7 +100,18 @@ impl Default for PopoverConfig {
             trap_focus: true,
             on_dismiss: None,
             style: PopoverStyle::default(),
+            explicit_palette: false,
         }
+    }
+}
+
+#[must_use]
+const fn apply_popover_palette(base: PopoverStyle, palette: &ControlPalette) -> PopoverStyle {
+    let themed = PopoverStyle::from_palette(palette);
+    PopoverStyle {
+        surface_color: themed.surface_color,
+        border_color: themed.border_color,
+        ..base
     }
 }
 
@@ -203,9 +215,8 @@ impl<T: View, C: View> Popover<T, C> {
     /// Applies color tokens from `palette` while preserving custom sizing and spacing overrides.
     #[must_use]
     pub fn palette(mut self, palette: &ControlPalette) -> Self {
-        let themed = PopoverStyle::from_palette(palette);
-        self.config.style.surface_color = themed.surface_color;
-        self.config.style.border_color = themed.border_color;
+        self.config.style = apply_popover_palette(self.config.style, palette);
+        self.config.explicit_palette = true;
         self
     }
 
@@ -213,6 +224,7 @@ impl<T: View, C: View> Popover<T, C> {
     #[must_use]
     pub fn style(mut self, style: PopoverStyle) -> Self {
         self.config.style = style;
+        self.config.explicit_palette = true;
         self
     }
 
@@ -258,6 +270,7 @@ impl<T: View, C: View> View for Popover<T, C> {
                 let panel = PopoverPanel {
                     content,
                     style: self.config.style,
+                    explicit_palette: self.config.explicit_palette,
                 };
                 let anchored = Anchored::new(panel)
                     .placement(self.config.placement)
@@ -511,6 +524,7 @@ impl<C: View> Widget for PopoverBackdropWidget<C> {
 struct PopoverPanel<C: View> {
     content: Option<C>,
     style: PopoverStyle,
+    explicit_palette: bool,
 }
 
 impl<C: View> View for PopoverPanel<C> {
@@ -519,6 +533,7 @@ impl<C: View> View for PopoverPanel<C> {
     fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
         PopoverPanelWidget::<C> {
             style: self.style,
+            explicit_palette: self.explicit_palette,
             _marker: PhantomData,
         }
     }
@@ -532,7 +547,21 @@ impl<C: View> View for PopoverPanel<C> {
 
 struct PopoverPanelWidget<C: View> {
     style: PopoverStyle,
+    explicit_palette: bool,
     _marker: PhantomData<fn() -> C>,
+}
+
+impl<C: View> PopoverPanelWidget<C> {
+    #[must_use]
+    fn resolve_style(&self, ctx: &mut Context<'_>) -> PopoverStyle {
+        if self.explicit_palette {
+            return self.style;
+        }
+        let palette = ctx
+            .inherited::<ControlPalette>()
+            .map_or_else(ControlPalette::default, |p| *p);
+        apply_popover_palette(self.style, &palette)
+    }
 }
 
 impl<C: View> Widget for PopoverPanelWidget<C> {
@@ -542,13 +571,15 @@ impl<C: View> Widget for PopoverPanelWidget<C> {
         let layout_changed = sanitize_non_negative(self.style.padding)
             != sanitize_non_negative(view.style.padding)
             || sanitize_limit(self.style.max_width) != sanitize_limit(view.style.max_width);
-        let render_changed = self.style.surface_color != view.style.surface_color
+        let render_changed = self.explicit_palette != view.explicit_palette
+            || self.style.surface_color != view.style.surface_color
             || self.style.border_color != view.style.border_color
             || sanitize_non_negative(self.style.border_width)
                 != sanitize_non_negative(view.style.border_width)
             || sanitize_non_negative(self.style.radius) != sanitize_non_negative(view.style.radius);
 
         self.style = view.style;
+        self.explicit_palette = view.explicit_palette;
 
         let mut dirty = Dirty::empty();
         if layout_changed {
@@ -689,13 +720,14 @@ impl<C: View> Widget for PopoverPanelWidget<C> {
         if !has_positive_xy(bounds) {
             return draw;
         }
-        let mut shape = ShapeStyle::rounded(sanitize_non_negative(self.style.radius));
-        if !self.style.surface_color.is_transparent() {
-            shape = shape.fill(self.style.surface_color);
+        let style = self.resolve_style(ctx);
+        let mut shape = ShapeStyle::rounded(sanitize_non_negative(style.radius));
+        if !style.surface_color.is_transparent() {
+            shape = shape.fill(style.surface_color);
         }
-        let bw = sanitize_non_negative(self.style.border_width);
-        if bw > 0.0 && !self.style.border_color.is_transparent() {
-            shape = shape.stroke(bw, self.style.border_color);
+        let bw = sanitize_non_negative(style.border_width);
+        if bw > 0.0 && !style.border_color.is_transparent() {
+            shape = shape.stroke(bw, style.border_color);
         }
         shape.paint(bounds, ctx, &mut PaintSink::new(&mut draw));
         draw
@@ -1387,5 +1419,92 @@ mod tests {
             "focus tabbed out with trap_focus(false) must remain on External after close"
         );
         assert_eq!(trigger_clicks.load(Ordering::Relaxed), 2);
+    }
+
+    fn scene_textures(scene: &render_interface::Scene) -> Vec<render_interface::TextureId> {
+        scene
+            .phases
+            .iter()
+            .flat_map(|p| p.objects.iter().map(|o| o.texture))
+            .collect()
+    }
+
+    #[test]
+    fn popover_inherits_provided_palette_across_overlay_live_switch_and_nested_overlay() {
+        use matcha_better_tree::provide::Provide;
+
+        let viewport = Bounds::xy(400.0, 300.0);
+        let env = FrameEnv::default().with_viewport_size([viewport.x, viewport.y]);
+        let mut services = Services::new();
+        let dark = ControlPalette::dark();
+        let light = ControlPalette::light();
+        let probe = ControlPalette {
+            surface: Color::TRANSPARENT,
+            border_strong: Color::TRANSPARENT,
+            ..light
+        };
+
+        // Nested Popover inside an open outer Popover verifies multi-level Overlay inheritance!
+        let make = |palette: ControlPalette| {
+            Provide::new(
+                palette,
+                Popover::new(
+                    true,
+                    SizedBox::fixed(80.0, 30.0, Empty::new()),
+                    Popover::new(
+                        true,
+                        SizedBox::fixed(60.0, 24.0, Empty::new()),
+                        SizedBox::fixed(90.0, 40.0, Empty::new()),
+                    )
+                    .placement(AnchorPlacement::RightStart),
+                )
+                .placement(AnchorPlacement::BottomStart),
+            )
+        };
+
+        let mut tree = Tree::new();
+        update_and_sync(&mut tree, &make(dark), viewport, env, &mut services);
+        let dark_tex = scene_textures(&render::render(&mut tree, env, &mut services).expect("dark"));
+        // 2 panels * (fill + border) = 4 paint objects.
+        assert_eq!(dark_tex.len(), 4);
+
+        // Live switch Dark -> Light while both nested Popover overlays are OPEN!
+        update_and_sync(&mut tree, &make(light), viewport, env, &mut services);
+        let light_tex =
+            scene_textures(&render::render(&mut tree, env, &mut services).expect("light"));
+        assert_eq!(light_tex.len(), 4);
+        assert!(
+            dark_tex.iter().zip(&light_tex).all(|(a, b)| a != b),
+            "both outer and nested popover panels must re-render on live palette switch"
+        );
+
+        // Transparent surface + border probe empties both outer and nested panels.
+        update_and_sync(&mut tree, &make(probe), viewport, env, &mut services);
+        let probe_tex =
+            scene_textures(&render::render(&mut tree, env, &mut services).expect("probe"));
+        assert!(probe_tex.is_empty());
+
+        // Explicit .palette(&dark) inside Provide(probe) keeps both fill + border and never re-renders.
+        let make_explicit = |outer: ControlPalette| {
+            Provide::new(
+                outer,
+                Popover::new(
+                    true,
+                    SizedBox::fixed(80.0, 30.0, Empty::new()),
+                    SizedBox::fixed(100.0, 40.0, Empty::new()),
+                )
+                .palette(&dark),
+            )
+        };
+        let mut exp_tree = Tree::new();
+        update_and_sync(&mut exp_tree, &make_explicit(probe), viewport, env, &mut services);
+        let tex1 =
+            scene_textures(&render::render(&mut exp_tree, env, &mut services).expect("exp 1"));
+        assert_eq!(tex1.len(), 2);
+
+        update_and_sync(&mut exp_tree, &make_explicit(light), viewport, env, &mut services);
+        let tex2 =
+            scene_textures(&render::render(&mut exp_tree, env, &mut services).expect("exp 2"));
+        assert_eq!(tex1, tex2);
     }
 }

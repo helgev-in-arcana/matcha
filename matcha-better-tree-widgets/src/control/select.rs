@@ -197,6 +197,32 @@ impl Default for SelectStyle {
     }
 }
 
+#[must_use]
+pub(super) fn apply_select_palette(base: SelectStyle, palette: &ControlPalette) -> SelectStyle {
+    let themed = SelectStyle::from_palette(palette);
+    SelectStyle {
+        background: themed.background,
+        hover_background: themed.hover_background,
+        open_background: themed.open_background,
+        disabled_background: themed.disabled_background,
+        border_color: themed.border_color,
+        focus_border_color: themed.focus_border_color,
+        invalid_border_color: themed.invalid_border_color,
+        text_color: themed.text_color,
+        placeholder_color: themed.placeholder_color,
+        disabled_text_color: themed.disabled_text_color,
+        chevron_color: themed.chevron_color,
+        menu_background: themed.menu_background,
+        menu_border_color: themed.menu_border_color,
+        item_hover_bg: themed.item_hover_bg,
+        item_selected_bg: themed.item_selected_bg,
+        item_selected_text: themed.item_selected_text,
+        item_disabled_text: themed.item_disabled_text,
+        check_color: themed.check_color,
+        ..base
+    }
+}
+
 /// Dropdown single-selection control with controlled `selected` value and uncontrolled
 /// dropdown `open` state.
 ///
@@ -212,6 +238,7 @@ pub struct Select {
     invalid: bool,
     placement: AnchorPlacement,
     style: SelectStyle,
+    explicit_palette: bool,
     on_change: Option<SharedCallback<usize>>,
     key: Option<u64>,
     label: Option<String>,
@@ -229,6 +256,7 @@ impl Clone for Select {
             invalid: self.invalid,
             placement: self.placement,
             style: self.style,
+            explicit_palette: self.explicit_palette,
             on_change: self.on_change.clone(),
             key: self.key,
             label: self.label.clone(),
@@ -248,6 +276,7 @@ impl fmt::Debug for Select {
             .field("invalid", &self.invalid)
             .field("placement", &self.placement)
             .field("style", &self.style)
+            .field("explicit_palette", &self.explicit_palette)
             .field("has_on_change", &self.on_change.is_some())
             .field("key", &self.key)
             .field("label", &self.label)
@@ -275,6 +304,7 @@ impl Select {
             invalid: false,
             placement: AnchorPlacement::BottomStart,
             style: SelectStyle::default(),
+            explicit_palette: false,
             on_change: None,
             key: None,
             label: None,
@@ -335,10 +365,13 @@ impl Select {
         self
     }
 
-    /// Applies a [`SelectStyle`] derived from `palette`.
+    /// Applies color tokens derived from `palette` while preserving sizing/spacing overrides.
     #[must_use]
-    pub fn palette(self, palette: &ControlPalette) -> Self {
-        self.style(SelectStyle::from_palette(palette))
+    pub fn palette(mut self, palette: &ControlPalette) -> Self {
+        let _ = self.overlay.take();
+        self.style = apply_select_palette(self.style, palette);
+        self.explicit_palette = true;
+        self
     }
 
     /// Replaces the full [`SelectStyle`].
@@ -346,6 +379,7 @@ impl Select {
     pub fn style(mut self, style: SelectStyle) -> Self {
         let _ = self.overlay.take();
         self.style = style;
+        self.explicit_palette = true;
         self
     }
 
@@ -386,6 +420,7 @@ impl View for Select {
                 self.options.clone(),
                 self.selected,
                 self.style,
+                self.explicit_palette,
                 self.on_change.clone(),
             );
             let anchored = Anchored::new(menu)

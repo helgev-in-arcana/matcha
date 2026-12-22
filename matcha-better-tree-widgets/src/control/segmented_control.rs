@@ -7,16 +7,17 @@
 //! `Space`, `Enter`) skipping disabled segments. Its retained `Widget` stays private behind
 //! [`View::build`].
 
+use std::borrow::Cow;
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use matcha_better_tree::context::{BuildContext, Context};
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::tree::reconcile::DeclContext;
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy,
-    InputEffect, LayoutEffect, MeasureChildren, MouseRay, PointerCapture, Presence, Propagation,
-    View, Widget, WidgetEvent,
+    InputEffect, LayoutEffect, MeasureChildren, MouseRay, PointerCapture, PollEffect, PollInfo,
+    Presence, Propagation, View, Widget, WidgetEvent,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -24,10 +25,12 @@ use matcha_window::event::device_event::{
 use nalgebra::{Matrix4, Vector3};
 
 use crate::function::SharedCallback;
-use crate::metrics::{EdgeInsets, sanitize_measured, sanitize_non_negative};
+use crate::metrics::{EdgeInsets, sanitize_bounds, sanitize_measured, sanitize_non_negative};
 use crate::model::resources::has_positive_xy;
+use crate::model::text::TextContent;
 use crate::model::{
-    Color, CornerRadius, FontWeight, ShapeStyle, Text, TextAlign, TextStyle, TextWrap,
+    Color, CornerRadius, FontWeight, PaintSink, ShapeStyle, TextAlign, TextEngine, TextStyle,
+    TextVisual, TextWrap, Visual,
 };
 
 use super::style::{
@@ -120,10 +123,33 @@ impl Default for SegmentedControlStyle {
     }
 }
 
-#[derive(Debug, Clone)]
-struct SegmentEntry {
-    disabled: bool,
-    text: Text,
+#[derive(Debug, Clone, PartialEq)]
+enum SegmentedControlAppearance {
+    Inherited,
+    Explicit(Box<SegmentedControlStyle>),
+}
+
+impl SegmentedControlAppearance {
+    #[must_use]
+    fn layout_style(&self) -> Cow<'_, SegmentedControlStyle> {
+        match self {
+            Self::Inherited => Cow::Owned(SegmentedControlStyle::default()),
+            Self::Explicit(style) => Cow::Borrowed(style.as_ref()),
+        }
+    }
+
+    #[must_use]
+    fn resolve(&self, ctx: &mut Context<'_>) -> Cow<'_, SegmentedControlStyle> {
+        match self {
+            Self::Inherited => {
+                let palette = ctx
+                    .inherited::<ControlPalette>()
+                    .map_or_else(ControlPalette::default, |p| *p);
+                Cow::Owned(SegmentedControlStyle::from_palette(&palette))
+            }
+            Self::Explicit(style) => Cow::Borrowed(style.as_ref()),
+        }
+    }
 }
 
 /// Controlled horizontal segmented selection control.
@@ -132,61 +158,61 @@ struct SegmentEntry {
 /// authoritative `selected` index; clicking an enabled segment or navigating with
 /// `ArrowLeft`, `ArrowRight`, `Home`, or `End` emits the newly chosen index via
 /// [`Self::on_change`].
-#[derive(Clone)]
 pub struct SegmentedControl {
-    entries: Vec<SegmentEntry>,
+    options: Vec<SegmentOption>,
     selected: usize,
     disabled: bool,
-    style: SegmentedControlStyle,
+    appearance: SegmentedControlAppearance,
     on_change: Option<SharedCallback<usize>>,
     key: Option<u64>,
     label: Option<String>,
+    label_slots: OnceLock<Vec<SegmentLabel>>,
+}
+
+impl Clone for SegmentedControl {
+    fn clone(&self) -> Self {
+        Self {
+            options: self.options.clone(),
+            selected: self.selected,
+            disabled: self.disabled,
+            appearance: self.appearance.clone(),
+            on_change: self.on_change.clone(),
+            key: self.key,
+            label: self.label.clone(),
+            label_slots: OnceLock::new(),
+        }
+    }
 }
 
 impl SegmentedControl {
     /// Creates a `SegmentedControl` with `options` and the currently `selected` index.
     #[must_use]
     pub fn new(options: impl Into<Vec<SegmentOption>>, selected: usize) -> Self {
-        let style = SegmentedControlStyle::default();
-        let entries = options
-            .into()
-            .into_iter()
-            .enumerate()
-            .map(|(idx, opt)| {
-                let text_style = resolve_segment_text_style(&style, opt.disabled, idx == selected);
-                SegmentEntry {
-                    disabled: opt.disabled,
-                    text: Text::new(opt.label)
-                        .style(text_style)
-                        .align(TextAlign::Center)
-                        .wrap(TextWrap::NoWrap),
-                }
-            })
-            .collect();
         Self {
-            entries,
+            options: options.into(),
             selected,
             disabled: false,
-            style,
+            appearance: SegmentedControlAppearance::Inherited,
             on_change: None,
             key: None,
             label: None,
+            label_slots: OnceLock::new(),
         }
     }
 
     /// Disables pointer and keyboard interaction for the entire control.
     #[must_use]
     pub fn disabled(mut self, disabled: bool) -> Self {
+        let _ = self.label_slots.take();
         self.disabled = disabled;
-        self.sync_text_styles();
         self
     }
 
     /// Replaces the [`SegmentedControlStyle`].
     #[must_use]
     pub fn style(mut self, style: SegmentedControlStyle) -> Self {
-        self.style = style;
-        self.sync_text_styles();
+        let _ = self.label_slots.take();
+        self.appearance = SegmentedControlAppearance::Explicit(Box::new(style));
         self
     }
 
@@ -216,18 +242,6 @@ impl SegmentedControl {
         self.label = Some(label.into());
         self
     }
-
-    fn sync_text_styles(&mut self) {
-        for (idx, entry) in self.entries.iter_mut().enumerate() {
-            let resolved = resolve_segment_text_style(
-                &self.style,
-                self.disabled || entry.disabled,
-                idx == self.selected,
-            );
-            let prev = std::mem::replace(&mut entry.text, Text::new(""));
-            entry.text = prev.style(resolved);
-        }
-    }
 }
 
 fn resolve_segment_text_style(
@@ -247,10 +261,10 @@ fn resolve_segment_text_style(
 impl fmt::Debug for SegmentedControl {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SegmentedControl")
-            .field("segment_count", &self.entries.len())
+            .field("segment_count", &self.options.len())
             .field("selected", &self.selected)
             .field("disabled", &self.disabled)
-            .field("style", &self.style)
+            .field("appearance", &self.appearance)
             .field("has_on_change", &self.on_change.is_some())
             .field("key", &self.key)
             .field("label", &self.label)
@@ -270,7 +284,7 @@ impl View for SegmentedControl {
     }
 
     fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        let segment_disabled: Vec<bool> = self.entries.iter().map(|e| e.disabled).collect();
+        let segment_disabled: Vec<bool> = self.options.iter().map(|e| e.disabled).collect();
         let active_index = segment_disabled
             .get(self.selected)
             .is_some_and(|&d| !d)
@@ -279,7 +293,7 @@ impl View for SegmentedControl {
             selected: self.selected,
             segment_disabled,
             disabled: self.disabled,
-            style: self.style.clone(),
+            appearance: self.appearance.clone(),
             on_change: self.on_change.clone(),
             segment_rects: Vec::new(),
             hovered_index: None,
@@ -292,9 +306,176 @@ impl View for SegmentedControl {
     }
 
     fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
-        for entry in &self.entries {
-            children.child(&entry.text);
+        let slots = self.label_slots.get_or_init(|| {
+            self.options
+                .iter()
+                .enumerate()
+                .map(|(idx, opt)| SegmentLabel {
+                    text: opt.label.clone(),
+                    disabled: self.disabled || opt.disabled,
+                    active: idx == self.selected,
+                    appearance: self.appearance.clone(),
+                })
+                .collect()
+        });
+        for slot in slots {
+            children.child(slot);
         }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct SegmentLabel {
+    text: String,
+    disabled: bool,
+    active: bool,
+    appearance: SegmentedControlAppearance,
+}
+
+impl View for SegmentLabel {
+    type ChildData = ();
+
+    fn build(&self, ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
+        let initial_version = ctx
+            .context()
+            .resource::<TextEngine>()
+            .map(|engine| engine.version());
+        SegmentLabelWidget {
+            text: self.text.clone(),
+            disabled: self.disabled,
+            active: self.active,
+            appearance: self.appearance.clone(),
+            font_version: Mutex::new(initial_version),
+        }
+    }
+}
+
+struct SegmentLabelWidget {
+    text: String,
+    disabled: bool,
+    active: bool,
+    appearance: SegmentedControlAppearance,
+    font_version: Mutex<Option<(u64, u64)>>,
+}
+
+impl SegmentLabelWidget {
+    fn check_font_generation(&self, ctx: &Context<'_>) -> bool {
+        let Some(engine) = ctx.resource::<TextEngine>() else {
+            return false;
+        };
+        let current = engine.version();
+        let mut version = self
+            .font_version
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *version != Some(current) {
+            let had_prev = version.is_some();
+            *version = Some(current);
+            had_prev
+        } else {
+            false
+        }
+    }
+}
+
+impl Widget for SegmentLabelWidget {
+    type V = SegmentLabel;
+
+    fn update(&mut self, view: &Self::V, ctx: &mut Context<'_>) -> Dirty {
+        let font_changed = self.check_font_generation(ctx);
+        let text_changed = self.text != view.text;
+        let layout_style_changed =
+            self.appearance.layout_style().text_style != view.appearance.layout_style().text_style;
+        let visual_changed = self.appearance != view.appearance
+            || self.disabled != view.disabled
+            || self.active != view.active;
+        self.text.clone_from(&view.text);
+        self.disabled = view.disabled;
+        self.active = view.active;
+        self.appearance = view.appearance.clone();
+
+        if font_changed || text_changed || layout_style_changed {
+            Dirty::LAYOUT | Dirty::RENDER
+        } else if visual_changed {
+            Dirty::RENDER
+        } else {
+            Dirty::empty()
+        }
+    }
+
+    fn poll(&mut self, info: PollInfo, ctx: &mut Context<'_>) -> PollEffect {
+        let font_changed = self.check_font_generation(ctx);
+        match info.phase.default_effect() {
+            PollEffect::Keep { dirty, next_poll } => PollEffect::Keep {
+                dirty: if font_changed {
+                    dirty | Dirty::LAYOUT | Dirty::RENDER
+                } else {
+                    dirty
+                },
+                next_poll,
+            },
+            PollEffect::Enter { dirty, next_poll } => PollEffect::Enter {
+                dirty: if font_changed {
+                    dirty | Dirty::LAYOUT | Dirty::RENDER
+                } else {
+                    dirty
+                },
+                next_poll,
+            },
+            PollEffect::FinishExit => PollEffect::FinishExit,
+        }
+    }
+
+    fn hit_policy(&self) -> HitPolicy {
+        HitPolicy::PASSTHROUGH
+    }
+
+    fn measure(
+        &self,
+        _constraints: Constraints,
+        _children: MeasureChildren<'_, ()>,
+        ctx: &mut Context<'_>,
+    ) -> Measured {
+        if self.text.is_empty() {
+            return Measured::exact(Bounds::xy(0.0, 0.0));
+        }
+        let engine = ctx.get_or_init_resource(TextEngine::new);
+        {
+            let mut version = self
+                .font_version
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if version.is_none() {
+                *version = Some(engine.version());
+            }
+        }
+        let style = self.appearance.layout_style();
+        let content = TextContent::Plain(self.text.clone());
+        let mut shaped = engine.shape_content(&content, &style.text_style, TextWrap::NoWrap);
+        shaped.break_lines(None, TextAlign::Center, None);
+        let [w, h] = shaped.size();
+        Measured::exact(sanitize_bounds(Bounds::xy(w, h)))
+    }
+
+    fn layout(
+        &mut self,
+        _bounds: Bounds,
+        _children: Children<'_, ()>,
+        _ctx: &mut Context<'_>,
+    ) -> LayoutEffect {
+        LayoutEffect::Unchanged
+    }
+
+    fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
+        let style = self.appearance.resolve(ctx);
+        let text_style = resolve_segment_text_style(&style, self.disabled, self.active);
+        let visual = TextVisual::new(self.text.clone())
+            .style(text_style)
+            .align(TextAlign::Center)
+            .wrap(TextWrap::NoWrap);
+        let mut draw = Draw::default();
+        visual.paint(bounds, ctx, &mut PaintSink::new(&mut draw));
+        draw
     }
 }
 
@@ -325,7 +506,7 @@ struct SegmentedControlWidget {
     selected: usize,
     segment_disabled: Vec<bool>,
     disabled: bool,
-    style: SegmentedControlStyle,
+    appearance: SegmentedControlAppearance,
     on_change: Option<SharedCallback<usize>>,
     segment_rects: Vec<SegmentRect>,
     hovered_index: Option<usize>,
@@ -340,7 +521,7 @@ impl SegmentedControlWidget {
     #[inline]
     #[must_use]
     fn track_padding(&self) -> f32 {
-        sanitize_non_negative(self.style.padding)
+        sanitize_non_negative(self.appearance.layout_style().padding)
     }
 
     #[inline]
@@ -687,22 +868,24 @@ impl Widget for SegmentedControlWidget {
     type V = SegmentedControl;
 
     fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-        let next_disabled: Vec<bool> = view.entries.iter().map(|e| e.disabled).collect();
+        let next_disabled: Vec<bool> = view.options.iter().map(|e| e.disabled).collect();
+        let prev_layout = self.appearance.layout_style();
+        let next_layout = view.appearance.layout_style();
         let layout_changed = self.segment_disabled.len() != next_disabled.len()
-            || sanitize_non_negative(self.style.padding)
-                != sanitize_non_negative(view.style.padding)
-            || self.style.segment_padding != view.style.segment_padding;
+            || sanitize_non_negative(prev_layout.padding)
+                != sanitize_non_negative(next_layout.padding)
+            || prev_layout.segment_padding != next_layout.segment_padding;
 
         let selected_changed = self.selected != view.selected;
         let render_changed = selected_changed
             || self.disabled != view.disabled
             || self.segment_disabled != next_disabled
-            || self.style != view.style;
+            || self.appearance != view.appearance;
 
         self.selected = view.selected;
         self.segment_disabled = next_disabled;
         self.disabled = view.disabled;
-        self.style = view.style.clone();
+        self.appearance = view.appearance.clone();
         self.on_change = view.on_change.clone();
 
         if selected_changed {
@@ -835,7 +1018,7 @@ impl Widget for SegmentedControlWidget {
         }
 
         let pad = self.track_padding();
-        let seg_pad = self.style.segment_padding;
+        let seg_pad = self.appearance.layout_style().segment_padding;
         let child_constraints = Constraints::new(
             [0.0, Constraints::UNBOUNDED],
             [0.0, Constraints::UNBOUNDED],
@@ -881,7 +1064,7 @@ impl Widget for SegmentedControlWidget {
         let mut next_rects = Vec::with_capacity(count);
         if count > 0 {
             let pad = self.track_padding().min(bounds.x * 0.5).min(bounds.y * 0.5);
-            let seg_pad = self.style.segment_padding;
+            let seg_pad = self.appearance.layout_style().segment_padding;
             let inner_w = (bounds.x - 2.0 * pad).max(0.0);
             let inner_h = (bounds.y - 2.0 * pad).max(0.0);
             let seg_w = inner_w / count as f32;
@@ -934,11 +1117,12 @@ impl Widget for SegmentedControlWidget {
         if !has_positive_xy(bounds) || self.segment_rects.is_empty() {
             return draw;
         }
+        let style = self.appearance.resolve(ctx);
 
         // 1. Outer track pill.
-        let mut track = ShapeStyle::rounded_corners(self.style.radius).fill(self.style.track_bg);
-        if !self.style.track_border.is_transparent() {
-            track = track.stroke(1.0, self.style.track_border);
+        let mut track = ShapeStyle::rounded_corners(style.radius).fill(style.track_bg);
+        if !style.track_border.is_transparent() {
+            track = track.stroke(1.0, style.track_border);
         }
         paint_visual_at(&track, bounds, [0.0, 0.0], ctx, &mut draw);
 
@@ -960,34 +1144,34 @@ impl Widget for SegmentedControlWidget {
 
             if is_selected {
                 let fill = if is_disabled {
-                    self.style.active_bg.lerp(self.style.track_bg, 0.55)
+                    style.active_bg.lerp(style.track_bg, 0.55)
                 } else if is_pressed {
-                    self.style.active_bg.lerp(Color::BLACK, 0.14)
+                    style.active_bg.lerp(Color::BLACK, 0.14)
                 } else if is_hovered {
-                    self.style.active_bg.lerp(Color::WHITE, 0.08)
+                    style.active_bg.lerp(Color::WHITE, 0.08)
                 } else {
-                    self.style.active_bg
+                    style.active_bg
                 };
 
-                let mut pill = ShapeStyle::rounded_corners(self.style.segment_radius).fill(fill);
+                let mut pill = ShapeStyle::rounded_corners(style.segment_radius).fill(fill);
                 if is_focused {
-                    pill = pill.stroke(FOCUS_RING_WIDTH, self.style.focus_ring_color);
-                } else if !is_disabled && !self.style.active_border.is_transparent() {
-                    pill = pill.stroke(1.0, self.style.active_border);
+                    pill = pill.stroke(FOCUS_RING_WIDTH, style.focus_ring_color);
+                } else if !is_disabled && !style.active_border.is_transparent() {
+                    pill = pill.stroke(1.0, style.active_border);
                 }
                 paint_visual_at(&pill, Bounds::xy(rect.w, rect.h), [rect.x, rect.y], ctx, &mut draw);
             } else if is_hovered || is_pressed || is_focused {
-                let mut pill = ShapeStyle::rounded_corners(self.style.segment_radius);
+                let mut pill = ShapeStyle::rounded_corners(style.segment_radius);
                 if is_hovered || is_pressed {
                     let hover_fill = if is_pressed {
-                        self.style.segment_hover_bg.lerp(Color::BLACK, 0.10)
+                        style.segment_hover_bg.lerp(Color::BLACK, 0.10)
                     } else {
-                        self.style.segment_hover_bg
+                        style.segment_hover_bg
                     };
                     pill = pill.fill(hover_fill);
                 }
                 if is_focused {
-                    pill = pill.stroke(FOCUS_RING_WIDTH, self.style.focus_ring_color);
+                    pill = pill.stroke(FOCUS_RING_WIDTH, style.focus_ring_color);
                 }
                 paint_visual_at(&pill, Bounds::xy(rect.w, rect.h), [rect.x, rect.y], ctx, &mut draw);
             }
@@ -1239,5 +1423,99 @@ mod tests {
         let mut device = DeviceEventState::default();
         click_at(&mut device, &mut tree, [150.0, 18.0], env, &mut services);
         assert!(emitted.lock().expect("lock").is_empty());
+    }
+
+    #[test]
+    fn segmented_control_inherits_provided_control_palette_and_respects_explicit_override() {
+        use std::path::Path;
+
+        use matcha_better_tree::provide::Provide;
+
+        use crate::model::{GenericFamily, TextEngine};
+
+        let setup_with_font = |view: &Provide<ControlPalette, SegmentedControl>| {
+            let env = FrameEnv::default();
+            let mut services = Services::new();
+            let font_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../matcha-web/src/assets/NotoSansJP-VF.ttf");
+            let engine = if let Ok(bytes) = std::fs::read(&font_path) {
+                let engine = TextEngine::empty();
+                assert!(engine.register_font_bytes(bytes) > 0);
+                assert!(engine.set_generic_family(GenericFamily::SansSerif, "Noto Sans JP"));
+                engine
+            } else {
+                TextEngine::new()
+            };
+            services.insert_resource(engine);
+            let mut tree = Tree::new();
+            tree.update(view, env, &mut services);
+            let _ = poll::poll(&mut tree, env, &mut services);
+            layout::layout(&mut tree, Bounds::xy(200.0, 36.0), env, &mut services);
+            (tree, services, env)
+        };
+
+        let dark = ControlPalette::dark();
+        let light = ControlPalette::light();
+
+        let make_inherited = || {
+            SegmentedControl::new(
+                vec![SegmentOption::new("Day"), SegmentOption::new("Month")],
+                0,
+            )
+        };
+        let (mut tree, mut services, env) = setup_with_font(&Provide::new(dark, make_inherited()));
+        let dark_textures: Vec<_> = render::render(&mut tree, env, &mut services)
+            .expect("dark")
+            .phases[0]
+            .objects
+            .iter()
+            .map(|o| o.texture)
+            .collect();
+        // Track (fill+border) + active pill (fill+border) + 2 segment labels = 6 objects.
+        assert_eq!(dark_textures.len(), 6);
+
+        tree.update(&Provide::new(light, make_inherited()), env, &mut services);
+        let _ = poll::poll(&mut tree, env, &mut services);
+        let light_textures: Vec<_> = render::render(&mut tree, env, &mut services)
+            .expect("light")
+            .phases[0]
+            .objects
+            .iter()
+            .map(|o| o.texture)
+            .collect();
+        assert_eq!(light_textures.len(), 6);
+        assert_ne!(light_textures[0], dark_textures[0], "track fill must update");
+        assert_ne!(light_textures[1], dark_textures[1], "track border must update");
+        assert_ne!(
+            light_textures[5], dark_textures[5],
+            "inactive segment label must update"
+        );
+
+        let make_explicit = || {
+            SegmentedControl::new(
+                vec![SegmentOption::new("Day"), SegmentOption::new("Month")],
+                0,
+            )
+            .palette(&dark)
+        };
+        let (mut ov_tree, mut ov_services, ov_env) =
+            setup_with_font(&Provide::new(light, make_explicit()));
+        let ov_1: Vec<_> = render::render(&mut ov_tree, ov_env, &mut ov_services)
+            .expect("ov1")
+            .phases[0]
+            .objects
+            .iter()
+            .map(|o| o.texture)
+            .collect();
+        ov_tree.update(&Provide::new(dark, make_explicit()), ov_env, &mut ov_services);
+        let _ = poll::poll(&mut ov_tree, ov_env, &mut ov_services);
+        let ov_2: Vec<_> = render::render(&mut ov_tree, ov_env, &mut ov_services)
+            .expect("ov2")
+            .phases[0]
+            .objects
+            .iter()
+            .map(|o| o.texture)
+            .collect();
+        assert_eq!(ov_1, ov_2, "explicit .palette() must override Provide");
     }
 }

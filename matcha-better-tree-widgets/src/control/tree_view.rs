@@ -183,7 +183,7 @@ pub struct TreeView {
     expanded: BTreeSet<u64>,
     selected: Option<u64>,
     show_guides: bool,
-    style: TreeViewStyle,
+    style: Option<TreeViewStyle>,
     on_toggle: Option<SharedCallback<(u64, bool)>>,
     on_select: Option<SharedCallback<u64>>,
     key: Option<u64>,
@@ -218,7 +218,7 @@ impl TreeView {
             expanded: BTreeSet::new(),
             selected: None,
             show_guides: true,
-            style: TreeViewStyle::default(),
+            style: None,
             on_toggle: None,
             on_select: None,
             key: None,
@@ -250,7 +250,7 @@ impl TreeView {
     /// Replaces the [`TreeViewStyle`].
     #[must_use]
     pub fn style(mut self, style: TreeViewStyle) -> Self {
-        self.style = style;
+        self.style = Some(style);
         self
     }
 
@@ -384,7 +384,7 @@ struct TreeViewWidget {
     flat_rows: Vec<FlatRow>,
     selected: Option<u64>,
     show_guides: bool,
-    style: TreeViewStyle,
+    style: Option<TreeViewStyle>,
     on_toggle: Option<SharedCallback<(u64, bool)>>,
     on_select: Option<SharedCallback<u64>>,
     hovered_row: Option<usize>,
@@ -393,29 +393,70 @@ struct TreeViewWidget {
     focus_reason: Option<FocusReason>,
 }
 
+const DEFAULT_BORDER_WIDTH: f32 = 1.0;
+const DEFAULT_ROW_HEIGHT: f32 = 28.0;
+const DEFAULT_INDENT: f32 = 18.0;
+const DEFAULT_CHEVRON_SIZE: f32 = 14.0;
+
+#[inline]
+#[must_use]
+fn style_border_width(style: Option<&TreeViewStyle>) -> f32 {
+    sanitize_non_negative(style.map_or(DEFAULT_BORDER_WIDTH, |s| s.border_width))
+}
+
+#[inline]
+#[must_use]
+fn style_padding(style: Option<&TreeViewStyle>) -> EdgeInsets {
+    style.map_or_else(|| EdgeInsets::all(6.0), |s| s.padding)
+}
+
+#[inline]
+#[must_use]
+fn style_row_height(style: Option<&TreeViewStyle>) -> f32 {
+    sanitize_non_negative(style.map_or(DEFAULT_ROW_HEIGHT, |s| s.row_height))
+}
+
+#[inline]
+#[must_use]
+fn style_indent(style: Option<&TreeViewStyle>) -> f32 {
+    sanitize_non_negative(style.map_or(DEFAULT_INDENT, |s| s.indent))
+}
+
+#[inline]
+#[must_use]
+fn style_chevron_size(style: Option<&TreeViewStyle>) -> f32 {
+    sanitize_non_negative(style.map_or(DEFAULT_CHEVRON_SIZE, |s| s.chevron_size))
+}
+
 impl TreeViewWidget {
     #[inline]
     #[must_use]
     fn border_width(&self) -> f32 {
-        sanitize_non_negative(self.style.border_width)
+        style_border_width(self.style.as_ref())
+    }
+
+    #[inline]
+    #[must_use]
+    fn padding(&self) -> EdgeInsets {
+        style_padding(self.style.as_ref())
     }
 
     #[inline]
     #[must_use]
     fn row_height(&self) -> f32 {
-        sanitize_non_negative(self.style.row_height)
+        style_row_height(self.style.as_ref())
     }
 
     #[inline]
     #[must_use]
     fn indent(&self) -> f32 {
-        sanitize_non_negative(self.style.indent)
+        style_indent(self.style.as_ref())
     }
 
     #[inline]
     #[must_use]
     fn chevron_size(&self) -> f32 {
-        sanitize_non_negative(self.style.chevron_size)
+        style_chevron_size(self.style.as_ref())
     }
 
     #[inline]
@@ -427,13 +468,13 @@ impl TreeViewWidget {
     #[inline]
     #[must_use]
     fn row_content_origin_x(&self) -> f32 {
-        self.border_width() + self.style.padding.left()
+        self.border_width() + self.padding().left()
     }
 
     #[inline]
     #[must_use]
     fn row_content_origin_y(&self) -> f32 {
-        self.border_width() + self.style.padding.top()
+        self.border_width() + self.padding().top()
     }
 
     #[must_use]
@@ -447,7 +488,7 @@ impl TreeViewWidget {
         }
         let border = self.border_width();
         let x0 = self.row_content_origin_x();
-        let x1 = (bounds.x - border - self.style.padding.right()).max(x0);
+        let x1 = (bounds.x - border - self.padding().right()).max(x0);
         if x < x0 || x > x1 {
             return None;
         }
@@ -762,14 +803,11 @@ impl Widget for TreeViewWidget {
         let new_max_depth = self.flat_rows.iter().map(|r| r.depth).max().unwrap_or(0);
         let layout_changed = prev_row_count != self.flat_rows.len()
             || prev_max_depth != new_max_depth
-            || sanitize_non_negative(self.style.row_height)
-                != sanitize_non_negative(view.style.row_height)
-            || sanitize_non_negative(self.style.indent) != sanitize_non_negative(view.style.indent)
-            || sanitize_non_negative(self.style.chevron_size)
-                != sanitize_non_negative(view.style.chevron_size)
-            || sanitize_non_negative(self.style.border_width)
-                != sanitize_non_negative(view.style.border_width)
-            || self.style.padding != view.style.padding;
+            || style_row_height(self.style.as_ref()) != style_row_height(view.style.as_ref())
+            || style_indent(self.style.as_ref()) != style_indent(view.style.as_ref())
+            || style_chevron_size(self.style.as_ref()) != style_chevron_size(view.style.as_ref())
+            || style_border_width(self.style.as_ref()) != style_border_width(view.style.as_ref())
+            || style_padding(self.style.as_ref()) != style_padding(view.style.as_ref());
 
         let render_changed = tree_changed
             || layout_changed
@@ -874,7 +912,7 @@ impl Widget for TreeViewWidget {
         _ctx: &mut Context<'_>,
     ) -> Measured {
         let border = self.border_width();
-        let pad = self.style.padding;
+        let pad = self.padding();
         let max_depth = self.flat_rows.iter().map(|r| r.depth).max().unwrap_or(0) as f32;
         let max_indent = max_depth * self.indent();
 
@@ -914,8 +952,20 @@ impl Widget for TreeViewWidget {
             return draw;
         }
 
+        let inherited_style;
+        let style = match &self.style {
+            Some(style) => style,
+            None => {
+                let palette = ctx
+                    .inherited::<ControlPalette>()
+                    .map_or_else(ControlPalette::default, |p| *p);
+                inherited_style = TreeViewStyle::from_palette(&palette);
+                &inherited_style
+            }
+        };
+
         let border = self.border_width();
-        let pad = self.style.padding;
+        let pad = style.padding;
         let x0 = self.row_content_origin_x();
         let y0 = self.row_content_origin_y();
         let inner_w = (bounds.x - border * 2.0 - pad.horizontal()).max(0.0);
@@ -923,10 +973,10 @@ impl Widget for TreeViewWidget {
         let indent = self.indent();
         let chevron_size = self.chevron_size();
 
-        draw.mask = ShapeStyle::rounded_corners(self.style.radius).clip_mask(bounds, ctx);
+        draw.mask = ShapeStyle::rounded_corners(style.radius).clip_mask(bounds, ctx);
 
         // 1. Container background.
-        let bg_shape = ShapeStyle::rounded_corners(self.style.radius).fill(self.style.background);
+        let bg_shape = ShapeStyle::rounded_corners(style.radius).fill(style.background);
         paint_visual_at(&bg_shape, bounds, [0.0, 0.0], ctx, &mut draw);
 
         // 2. Visible flattened rows: highlight, indent guides, disclosure chevron, and label.
@@ -941,16 +991,16 @@ impl Widget for TreeViewWidget {
                 let is_hovered = !row.disabled && self.hovered_row == Some(row_idx);
 
                 let row_bg = if is_selected {
-                    Some(self.style.row_selected_bg)
+                    Some(style.row_selected_bg)
                 } else if is_hovered {
-                    Some(self.style.row_hover_bg)
+                    Some(style.row_hover_bg)
                 } else {
                     None
                 };
                 if let Some(bg) = row_bg
                     && !bg.is_transparent()
                 {
-                    let row_shape = ShapeStyle::rounded_corners(self.style.row_radius).fill(bg);
+                    let row_shape = ShapeStyle::rounded_corners(style.row_radius).fill(bg);
                     paint_visual_at(
                         &row_shape,
                         Bounds::xy(inner_w, row_h),
@@ -963,12 +1013,12 @@ impl Widget for TreeViewWidget {
                 // Vertical indent guide lines for each ancestor level.
                 if self.show_guides
                     && row.depth > 0
-                    && !self.style.guide_line_color.is_transparent()
+                    && !style.guide_line_color.is_transparent()
                 {
                     let guide_color = if is_selected {
-                        self.style.selected_text_color.with_alpha(0.3)
+                        style.selected_text_color.with_alpha(0.3)
                     } else {
-                        self.style.guide_line_color
+                        style.guide_line_color
                     };
                     let guide = ShapeStyle::rect().fill(guide_color);
                     for level in 0..row.depth {
@@ -995,11 +1045,11 @@ impl Widget for TreeViewWidget {
                 // Disclosure chevron for branch nodes.
                 if row.is_branch && chevron_size > 0.0 {
                     let chevron_color = if row.disabled {
-                        self.style.disabled_text_color
+                        style.disabled_text_color
                     } else if is_selected {
-                        self.style.selected_text_color
+                        style.selected_text_color
                     } else {
-                        self.style.chevron_color
+                        style.chevron_color
                     };
                     if let Some(paint) = build_chevron_paint(
                         chevron_size,
@@ -1016,11 +1066,11 @@ impl Widget for TreeViewWidget {
                 let label_x = chevron_x + chevron_size + CHEVRON_LABEL_GAP;
                 let label_w = (x0 + inner_w - ROW_HORIZONTAL_PAD - label_x).max(0.0);
                 if label_w > 0.0 {
-                    let mut text_style = self.style.text_style.clone();
+                    let mut text_style = style.text_style.clone();
                     if row.disabled {
-                        text_style = text_style.color(self.style.disabled_text_color);
+                        text_style = text_style.color(style.disabled_text_color);
                     } else if is_selected {
-                        text_style = text_style.color(self.style.selected_text_color);
+                        text_style = text_style.color(style.selected_text_color);
                     }
                     paint_clipped_single_line_text(
                         &row.label,
@@ -1036,12 +1086,12 @@ impl Widget for TreeViewWidget {
 
         // 3. Outer border or keyboard focus-visible ring.
         if self.focus_visible() {
-            let focus_border = ShapeStyle::rounded_corners(self.style.radius)
-                .stroke(FOCUS_RING_WIDTH, self.style.focus_ring_color);
+            let focus_border = ShapeStyle::rounded_corners(style.radius)
+                .stroke(FOCUS_RING_WIDTH, style.focus_ring_color);
             paint_visual_at(&focus_border, bounds, [0.0, 0.0], ctx, &mut draw);
-        } else if border > 0.0 && !self.style.border_color.is_transparent() {
-            let outer_border = ShapeStyle::rounded_corners(self.style.radius)
-                .stroke(border, self.style.border_color);
+        } else if border > 0.0 && !style.border_color.is_transparent() {
+            let outer_border = ShapeStyle::rounded_corners(style.radius)
+                .stroke(border, style.border_color);
             paint_visual_at(&outer_border, bounds, [0.0, 0.0], ctx, &mut draw);
         }
 
@@ -1569,5 +1619,92 @@ mod tests {
         assert!((measured.min.y - expected_h).abs() < 1e-3);
         assert!((measured.preferred.y - expected_h).abs() < 1e-3);
         assert!((measured.max.y - expected_h).abs() < 1e-3);
+    }
+
+    #[test]
+    fn tree_view_inherits_palette_switches_live_shadows_and_respects_overrides() {
+        use matcha_better_tree::provide::Provide;
+
+        let env = FrameEnv::default();
+        let mut services = Services::new();
+        let bounds = Bounds::xy(260.0, 200.0);
+
+        let mut borderless = ControlPalette::light();
+        borderless.border = Color::TRANSPARENT;
+
+        let view = TreeView::new(sample_nodes()).expanded([1]).selected(Some(2));
+        let mut tree = Tree::new();
+        tree.update(&Provide::new(ControlPalette::dark(), view.clone()), env, &mut services);
+        let _ = poll::poll(&mut tree, env, &mut services);
+        layout::layout(&mut tree, bounds, env, &mut services);
+        let dark_scene = render::render(&mut tree, env, &mut services).expect("dark");
+        let dark_count = dark_scene.phases[0].objects.len();
+
+        tree.update(&Provide::new(ControlPalette::light(), view.clone()), env, &mut services);
+        let _ = poll::poll(&mut tree, env, &mut services);
+        let light_scene = render::render(&mut tree, env, &mut services).expect("light");
+        assert_ne!(
+            dark_scene.phases[0].objects[0].texture,
+            light_scene.phases[0].objects[0].texture
+        );
+
+        tree.update(&Provide::new(borderless, view), env, &mut services);
+        let _ = poll::poll(&mut tree, env, &mut services);
+        let borderless_scene = render::render(&mut tree, env, &mut services).expect("borderless");
+        assert!(borderless_scene.phases[0].objects.len() < dark_count);
+
+        // Subtree shadowing: inner Provide overrides outer Provide and prunes outer changes.
+        let shadow_view = TreeView::new(sample_nodes()).expanded([1]).selected(Some(2));
+        let mut shadow_tree = Tree::new();
+        shadow_tree.update(
+            &Provide::new(
+                ControlPalette::dark(),
+                Provide::new(borderless, shadow_view.clone()),
+            ),
+            env,
+            &mut services,
+        );
+        let _ = poll::poll(&mut shadow_tree, env, &mut services);
+        layout::layout(&mut shadow_tree, bounds, env, &mut services);
+        let shadow_1 = render::render(&mut shadow_tree, env, &mut services).expect("shadow 1");
+        assert!(shadow_1.phases[0].objects.len() < dark_count);
+
+        shadow_tree.update(
+            &Provide::new(
+                ControlPalette::light(),
+                Provide::new(borderless, shadow_view),
+            ),
+            env,
+            &mut services,
+        );
+        let _ = poll::poll(&mut shadow_tree, env, &mut services);
+        let shadow_2 = render::render(&mut shadow_tree, env, &mut services).expect("shadow 2");
+        assert_eq!(
+            shadow_1.phases[0].objects[0].texture,
+            shadow_2.phases[0].objects[0].texture
+        );
+
+        // Explicit .palette(&dark) ignores ancestor Provide switches.
+        let explicit = TreeView::new(sample_nodes())
+            .expanded([1])
+            .selected(Some(2))
+            .palette(&ControlPalette::dark());
+        let mut exp_tree = Tree::new();
+        exp_tree.update(
+            &Provide::new(ControlPalette::dark(), explicit.clone()),
+            env,
+            &mut services,
+        );
+        let _ = poll::poll(&mut exp_tree, env, &mut services);
+        layout::layout(&mut exp_tree, bounds, env, &mut services);
+        let exp_dark = render::render(&mut exp_tree, env, &mut services).expect("exp dark");
+        exp_tree.update(&Provide::new(borderless, explicit), env, &mut services);
+        let _ = poll::poll(&mut exp_tree, env, &mut services);
+        let exp_light = render::render(&mut exp_tree, env, &mut services).expect("exp light");
+        assert_eq!(exp_light.phases[0].objects.len(), dark_count);
+        assert_eq!(
+            exp_dark.phases[0].objects[0].texture,
+            exp_light.phases[0].objects[0].texture
+        );
     }
 }

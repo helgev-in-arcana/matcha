@@ -6,21 +6,25 @@
 //! errors never remounts the wrapped control or drops its focus or internal state. Clicking the
 //! label delegates keyboard focus directly to the wrapped control via [`FocusPolicy::Delegate`].
 
+use std::borrow::Cow;
 use std::fmt;
 use std::marker::PhantomData;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use matcha_better_tree::context::{BuildContext, Context};
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::tree::reconcile::DeclContext;
 use matcha_better_tree::widget::{
-    Children, Dirty, Draw, FocusPolicy, HitPolicy, LayoutEffect, MeasureChildren, MouseRay, View,
-    Widget,
+    Children, Dirty, Draw, FocusPolicy, HitPolicy, LayoutEffect, MeasureChildren, MouseRay,
+    PollEffect, PollInfo, View, Widget,
 };
 use nalgebra::{Matrix4, Vector3};
 
 use crate::metrics::{sanitize_limit, sanitize_measured, sanitize_non_negative, sanitize_range};
-use crate::model::{Color, Text, TextSpan, TextStyle};
+use crate::model::text::TextContent;
+use crate::model::{
+    Color, PaintSink, TextAlign, TextEngine, TextSpan, TextStyle, TextVisual, TextWrap, Visual,
+};
 
 use super::style::{ControlPalette, caption_text_style, label_text_style};
 
@@ -63,9 +67,38 @@ impl Default for FieldStyle {
     }
 }
 
+#[derive(Debug, Clone, PartialEq)]
+enum FieldAppearance {
+    Inherited,
+    Explicit(Box<FieldStyle>),
+}
+
+impl FieldAppearance {
+    #[must_use]
+    fn layout_style(&self) -> Cow<'_, FieldStyle> {
+        match self {
+            Self::Inherited => Cow::Owned(FieldStyle::default()),
+            Self::Explicit(style) => Cow::Borrowed(style.as_ref()),
+        }
+    }
+
+    #[must_use]
+    fn resolve(&self, ctx: &mut Context<'_>) -> Cow<'_, FieldStyle> {
+        match self {
+            Self::Inherited => {
+                let palette = ctx
+                    .inherited::<ControlPalette>()
+                    .map_or_else(ControlPalette::default, |p| *p);
+                Cow::Owned(FieldStyle::from_palette(&palette))
+            }
+            Self::Explicit(style) => Cow::Borrowed(style.as_ref()),
+        }
+    }
+}
+
 struct FieldTextSlots {
-    label: Option<Text>,
-    caption: Option<Text>,
+    label: Option<FieldTextSlot>,
+    caption: Option<FieldTextSlot>,
 }
 
 /// Generic form-field wrapper pairing an optional label, a keyed control `V`, and an
@@ -76,7 +109,7 @@ pub struct Field<V: View> {
     required: bool,
     helper_text: Option<String>,
     error_text: Option<String>,
-    style: FieldStyle,
+    appearance: FieldAppearance,
     key: Option<u64>,
     label: Option<String>,
     slots: OnceLock<FieldTextSlots>,
@@ -90,7 +123,7 @@ impl<V: View + Clone> Clone for Field<V> {
             required: self.required,
             helper_text: self.helper_text.clone(),
             error_text: self.error_text.clone(),
-            style: self.style.clone(),
+            appearance: self.appearance.clone(),
             key: self.key,
             label: self.label.clone(),
             slots: OnceLock::new(),
@@ -106,7 +139,7 @@ impl<V: View + fmt::Debug> fmt::Debug for Field<V> {
             .field("required", &self.required)
             .field("helper_text", &self.helper_text)
             .field("error_text", &self.error_text)
-            .field("style", &self.style)
+            .field("appearance", &self.appearance)
             .field("key", &self.key)
             .field("label", &self.label)
             .finish()
@@ -123,7 +156,7 @@ impl<V: View> Field<V> {
             required: false,
             helper_text: None,
             error_text: None,
-            style: FieldStyle::default(),
+            appearance: FieldAppearance::Inherited,
             key: None,
             label: None,
             slots: OnceLock::new(),
@@ -174,7 +207,7 @@ impl<V: View> Field<V> {
     #[must_use]
     pub fn style(mut self, style: FieldStyle) -> Self {
         let _ = self.slots.take();
-        self.style = style;
+        self.appearance = FieldAppearance::Explicit(Box::new(style));
         self
     }
 
@@ -205,30 +238,26 @@ impl<V: View> Field<V> {
 
     #[must_use]
     fn build_text_slots(&self) -> FieldTextSlots {
-        let label = self.field_label.as_ref().map(|text| {
-            let view = if self.required {
-                Text::rich(vec![
-                    TextSpan::new(text.clone()),
-                    TextSpan::new(" *").color(self.style.required_color),
-                ])
-            } else {
-                Text::new(text.clone())
-            };
-            view.style(self.style.label_style.clone())
-                .key(FIELD_LABEL_KEY)
+        let label = self.field_label.as_ref().map(|text| FieldTextSlot {
+            kind: FieldTextKind::Label {
+                text: text.clone(),
+                required: self.required,
+            },
+            appearance: self.appearance.clone(),
+            key: FIELD_LABEL_KEY,
         });
 
         let caption = if let Some(err) = &self.error_text {
-            Some(
-                Text::new(err.clone())
-                    .style(self.style.error_style.clone())
-                    .key(FIELD_CAPTION_KEY),
-            )
+            Some(FieldTextSlot {
+                kind: FieldTextKind::Error(err.clone()),
+                appearance: self.appearance.clone(),
+                key: FIELD_CAPTION_KEY,
+            })
         } else {
-            self.helper_text.as_ref().map(|helper| {
-                Text::new(helper.clone())
-                    .style(self.style.helper_style.clone())
-                    .key(FIELD_CAPTION_KEY)
+            self.helper_text.as_ref().map(|helper| FieldTextSlot {
+                kind: FieldTextKind::Helper(helper.clone()),
+                appearance: self.appearance.clone(),
+                key: FIELD_CAPTION_KEY,
             })
         };
 
@@ -251,7 +280,7 @@ impl<V: View> View for Field<V> {
         FieldWidget::<V> {
             has_label: self.field_label.is_some(),
             has_caption: self.has_caption(),
-            gap: sanitize_non_negative(self.style.gap),
+            gap: sanitize_non_negative(self.appearance.layout_style().gap),
             label_rect: None,
             _marker: PhantomData,
         }
@@ -311,7 +340,7 @@ impl<V: View> Widget for FieldWidget<V> {
     fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
         let has_label = view.field_label.is_some();
         let has_caption = view.has_caption();
-        let gap = sanitize_non_negative(view.style.gap);
+        let gap = sanitize_non_negative(view.appearance.layout_style().gap);
         if !has_label {
             self.label_rect = None;
         }
@@ -520,6 +549,214 @@ impl<V: View> Widget for FieldWidget<V> {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum FieldTextKind {
+    Label { text: String, required: bool },
+    Helper(String),
+    Error(String),
+}
+
+impl FieldTextKind {
+    #[must_use]
+    fn build_visual(&self, style: &FieldStyle) -> TextVisual {
+        match self {
+            Self::Label {
+                text,
+                required: true,
+            } => TextVisual::rich(vec![
+                TextSpan::new(text.clone()),
+                TextSpan::new(" *").color(style.required_color),
+            ])
+            .style(style.label_style.clone()),
+            Self::Label {
+                text,
+                required: false,
+            } => TextVisual::new(text.clone()).style(style.label_style.clone()),
+            Self::Helper(text) => TextVisual::new(text.clone()).style(style.helper_style.clone()),
+            Self::Error(text) => TextVisual::new(text.clone()).style(style.error_style.clone()),
+        }
+    }
+
+    #[must_use]
+    fn layout_content_and_style<'a>(&self, style: &'a FieldStyle) -> (TextContent, &'a TextStyle) {
+        match self {
+            Self::Label {
+                text,
+                required: true,
+            } => (
+                TextContent::Rich(vec![
+                    TextSpan::new(text.clone()),
+                    TextSpan::new(" *").color(style.required_color),
+                ]),
+                &style.label_style,
+            ),
+            Self::Label {
+                text,
+                required: false,
+            } => (TextContent::Plain(text.clone()), &style.label_style),
+            Self::Helper(text) => (TextContent::Plain(text.clone()), &style.helper_style),
+            Self::Error(text) => (TextContent::Plain(text.clone()), &style.error_style),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct FieldTextSlot {
+    kind: FieldTextKind,
+    appearance: FieldAppearance,
+    key: u64,
+}
+
+impl View for FieldTextSlot {
+    type ChildData = ();
+
+    fn key(&self) -> Option<u64> {
+        Some(self.key)
+    }
+
+    fn build(&self, ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
+        let initial_version = ctx
+            .context()
+            .resource::<TextEngine>()
+            .map(|engine| engine.version());
+        FieldTextSlotWidget {
+            kind: self.kind.clone(),
+            appearance: self.appearance.clone(),
+            font_version: Mutex::new(initial_version),
+        }
+    }
+}
+
+struct FieldTextSlotWidget {
+    kind: FieldTextKind,
+    appearance: FieldAppearance,
+    font_version: Mutex<Option<(u64, u64)>>,
+}
+
+impl FieldTextSlotWidget {
+    fn check_font_generation(&self, ctx: &Context<'_>) -> bool {
+        let Some(engine) = ctx.resource::<TextEngine>() else {
+            return false;
+        };
+        let current = engine.version();
+        let mut version = self
+            .font_version
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *version != Some(current) {
+            let had_prev = version.is_some();
+            *version = Some(current);
+            had_prev
+        } else {
+            false
+        }
+    }
+}
+
+impl Widget for FieldTextSlotWidget {
+    type V = FieldTextSlot;
+
+    fn update(&mut self, view: &Self::V, ctx: &mut Context<'_>) -> Dirty {
+        let font_changed = self.check_font_generation(ctx);
+        let kind_changed = self.kind != view.kind;
+        let appearance_changed = self.appearance != view.appearance;
+        let layout_style_changed =
+            self.appearance.layout_style() != view.appearance.layout_style();
+        self.kind = view.kind.clone();
+        self.appearance = view.appearance.clone();
+
+        if font_changed || kind_changed || layout_style_changed {
+            Dirty::LAYOUT | Dirty::RENDER
+        } else if appearance_changed {
+            Dirty::RENDER
+        } else {
+            Dirty::empty()
+        }
+    }
+
+    fn poll(&mut self, info: PollInfo, ctx: &mut Context<'_>) -> PollEffect {
+        let font_changed = self.check_font_generation(ctx);
+        match info.phase.default_effect() {
+            PollEffect::Keep { dirty, next_poll } => PollEffect::Keep {
+                dirty: if font_changed {
+                    dirty | Dirty::LAYOUT | Dirty::RENDER
+                } else {
+                    dirty
+                },
+                next_poll,
+            },
+            PollEffect::Enter { dirty, next_poll } => PollEffect::Enter {
+                dirty: if font_changed {
+                    dirty | Dirty::LAYOUT | Dirty::RENDER
+                } else {
+                    dirty
+                },
+                next_poll,
+            },
+            PollEffect::FinishExit => PollEffect::FinishExit,
+        }
+    }
+
+    fn hit_policy(&self) -> HitPolicy {
+        HitPolicy::PASSTHROUGH
+    }
+
+    fn measure(
+        &self,
+        constraints: Constraints,
+        _children: MeasureChildren<'_, ()>,
+        ctx: &mut Context<'_>,
+    ) -> Measured {
+        let style = self.appearance.layout_style();
+        let (content, text_style) = self.kind.layout_content_and_style(&style);
+        if content.is_empty() {
+            return Measured::exact(Bounds::xy(0.0, 0.0));
+        }
+        let engine = ctx.get_or_init_resource(TextEngine::new);
+        {
+            let mut version = self
+                .font_version
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if version.is_none() {
+                *version = Some(engine.version());
+            }
+        }
+        let mut shaped = engine.shape_content(&content, text_style, TextWrap::Wrap);
+        let max_x = sanitize_limit(constraints.max_x());
+        let hint_w = max_x.is_finite().then_some(max_x);
+        shaped.break_lines(hint_w, TextAlign::Start, None);
+        let [raw_w, raw_h] = shaped.size();
+        let pref_w = sanitize_non_negative(raw_w);
+        let pref_h = sanitize_non_negative(raw_h);
+        let cw = shaped.content_widths();
+        let min_x = sanitize_non_negative(cw.min).min(pref_w);
+        let max_w = sanitize_non_negative(cw.max).max(pref_w);
+        sanitize_measured(
+            Bounds::xy(min_x, pref_h),
+            Bounds::xy(pref_w, pref_h),
+            Bounds::xy(max_w, pref_h),
+        )
+    }
+
+    fn layout(
+        &mut self,
+        _bounds: Bounds,
+        _children: Children<'_, ()>,
+        _ctx: &mut Context<'_>,
+    ) -> LayoutEffect {
+        LayoutEffect::Unchanged
+    }
+
+    fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
+        let style = self.appearance.resolve(ctx);
+        let visual = self.kind.build_visual(&style);
+        let mut draw = Draw::default();
+        visual.paint(bounds, ctx, &mut PaintSink::new(&mut draw));
+        draw
+    }
+}
+
 /// Transparent single-child wrapper assigning [`FIELD_CONTROL_KEY`] so any wrapped `V`
 /// (even an unkeyed `Text` or a control with a colliding key) reconciles stably across
 /// label/caption toggles.
@@ -700,25 +937,22 @@ mod tests {
         assert_eq!(View::label(&required_field), Some("email-field"));
 
         let slots = required_field.build_text_slots();
+        let label_slot = slots.label.expect("label slot");
+        assert_eq!(View::key(&label_slot), Some(FIELD_LABEL_KEY));
         assert_eq!(
-            slots.label,
-            Some(
-                Text::rich(vec![
-                    TextSpan::new("Email"),
-                    TextSpan::new(" *").color(light.danger),
-                ])
-                .style(style.label_style.clone())
-                .key(FIELD_LABEL_KEY)
-            )
+            label_slot.kind.build_visual(&style),
+            TextVisual::rich(vec![
+                TextSpan::new("Email"),
+                TextSpan::new(" *").color(light.danger),
+            ])
+            .style(style.label_style.clone())
         );
         // Error text takes priority over helper text.
+        let caption_slot = slots.caption.expect("caption slot");
+        assert_eq!(View::key(&caption_slot), Some(FIELD_CAPTION_KEY));
         assert_eq!(
-            slots.caption,
-            Some(
-                Text::new("Invalid address")
-                    .style(style.error_style.clone())
-                    .key(FIELD_CAPTION_KEY)
-            )
+            caption_slot.kind.build_visual(&style),
+            TextVisual::new("Invalid address").style(style.error_style.clone())
         );
 
         // Required without field_label produces no label text.
@@ -843,6 +1077,7 @@ mod tests {
 
     #[test]
     fn field_wraps_text_control_without_sibling_key_collision() {
+        use crate::model::Text;
         let field = Field::labeled("Summary", Text::new("Read-only value").key(1))
             .helper_text("Cannot be edited");
         let (mut tree, mut services, env) = setup_tree(&field, Bounds::xy(240.0, 100.0));
@@ -1156,5 +1391,76 @@ mod tests {
             "clicking label of disabled control must not focus it"
         );
         assert_eq!(state.text(), "locked");
+    }
+
+    #[test]
+    fn field_inherits_provided_control_palette_and_respects_explicit_override() {
+        use matcha_better_tree::provide::Provide;
+
+        let dark = ControlPalette::dark();
+        let light = ControlPalette::light();
+
+        let make_inherited = || {
+            Field::labeled("Email", TextField::new().value("ada@example.com"))
+                .required(true)
+                .helper_text("We never spam")
+        };
+        let (mut tree, mut services, env) =
+            setup_tree(&Provide::new(dark, make_inherited()), Bounds::xy(280.0, 120.0));
+        let dark_scene = render::render(&mut tree, env, &mut services).expect("render dark");
+        let dark_textures: Vec<_> = dark_scene.phases[0]
+            .objects
+            .iter()
+            .map(|o| o.texture)
+            .collect();
+        // Label + TextField (fill, border, text) + helper caption => at least 5 objects.
+        assert!(dark_textures.len() >= 5);
+
+        // Toggle Dark -> Light: label, TextField, and helper caption all repaint!
+        tree.update(&Provide::new(light, make_inherited()), env, &mut services);
+        let _ = poll::poll(&mut tree, env, &mut services);
+        let light_scene = render::render(&mut tree, env, &mut services).expect("render light");
+        let light_textures: Vec<_> = light_scene.phases[0]
+            .objects
+            .iter()
+            .map(|o| o.texture)
+            .collect();
+        assert_eq!(light_textures.len(), dark_textures.len());
+        assert_ne!(light_textures[0], dark_textures[0], "field label must update");
+        assert_ne!(
+            light_textures.last(),
+            dark_textures.last(),
+            "field helper caption must update"
+        );
+
+        // Explicit `.palette(&dark)` on Field + TextField overrides ancestor `Provide(light)`.
+        let make_explicit = || {
+            Field::labeled("Email", TextField::new().value("ada@example.com").palette(&dark))
+                .required(true)
+                .helper_text("We never spam")
+                .palette(&dark)
+        };
+        let (mut ov_tree, mut ov_services, ov_env) =
+            setup_tree(&Provide::new(light, make_explicit()), Bounds::xy(280.0, 120.0));
+        let ov_under_light: Vec<_> = render::render(&mut ov_tree, ov_env, &mut ov_services)
+            .expect("ov1")
+            .phases[0]
+            .objects
+            .iter()
+            .map(|o| o.texture)
+            .collect();
+        ov_tree.update(&Provide::new(dark, make_explicit()), ov_env, &mut ov_services);
+        let _ = poll::poll(&mut ov_tree, ov_env, &mut ov_services);
+        let ov_under_dark: Vec<_> = render::render(&mut ov_tree, ov_env, &mut ov_services)
+            .expect("ov2")
+            .phases[0]
+            .objects
+            .iter()
+            .map(|o| o.texture)
+            .collect();
+        assert_eq!(
+            ov_under_light, ov_under_dark,
+            "explicit .palette() on Field must override ancestor Provide<ControlPalette>"
+        );
     }
 }

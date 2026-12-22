@@ -15,6 +15,7 @@
 mod editor;
 mod state;
 
+use std::borrow::Cow;
 use std::fmt;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -72,6 +73,21 @@ enum TextSource {
     Shared(TextState),
 }
 
+/// Dynamic color overrides resolved per render pass for [`TextInput`].
+///
+/// Used internally by higher-level controls (such as styled text and numeric fields) to
+/// inherit theme colors from [`Context::inherited`] without introducing a dependency from
+/// `function` on `control`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct TextInputColors {
+    pub text: Color,
+    pub placeholder: Color,
+    pub selection: Color,
+    pub caret: Color,
+}
+
+pub(crate) type TextInputColorResolver = fn(&mut Context<'_>, &mut TextInputColors);
+
 /// Headless single-line or multiline editable text leaf [`View`].
 ///
 /// Emits clipped text, placeholder, selection highlight, IME composition underline/clause
@@ -89,6 +105,7 @@ pub struct TextInput {
     caret_color: Option<Color>,
     caret_width: f32,
     selection_color: Color,
+    color_resolver: Option<TextInputColorResolver>,
     auto_focus: bool,
     on_change: Option<SharedCallback<String>>,
     on_submit: Option<SharedCallback<String>>,
@@ -111,6 +128,7 @@ impl fmt::Debug for TextInput {
             .field("caret_color", &self.caret_color)
             .field("caret_width", &self.caret_width)
             .field("selection_color", &self.selection_color)
+            .field("has_color_resolver", &self.color_resolver.is_some())
             .field("auto_focus", &self.auto_focus)
             .field("has_on_change", &self.on_change.is_some())
             .field("has_on_submit", &self.on_submit.is_some())
@@ -151,6 +169,7 @@ impl TextInput {
             caret_color: None,
             caret_width: DEFAULT_CARET_WIDTH,
             selection_color: default_selection_color(),
+            color_resolver: None,
             auto_focus: false,
             on_change: None,
             on_submit: None,
@@ -284,6 +303,15 @@ impl TextInput {
         self
     }
 
+    /// Attaches a dynamic color resolver invoked during `render` so higher-level controls
+    /// can inherit colors from [`Context::inherited`] while registering selective read
+    /// dependencies directly on this leaf widget.
+    #[must_use]
+    pub(crate) fn color_resolver(mut self, resolver: TextInputColorResolver) -> Self {
+        self.color_resolver = Some(resolver);
+        self
+    }
+
     /// Requests keyboard focus when this widget is first built (ignored if disabled).
     #[must_use]
     pub const fn auto_focus(mut self, auto_focus: bool) -> Self {
@@ -383,6 +411,7 @@ impl View for TextInput {
             caret_color: self.caret_color,
             caret_width: self.caret_width,
             selection_color: self.selection_color,
+            color_resolver: self.color_resolver,
             on_change: self.on_change.clone(),
             on_submit: self.on_submit.clone(),
             on_focus_change: self.on_focus_change.clone(),
@@ -434,11 +463,13 @@ struct TextInputCache {
     laid_out_text: Option<Arc<TextLayout>>,
     laid_out_version: Option<(u64, u64)>,
     last_text_key: Option<LayoutKey>,
+    cached_text_color: Option<Color>,
     cached_text_paint: Option<Option<Paint>>,
 
     shaped_placeholder: Option<TextLayout>,
     laid_out_placeholder: Option<Arc<TextLayout>>,
     last_placeholder_key: Option<LayoutKey>,
+    cached_placeholder_color: Option<Color>,
     cached_placeholder_paint: Option<Option<Paint>>,
 
     fallback_line_height: Option<f32>,
@@ -518,6 +549,11 @@ impl TextInputCache {
     ) -> &mut TextLayout {
         let current = engine.version();
         self.sync_shaped_version(current);
+        let text_color = style.text_color();
+        if self.cached_text_color != Some(text_color) {
+            self.invalidate_text();
+            self.cached_text_color = Some(text_color);
+        }
         let wrap = if multiline {
             TextWrap::Wrap
         } else {
@@ -544,6 +580,10 @@ impl TextInputCache {
     ) -> &mut TextLayout {
         let current = engine.version();
         self.sync_shaped_version(current);
+        if self.cached_placeholder_color != Some(placeholder_color) {
+            self.invalidate_placeholder();
+            self.cached_placeholder_color = Some(placeholder_color);
+        }
         let wrap = if multiline {
             TextWrap::Wrap
         } else {
@@ -567,6 +607,11 @@ impl TextInputCache {
     ) -> (Option<Arc<TextLayout>>, bool) {
         let current = engine.version();
         self.sync_shaped_version(current);
+        let text_color = style.text_color();
+        if self.cached_text_color != Some(text_color) {
+            self.invalidate_text();
+            self.cached_text_color = Some(text_color);
+        }
         let version_changed = self
             .laid_out_version
             .is_some_and(|prev| prev != current);
@@ -607,6 +652,10 @@ impl TextInputCache {
     ) -> Option<Arc<TextLayout>> {
         let current = engine.version();
         self.sync_shaped_version(current);
+        if self.cached_placeholder_color != Some(placeholder_color) {
+            self.invalidate_placeholder();
+            self.cached_placeholder_color = Some(placeholder_color);
+        }
         let key = LayoutKey::from_bounds(bounds);
 
         if self.last_placeholder_key == Some(key) {
@@ -650,6 +699,7 @@ struct TextInputWidget {
     caret_color: Option<Color>,
     caret_width: f32,
     selection_color: Color,
+    color_resolver: Option<TextInputColorResolver>,
     on_change: Option<SharedCallback<String>>,
     on_submit: Option<SharedCallback<String>>,
     on_focus_change: Option<SharedCallback<FocusChange>>,
@@ -719,6 +769,44 @@ impl TextInputWidget {
         }
     }
 
+    fn resolve_colors(&self, ctx: &mut Context<'_>) -> TextInputColors {
+        let mut colors = TextInputColors {
+            text: self.style.text_color(),
+            placeholder: self.placeholder_color,
+            selection: self.selection_color,
+            caret: self.caret_color.unwrap_or_else(|| self.style.text_color()),
+        };
+        if let Some(resolver) = &self.color_resolver {
+            resolver(ctx, &mut colors);
+        }
+        colors
+    }
+
+    fn style_with_color(&self, color: Color) -> Cow<'_, TextStyle> {
+        if color == self.style.text_color() {
+            Cow::Borrowed(&self.style)
+        } else {
+            Cow::Owned(self.style.clone().color(color))
+        }
+    }
+
+    fn layout_text_style(&self, cached_color: Option<Color>) -> Cow<'_, TextStyle> {
+        let color = if self.color_resolver.is_some() {
+            cached_color.unwrap_or_else(|| self.style.text_color())
+        } else {
+            self.style.text_color()
+        };
+        self.style_with_color(color)
+    }
+
+    fn layout_placeholder_color(&self, cached_color: Option<Color>) -> Color {
+        if self.color_resolver.is_some() {
+            cached_color.unwrap_or(self.placeholder_color)
+        } else {
+            self.placeholder_color
+        }
+    }
+
     fn ensure_text_layout(
         &self,
         bounds: Bounds,
@@ -729,9 +817,10 @@ impl TextInputWidget {
             .cache
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let style = self.layout_text_style(cache.cached_text_color);
         cache.ensure_laid_out_text(
             &self.buffer,
-            &self.style,
+            &style,
             self.multiline,
             self.align,
             bounds,
@@ -1607,6 +1696,16 @@ impl Widget for TextInputWidget {
             dirty |= Dirty::RENDER;
         }
 
+        let resolver_changed = match (self.color_resolver, view.color_resolver) {
+            (None, None) => false,
+            (Some(a), Some(b)) => !std::ptr::fn_addr_eq(a, b),
+            _ => true,
+        };
+        if resolver_changed {
+            self.color_resolver = view.color_resolver;
+            dirty |= Dirty::RENDER;
+        }
+
         match &view.source {
             TextSource::Init(_) => {
                 // Detach any prior shared state and retain the current buffer (`initial` applies
@@ -1885,10 +1984,12 @@ impl Widget for TextInputWidget {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let fallback_h = cache.ensure_fallback_line_height(&self.style, &engine);
+        let text_style = self.layout_text_style(cache.cached_text_color);
+        let ph_color = self.layout_placeholder_color(cache.cached_placeholder_color);
 
         if !self.multiline {
             let [content_w, content_h] = if !self.display_is_empty() {
-                let shaped = cache.ensure_shaped_text(&self.buffer, &self.style, false, &engine);
+                let shaped = cache.ensure_shaped_text(&self.buffer, &text_style, false, &engine);
                 shaped.break_lines(None, self.align, None);
                 shaped.size()
             } else {
@@ -1898,8 +1999,8 @@ impl Widget for TextInputWidget {
             let [ph_w, ph_h] = if !self.placeholder.is_empty() {
                 let shaped = cache.ensure_shaped_placeholder(
                     &self.placeholder,
-                    self.placeholder_color,
-                    &self.style,
+                    ph_color,
+                    &text_style,
                     false,
                     &engine,
                 );
@@ -1928,14 +2029,14 @@ impl Widget for TextInputWidget {
             let hint_w = max_x.is_finite().then_some(max_x);
 
             let [raw_w, raw_h] = if !self.display_is_empty() {
-                let shaped = cache.ensure_shaped_text(&self.buffer, &self.style, true, &engine);
+                let shaped = cache.ensure_shaped_text(&self.buffer, &text_style, true, &engine);
                 shaped.break_lines(hint_w, self.align, None);
                 shaped.size()
             } else if !self.placeholder.is_empty() {
                 let shaped = cache.ensure_shaped_placeholder(
                     &self.placeholder,
-                    self.placeholder_color,
-                    &self.style,
+                    ph_color,
+                    &text_style,
                     true,
                     &engine,
                 );
@@ -1971,9 +2072,11 @@ impl Widget for TextInputWidget {
                 .cache
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let text_style = self.layout_text_style(cache.cached_text_color);
+            let ph_color = self.layout_placeholder_color(cache.cached_placeholder_color);
             let result = cache.ensure_laid_out_text(
                 &self.buffer,
-                &self.style,
+                &text_style,
                 self.multiline,
                 self.align,
                 sanitized,
@@ -1982,9 +2085,9 @@ impl Widget for TextInputWidget {
             if self.display_is_empty() && !self.placeholder.is_empty() {
                 let _ = cache.ensure_laid_out_placeholder(
                     &self.placeholder,
-                    self.placeholder_color,
+                    ph_color,
                     LayoutConfig {
-                        style: &self.style,
+                        style: &text_style,
                         multiline: self.multiline,
                         align: self.align,
                     },
@@ -2024,6 +2127,9 @@ impl Widget for TextInputWidget {
             ),
         };
 
+        let colors = self.resolve_colors(ctx);
+        let text_style = self.style_with_color(colors.text);
+
         let scroll_tx = Matrix4::new_translation(&Vector3::new(
             -self.scroll_offset[0],
             -self.scroll_offset[1],
@@ -2040,7 +2146,7 @@ impl Widget for TextInputWidget {
             if !self.display_is_empty() {
                 let (layout, _) = cache.ensure_laid_out_text(
                     &self.buffer,
-                    &self.style,
+                    &text_style,
                     self.multiline,
                     self.align,
                     bounds,
@@ -2050,9 +2156,9 @@ impl Widget for TextInputWidget {
             } else if !self.placeholder.is_empty() {
                 let ph = cache.ensure_laid_out_placeholder(
                     &self.placeholder,
-                    self.placeholder_color,
+                    colors.placeholder,
                     LayoutConfig {
-                        style: &self.style,
+                        style: &text_style,
                         multiline: self.multiline,
                         align: self.align,
                     },
@@ -2075,7 +2181,7 @@ impl Widget for TextInputWidget {
             let anchor = TextCursor::new(sel.anchor, TextAffinity::Downstream);
             let focus = self.buffer.cursor();
             for rect in layout.selection_rects(anchor, focus) {
-                push_solid_rect(&mut draw, rect, self.selection_color, &scroll_tx, ctx);
+                push_solid_rect(&mut draw, rect, colors.selection, &scroll_tx, ctx);
             }
         }
 
@@ -2088,7 +2194,7 @@ impl Widget for TextInputWidget {
             let anchor = TextCursor::new(clause_range.start, TextAffinity::Downstream);
             let focus = TextCursor::new(clause_range.end, TextAffinity::Downstream);
             for rect in layout.selection_rects(anchor, focus) {
-                push_solid_rect(&mut draw, rect, self.selection_color, &scroll_tx, ctx);
+                push_solid_rect(&mut draw, rect, colors.selection, &scroll_tx, ctx);
             }
         }
 
@@ -2146,7 +2252,7 @@ impl Widget for TextInputWidget {
             && !self.read_only
             && (show_normal_caret || show_ime_caret)
         {
-            let caret_color = self.caret_color.unwrap_or_else(|| self.style.text_color());
+            let caret_color = colors.caret;
             let caret_rect = if let Some(layout) = text_layout.as_deref() {
                 let mut rect =
                     layout.caret_rect(self.buffer.display_caret_cursor(), self.caret_width);
@@ -3557,6 +3663,65 @@ mod tests {
             scene_caret.phases[0].objects.len(),
             count_none + 1,
             "collapsed IME preedit cursor must paint a steady composition caret"
+        );
+    }
+
+    #[test]
+    fn color_resolver_inherits_provided_theme_and_repaints_on_toggle() {
+        use matcha_better_tree::provide::Provide;
+
+        #[derive(Debug, Clone, Copy, PartialEq)]
+        struct InputTheme {
+            text: Color,
+            placeholder: Color,
+            selection: Color,
+            caret: Color,
+        }
+
+        let dark = InputTheme {
+            text: Color::from_hex(0xF1_F5_F9),
+            placeholder: Color::from_hex(0x8B_98_B2),
+            selection: Color::from_hex(0x25_63_EB).with_alpha(0.35),
+            caret: Color::from_hex(0x25_63_EB),
+        };
+        let light = InputTheme {
+            text: Color::from_hex(0x0F_17_2A),
+            placeholder: Color::from_hex(0x47_55_69),
+            selection: Color::from_hex(0x10_B9_81).with_alpha(0.35),
+            caret: Color::from_hex(0xDC_26_26),
+        };
+
+        let make_input = || {
+            TextInput::new("Hello")
+                .placeholder("Hint")
+                .color_resolver(|ctx, colors| {
+                    if let Some(theme) = ctx.inherited::<InputTheme>() {
+                        colors.text = theme.text;
+                        colors.placeholder = theme.placeholder;
+                        colors.selection = theme.selection;
+                        colors.caret = theme.caret;
+                    }
+                })
+        };
+
+        let mut services = test_services();
+        let env = FrameEnv::default();
+        let mut tree = Tree::new();
+        tree.update(&Provide::new(dark, make_input()), env, &mut services);
+        let _ = poll::poll(&mut tree, env, &mut services);
+        layout::layout(&mut tree, Bounds::xy(200.0, 32.0), env, &mut services);
+
+        let dark_scene = render::render(&mut tree, env, &mut services).expect("render dark");
+        assert!(!dark_scene.phases[0].objects.is_empty());
+        let dark_text_tex = dark_scene.phases[0].objects[0].texture;
+
+        // Toggle Provide<InputTheme> dark -> light: render-only Push invalidation repaints text.
+        tree.update(&Provide::new(light, make_input()), env, &mut services);
+        let _ = poll::poll(&mut tree, env, &mut services);
+        let light_scene = render::render(&mut tree, env, &mut services).expect("render light");
+        assert_ne!(
+            light_scene.phases[0].objects[0].texture, dark_text_tex,
+            "color_resolver must invalidate text shaping/paint when Provide<T> toggles"
         );
     }
 }

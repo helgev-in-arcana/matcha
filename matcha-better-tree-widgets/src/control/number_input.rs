@@ -7,6 +7,7 @@
 //! (such as `"-"` or `"12."`) is allowed freely while focused, then parsed, clamped, and
 //! committed on `Enter` or focus loss (rolling back to the current valid value if invalid).
 
+use std::borrow::Cow;
 use std::fmt;
 use std::ops::RangeInclusive;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -123,6 +124,35 @@ impl Default for NumberInputStyle {
     }
 }
 
+#[derive(Debug, Clone, PartialEq)]
+enum NumberInputAppearance {
+    Inherited,
+    Explicit(Box<NumberInputStyle>),
+}
+
+impl NumberInputAppearance {
+    #[must_use]
+    fn layout_style(&self) -> Cow<'_, NumberInputStyle> {
+        match self {
+            Self::Inherited => Cow::Owned(NumberInputStyle::default()),
+            Self::Explicit(style) => Cow::Borrowed(style.as_ref()),
+        }
+    }
+
+    #[must_use]
+    fn resolve(&self, ctx: &mut Context<'_>) -> Cow<'_, NumberInputStyle> {
+        match self {
+            Self::Inherited => {
+                let palette = ctx
+                    .inherited::<ControlPalette>()
+                    .map_or_else(ControlPalette::default, |p| *p);
+                Cow::Owned(NumberInputStyle::from_palette(&palette))
+            }
+            Self::Explicit(style) => Cow::Borrowed(style.as_ref()),
+        }
+    }
+}
+
 /// Controlled numeric input [`View`] with inline text editing, `−` / `+` steppers, and
 /// optional left-edge horizontal drag-scrubbing.
 pub struct NumberInput {
@@ -135,7 +165,7 @@ pub struct NumberInput {
     invalid: bool,
     disabled: bool,
     read_only: bool,
-    style: NumberInputStyle,
+    appearance: NumberInputAppearance,
     on_change: Option<SharedCallback<f64>>,
     on_commit: Option<SharedCallback<f64>>,
     key: Option<u64>,
@@ -155,7 +185,7 @@ impl Clone for NumberInput {
             invalid: self.invalid,
             disabled: self.disabled,
             read_only: self.read_only,
-            style: self.style.clone(),
+            appearance: self.appearance.clone(),
             on_change: self.on_change.clone(),
             on_commit: self.on_commit.clone(),
             key: self.key,
@@ -177,7 +207,7 @@ impl fmt::Debug for NumberInput {
             .field("invalid", &self.invalid)
             .field("disabled", &self.disabled)
             .field("read_only", &self.read_only)
-            .field("style", &self.style)
+            .field("appearance", &self.appearance)
             .field("has_on_change", &self.on_change.is_some())
             .field("has_on_commit", &self.on_commit.is_some())
             .field("key", &self.key)
@@ -207,7 +237,7 @@ impl NumberInput {
             invalid: false,
             disabled: false,
             read_only: false,
-            style: NumberInputStyle::default(),
+            appearance: NumberInputAppearance::Inherited,
             on_change: None,
             on_commit: None,
             key: None,
@@ -290,7 +320,7 @@ impl NumberInput {
     #[must_use]
     pub fn style(mut self, style: NumberInputStyle) -> Self {
         let _ = self.child_input.take();
-        self.style = style;
+        self.appearance = NumberInputAppearance::Explicit(Box::new(style));
         self
     }
 
@@ -339,14 +369,52 @@ impl NumberInput {
     }
 
     #[must_use]
-    fn resolved_text_style(&self) -> TextStyle {
-        if self.disabled {
-            self.style
-                .text_style
-                .clone()
-                .color(self.style.disabled_text_color)
-        } else {
-            self.style.text_style.clone()
+    fn configure_input_style(&self, input: TextInput) -> TextInput {
+        match &self.appearance {
+            NumberInputAppearance::Inherited => {
+                let base = NumberInputStyle::default();
+                let text_style = if self.disabled {
+                    base.text_style.color(base.disabled_text_color)
+                } else {
+                    base.text_style
+                };
+                input
+                    .style(text_style)
+                    .selection_color(base.selection_color)
+                    .caret_color(base.caret_color)
+                    .color_resolver(if self.disabled {
+                        |ctx, colors| {
+                            let palette = ctx
+                                .inherited::<ControlPalette>()
+                                .map_or_else(ControlPalette::default, |p| *p);
+                            let style = NumberInputStyle::from_palette(&palette);
+                            colors.text = style.disabled_text_color;
+                            colors.selection = style.selection_color;
+                            colors.caret = style.caret_color;
+                        }
+                    } else {
+                        |ctx, colors| {
+                            let palette = ctx
+                                .inherited::<ControlPalette>()
+                                .map_or_else(ControlPalette::default, |p| *p);
+                            let style = NumberInputStyle::from_palette(&palette);
+                            colors.text = style.text_style.text_color();
+                            colors.selection = style.selection_color;
+                            colors.caret = style.caret_color;
+                        }
+                    })
+            }
+            NumberInputAppearance::Explicit(style) => {
+                let text_style = if self.disabled {
+                    style.text_style.clone().color(style.disabled_text_color)
+                } else {
+                    style.text_style.clone()
+                };
+                input
+                    .style(text_style)
+                    .selection_color(style.selection_color)
+                    .caret_color(style.caret_color)
+            }
         }
     }
 
@@ -359,13 +427,10 @@ impl NumberInput {
         let submit_bridge = Arc::clone(bridge);
         let focus_bridge = Arc::clone(bridge);
 
-        TextInput::with_state(text_state.clone())
+        let input = TextInput::with_state(text_state.clone())
             .multiline(false)
             .disabled(self.disabled)
             .read_only(self.read_only)
-            .style(self.resolved_text_style())
-            .selection_color(self.style.selection_color)
-            .caret_color(self.style.caret_color)
             .key(INNER_INPUT_SLOT_KEY)
             .on_submit(move |raw| {
                 commit_raw_text(&submit_bridge, &raw);
@@ -380,19 +445,18 @@ impl NumberInput {
                     drop(guard);
                     commit_raw_text(&focus_bridge, &raw);
                 }
-            })
+            });
+        self.configure_input_style(input)
     }
 
     #[must_use]
     fn build_fallback_input(&self) -> TextInput {
-        TextInput::new(format_number(self.value, self.precision))
+        let input = TextInput::new(format_number(self.value, self.precision))
             .multiline(false)
             .disabled(self.disabled)
             .read_only(self.read_only)
-            .style(self.resolved_text_style())
-            .selection_color(self.style.selection_color)
-            .caret_color(self.style.caret_color)
-            .key(INNER_INPUT_SLOT_KEY)
+            .key(INNER_INPUT_SLOT_KEY);
+        self.configure_input_style(input)
     }
 }
 
@@ -427,21 +491,18 @@ impl View for NumberInput {
             .child_input
             .set(self.build_inner_input(&text_state, &bridge));
 
-        let chrome = InputChrome::from_view(self);
-        let active_box_shape = chrome.resolve_box_shape(false, false);
         NumberInputWidget {
             bridge,
             text_state,
-            style: self.style.clone(),
-            chrome,
+            appearance: self.appearance.clone(),
             scrubbable: self.scrubbable,
+            invalid: self.invalid,
             disabled: self.disabled,
             read_only: self.read_only,
             hovered: false,
             focused: false,
             hovered_region: None,
             interaction: PointerInteraction::Idle,
-            active_box_shape,
         }
     }
 
@@ -580,19 +641,19 @@ struct InputChrome {
 
 impl InputChrome {
     #[must_use]
-    fn from_view(view: &NumberInput) -> Self {
+    fn from_style(style: &NumberInputStyle, disabled: bool, invalid: bool) -> Self {
         Self {
-            background: view.style.background,
-            disabled_background: view.style.disabled_background,
-            border_color: view.style.border_color,
-            hover_border_color: view.style.hover_border_color,
-            focused_border_color: view.style.focused_border_color,
-            error_border_color: view.style.error_border_color,
-            border_width: sanitize_non_negative(view.style.border_width),
-            focused_border_width: sanitize_non_negative(view.style.focused_border_width),
-            radius: view.style.radius,
-            disabled: view.disabled,
-            invalid: view.invalid,
+            background: style.background,
+            disabled_background: style.disabled_background,
+            border_color: style.border_color,
+            hover_border_color: style.hover_border_color,
+            focused_border_color: style.focused_border_color,
+            error_border_color: style.error_border_color,
+            border_width: sanitize_non_negative(style.border_width),
+            focused_border_width: sanitize_non_negative(style.focused_border_width),
+            radius: style.radius,
+            disabled,
+            invalid,
         }
     }
 
@@ -712,32 +773,21 @@ impl NumberGeometry {
 struct NumberInputWidget {
     bridge: Arc<Mutex<NumberBridge>>,
     text_state: TextState,
-    style: NumberInputStyle,
-    chrome: InputChrome,
+    appearance: NumberInputAppearance,
     scrubbable: bool,
+    invalid: bool,
     disabled: bool,
     read_only: bool,
     hovered: bool,
     focused: bool,
     hovered_region: Option<ChromeRegion>,
     interaction: PointerInteraction,
-    active_box_shape: ShapeStyle,
 }
 
 impl NumberInputWidget {
     #[must_use]
     fn is_editable(&self) -> bool {
         !self.disabled && !self.read_only
-    }
-
-    fn sync_box_shape(&mut self) -> Dirty {
-        let next = self.chrome.resolve_box_shape(self.hovered, self.focused);
-        if next != self.active_box_shape {
-            self.active_box_shape = next;
-            Dirty::RENDER
-        } else {
-            Dirty::empty()
-        }
     }
 
     /// Reads the current numeric baseline: if the text buffer currently parses as a valid
@@ -804,7 +854,8 @@ impl NumberInputWidget {
         if self.disabled {
             return InputEffect::default();
         }
-        let Some(geom) = NumberGeometry::compute(bounds, &self.style, self.scrubbable) else {
+        let style = self.appearance.layout_style();
+        let Some(geom) = NumberGeometry::compute(bounds, &style, self.scrubbable) else {
             return InputEffect::default();
         };
 
@@ -1028,7 +1079,11 @@ impl NumberInputWidget {
         }
     }
 
-    fn region_highlight_color(&self, region: ChromeRegion) -> Option<Color> {
+    fn region_highlight_color(
+        &self,
+        style: &NumberInputStyle,
+        region: ChromeRegion,
+    ) -> Option<Color> {
         if !self.is_editable() {
             return None;
         }
@@ -1041,9 +1096,9 @@ impl NumberInputWidget {
             _ => false,
         };
         if pressed {
-            Some(self.style.stepper_pressed_bg)
+            Some(style.stepper_pressed_bg)
         } else if self.hovered_region == Some(region) {
-            Some(self.style.stepper_hover_bg)
+            Some(style.stepper_hover_bg)
         } else {
             None
         }
@@ -1054,15 +1109,17 @@ impl Widget for NumberInputWidget {
     type V = NumberInput;
 
     fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-        let layout_changed = self.style.padding != view.style.padding
-            || self.style.stepper_width != view.style.stepper_width
-            || self.style.scrub_width != view.style.scrub_width
+        let prev_layout = self.appearance.layout_style();
+        let next_layout = view.appearance.layout_style();
+        let layout_changed = prev_layout.padding != next_layout.padding
+            || prev_layout.stepper_width != next_layout.stepper_width
+            || prev_layout.scrub_width != next_layout.scrub_width
             || self.scrubbable != view.scrubbable;
 
-        let render_changed = self.style != view.style
+        let render_changed = self.appearance != view.appearance
             || self.disabled != view.disabled
             || self.read_only != view.read_only
-            || self.chrome.invalid != view.invalid;
+            || self.invalid != view.invalid;
 
         {
             let mut state = lock_bridge(&self.bridge);
@@ -1090,13 +1147,13 @@ impl Widget for NumberInputWidget {
             self.hovered_region = None;
         }
 
-        self.style = view.style.clone();
-        self.chrome = InputChrome::from_view(view);
+        self.appearance = view.appearance.clone();
         self.scrubbable = view.scrubbable;
+        self.invalid = view.invalid;
         self.disabled = view.disabled;
         self.read_only = view.read_only;
 
-        let mut dirty = self.sync_box_shape();
+        let mut dirty = Dirty::empty();
         if layout_changed {
             dirty |= Dirty::LAYOUT | Dirty::RENDER;
         } else if render_changed {
@@ -1120,7 +1177,8 @@ impl Widget for NumberInputWidget {
         if self.interaction.is_scrubbing() {
             return Some(CursorIcon::Grabbing);
         }
-        if let Some(geom) = NumberGeometry::compute(bounds, &self.style, self.scrubbable)
+        let style = self.appearance.layout_style();
+        if let Some(geom) = NumberGeometry::compute(bounds, &style, self.scrubbable)
             && let Some(pos) = ray.intersect_xy()
         {
             match geom.region_at(pos) {
@@ -1138,7 +1196,8 @@ impl Widget for NumberInputWidget {
     }
 
     fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context<'_>) -> bool {
-        self.active_box_shape.hit_test(bounds, ray, ctx)
+        let radius = self.appearance.layout_style().radius;
+        ShapeStyle::rounded_corners(radius).hit_test(bounds, ray, ctx)
     }
 
     fn preview_input(
@@ -1170,16 +1229,28 @@ impl Widget for NumberInputWidget {
     fn notify(&mut self, event: WidgetEvent, _ctx: &mut Context<'_>) -> Dirty {
         match event {
             WidgetEvent::HoverChanged(presence) => {
-                self.hovered = presence.is_within();
-                let mut dirty = self.sync_box_shape();
+                let next = presence.is_within();
+                let mut dirty = Dirty::empty();
+                if self.hovered != next {
+                    self.hovered = next;
+                    if !self.disabled {
+                        dirty |= Dirty::RENDER;
+                    }
+                }
                 if !self.hovered && self.hovered_region.take().is_some() {
                     dirty |= Dirty::RENDER;
                 }
                 dirty
             }
             WidgetEvent::FocusChanged { presence, .. } => {
-                self.focused = presence.is_within();
-                self.sync_box_shape()
+                let next = presence.is_within();
+                if self.focused != next {
+                    self.focused = next;
+                    if !self.disabled {
+                        return Dirty::RENDER;
+                    }
+                }
+                Dirty::empty()
             }
             WidgetEvent::CaptureLost => {
                 if self.interaction.is_active() {
@@ -1199,14 +1270,15 @@ impl Widget for NumberInputWidget {
         mut children: MeasureChildren<'_, ()>,
         ctx: &mut Context<'_>,
     ) -> Measured {
+        let style = self.appearance.layout_style();
         let scrub_w = if self.scrubbable {
-            sanitize_non_negative(self.style.scrub_width)
+            sanitize_non_negative(style.scrub_width)
         } else {
             0.0
         };
-        let stepper_total_w = 2.0 * sanitize_non_negative(self.style.stepper_width);
-        let pad_h = self.style.padding.horizontal();
-        let pad_v = self.style.padding.vertical();
+        let stepper_total_w = 2.0 * sanitize_non_negative(style.stepper_width);
+        let pad_h = style.padding.horizontal();
+        let pad_v = style.padding.vertical();
         let extra_w = scrub_w + stepper_total_w + pad_h;
 
         let [_, max_x] = sanitize_range(constraints.x);
@@ -1251,7 +1323,8 @@ impl Widget for NumberInputWidget {
         ctx: &mut Context<'_>,
     ) -> LayoutEffect {
         let z = sanitize_non_negative(bounds.z);
-        let Some(geom) = NumberGeometry::compute(bounds, &self.style, self.scrubbable) else {
+        let style = self.appearance.layout_style();
+        let Some(geom) = NumberGeometry::compute(bounds, &style, self.scrubbable) else {
             children.for_each(|_, mut child| {
                 child.layout(Position::default(), ctx);
             });
@@ -1264,9 +1337,10 @@ impl Widget for NumberInputWidget {
             [0.0, z],
         );
 
+        let pad_v = style.padding.vertical();
         children.for_each(|_, mut child| {
             let m = child.measure(inner_constraints, ctx);
-            let avail_h = (geom.height - self.style.padding.vertical()).max(0.0);
+            let avail_h = (geom.height - pad_v).max(0.0);
             let line_h = sanitize_non_negative(m.preferred.y);
             let text_h = if line_h > 0.0 {
                 line_h.min(geom.height)
@@ -1288,25 +1362,28 @@ impl Widget for NumberInputWidget {
 
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         let mut draw = Draw::default();
-        self.active_box_shape
+        let style = self.appearance.resolve(ctx);
+        let chrome = InputChrome::from_style(&style, self.disabled, self.invalid);
+        chrome
+            .resolve_box_shape(self.hovered, self.focused)
             .paint(bounds, ctx, &mut PaintSink::new(&mut draw));
 
-        let Some(geom) = NumberGeometry::compute(bounds, &self.style, self.scrubbable) else {
+        let Some(geom) = NumberGeometry::compute(bounds, &style, self.scrubbable) else {
             return draw;
         };
 
-        let inset = self.chrome.active_border_width(self.focused);
+        let inset = chrome.active_border_width(self.focused);
         let inner_h = (geom.height - 2.0 * inset).max(0.0);
-        let clamped_r = self.chrome.radius.clamped(bounds.x, bounds.y);
+        let clamped_r = chrome.radius.clamped(bounds.x, bounds.y);
         let icon_color = if self.disabled {
-            self.style.disabled_icon_color
+            style.disabled_icon_color
         } else {
-            self.style.icon_color
+            style.icon_color
         };
 
         // 1. Scrub handle background, grip dots (⋮), and right hairline divider.
         if geom.scrub_w > 0.0 {
-            if let Some(bg) = self.region_highlight_color(ChromeRegion::Scrub) {
+            if let Some(bg) = self.region_highlight_color(&style, ChromeRegion::Scrub) {
                 let w = (geom.scrub_w - inset).max(0.0);
                 if w > 0.0 && inner_h > 0.0 {
                     let radii = CornerRadius::new(
@@ -1339,7 +1416,7 @@ impl Widget for NumberInputWidget {
             }
 
             if inner_h > 0.0 {
-                let sep = ShapeStyle::rect().fill(self.style.border_color);
+                let sep = ShapeStyle::rect().fill(style.border_color);
                 paint_visual_at(
                     &sep,
                     Bounds::xy(DIVIDER_THICKNESS, inner_h),
@@ -1352,7 +1429,7 @@ impl Widget for NumberInputWidget {
 
         // 2. Decrement (−) button background, left hairline divider, and minus glyph.
         if geom.dec_w > 0.0 {
-            if let Some(bg) = self.region_highlight_color(ChromeRegion::Decrement)
+            if let Some(bg) = self.region_highlight_color(&style, ChromeRegion::Decrement)
                 && inner_h > 0.0
             {
                 let fill = ShapeStyle::rect().fill(bg);
@@ -1366,7 +1443,7 @@ impl Widget for NumberInputWidget {
             }
 
             if inner_h > 0.0 {
-                let sep = ShapeStyle::rect().fill(self.style.border_color);
+                let sep = ShapeStyle::rect().fill(style.border_color);
                 paint_visual_at(
                     &sep,
                     Bounds::xy(DIVIDER_THICKNESS, inner_h),
@@ -1395,7 +1472,7 @@ impl Widget for NumberInputWidget {
 
         // 3. Increment (+) button background, left hairline divider, and plus glyph.
         if geom.inc_w > 0.0 {
-            if let Some(bg) = self.region_highlight_color(ChromeRegion::Increment) {
+            if let Some(bg) = self.region_highlight_color(&style, ChromeRegion::Increment) {
                 let w = (geom.inc_w - inset).max(0.0);
                 if w > 0.0 && inner_h > 0.0 {
                     let radii = CornerRadius::new(
@@ -1416,7 +1493,7 @@ impl Widget for NumberInputWidget {
             }
 
             if inner_h > 0.0 {
-                let sep = ShapeStyle::rect().fill(self.style.border_color);
+                let sep = ShapeStyle::rect().fill(style.border_color);
                 paint_visual_at(
                     &sep,
                     Bounds::xy(DIVIDER_THICKNESS, inner_h),
@@ -1691,7 +1768,10 @@ mod tests {
         assert_eq!(input_view.max, 50.0);
         assert_eq!(input_view.value, 10.0);
         assert_eq!(input_view.step, 1.0);
-        assert_eq!(input_view.style, NumberInputStyle::from_palette(&light));
+        assert_eq!(
+            input_view.appearance,
+            NumberInputAppearance::Explicit(Box::new(NumberInputStyle::from_palette(&light)))
+        );
         assert_eq!(View::key(&input_view), Some(3));
         assert_eq!(View::label(&input_view), Some("qty"));
         assert!(format!("{input_view:?}").contains("NumberInput"));
@@ -2012,5 +2092,67 @@ mod tests {
         let (mut tree_d, mut services_d, env_d) = setup_tree(&dis, Bounds::xy(200.0, 32.0));
         move_mouse(&mut device, &mut tree_d, [186.0, 16.0], env_d, &mut services_d);
         assert_eq!(services_d.cursor_icon(), CursorIcon::Default);
+    }
+
+    #[test]
+    fn inherits_provided_control_palette_and_respects_explicit_override() {
+        use matcha_better_tree::provide::Provide;
+
+        let dark = ControlPalette::dark();
+        let light = ControlPalette::light();
+
+        let make_inherited = || NumberInput::new(42.0).range(0.0..=100.0);
+        let (mut tree, mut services, env) =
+            setup_tree(&Provide::new(dark, make_inherited()), Bounds::xy(200.0, 32.0));
+        let dark_scene = render::render(&mut tree, env, &mut services).expect("render dark");
+        let dark_textures: Vec<_> = dark_scene.phases[0]
+            .objects
+            .iter()
+            .map(|o| o.texture)
+            .collect();
+        assert!(dark_textures.len() >= 4);
+
+        // Toggle Dark -> Light: box fill, border, dividers/icons, and inner TextInput all update.
+        tree.update(&Provide::new(light, make_inherited()), env, &mut services);
+        let _ = poll::poll(&mut tree, env, &mut services);
+        let light_scene = render::render(&mut tree, env, &mut services).expect("render light");
+        let light_textures: Vec<_> = light_scene.phases[0]
+            .objects
+            .iter()
+            .map(|o| o.texture)
+            .collect();
+        assert_ne!(light_textures[0], dark_textures[0], "box fill must update");
+        assert_ne!(light_textures[1], dark_textures[1], "box border must update");
+        assert_ne!(
+            light_textures.last(),
+            dark_textures.last(),
+            "inner TextInput numeric text must update"
+        );
+
+        // Explicit `.style(...)` overrides ancestor `Provide<ControlPalette>`.
+        let explicit_style = NumberInputStyle::from_palette(&dark);
+        let make_explicit = || NumberInput::new(42.0).style(explicit_style.clone());
+        let (mut ov_tree, mut ov_services, ov_env) =
+            setup_tree(&Provide::new(light, make_explicit()), Bounds::xy(200.0, 32.0));
+        let ov_under_light: Vec<_> = render::render(&mut ov_tree, ov_env, &mut ov_services)
+            .expect("ov1")
+            .phases[0]
+            .objects
+            .iter()
+            .map(|o| o.texture)
+            .collect();
+        ov_tree.update(&Provide::new(dark, make_explicit()), ov_env, &mut ov_services);
+        let _ = poll::poll(&mut ov_tree, ov_env, &mut ov_services);
+        let ov_under_dark: Vec<_> = render::render(&mut ov_tree, ov_env, &mut ov_services)
+            .expect("ov2")
+            .phases[0]
+            .objects
+            .iter()
+            .map(|o| o.texture)
+            .collect();
+        assert_eq!(
+            ov_under_light, ov_under_dark,
+            "explicit .style() must override ancestor Provide<ControlPalette>"
+        );
     }
 }

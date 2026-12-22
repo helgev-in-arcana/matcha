@@ -5,6 +5,7 @@
 //! [`FunctionExt`], and [`EventSenderExt`]) into scope without ambiguous names.
 
 pub use matcha_better_tree::layer::{Background, Layer, Overlay};
+pub use matcha_better_tree::provide::Provide;
 pub use matcha_better_tree::widget::{FocusHandle, FocusScope, UiId};
 
 pub use crate::control::{

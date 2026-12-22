@@ -119,6 +119,7 @@ struct DialogProps {
     title: Option<String>,
     description: Option<String>,
     style: DialogStyle,
+    explicit_palette: bool,
     dismiss_on_backdrop: bool,
     dismiss_on_escape: bool,
     on_dismiss: Option<SharedCallback<()>>,
@@ -130,10 +131,27 @@ impl Default for DialogProps {
             title: None,
             description: None,
             style: DialogStyle::default(),
+            explicit_palette: false,
             dismiss_on_backdrop: true,
             dismiss_on_escape: true,
             on_dismiss: None,
         }
+    }
+}
+
+#[must_use]
+fn apply_dialog_palette(base: DialogStyle, palette: &ControlPalette) -> DialogStyle {
+    let themed = DialogStyle::from_palette(palette);
+    DialogStyle {
+        backdrop_color: themed.backdrop_color,
+        surface_color: themed.surface_color,
+        border_color: themed.border_color,
+        title_color: themed.title_color,
+        description_color: themed.description_color,
+        close_color: themed.close_color,
+        close_hover_color: themed.close_hover_color,
+        close_hover_bg: themed.close_hover_bg,
+        ..base
     }
 }
 
@@ -230,16 +248,9 @@ impl<C: View> Dialog<C> {
     /// Applies color tokens from `palette` while preserving any custom sizing/spacing overrides.
     #[must_use]
     pub fn palette(mut self, palette: &ControlPalette) -> Self {
-        let themed = DialogStyle::from_palette(palette);
         self.with_props_mut(|p| {
-            p.style.backdrop_color = themed.backdrop_color;
-            p.style.surface_color = themed.surface_color;
-            p.style.border_color = themed.border_color;
-            p.style.title_color = themed.title_color;
-            p.style.description_color = themed.description_color;
-            p.style.close_color = themed.close_color;
-            p.style.close_hover_color = themed.close_hover_color;
-            p.style.close_hover_bg = themed.close_hover_bg;
+            p.style = apply_dialog_palette(p.style, palette);
+            p.explicit_palette = true;
         });
         self
     }
@@ -247,7 +258,10 @@ impl<C: View> Dialog<C> {
     /// Replaces the full [`DialogStyle`] explicitly.
     #[must_use]
     pub fn style(mut self, style: DialogStyle) -> Self {
-        self.with_props_mut(|p| p.style = style);
+        self.with_props_mut(|p| {
+            p.style = style;
+            p.explicit_palette = true;
+        });
         self
     }
 
@@ -369,6 +383,7 @@ impl<C: View> View for DialogSurface<C> {
             title: props.title,
             description: props.description,
             style: props.style,
+            explicit_palette: props.explicit_palette,
             dismiss_on_backdrop: props.dismiss_on_backdrop,
             dismiss_on_escape: props.dismiss_on_escape,
             on_dismiss: props.on_dismiss,
@@ -426,6 +441,7 @@ struct DialogSurfaceWidget<C: View> {
     title: Option<String>,
     description: Option<String>,
     style: DialogStyle,
+    explicit_palette: bool,
     dismiss_on_backdrop: bool,
     dismiss_on_escape: bool,
     on_dismiss: Option<SharedCallback<()>>,
@@ -437,6 +453,16 @@ struct DialogSurfaceWidget<C: View> {
 }
 
 impl<C: View> DialogSurfaceWidget<C> {
+    #[must_use]
+    fn resolve_style(&self, ctx: &mut Context<'_>) -> DialogStyle {
+        if self.explicit_palette {
+            return self.style;
+        }
+        let palette = ctx
+            .inherited::<ControlPalette>()
+            .map_or_else(ControlPalette::default, |p| *p);
+        apply_dialog_palette(self.style, &palette)
+    }
     #[inline]
     #[must_use]
     fn title_text(&self) -> Option<&str> {
@@ -650,11 +676,14 @@ impl<C: View> Widget for DialogSurfaceWidget<C> {
             || sanitize_non_negative(self.style.viewport_margin)
                 != sanitize_non_negative(next.style.viewport_margin);
 
-        let render_changed = layout_changed || self.style != next.style;
+        let render_changed = layout_changed
+            || self.style != next.style
+            || self.explicit_palette != next.explicit_palette;
 
         self.title = next.title;
         self.description = next.description;
         self.style = next.style;
+        self.explicit_palette = next.explicit_palette;
         self.dismiss_on_backdrop = next.dismiss_on_backdrop;
         self.dismiss_on_escape = next.dismiss_on_escape;
         self.on_dismiss = next.on_dismiss;
@@ -949,23 +978,25 @@ impl<C: View> Widget for DialogSurfaceWidget<C> {
             return draw;
         }
 
+        let style = self.resolve_style(ctx);
+
         // 1. Full-viewport translucent backdrop scrim.
-        if !self.style.backdrop_color.is_transparent() {
+        if !style.backdrop_color.is_transparent() {
             ShapeStyle::rect()
-                .fill(self.style.backdrop_color)
+                .fill(style.backdrop_color)
                 .paint(bounds, ctx, &mut PaintSink::new(&mut draw));
         }
 
         // 2. Centered modal panel surface & border.
         let panel = self.layout.panel;
         if panel.w > 0.0 && panel.h > 0.0 {
-            let mut panel_shape = ShapeStyle::rounded(sanitize_non_negative(self.style.radius));
-            if !self.style.surface_color.is_transparent() {
-                panel_shape = panel_shape.fill(self.style.surface_color);
+            let mut panel_shape = ShapeStyle::rounded(sanitize_non_negative(style.radius));
+            if !style.surface_color.is_transparent() {
+                panel_shape = panel_shape.fill(style.surface_color);
             }
-            let bw = sanitize_non_negative(self.style.border_width);
-            if bw > 0.0 && !self.style.border_color.is_transparent() {
-                panel_shape = panel_shape.stroke(bw, self.style.border_color);
+            let bw = sanitize_non_negative(style.border_width);
+            if bw > 0.0 && !style.border_color.is_transparent() {
+                panel_shape = panel_shape.stroke(bw, style.border_color);
             }
             paint_visual_at(
                 &panel_shape,
@@ -982,7 +1013,7 @@ impl<C: View> Widget for DialogSurfaceWidget<C> {
             && rect.h > 0.0
         {
             let visual = TextVisual::new(title)
-                .style(title_text_style(&self.style))
+                .style(title_text_style(&style))
                 .wrap(TextWrap::Wrap);
             paint_visual_at(
                 &visual,
@@ -999,7 +1030,7 @@ impl<C: View> Widget for DialogSurfaceWidget<C> {
             && rect.h > 0.0
         {
             let visual = TextVisual::new(desc)
-                .style(description_text_style(&self.style))
+                .style(description_text_style(&style))
                 .wrap(TextWrap::Wrap);
             paint_visual_at(
                 &visual,
@@ -1016,8 +1047,8 @@ impl<C: View> Widget for DialogSurfaceWidget<C> {
             && rect.h > 0.0
         {
             let highlighted = self.is_close_highlighted();
-            if highlighted && !self.style.close_hover_bg.is_transparent() {
-                let bg = ShapeStyle::rounded(CLOSE_BUTTON_RADIUS).fill(self.style.close_hover_bg);
+            if highlighted && !style.close_hover_bg.is_transparent() {
+                let bg = ShapeStyle::rounded(CLOSE_BUTTON_RADIUS).fill(style.close_hover_bg);
                 paint_visual_at(
                     &bg,
                     Bounds::xy(rect.w, rect.h),
@@ -1027,9 +1058,9 @@ impl<C: View> Widget for DialogSurfaceWidget<C> {
                 );
             }
             let icon_color = if highlighted {
-                self.style.close_hover_color
+                style.close_hover_color
             } else {
-                self.style.close_color
+                style.close_color
             };
             if !icon_color.is_transparent() {
                 let center = [rect.x + rect.w * 0.5, rect.y + rect.h * 0.5];
@@ -2164,5 +2195,96 @@ mod tests {
         update_and_sync(&mut tree, &build(false, false), VIEWPORT, env, &mut services);
         let _ = press_key(&mut tree, Key::Named(NamedKey::Enter), Modifiers::empty(), env, &mut services);
         assert_eq!(outer_trigger_clicks.load(Ordering::Relaxed), 2);
+    }
+
+    fn scene_textures(scene: &render_interface::Scene) -> Vec<render_interface::TextureId> {
+        scene
+            .phases
+            .iter()
+            .flat_map(|p| p.objects.iter().map(|o| o.texture))
+            .collect()
+    }
+
+    #[test]
+    fn dialog_inherits_provided_palette_across_nested_overlays_preserving_max_width_and_override() {
+        use matcha_better_tree::provide::Provide;
+
+        let env = FrameEnv::default().with_viewport_size([VIEWPORT.x, VIEWPORT.y]);
+        let mut services = Services::new();
+        let dark = ControlPalette::dark();
+        let light = ControlPalette::light();
+        let probe = ControlPalette {
+            surface: Color::TRANSPARENT,
+            border_strong: Color::TRANSPARENT,
+            ..light
+        };
+
+        let (probe_view, placements, _) = LayoutProbe::new(Bounds::xy(200.0, 60.0));
+        let make = |palette: ControlPalette| {
+            Provide::new(
+                palette,
+                Dialog::new(
+                    true,
+                    column()
+                        .cross_align(crate::metrics::CrossAlign::Stretch)
+                        .child(probe_view.clone())
+                        .child(
+                            Dialog::new(true, Empty::new())
+                                .title("Nested Modal")
+                                .max_width(280.0),
+                        ),
+                )
+                .title("Outer Modal")
+                .description("Verifies overlay inheritance + max_width preservation.")
+                .max_width(360.0),
+            )
+        };
+
+        let mut tree = Tree::new();
+        update_and_sync(&mut tree, &make(dark), VIEWPORT, env, &mut services);
+        // Outer max_width(360.0) - 2*20px padding = 320.0px content width preserved!
+        let inner_bounds = *placements.lock().expect("lock").last().expect("laid out");
+        assert!((inner_bounds.x - 320.0).abs() < 0.5);
+
+        let dark_tex = scene_textures(&render::render(&mut tree, env, &mut services).expect("dark"));
+        assert!(dark_tex.len() >= 6);
+
+        // Live switch Dark -> Light while BOTH outer and nested dialogs remain OPEN!
+        update_and_sync(&mut tree, &make(light), VIEWPORT, env, &mut services);
+        let light_tex =
+            scene_textures(&render::render(&mut tree, env, &mut services).expect("light"));
+        assert_eq!(light_tex.len(), dark_tex.len());
+        assert!(
+            dark_tex.iter().zip(&light_tex).all(|(a, b)| a != b),
+            "both outer and nested dialogs must re-render on live palette switch"
+        );
+
+        // Transparent surface + border probe removes 2 paints per dialog (4 total across nested modals).
+        update_and_sync(&mut tree, &make(probe), VIEWPORT, env, &mut services);
+        let probe_tex =
+            scene_textures(&render::render(&mut tree, env, &mut services).expect("probe"));
+        assert_eq!(probe_tex.len() + 4, dark_tex.len());
+
+        // Explicit .palette(&dark) inside Provide(probe) keeps dark surface + border and skips re-render.
+        let make_explicit = |outer: ControlPalette| {
+            Provide::new(
+                outer,
+                Dialog::new(true, Empty::new())
+                    .title("Pinned Dark")
+                    .max_width(340.0)
+                    .palette(&dark),
+            )
+        };
+        let mut exp_tree = Tree::new();
+        update_and_sync(&mut exp_tree, &make_explicit(probe), VIEWPORT, env, &mut services);
+        let tex1 =
+            scene_textures(&render::render(&mut exp_tree, env, &mut services).expect("exp 1"));
+        // Backdrop + surface + border + title = 4 objects (surface & border NOT omitted).
+        assert_eq!(tex1.len(), 4);
+
+        update_and_sync(&mut exp_tree, &make_explicit(light), VIEWPORT, env, &mut services);
+        let tex2 =
+            scene_textures(&render::render(&mut exp_tree, env, &mut services).expect("exp 2"));
+        assert_eq!(tex1, tex2);
     }
 }

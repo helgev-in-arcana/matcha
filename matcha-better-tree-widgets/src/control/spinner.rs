@@ -64,21 +64,97 @@ impl Default for SpinnerStyle {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum SpinnerAppearance {
+    Inherited {
+        size: f32,
+        stroke_width: f32,
+        color: Option<Color>,
+    },
+    Explicit(SpinnerStyle),
+}
+
+impl SpinnerAppearance {
+    #[inline]
+    #[must_use]
+    const fn size(&self) -> f32 {
+        match self {
+            Self::Inherited { size, .. } => *size,
+            Self::Explicit(style) => style.size,
+        }
+    }
+
+    #[inline]
+    #[must_use]
+    const fn stroke_width(&self) -> f32 {
+        match self {
+            Self::Inherited { stroke_width, .. } => *stroke_width,
+            Self::Explicit(style) => style.stroke_width,
+        }
+    }
+
+    #[inline]
+    #[must_use]
+    const fn period_secs(&self) -> f32 {
+        match self {
+            Self::Inherited { .. } => DEFAULT_PERIOD_SECS,
+            Self::Explicit(style) => style.period_secs,
+        }
+    }
+
+    #[must_use]
+    fn resolve_colors(&self, ctx: &mut Context<'_>) -> (Color, Color) {
+        match self {
+            Self::Explicit(style) => (style.track_color, style.color),
+            Self::Inherited { color, .. } => {
+                let palette = ctx
+                    .inherited::<ControlPalette>()
+                    .map_or_else(ControlPalette::default, |p| *p);
+                (palette.border, color.unwrap_or(palette.accent))
+            }
+        }
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    fn resolve_with(&self, palette: &ControlPalette) -> SpinnerStyle {
+        match self {
+            Self::Explicit(style) => *style,
+            Self::Inherited {
+                size,
+                stroke_width,
+                color,
+            } => SpinnerStyle {
+                size: *size,
+                stroke_width: *stroke_width,
+                color: color.unwrap_or(palette.accent),
+                track_color: palette.border,
+                period_secs: DEFAULT_PERIOD_SECS,
+            },
+        }
+    }
+}
+
 /// Animated circular loading indicator leaf [`View`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct Spinner {
-    style: SpinnerStyle,
+    appearance: SpinnerAppearance,
     running: bool,
     key: Option<u64>,
     label: Option<String>,
 }
 
 impl Spinner {
-    /// Creates a running `Spinner` with the default dark [`SpinnerStyle`].
+    /// Creates a running `Spinner` inheriting [`ControlPalette`] from the nearest
+    /// ancestor [`Provide`](matcha_better_tree::provide::Provide) or falling back to dark.
     #[must_use]
     pub fn new() -> Self {
         Self {
-            style: SpinnerStyle::default(),
+            appearance: SpinnerAppearance::Inherited {
+                size: 20.0,
+                stroke_width: 2.5,
+                color: None,
+            },
             running: true,
             key: None,
             label: None,
@@ -88,21 +164,34 @@ impl Spinner {
     /// Sets the outer diameter in logical pixels (sanitized to finite non-negative).
     #[must_use]
     pub fn size(mut self, size: f32) -> Self {
-        self.style.size = sanitize_non_negative(size);
+        let size = sanitize_non_negative(size);
+        match &mut self.appearance {
+            SpinnerAppearance::Inherited { size: slot, .. } => *slot = size,
+            SpinnerAppearance::Explicit(style) => style.size = size,
+        }
         self
     }
 
     /// Sets the ring stroke thickness in logical pixels (sanitized to finite non-negative).
     #[must_use]
     pub fn stroke_width(mut self, stroke_width: f32) -> Self {
-        self.style.stroke_width = sanitize_non_negative(stroke_width);
+        let stroke_width = sanitize_non_negative(stroke_width);
+        match &mut self.appearance {
+            SpinnerAppearance::Inherited {
+                stroke_width: slot, ..
+            } => *slot = stroke_width,
+            SpinnerAppearance::Explicit(style) => style.stroke_width = stroke_width,
+        }
         self
     }
 
     /// Sets the rotating arc [`Color`].
     #[must_use]
     pub const fn color(mut self, color: Color) -> Self {
-        self.style.color = color;
+        match &mut self.appearance {
+            SpinnerAppearance::Inherited { color: slot, .. } => *slot = Some(color),
+            SpinnerAppearance::Explicit(style) => style.color = color,
+        }
         self
     }
 
@@ -119,7 +208,7 @@ impl Spinner {
     /// Replaces the full [`SpinnerStyle`].
     #[must_use]
     pub fn style(mut self, style: SpinnerStyle) -> Self {
-        self.style = style;
+        self.appearance = SpinnerAppearance::Explicit(style);
         self
     }
 
@@ -163,7 +252,7 @@ impl View for Spinner {
 
     fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
         SpinnerWidget {
-            style: self.style,
+            appearance: self.appearance,
             running: self.running,
             angle: 0.0,
             last_time: NextPoll::Wait,
@@ -179,7 +268,7 @@ struct CachedRingMeshes {
 }
 
 struct SpinnerWidget {
-    style: SpinnerStyle,
+    appearance: SpinnerAppearance,
     running: bool,
     angle: f32,
     last_time: NextPoll,
@@ -193,7 +282,7 @@ impl SpinnerWidget {
             return None;
         }
         let r_outer = bounds.x.min(bounds.y) * 0.5;
-        let sw = sanitize_non_negative(self.style.stroke_width).min(r_outer);
+        let sw = sanitize_non_negative(self.appearance.stroke_width()).min(r_outer);
         if r_outer <= 0.0 || sw <= 0.0 {
             return None;
         }
@@ -219,7 +308,7 @@ impl SpinnerWidget {
 
     #[must_use]
     fn period_secs(&self) -> f32 {
-        let p = self.style.period_secs;
+        let p = self.appearance.period_secs();
         if p.is_finite() && p >= MIN_PERIOD_SECS {
             p
         } else {
@@ -232,12 +321,14 @@ impl Widget for SpinnerWidget {
     type V = Spinner;
 
     fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-        let size_changed =
-            sanitize_non_negative(self.style.size) != sanitize_non_negative(view.style.size);
-        let stroke_changed = sanitize_non_negative(self.style.stroke_width)
-            != sanitize_non_negative(view.style.stroke_width);
-        let render_changed =
-            size_changed || stroke_changed || self.style != view.style || self.running != view.running;
+        let size_changed = sanitize_non_negative(self.appearance.size())
+            != sanitize_non_negative(view.appearance.size());
+        let stroke_changed = sanitize_non_negative(self.appearance.stroke_width())
+            != sanitize_non_negative(view.appearance.stroke_width());
+        let render_changed = size_changed
+            || stroke_changed
+            || self.appearance != view.appearance
+            || self.running != view.running;
 
         if stroke_changed || size_changed {
             self.cached_meshes = None;
@@ -245,7 +336,7 @@ impl Widget for SpinnerWidget {
         if self.running && !view.running {
             self.last_time = NextPoll::Wait;
         }
-        self.style = view.style;
+        self.appearance = view.appearance;
         self.running = view.running;
 
         let mut dirty = Dirty::empty();
@@ -289,7 +380,7 @@ impl Widget for SpinnerWidget {
         _children: MeasureChildren<'_, ()>,
         _ctx: &mut Context<'_>,
     ) -> Measured {
-        let s = sanitize_non_negative(self.style.size);
+        let s = sanitize_non_negative(self.appearance.size());
         Measured::exact(Bounds::xy(s, s))
     }
 
@@ -318,13 +409,14 @@ impl Widget for SpinnerWidget {
             },
         };
 
+        let (track_color, arc_color) = self.appearance.resolve_colors(ctx);
         let cx = bounds.x * 0.5;
         let cy = bounds.y * 0.5;
 
-        if !self.style.track_color.is_transparent() {
+        if !track_color.is_transparent() {
             draw.color.push(Paint {
                 mesh: track_mesh,
-                texture: solid_texture(self.style.track_color, ctx),
+                texture: solid_texture(track_color, ctx),
                 transform: translation_2d(cx, cy),
                 opacity: 1.0,
                 mask: None,
@@ -332,10 +424,10 @@ impl Widget for SpinnerWidget {
             });
         }
 
-        if !self.style.color.is_transparent() {
+        if !arc_color.is_transparent() {
             draw.color.push(Paint {
                 mesh: arc_mesh,
-                texture: solid_texture(self.style.color, ctx),
+                texture: solid_texture(arc_color, ctx),
                 transform: translate_rotate_2d(cx, cy, self.angle),
                 opacity: 1.0,
                 mask: None,
@@ -589,9 +681,10 @@ mod tests {
             .running(false)
             .key(88)
             .label("loading-spinner");
-        assert_eq!(sp.style.size, 32.0);
-        assert_eq!(sp.style.stroke_width, 3.5);
-        assert_eq!(sp.style.color, light.success);
+        let resolved = sp.appearance.resolve_with(&dark);
+        assert_eq!(resolved.size, 32.0);
+        assert_eq!(resolved.stroke_width, 3.5);
+        assert_eq!(resolved.color, light.success);
         assert!(!sp.running);
         assert_eq!(View::key(&sp), Some(88));
         assert_eq!(View::label(&sp), Some("loading-spinner"));
@@ -689,5 +782,92 @@ mod tests {
         layout::layout(&mut tree, Bounds::xy(16.0, 16.0), env, &mut services);
         let scene = render::render(&mut tree, env, &mut services).expect("render");
         assert_eq!(scene.phases[0].objects.len(), 1);
+    }
+
+    #[test]
+    fn spinner_inherits_palette_switches_live_shadows_and_respects_overrides() {
+        use matcha_better_tree::provide::Provide;
+
+        let env = FrameEnv::default();
+        let mut services = Services::new();
+        let bounds = Bounds::xy(24.0, 24.0);
+
+        let mut trackless = ControlPalette::light();
+        trackless.border = Color::TRANSPARENT;
+
+        // Inherited Spinner with non-color size/stroke overrides updates track live Dark -> Light.
+        let spinner = Spinner::new().size(24.0).stroke_width(3.0).running(false);
+        let mut tree = Tree::new();
+        tree.update(&Provide::new(ControlPalette::dark(), spinner.clone()), env, &mut services);
+        let _ = poll::poll(&mut tree, env, &mut services);
+        layout::layout(&mut tree, bounds, env, &mut services);
+        let dark_scene = render::render(&mut tree, env, &mut services).expect("dark");
+        assert_eq!(dark_scene.phases[0].objects.len(), 2);
+
+        tree.update(&Provide::new(ControlPalette::light(), spinner.clone()), env, &mut services);
+        let _ = poll::poll(&mut tree, env, &mut services);
+        let light_scene = render::render(&mut tree, env, &mut services).expect("light");
+        assert_ne!(
+            dark_scene.phases[0].objects[0].texture,
+            light_scene.phases[0].objects[0].texture
+        );
+
+        tree.update(&Provide::new(trackless, spinner), env, &mut services);
+        let _ = poll::poll(&mut tree, env, &mut services);
+        let trackless_scene = render::render(&mut tree, env, &mut services).expect("trackless");
+        assert_eq!(trackless_scene.phases[0].objects.len(), 1);
+
+        // Subtree shadowing: inner Provide overrides outer Provide and prunes outer changes.
+        let shadow_spinner = Spinner::new().running(false);
+        let mut shadow_tree = Tree::new();
+        shadow_tree.update(
+            &Provide::new(
+                ControlPalette::dark(),
+                Provide::new(trackless, shadow_spinner.clone()),
+            ),
+            env,
+            &mut services,
+        );
+        let _ = poll::poll(&mut shadow_tree, env, &mut services);
+        layout::layout(&mut shadow_tree, bounds, env, &mut services);
+        let shadow_1 = render::render(&mut shadow_tree, env, &mut services).expect("shadow 1");
+        assert_eq!(shadow_1.phases[0].objects.len(), 1);
+
+        shadow_tree.update(
+            &Provide::new(
+                ControlPalette::light(),
+                Provide::new(trackless, shadow_spinner),
+            ),
+            env,
+            &mut services,
+        );
+        let _ = poll::poll(&mut shadow_tree, env, &mut services);
+        let shadow_2 = render::render(&mut shadow_tree, env, &mut services).expect("shadow 2");
+        assert_eq!(
+            shadow_1.phases[0].objects[0].texture,
+            shadow_2.phases[0].objects[0].texture
+        );
+
+        // Explicit .palette(&dark) ignores ancestor Provide switches.
+        let explicit = Spinner::new()
+            .palette(&ControlPalette::dark())
+            .running(false);
+        let mut exp_tree = Tree::new();
+        exp_tree.update(
+            &Provide::new(ControlPalette::dark(), explicit.clone()),
+            env,
+            &mut services,
+        );
+        let _ = poll::poll(&mut exp_tree, env, &mut services);
+        layout::layout(&mut exp_tree, bounds, env, &mut services);
+        let exp_dark = render::render(&mut exp_tree, env, &mut services).expect("exp dark");
+        exp_tree.update(&Provide::new(trackless, explicit), env, &mut services);
+        let _ = poll::poll(&mut exp_tree, env, &mut services);
+        let exp_light = render::render(&mut exp_tree, env, &mut services).expect("exp light");
+        assert_eq!(exp_light.phases[0].objects.len(), 2);
+        assert_eq!(
+            exp_dark.phases[0].objects[0].texture,
+            exp_light.phases[0].objects[0].texture
+        );
     }
 }

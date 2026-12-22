@@ -99,6 +99,101 @@ enum MeterMode {
     Indeterminate,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+enum MeterAppearance {
+    Inherited(MeterVariant),
+    Palette {
+        palette: Box<ControlPalette>,
+        variant: MeterVariant,
+    },
+    Custom(MeterStyle),
+}
+
+impl MeterAppearance {
+    #[cfg(test)]
+    #[must_use]
+    fn resolve_with(&self, palette: &ControlPalette, height_override: Option<f32>) -> MeterStyle {
+        let mut style = match self {
+            Self::Inherited(variant) => MeterStyle::from_palette(palette, *variant),
+            Self::Palette { palette, variant } => MeterStyle::from_palette(palette, *variant),
+            Self::Custom(style) => *style,
+        };
+        if let Some(height) = height_override {
+            style.height = height;
+        }
+        style
+    }
+
+    #[must_use]
+    fn to_widget_appearance(&self, height_override: Option<f32>) -> MeterWidgetAppearance {
+        match self {
+            Self::Inherited(variant) => MeterWidgetAppearance::Inherited {
+                variant: *variant,
+                height_override,
+            },
+            Self::Palette { palette, variant } => {
+                let mut style = MeterStyle::from_palette(palette, *variant);
+                if let Some(height) = height_override {
+                    style.height = height;
+                }
+                MeterWidgetAppearance::Explicit(style)
+            }
+            Self::Custom(style) => {
+                let mut style = *style;
+                if let Some(height) = height_override {
+                    style.height = height;
+                }
+                MeterWidgetAppearance::Explicit(style)
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum MeterWidgetAppearance {
+    Inherited {
+        variant: MeterVariant,
+        height_override: Option<f32>,
+    },
+    Explicit(MeterStyle),
+}
+
+impl MeterWidgetAppearance {
+    #[must_use]
+    fn layout_metrics(&self) -> (f32, f32, f32) {
+        let (base_h, min_w, pref_w) = match self {
+            Self::Inherited {
+                height_override, ..
+            } => (height_override.unwrap_or(8.0), 60.0, 200.0),
+            Self::Explicit(style) => (style.height, style.min_width, style.preferred_width),
+        };
+        let height = sanitize_non_negative(base_h);
+        let min_w = sanitize_non_negative(min_w);
+        let pref_w = sanitize_non_negative(pref_w).max(min_w);
+        (height, min_w, pref_w)
+    }
+
+    #[must_use]
+    fn resolve_render(&self, ctx: &mut Context<'_>) -> MeterStyle {
+        match self {
+            Self::Inherited {
+                variant,
+                height_override,
+            } => {
+                let palette = ctx
+                    .inherited::<ControlPalette>()
+                    .map_or_else(ControlPalette::default, |p| *p);
+                let mut style = MeterStyle::from_palette(&palette, *variant);
+                if let Some(height) = height_override {
+                    style.height = *height;
+                }
+                style
+            }
+            Self::Explicit(style) => *style,
+        }
+    }
+}
+
 /// Ratio bar and determinate/indeterminate progress leaf [`View`].
 ///
 /// Measures `(min_width, height)` / `(preferred_width, height)` / `(UNBOUNDED, height)`
@@ -107,9 +202,7 @@ enum MeterMode {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Meter {
     mode: MeterMode,
-    palette: ControlPalette,
-    variant: MeterVariant,
-    custom_style: Option<MeterStyle>,
+    appearance: MeterAppearance,
     height_override: Option<f32>,
     key: Option<u64>,
     label: Option<String>,
@@ -141,9 +234,7 @@ impl Meter {
     fn from_mode(mode: MeterMode) -> Self {
         Self {
             mode,
-            palette: ControlPalette::dark(),
-            variant: MeterVariant::Accent,
-            custom_style: None,
+            appearance: MeterAppearance::Inherited(MeterVariant::Accent),
             height_override: None,
             key: None,
             label: None,
@@ -153,23 +244,37 @@ impl Meter {
     /// Selects a semantic [`MeterVariant`], preserving any previously chosen palette.
     #[must_use]
     pub fn variant(mut self, variant: MeterVariant) -> Self {
-        self.variant = variant;
-        self.custom_style = None;
+        self.appearance = match self.appearance {
+            MeterAppearance::Inherited(_) | MeterAppearance::Custom(_) => {
+                MeterAppearance::Inherited(variant)
+            }
+            MeterAppearance::Palette { palette, .. } => {
+                MeterAppearance::Palette { palette, variant }
+            }
+        };
         self
     }
 
     /// Applies `palette`, preserving any previously chosen [`MeterVariant`].
     #[must_use]
     pub fn palette(mut self, palette: &ControlPalette) -> Self {
-        self.palette = *palette;
-        self.custom_style = None;
+        let variant = match self.appearance {
+            MeterAppearance::Inherited(variant) | MeterAppearance::Palette { variant, .. } => {
+                variant
+            }
+            MeterAppearance::Custom(_) => MeterVariant::Accent,
+        };
+        self.appearance = MeterAppearance::Palette {
+            palette: Box::new(*palette),
+            variant,
+        };
         self
     }
 
     /// Overrides the full [`MeterStyle`] explicitly.
     #[must_use]
     pub fn style(mut self, style: MeterStyle) -> Self {
-        self.custom_style = Some(style);
+        self.appearance = MeterAppearance::Custom(style);
         self.height_override = None;
         self
     }
@@ -195,15 +300,11 @@ impl Meter {
         self
     }
 
+    #[cfg(test)]
     #[must_use]
     fn resolved_style(&self) -> MeterStyle {
-        let mut style = self
-            .custom_style
-            .unwrap_or_else(|| MeterStyle::from_palette(&self.palette, self.variant));
-        if let Some(height) = self.height_override {
-            style.height = height;
-        }
-        style
+        self.appearance
+            .resolve_with(&ControlPalette::default(), self.height_override)
     }
 }
 
@@ -221,7 +322,7 @@ impl View for Meter {
     fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
         MeterWidget {
             mode: self.mode,
-            style: self.resolved_style(),
+            appearance: self.appearance.to_widget_appearance(self.height_override),
             anim_anchor: NextPoll::Wait,
             phase: 0.0,
         }
@@ -230,7 +331,7 @@ impl View for Meter {
 
 struct MeterWidget {
     mode: MeterMode,
-    style: MeterStyle,
+    appearance: MeterWidgetAppearance,
     anim_anchor: NextPoll,
     phase: f32,
 }
@@ -239,21 +340,17 @@ impl Widget for MeterWidget {
     type V = Meter;
 
     fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-        let next_style = view.resolved_style();
-        let layout_changed = sanitize_non_negative(self.style.height)
-            != sanitize_non_negative(next_style.height)
-            || sanitize_non_negative(self.style.min_width)
-                != sanitize_non_negative(next_style.min_width)
-            || sanitize_non_negative(self.style.preferred_width)
-                != sanitize_non_negative(next_style.preferred_width);
-        let render_changed = layout_changed || self.mode != view.mode || self.style != next_style;
+        let next_appearance = view.appearance.to_widget_appearance(view.height_override);
+        let layout_changed = self.appearance.layout_metrics() != next_appearance.layout_metrics();
+        let render_changed =
+            layout_changed || self.mode != view.mode || self.appearance != next_appearance;
 
         if matches!(view.mode, MeterMode::Determinate(_)) {
             self.anim_anchor = NextPoll::Wait;
             self.phase = 0.0;
         }
         self.mode = view.mode;
-        self.style = next_style;
+        self.appearance = next_appearance;
 
         let mut dirty = Dirty::empty();
         if layout_changed {
@@ -306,9 +403,7 @@ impl Widget for MeterWidget {
         _children: MeasureChildren<'_, ()>,
         _ctx: &mut Context<'_>,
     ) -> Measured {
-        let h = sanitize_non_negative(self.style.height);
-        let min_w = sanitize_non_negative(self.style.min_width);
-        let pref_w = sanitize_non_negative(self.style.preferred_width).max(min_w);
+        let (h, min_w, pref_w) = self.appearance.layout_metrics();
         sanitize_measured(
             Bounds::xy(min_w, h),
             Bounds::xy(pref_w, h),
@@ -331,18 +426,18 @@ impl Widget for MeterWidget {
             return draw;
         }
 
-        let track_shape = ShapeStyle::rounded_corners(self.style.radius);
-        if !self.style.track_color.is_transparent() {
+        let style = self.appearance.resolve_render(ctx);
+        let track_shape = ShapeStyle::rounded_corners(style.radius);
+        if !style.track_color.is_transparent() {
             track_shape
                 .clone()
-                .fill(self.style.track_color)
+                .fill(style.track_color)
                 .paint(bounds, ctx, &mut PaintSink::new(&mut draw));
         }
 
-        if !self.style.fill_color.is_transparent() {
+        if !style.fill_color.is_transparent() {
             let track_clip = track_shape.clip_mask(bounds, ctx);
-            let fill_shape = ShapeStyle::rounded_corners(self.style.radius)
-                .fill(self.style.fill_color);
+            let fill_shape = ShapeStyle::rounded_corners(style.radius).fill(style.fill_color);
 
             match self.mode {
                 MeterMode::Determinate(fraction) => {
@@ -378,10 +473,10 @@ impl Widget for MeterWidget {
             }
         }
 
-        let bw = sanitize_non_negative(self.style.border_width);
-        if bw > 0.0 && !self.style.border_color.is_transparent() {
+        let bw = sanitize_non_negative(style.border_width);
+        if bw > 0.0 && !style.border_color.is_transparent() {
             track_shape
-                .stroke(bw, self.style.border_color)
+                .stroke(bw, style.border_color)
                 .paint(bounds, ctx, &mut PaintSink::new(&mut draw));
         }
 
@@ -692,5 +787,104 @@ mod tests {
         tree.update(&Meter::fraction(1.0), env1, &mut services);
         let s2 = poll::poll(&mut tree, env1, &mut services);
         assert_eq!(s2.next_poll, NextPoll::Wait);
+    }
+
+    #[test]
+    fn meter_inherits_palette_switches_live_shadows_and_respects_overrides() {
+        use matcha_better_tree::provide::Provide;
+
+        let env = FrameEnv::default();
+        let mut services = Services::new();
+        let bounds = Bounds::xy(200.0, 12.0);
+
+        let mut borderless = ControlPalette::light();
+        borderless.border = Color::TRANSPARENT;
+
+        // Inherited Meter with variant + height override updates live Dark -> Light.
+        let meter = Meter::fraction(0.6)
+            .variant(MeterVariant::Success)
+            .height(12.0);
+        let mut tree = Tree::new();
+        tree.update(&Provide::new(ControlPalette::dark(), meter.clone()), env, &mut services);
+        let _ = poll::poll(&mut tree, env, &mut services);
+        layout::layout(&mut tree, bounds, env, &mut services);
+        let dark_scene = render::render(&mut tree, env, &mut services).expect("dark");
+        assert_eq!(dark_scene.phases[0].objects.len(), 3);
+
+        tree.update(&Provide::new(ControlPalette::light(), meter.clone()), env, &mut services);
+        let _ = poll::poll(&mut tree, env, &mut services);
+        let light_scene = render::render(&mut tree, env, &mut services).expect("light");
+
+        // Track and fill switch cleanly on live Provide update.
+        assert_ne!(
+            dark_scene.phases[0].objects[0].texture,
+            light_scene.phases[0].objects[0].texture
+        );
+        assert_ne!(
+            dark_scene.phases[0].objects[1].texture,
+            light_scene.phases[0].objects[1].texture
+        );
+
+        tree.update(&Provide::new(borderless, meter), env, &mut services);
+        let _ = poll::poll(&mut tree, env, &mut services);
+        let borderless_scene = render::render(&mut tree, env, &mut services).expect("borderless");
+        assert_eq!(borderless_scene.phases[0].objects.len(), 2);
+
+        // Subtree shadowing: inner Provide overrides outer Provide and prunes outer changes.
+        let shadow_meter = Meter::fraction(0.6).variant(MeterVariant::Success);
+        let mut shadow_tree = Tree::new();
+        shadow_tree.update(
+            &Provide::new(
+                ControlPalette::dark(),
+                Provide::new(borderless, shadow_meter.clone()),
+            ),
+            env,
+            &mut services,
+        );
+        let _ = poll::poll(&mut shadow_tree, env, &mut services);
+        layout::layout(&mut shadow_tree, bounds, env, &mut services);
+        let shadow_1 = render::render(&mut shadow_tree, env, &mut services).expect("shadow 1");
+        assert_eq!(shadow_1.phases[0].objects.len(), 2);
+
+        shadow_tree.update(
+            &Provide::new(
+                ControlPalette::light(),
+                Provide::new(borderless, shadow_meter),
+            ),
+            env,
+            &mut services,
+        );
+        let _ = poll::poll(&mut shadow_tree, env, &mut services);
+        let shadow_2 = render::render(&mut shadow_tree, env, &mut services).expect("shadow 2");
+        assert_eq!(
+            shadow_1.phases[0].objects[0].texture,
+            shadow_2.phases[0].objects[0].texture
+        );
+
+        // Explicit .palette(&dark) ignores ancestor Provide switches.
+        let explicit = Meter::fraction(0.6)
+            .variant(MeterVariant::Success)
+            .palette(&ControlPalette::dark());
+        let mut exp_tree = Tree::new();
+        exp_tree.update(
+            &Provide::new(ControlPalette::dark(), explicit.clone()),
+            env,
+            &mut services,
+        );
+        let _ = poll::poll(&mut exp_tree, env, &mut services);
+        layout::layout(&mut exp_tree, bounds, env, &mut services);
+        let exp_dark = render::render(&mut exp_tree, env, &mut services).expect("exp dark");
+        exp_tree.update(&Provide::new(borderless, explicit), env, &mut services);
+        let _ = poll::poll(&mut exp_tree, env, &mut services);
+        let exp_light = render::render(&mut exp_tree, env, &mut services).expect("exp light");
+        assert_eq!(exp_light.phases[0].objects.len(), 3);
+        assert_eq!(
+            exp_dark.phases[0].objects[0].texture,
+            exp_light.phases[0].objects[0].texture
+        );
+        assert_eq!(
+            exp_dark.phases[0].objects[1].texture,
+            exp_light.phases[0].objects[1].texture
+        );
     }
 }

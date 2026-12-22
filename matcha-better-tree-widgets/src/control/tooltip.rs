@@ -101,6 +101,7 @@ struct TooltipProps {
     delay: Duration,
     disabled: bool,
     style: TooltipStyle,
+    explicit_palette: bool,
 }
 
 /// Non-modal hover tooltip wrapping a trigger [`View`].
@@ -142,6 +143,7 @@ impl<T: View> Tooltip<T> {
             delay: DEFAULT_DELAY,
             disabled: false,
             style: TooltipStyle::default(),
+            explicit_palette: false,
         };
         let shared = Arc::new(Mutex::new(TooltipShared::default()));
         let overlay = build_tooltip_overlay(&props, Arc::clone(&shared));
@@ -186,10 +188,8 @@ impl<T: View> Tooltip<T> {
     /// Applies color tokens from `palette` while preserving custom sizing and spacing overrides.
     #[must_use]
     pub fn palette(mut self, palette: &ControlPalette) -> Self {
-        let themed = TooltipStyle::from_palette(palette);
-        self.props.style.background = themed.background;
-        self.props.style.border_color = themed.border_color;
-        self.props.style.text_color = themed.text_color;
+        self.props.style = apply_tooltip_palette(self.props.style, palette);
+        self.props.explicit_palette = true;
         self.sync_overlay();
         self
     }
@@ -198,6 +198,7 @@ impl<T: View> Tooltip<T> {
     #[must_use]
     pub fn style(mut self, style: TooltipStyle) -> Self {
         self.props.style = style;
+        self.props.explicit_palette = true;
         self.sync_overlay();
         self
     }
@@ -224,6 +225,7 @@ fn build_tooltip_overlay<T: View>(
     let bubble = TooltipBubble::<T> {
         text: Arc::clone(&props.text),
         style: props.style,
+        explicit_palette: props.explicit_palette,
         delay: props.delay,
         disabled: props.disabled,
         shared,
@@ -235,6 +237,17 @@ fn build_tooltip_overlay<T: View>(
             .offset(props.style.offset)
             .viewport_margin(props.style.viewport_margin),
     )
+}
+
+#[must_use]
+const fn apply_tooltip_palette(base: TooltipStyle, palette: &ControlPalette) -> TooltipStyle {
+    let themed = TooltipStyle::from_palette(palette);
+    TooltipStyle {
+        background: themed.background,
+        border_color: themed.border_color,
+        text_color: themed.text_color,
+        ..base
+    }
 }
 
 impl<T: View> View for Tooltip<T> {
@@ -363,6 +376,7 @@ impl<T: View> Widget for TooltipWidget<T> {
 struct TooltipBubble<T: View> {
     text: Arc<str>,
     style: TooltipStyle,
+    explicit_palette: bool,
     delay: Duration,
     disabled: bool,
     shared: Arc<Mutex<TooltipShared>>,
@@ -376,6 +390,7 @@ impl<T: View> View for TooltipBubble<T> {
         TooltipBubbleWidget::<T> {
             text: Arc::clone(&self.text),
             style: self.style,
+            explicit_palette: self.explicit_palette,
             delay: self.delay,
             disabled: self.disabled,
             shown: false,
@@ -389,6 +404,7 @@ impl<T: View> View for TooltipBubble<T> {
 struct TooltipBubbleWidget<T: View> {
     text: Arc<str>,
     style: TooltipStyle,
+    explicit_palette: bool,
     delay: Duration,
     disabled: bool,
     shown: bool,
@@ -397,17 +413,32 @@ struct TooltipBubbleWidget<T: View> {
     _marker: PhantomData<fn() -> T>,
 }
 
+impl<T: View> TooltipBubbleWidget<T> {
+    #[must_use]
+    fn resolve_style(&self, ctx: &mut Context<'_>) -> TooltipStyle {
+        if self.explicit_palette {
+            return self.style;
+        }
+        let palette = ctx
+            .inherited::<ControlPalette>()
+            .map_or_else(ControlPalette::default, |p| *p);
+        apply_tooltip_palette(self.style, &palette)
+    }
+}
+
 impl<T: View> Widget for TooltipBubbleWidget<T> {
     type V = TooltipBubble<T>;
 
     fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
         // Keep `self.shared` from initial `build()` so hover/shown state survives rebuilds.
         let text_changed = self.text.as_ref() != view.text.as_ref();
-        let style_changed = self.style != view.style;
+        let style_changed =
+            self.style != view.style || self.explicit_palette != view.explicit_palette;
         let disabled_changed = self.disabled != view.disabled;
 
         self.text = Arc::clone(&view.text);
         self.style = view.style;
+        self.explicit_palette = view.explicit_palette;
         self.delay = view.delay;
         self.disabled = view.disabled;
 
@@ -534,23 +565,24 @@ impl<T: View> Widget for TooltipBubbleWidget<T> {
             return draw;
         }
 
-        let mut shape = ShapeStyle::rounded(sanitize_non_negative(self.style.radius));
-        if !self.style.background.is_transparent() {
-            shape = shape.fill(self.style.background);
+        let style = self.resolve_style(ctx);
+        let mut shape = ShapeStyle::rounded(sanitize_non_negative(style.radius));
+        if !style.background.is_transparent() {
+            shape = shape.fill(style.background);
         }
-        let bw = sanitize_non_negative(self.style.border_width);
-        if bw > 0.0 && !self.style.border_color.is_transparent() {
-            shape = shape.stroke(bw, self.style.border_color);
+        let bw = sanitize_non_negative(style.border_width);
+        if bw > 0.0 && !style.border_color.is_transparent() {
+            shape = shape.stroke(bw, style.border_color);
         }
         shape.paint(bounds, ctx, &mut PaintSink::new(&mut draw));
 
-        let pad_x = sanitize_non_negative(self.style.padding_x);
-        let pad_y = sanitize_non_negative(self.style.padding_y);
+        let pad_x = sanitize_non_negative(style.padding_x);
+        let pad_y = sanitize_non_negative(style.padding_y);
         let inner_w = (bounds.x - 2.0 * pad_x).max(0.0);
         let inner_h = (bounds.y - 2.0 * pad_y).max(0.0);
         if inner_w > 0.0 && inner_h > 0.0 {
             let visual = TextVisual::new(self.text.as_ref())
-                .style(tooltip_text_style(&self.style))
+                .style(tooltip_text_style(&style))
                 .wrap(TextWrap::Wrap);
             paint_visual_at(
                 &visual,
@@ -923,5 +955,103 @@ mod tests {
         assert_ne!(dark.text_color, light.text_color);
         assert_eq!(dark.offset, 6.0);
         assert_eq!(dark.viewport_margin, 8.0);
+    }
+
+    fn scene_textures(scene: &render_interface::Scene) -> Vec<render_interface::TextureId> {
+        scene
+            .phases
+            .iter()
+            .flat_map(|p| p.objects.iter().map(|o| o.texture))
+            .collect()
+    }
+
+    #[test]
+    fn tooltip_inherits_provided_palette_across_overlay_live_switch_and_explicit_override() {
+        use matcha_better_tree::provide::Provide;
+
+        let viewport = Bounds::xy(400.0, 300.0);
+        let env = FrameEnv::default().with_viewport_size([viewport.x, viewport.y]);
+        let mut services = Services::new();
+        let dark = ControlPalette::dark();
+        let light = ControlPalette::light();
+        let probe = ControlPalette {
+            surface: Color::TRANSPARENT,
+            border_strong: Color::TRANSPARENT,
+            ..light
+        };
+
+        let make = |palette: ControlPalette| {
+            Provide::new(
+                palette,
+                Align::center(
+                    Tooltip::new(SizedBox::fixed(80.0, 30.0, Empty::new()), "Live themed tip")
+                        .placement(AnchorPlacement::Bottom)
+                        .delay(Duration::ZERO),
+                ),
+            )
+        };
+
+        let mut tree = Tree::new();
+        let mut event_state = DeviceEventState::default();
+        tree.update(&make(dark), env, &mut services);
+        let _ = poll::poll(&mut tree, env, &mut services);
+        layout::layout(&mut tree, viewport, env, &mut services);
+
+        // Hover trigger -> tooltip overlay opens under Dark palette.
+        let moved_in = move_event(&mut event_state, [200.0, 150.0]);
+        let _ = input::input(&mut tree, &moved_in, env, &mut services);
+        let _ = poll::poll(&mut tree, env, &mut services);
+        layout::layout(&mut tree, viewport, env, &mut services);
+        let dark_tex = scene_textures(&render::render(&mut tree, env, &mut services).expect("dark"));
+        assert!(dark_tex.len() >= 3);
+
+        // Switch Provide Dark -> Light while tooltip overlay is STILL open across Overlay boundary!
+        tree.update(&make(light), env, &mut services);
+        let _ = poll::poll(&mut tree, env, &mut services);
+        layout::layout(&mut tree, viewport, env, &mut services);
+        let light_tex =
+            scene_textures(&render::render(&mut tree, env, &mut services).expect("light"));
+        assert_eq!(light_tex.len(), dark_tex.len());
+        assert_ne!(light_tex, dark_tex);
+
+        // Transparent surface + border probe confirms bubble inherits provided palette colors.
+        tree.update(&make(probe), env, &mut services);
+        let _ = poll::poll(&mut tree, env, &mut services);
+        layout::layout(&mut tree, viewport, env, &mut services);
+        let probe_tex =
+            scene_textures(&render::render(&mut tree, env, &mut services).expect("probe"));
+        assert_eq!(probe_tex.len() + 2, dark_tex.len());
+
+        // Explicit .palette(&dark) inside Provide(probe) keeps dark bubble & ignores outer switch.
+        let make_explicit = |outer: ControlPalette| {
+            Provide::new(
+                outer,
+                Align::center(
+                    Tooltip::new(SizedBox::fixed(80.0, 30.0, Empty::new()), "Explicit tip")
+                        .delay(Duration::ZERO)
+                        .palette(&dark),
+                ),
+            )
+        };
+        let mut exp_services = Services::new();
+        let mut exp_tree = Tree::new();
+        let mut exp_state = DeviceEventState::default();
+        exp_tree.update(&make_explicit(probe), env, &mut exp_services);
+        let _ = poll::poll(&mut exp_tree, env, &mut exp_services);
+        layout::layout(&mut exp_tree, viewport, env, &mut exp_services);
+        let moved_exp = move_event(&mut exp_state, [200.0, 150.0]);
+        let _ = input::input(&mut exp_tree, &moved_exp, env, &mut exp_services);
+        let _ = poll::poll(&mut exp_tree, env, &mut exp_services);
+        layout::layout(&mut exp_tree, viewport, env, &mut exp_services);
+        let tex1 =
+            scene_textures(&render::render(&mut exp_tree, env, &mut exp_services).expect("exp 1"));
+        assert_eq!(tex1.len(), dark_tex.len());
+
+        exp_tree.update(&make_explicit(light), env, &mut exp_services);
+        let _ = poll::poll(&mut exp_tree, env, &mut exp_services);
+        layout::layout(&mut exp_tree, viewport, env, &mut exp_services);
+        let tex2 =
+            scene_textures(&render::render(&mut exp_tree, env, &mut exp_services).expect("exp 2"));
+        assert_eq!(tex1, tex2);
     }
 }

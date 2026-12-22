@@ -7,6 +7,7 @@
 //! moves across enabled headers using the active-descendant pattern. Its retained `Widget`
 //! stays private behind [`View::build`].
 
+use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
 
@@ -15,8 +16,8 @@ use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::tree::reconcile::DeclContext;
 use matcha_better_tree::widget::{
     AnyView, Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy,
-    InputEffect, LayoutEffect, MeasureChildren, MouseRay, Paint, PointerCapture, Presence,
-    Propagation, View, Widget, WidgetEvent,
+    InputEffect, LayoutEffect, MeasureChildren, MouseRay, Paint, PointerCapture, PollEffect,
+    PollInfo, Presence, Propagation, View, Widget, WidgetEvent,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -30,10 +31,11 @@ use crate::metrics::{
 };
 use crate::model::resources::{has_positive_xy, solid_texture};
 use crate::model::{
-    Color, CornerRadius, FontWeight, PaintSink, ShapeStyle, Text, TextStyle, Visual,
+    Color, CornerRadius, FontWeight, PaintSink, ShapeStyle, TextEngine, TextStyle, TextVisual,
+    TextWrap, Visual,
 };
 
-use super::collapsible::build_chevron_paint;
+use super::collapsible::{build_chevron_paint, measure_wrapped_text, text_style_same_layout};
 use super::style::{
     ControlPalette, FOCUS_RING_WIDTH, control_text_style, paint_visual_at, resolve_axis_fit,
 };
@@ -229,7 +231,7 @@ impl fmt::Debug for AccordionMode {
 }
 
 struct AccordionSection {
-    header: Text,
+    title: String,
     panel: AccordionPanelSlot,
     disabled: bool,
 }
@@ -239,7 +241,7 @@ struct AccordionSection {
 pub struct Accordion {
     mode: AccordionMode,
     sections: Vec<AccordionSection>,
-    style: AccordionStyle,
+    explicit_style: Option<AccordionStyle>,
     key: Option<u64>,
     label: Option<String>,
 }
@@ -258,7 +260,7 @@ impl Accordion {
                 on_change: None,
             },
             sections: Vec::new(),
-            style: AccordionStyle::default(),
+            explicit_style: None,
             key: None,
             label: None,
         }
@@ -276,7 +278,7 @@ impl Accordion {
                 on_change: None,
             },
             sections: Vec::new(),
-            style: AccordionStyle::default(),
+            explicit_style: None,
             key: None,
             label: None,
         }
@@ -305,16 +307,12 @@ impl Accordion {
     #[must_use]
     pub fn accordion_item(mut self, item: AccordionItem) -> Self {
         let index = self.sections.len();
-        let text_style = self.resolved_title_style(item.disabled);
-        let header = Text::new(item.title)
-            .style(text_style)
-            .key((index as u64) * 2);
         let panel = AccordionPanelSlot {
             index,
             content: item.content,
         };
         self.sections.push(AccordionSection {
-            header,
+            title: item.title,
             panel,
             disabled: item.disabled,
         });
@@ -324,8 +322,7 @@ impl Accordion {
     /// Replaces the [`AccordionStyle`].
     #[must_use]
     pub fn style(mut self, style: AccordionStyle) -> Self {
-        self.style = style;
-        self.sync_header_styles();
+        self.explicit_style = Some(style);
         self
     }
 
@@ -372,31 +369,6 @@ impl Accordion {
         self.label = Some(label.into());
         self
     }
-
-    fn resolved_title_style(&self, disabled: bool) -> TextStyle {
-        if disabled {
-            self.style
-                .text_style
-                .clone()
-                .color(self.style.disabled_text_color)
-        } else {
-            self.style.text_style.clone()
-        }
-    }
-
-    fn sync_header_styles(&mut self) {
-        let enabled_style = self.resolved_title_style(false);
-        let disabled_style = self.resolved_title_style(true);
-        for section in &mut self.sections {
-            let style = if section.disabled {
-                disabled_style.clone()
-            } else {
-                enabled_style.clone()
-            };
-            let prev = std::mem::replace(&mut section.header, Text::new(""));
-            section.header = prev.style(style);
-        }
-    }
 }
 
 impl fmt::Debug for Accordion {
@@ -404,7 +376,7 @@ impl fmt::Debug for Accordion {
         f.debug_struct("Accordion")
             .field("mode", &self.mode)
             .field("section_count", &self.sections.len())
-            .field("style", &self.style)
+            .field("explicit_style", &self.explicit_style)
             .field("key", &self.key)
             .field("label", &self.label)
             .finish_non_exhaustive()
@@ -412,7 +384,7 @@ impl fmt::Debug for Accordion {
 }
 
 impl View for Accordion {
-    type ChildData = (usize, bool);
+    type ChildData = usize;
 
     fn label(&self) -> Option<&str> {
         self.label.as_deref()
@@ -423,14 +395,17 @@ impl View for Accordion {
     }
 
     fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
+        let titles: Vec<String> = self.sections.iter().map(|s| s.title.clone()).collect();
         let disabled: Vec<bool> = self.sections.iter().map(|s| s.disabled).collect();
         let initial_focus = disabled.iter().position(|&d| !d).unwrap_or(0);
         AccordionWidget {
             mode: self.mode.clone(),
+            titles,
             disabled,
-            style: self.style.clone(),
+            explicit_style: self.explicit_style.clone(),
             header_rects: Vec::new(),
             divider_ys: Vec::new(),
+            font_version: None,
             focused_index: initial_focus,
             hovered_header: None,
             pressed_header: None,
@@ -443,9 +418,8 @@ impl View for Accordion {
 
     fn children<'a>(&'a self, children: &mut DeclContext<'a, Self::ChildData>) {
         for (index, section) in self.sections.iter().enumerate() {
-            children.child_with(&section.header, (index, false));
             if self.mode.is_open(index) {
-                children.child_with(&section.panel, (index, true));
+                children.child_with(&section.panel, index);
             }
         }
     }
@@ -526,6 +500,7 @@ struct HeaderRect {
     index: usize,
     y: f32,
     height: f32,
+    title_rect: Option<[f32; 4]>,
 }
 
 impl HeaderRect {
@@ -538,10 +513,12 @@ impl HeaderRect {
 
 struct AccordionWidget {
     mode: AccordionMode,
+    titles: Vec<String>,
     disabled: Vec<bool>,
-    style: AccordionStyle,
+    explicit_style: Option<AccordionStyle>,
     header_rects: Vec<HeaderRect>,
     divider_ys: Vec<f32>,
+    font_version: Option<(u64, u64)>,
     focused_index: usize,
     hovered_header: Option<usize>,
     pressed_header: Option<usize>,
@@ -552,10 +529,23 @@ struct AccordionWidget {
 }
 
 impl AccordionWidget {
+    #[must_use]
+    fn resolve_style(&self, ctx: &mut Context<'_>) -> Cow<'_, AccordionStyle> {
+        match &self.explicit_style {
+            Some(style) => Cow::Borrowed(style),
+            None => {
+                let palette = ctx
+                    .inherited::<ControlPalette>()
+                    .map_or_else(ControlPalette::default, |p| *p);
+                Cow::Owned(AccordionStyle::from_palette(&palette))
+            }
+        }
+    }
+
     #[inline]
     #[must_use]
-    fn divider_height(&self) -> f32 {
-        if self.style.divider_color.is_transparent() {
+    fn divider_height(style: &AccordionStyle) -> f32 {
+        if style.divider_color.is_transparent() {
             0.0
         } else {
             DIVIDER_HEIGHT
@@ -661,39 +651,38 @@ impl AccordionWidget {
         None
     }
 
-    fn header_corners(&self, index: usize, inset: f32) -> CornerRadius {
+    fn header_corners(&self, style: &AccordionStyle, index: usize, inset: f32) -> CornerRadius {
         let is_first = index == 0;
         let is_last_closed =
             index + 1 == self.disabled.len() && !self.mode.is_open(index);
         let tl = if is_first {
-            (self.style.radius.top_left() - inset).max(0.0)
+            (style.radius.top_left() - inset).max(0.0)
         } else {
             0.0
         };
         let tr = if is_first {
-            (self.style.radius.top_right() - inset).max(0.0)
+            (style.radius.top_right() - inset).max(0.0)
         } else {
             0.0
         };
         let br = if is_last_closed {
-            (self.style.radius.bottom_right() - inset).max(0.0)
+            (style.radius.bottom_right() - inset).max(0.0)
         } else {
             0.0
         };
         let bl = if is_last_closed {
-            (self.style.radius.bottom_left() - inset).max(0.0)
+            (style.radius.bottom_left() - inset).max(0.0)
         } else {
             0.0
         };
         CornerRadius::new(tl, tr, br, bl)
     }
 
-    fn surface_shape(&self) -> ShapeStyle {
-        let mut shape =
-            ShapeStyle::rounded_corners(self.style.radius).fill(self.style.background);
-        let bw = sanitize_non_negative(self.style.border_width);
-        if bw > 0.0 && !self.style.border_color.is_transparent() {
-            shape = shape.stroke(bw, self.style.border_color);
+    fn surface_shape(style: &AccordionStyle) -> ShapeStyle {
+        let mut shape = ShapeStyle::rounded_corners(style.radius).fill(style.background);
+        let bw = sanitize_non_negative(style.border_width);
+        if bw > 0.0 && !style.border_color.is_transparent() {
+            shape = shape.stroke(bw, style.border_color);
         }
         shape
     }
@@ -917,22 +906,33 @@ impl Widget for AccordionWidget {
     type V = Accordion;
 
     fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
+        let next_titles: Vec<String> = view.sections.iter().map(|s| s.title.clone()).collect();
         let next_disabled: Vec<bool> = view.sections.iter().map(|s| s.disabled).collect();
         let open_changed = !self.mode.same_open_state(&view.mode);
-        let divider_changed = self.style.divider_color.is_transparent()
-            != view.style.divider_color.is_transparent();
+
+        let style_layout_changed = match (&self.explicit_style, &view.explicit_style) {
+            (None, None) => false,
+            (Some(old), Some(new)) => {
+                old.divider_color.is_transparent() != new.divider_color.is_transparent()
+                    || old.header_padding != new.header_padding
+                    || old.content_padding != new.content_padding
+                    || !text_style_same_layout(&old.text_style, &new.text_style)
+            }
+            // Switching between inherited and explicit styles may alter divider transparency or metrics.
+            _ => true,
+        };
         let layout_changed = open_changed
-            || divider_changed
-            || self.disabled.len() != next_disabled.len()
-            || self.style.header_padding != view.style.header_padding
-            || self.style.content_padding != view.style.content_padding;
+            || style_layout_changed
+            || self.titles != next_titles
+            || self.disabled.len() != next_disabled.len();
         let render_changed = layout_changed
             || self.disabled != next_disabled
-            || self.style != view.style;
+            || self.explicit_style != view.explicit_style;
 
         self.mode = view.mode.clone();
+        self.titles = next_titles;
         self.disabled = next_disabled;
-        self.style = view.style.clone();
+        self.explicit_style = view.explicit_style.clone();
 
         self.clamp_focus_to_enabled();
         if let Some(pressed) = self.pressed_header
@@ -955,6 +955,25 @@ impl Widget for AccordionWidget {
             dirty |= Dirty::RENDER;
         }
         dirty
+    }
+
+    fn poll(&mut self, info: PollInfo, ctx: &mut Context<'_>) -> PollEffect {
+        let mut effect = info.phase.default_effect();
+        if self.titles.iter().any(|t| !t.is_empty())
+            && let Some(engine) = ctx.resource::<TextEngine>()
+        {
+            let version = engine.version();
+            if self.font_version.is_some() && self.font_version != Some(version) {
+                self.font_version = Some(version);
+                match &mut effect {
+                    PollEffect::Keep { dirty, .. } | PollEffect::Enter { dirty, .. } => {
+                        *dirty |= Dirty::LAYOUT | Dirty::RENDER;
+                    }
+                    PollEffect::FinishExit => {}
+                }
+            }
+        }
+        effect
     }
 
     fn input(
@@ -1030,32 +1049,28 @@ impl Widget for AccordionWidget {
     fn measure(
         &self,
         constraints: Constraints,
-        mut children: MeasureChildren<'_, (usize, bool)>,
+        mut children: MeasureChildren<'_, usize>,
         ctx: &mut Context<'_>,
     ) -> Measured {
-        if children.is_empty() {
+        if self.titles.is_empty() {
             return Measured::exact(Bounds::default());
         }
 
-        let hpad = self.style.header_padding;
-        let cpad = self.style.content_padding;
+        let style = self.resolve_style(ctx);
+        let hpad = style.header_padding;
+        let cpad = style.content_padding;
         let header_overhead_x = hpad.left() + CHEVRON_BOX_SIZE + CHEVRON_GAP + hpad.right();
-        let divider_h = self.divider_height();
+        let divider_h = Self::divider_height(&style);
         let [cx_min, cx_max] = sanitize_range(constraints.x);
         let cy_max = sanitize_limit(constraints.y[1]);
 
-        let header_x_min = (cx_min - header_overhead_x).max(0.0);
         let header_x_max = if cx_max.is_finite() {
             (cx_max - header_overhead_x).max(0.0)
         } else {
             Constraints::UNBOUNDED
         };
-        let header_constraints = Constraints::new(
-            [header_x_min.min(header_x_max), header_x_max],
-            [0.0, cy_max],
-            constraints.z,
-        );
 
+        let engine = ctx.get_or_init_resource(TextEngine::new);
         let mut min_x = 0.0_f32;
         let mut pref_x = 0.0_f32;
         let mut min_y = 0.0_f32;
@@ -1063,46 +1078,80 @@ impl Widget for AccordionWidget {
         let mut max_y = 0.0_f32;
         let mut max_y_unbounded = false;
         let mut max_z = 0.0_f32;
-        let mut header_count: usize = 0;
 
-        children.for_each(|&(_, is_content), mut child| {
-            if !is_content {
-                if header_count > 0 {
-                    min_y += divider_h;
-                    pref_y += divider_h;
-                    max_y += divider_h;
+        let mut next_section = 0_usize;
+        let mut measure_headers_through = |target_inclusive: usize,
+                                           min_x: &mut f32,
+                                           pref_x: &mut f32,
+                                           min_y: &mut f32,
+                                           pref_y: &mut f32,
+                                           max_y: &mut f32,
+                                           max_z: &mut f32| {
+            while next_section <= target_inclusive && next_section < self.titles.len() {
+                if next_section > 0 {
+                    *min_y += divider_h;
+                    *pref_y += divider_h;
+                    *max_y += divider_h;
                 }
-                let tm = child.measure(header_constraints, ctx);
+                let tm = measure_wrapped_text(
+                    &engine,
+                    &self.titles[next_section],
+                    &style.text_style,
+                    header_x_max,
+                );
                 let row_min_h = tm.min.y.max(CHEVRON_BOX_SIZE) + hpad.vertical();
                 let row_pref_h = tm.preferred.y.max(CHEVRON_BOX_SIZE) + hpad.vertical();
-                min_x = min_x.max(header_overhead_x + tm.min.x);
-                pref_x = pref_x.max(header_overhead_x + tm.preferred.x);
-                min_y += row_min_h;
-                pref_y += row_pref_h;
-                max_y += row_pref_h;
-                max_z = max_z.max(tm.preferred.z);
-                header_count += 1;
-            } else {
-                let rem_y = if cy_max.is_finite() {
-                    (cy_max - pref_y).max(0.0)
-                } else {
-                    Constraints::UNBOUNDED
-                };
-                let content_outer = Constraints::new([cx_min, cx_max], [0.0, rem_y], constraints.z);
-                let content_inner = cpad.deflate_constraints(content_outer);
-                let cm = cpad.inflate_measured(child.measure(content_inner, ctx));
-                min_x = min_x.max(cm.min.x);
-                pref_x = pref_x.max(cm.preferred.x);
-                min_y += cm.min.y;
-                pref_y += cm.preferred.y;
-                if cm.max.y.is_finite() {
-                    max_y += cm.max.y;
-                } else {
-                    max_y_unbounded = true;
-                }
-                max_z = max_z.max(cm.preferred.z);
+                *min_x = min_x.max(header_overhead_x + tm.min.x);
+                *pref_x = pref_x.max(header_overhead_x + tm.preferred.x);
+                *min_y += row_min_h;
+                *pref_y += row_pref_h;
+                *max_y += row_pref_h;
+                *max_z = max_z.max(tm.preferred.z);
+                next_section += 1;
             }
+        };
+
+        children.for_each(|&panel_idx, mut child| {
+            measure_headers_through(
+                panel_idx,
+                &mut min_x,
+                &mut pref_x,
+                &mut min_y,
+                &mut pref_y,
+                &mut max_y,
+                &mut max_z,
+            );
+            let rem_y = if cy_max.is_finite() {
+                (cy_max - pref_y).max(0.0)
+            } else {
+                Constraints::UNBOUNDED
+            };
+            let content_outer = Constraints::new([cx_min, cx_max], [0.0, rem_y], constraints.z);
+            let content_inner = cpad.deflate_constraints(content_outer);
+            let cm = cpad.inflate_measured(child.measure(content_inner, ctx));
+            min_x = min_x.max(cm.min.x);
+            pref_x = pref_x.max(cm.preferred.x);
+            min_y += cm.min.y;
+            pref_y += cm.preferred.y;
+            if cm.max.y.is_finite() {
+                max_y += cm.max.y;
+            } else {
+                max_y_unbounded = true;
+            }
+            max_z = max_z.max(cm.preferred.z);
         });
+
+        if !self.titles.is_empty() {
+            measure_headers_through(
+                self.titles.len() - 1,
+                &mut min_x,
+                &mut pref_x,
+                &mut min_y,
+                &mut pref_y,
+                &mut max_y,
+                &mut max_z,
+            );
+        }
 
         let final_max_y = if max_y_unbounded {
             Constraints::UNBOUNDED
@@ -1119,82 +1168,116 @@ impl Widget for AccordionWidget {
     fn layout(
         &mut self,
         bounds: Bounds,
-        mut children: Children<'_, (usize, bool)>,
+        mut children: Children<'_, usize>,
         ctx: &mut Context<'_>,
     ) -> LayoutEffect {
-        let hpad = self.style.header_padding;
-        let cpad = self.style.content_padding;
+        let style = self.resolve_style(ctx).into_owned();
+        let hpad = style.header_padding;
+        let cpad = style.content_padding;
         let title_x = hpad.left() + CHEVRON_BOX_SIZE + CHEVRON_GAP;
         let avail_w = bounds.x.max(0.0);
         let avail_h = bounds.y.max(0.0);
         let title_avail_w = (avail_w - title_x - hpad.right()).max(0.0);
         let content_avail_w = (avail_w - cpad.horizontal()).max(0.0);
         let z_range = [0.0, bounds.z.max(0.0)];
-        let divider_h = self.divider_height();
+        let divider_h = Self::divider_height(&style);
 
-        let mut next_headers = Vec::with_capacity(self.disabled.len());
-        let mut next_dividers = Vec::with_capacity(self.disabled.len().saturating_sub(1));
+        let engine = if self.titles.iter().any(|t| !t.is_empty()) {
+            let eng = ctx.get_or_init_resource(TextEngine::new);
+            self.font_version = Some(eng.version());
+            Some(eng)
+        } else {
+            None
+        };
+
+        let mut next_headers = Vec::with_capacity(self.titles.len());
+        let mut next_dividers = Vec::with_capacity(self.titles.len().saturating_sub(1));
         let mut cursor_y = 0.0_f32;
+        let mut next_section = 0_usize;
 
-        children.for_each(|&(index, is_content), mut child| {
-            if !is_content {
-                if !next_headers.is_empty() && divider_h > 0.0 {
-                    next_dividers.push(cursor_y);
-                    cursor_y += divider_h;
+        let layout_headers_through =
+            |target_inclusive: usize,
+             next_section: &mut usize,
+             cursor_y: &mut f32,
+             next_headers: &mut Vec<HeaderRect>,
+             next_dividers: &mut Vec<f32>| {
+                while *next_section <= target_inclusive && *next_section < self.titles.len() {
+                    let index = *next_section;
+                    if !next_headers.is_empty() && divider_h > 0.0 {
+                        next_dividers.push(*cursor_y);
+                        *cursor_y += divider_h;
+                    }
+                    let rem_h = (avail_h - *cursor_y).max(0.0);
+                    let title = &self.titles[index];
+                    let (header_h, title_rect) = if let (false, Some(eng)) =
+                        (title.is_empty(), engine.as_deref())
+                    {
+                        let tm = measure_wrapped_text(eng, title, &style.text_style, title_avail_w);
+                        let header_h =
+                            (tm.preferred.y.max(CHEVRON_BOX_SIZE) + hpad.vertical()).min(rem_h);
+                        let tw = resolve_axis_fit(title_avail_w, tm.min.x, tm.max.x);
+                        let th = resolve_axis_fit(
+                            (header_h - hpad.vertical()).max(0.0),
+                            tm.min.y,
+                            tm.max.y,
+                        );
+                        let ty = *cursor_y + ((header_h - th) * 0.5).max(0.0);
+                        (header_h, Some([title_x, ty, tw, th]))
+                    } else {
+                        let header_h = (CHEVRON_BOX_SIZE + hpad.vertical()).min(rem_h);
+                        (header_h, None)
+                    };
+
+                    next_headers.push(HeaderRect {
+                        index,
+                        y: *cursor_y,
+                        height: header_h,
+                        title_rect,
+                    });
+                    *cursor_y += header_h;
+                    *next_section += 1;
                 }
-                let rem_h = (avail_h - cursor_y).max(0.0);
-                let title_constraints = Constraints::new(
-                    [0.0, title_avail_w],
-                    [0.0, (rem_h - hpad.vertical()).max(0.0)],
-                    z_range,
-                );
-                let tm = child.measure(title_constraints, ctx);
-                let header_h = (tm.preferred.y.max(CHEVRON_BOX_SIZE) + hpad.vertical()).min(rem_h);
-                let tw = resolve_axis_fit(title_avail_w, tm.min.x, tm.max.x);
-                let th = resolve_axis_fit(
-                    (header_h - hpad.vertical()).max(0.0),
-                    tm.min.y,
-                    tm.max.y,
-                );
-                let ty = cursor_y + ((header_h - th) * 0.5).max(0.0);
+            };
 
-                child.layout(
-                    Position {
-                        bounds: Bounds::new(tw, th, tm.preferred.z),
-                        affine: Matrix4::new_translation(&Vector3::new(title_x, ty, 0.0)),
-                    },
-                    ctx,
-                );
+        children.for_each(|&panel_idx, mut child| {
+            layout_headers_through(
+                panel_idx,
+                &mut next_section,
+                &mut cursor_y,
+                &mut next_headers,
+                &mut next_dividers,
+            );
+            let rem_h = (avail_h - cursor_y).max(0.0);
+            let inner_max_h = (rem_h - cpad.vertical()).max(0.0);
+            let content_constraints =
+                Constraints::new([0.0, content_avail_w], [0.0, inner_max_h], z_range);
+            let cm = child.measure(content_constraints, ctx);
+            let ch = cm.preferred.y.min(inner_max_h).max(0.0);
+            let section_h = (ch + cpad.vertical()).min(rem_h);
 
-                next_headers.push(HeaderRect {
-                    index,
-                    y: cursor_y,
-                    height: header_h,
-                });
-                cursor_y += header_h;
-            } else {
-                let rem_h = (avail_h - cursor_y).max(0.0);
-                let inner_max_h = (rem_h - cpad.vertical()).max(0.0);
-                let content_constraints =
-                    Constraints::new([0.0, content_avail_w], [0.0, inner_max_h], z_range);
-                let cm = child.measure(content_constraints, ctx);
-                let ch = cm.preferred.y.min(inner_max_h).max(0.0);
-                let section_h = (ch + cpad.vertical()).min(rem_h);
-
-                child.layout(
-                    Position {
-                        bounds: Bounds::new(content_avail_w, ch, cm.preferred.z),
-                        affine: Matrix4::new_translation(&Vector3::new(
-                            cpad.left(),
-                            cursor_y + cpad.top(),
-                            0.0,
-                        )),
-                    },
-                    ctx,
-                );
-                cursor_y += section_h;
-            }
+            child.layout(
+                Position {
+                    bounds: Bounds::new(content_avail_w, ch, cm.preferred.z),
+                    affine: Matrix4::new_translation(&Vector3::new(
+                        cpad.left(),
+                        cursor_y + cpad.top(),
+                        0.0,
+                    )),
+                },
+                ctx,
+            );
+            cursor_y += section_h;
         });
+
+        if !self.titles.is_empty() {
+            layout_headers_through(
+                self.titles.len() - 1,
+                &mut next_section,
+                &mut cursor_y,
+                &mut next_headers,
+                &mut next_dividers,
+            );
+        }
 
         if self.header_rects != next_headers || self.divider_ys != next_dividers {
             self.header_rects = next_headers;
@@ -1211,21 +1294,21 @@ impl Widget for AccordionWidget {
             return draw;
         }
 
-        self.surface_shape()
-            .paint(bounds, ctx, &mut PaintSink::new(&mut draw));
+        let style = self.resolve_style(ctx);
+        Self::surface_shape(&style).paint(bounds, ctx, &mut PaintSink::new(&mut draw));
 
-        let bw = if !self.style.border_color.is_transparent() {
-            sanitize_non_negative(self.style.border_width)
+        let bw = if !style.border_color.is_transparent() {
+            sanitize_non_negative(style.border_width)
         } else {
             0.0
         };
         let focus_visible = self.focus_visible();
 
         // Hairline dividers between sections.
-        if !self.style.divider_color.is_transparent() {
+        if !style.divider_color.is_transparent() {
             let line_w = (bounds.x - 2.0 * bw).max(0.0);
             if line_w > 0.0 {
-                let tex = solid_texture(self.style.divider_color, ctx);
+                let tex = solid_texture(style.divider_color, ctx);
                 for &y in &self.divider_ys {
                     let transform = Matrix4::new_translation(&Vector3::new(bw, y, 0.0))
                         * Matrix4::new_nonuniform_scaling(&Vector3::new(
@@ -1245,7 +1328,7 @@ impl Widget for AccordionWidget {
             }
         }
 
-        // Per-header hover/press fills, focus rings, and rotated chevrons.
+        // Per-header hover/press fills, focus rings, rotated chevrons, and titles.
         for rect in &self.header_rects {
             if rect.height <= 0.0 {
                 continue;
@@ -1259,9 +1342,9 @@ impl Widget for AccordionWidget {
             let is_hovered = !disabled && self.hovered_header == Some(idx);
 
             let fill = if is_pressed {
-                self.style.header_pressed_bg
+                style.header_pressed_bg
             } else if is_hovered {
-                self.style.header_hover_bg
+                style.header_hover_bg
             } else {
                 Color::TRANSPARENT
             };
@@ -1276,7 +1359,8 @@ impl Widget for AccordionWidget {
                 let fw = (bounds.x - 2.0 * bw).max(0.0);
                 let fh = (rect.height - top_inset - bottom_inset).max(0.0);
                 if fw > 0.0 && fh > 0.0 {
-                    let shape = ShapeStyle::rounded_corners(self.header_corners(idx, bw)).fill(fill);
+                    let shape = ShapeStyle::rounded_corners(self.header_corners(&style, idx, bw))
+                        .fill(fill);
                     paint_visual_at(
                         &shape,
                         Bounds::xy(fw, fh),
@@ -1289,10 +1373,10 @@ impl Widget for AccordionWidget {
 
             if focus_visible
                 && self.focused_index == idx
-                && !self.style.focus_ring_color.is_transparent()
+                && !style.focus_ring_color.is_transparent()
             {
-                let ring = ShapeStyle::rounded_corners(self.header_corners(idx, 0.0))
-                    .stroke(FOCUS_RING_WIDTH, self.style.focus_ring_color);
+                let ring = ShapeStyle::rounded_corners(self.header_corners(&style, idx, 0.0))
+                    .stroke(FOCUS_RING_WIDTH, style.focus_ring_color);
                 paint_visual_at(
                     &ring,
                     Bounds::xy(bounds.x, rect.height),
@@ -1303,18 +1387,35 @@ impl Widget for AccordionWidget {
             }
 
             let chevron_color = if disabled {
-                self.style.disabled_text_color
+                style.disabled_text_color
             } else {
-                self.style.chevron_color
+                style.chevron_color
             };
             if !chevron_color.is_transparent() {
-                let cx = self.style.header_padding.left();
+                let cx = style.header_padding.left();
                 let cy = rect.y + ((rect.height - CHEVRON_BOX_SIZE) * 0.5).max(0.0);
                 if let Some(paint) =
                     build_chevron_paint(CHEVRON_BOX_SIZE, [cx, cy], is_open, chevron_color, ctx)
                 {
                     draw.color.push(paint);
                 }
+            }
+
+            if let Some(title) = self.titles.get(idx)
+                && !title.is_empty()
+                && let Some([tx, ty, tw, th]) = rect.title_rect
+                && tw > 0.0
+                && th > 0.0
+            {
+                let title_style = if disabled {
+                    style.text_style.clone().color(style.disabled_text_color)
+                } else {
+                    style.text_style.clone()
+                };
+                let visual = TextVisual::new(title)
+                    .style(title_style)
+                    .wrap(TextWrap::Wrap);
+                paint_visual_at(&visual, Bounds::xy(tw, th), [tx, ty], ctx, &mut draw);
             }
         }
 
@@ -1331,6 +1432,7 @@ mod tests {
 
     use matcha_better_tree::env::FrameEnv;
     use matcha_better_tree::pass::{input, layout, poll, render};
+    use matcha_better_tree::provide::Provide;
     use matcha_better_tree::services::Services;
     use matcha_better_tree::tree::Tree;
     use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
@@ -1338,6 +1440,8 @@ mod tests {
         Code, DeviceEventData, DeviceEventState, ElementState, Key, KeyInput, KeyboardState,
         Location, Modifiers, MouseInput, NamedKey,
     };
+
+    use crate::model::Text;
 
     #[derive(Clone)]
     struct FixedSectionBody {
@@ -1743,5 +1847,95 @@ mod tests {
         assert!(cm.preferred.y > 40.0 && cm.preferred.y < 120.0);
         // Open: closed height + 80px content + 12px bottom padding.
         assert!((om.preferred.y - (cm.preferred.y + 92.0)).abs() < 1.0);
+    }
+
+    fn scene_textures(scene: &render_interface::Scene) -> Vec<render_interface::TextureId> {
+        scene
+            .phases
+            .iter()
+            .flat_map(|p| p.objects.iter().map(|o| o.texture))
+            .collect()
+    }
+
+    #[test]
+    fn accordion_inherits_provided_palette_switches_live_and_respects_explicit_override() {
+        let bounds = Bounds::xy(340.0, 220.0);
+        let env = FrameEnv::default();
+        let mut services = Services::new();
+        let dark = ControlPalette::dark();
+        let light = ControlPalette::light();
+        let probe = ControlPalette {
+            border: Color::TRANSPARENT,
+            text_muted: Color::TRANSPARENT,
+            ..light
+        };
+
+        let make_inherited = |palette: ControlPalette| {
+            Provide::new(
+                palette,
+                Accordion::single(Some(0))
+                    .item("Section A", crate::layout::Empty::new())
+                    .item("Section B", crate::layout::Empty::new()),
+            )
+        };
+
+        let mut tree = Tree::new();
+        tree.update(&make_inherited(dark), env, &mut services);
+        let _ = poll::poll(&mut tree, env, &mut services);
+        layout::layout(&mut tree, bounds, env, &mut services);
+        let dark_tex = scene_textures(&render::render(&mut tree, env, &mut services).expect("dark"));
+        assert!(!dark_tex.is_empty());
+
+        // Equal Provide preserves cached textures.
+        tree.update(&make_inherited(dark), env, &mut services);
+        let _ = poll::poll(&mut tree, env, &mut services);
+        layout::layout(&mut tree, bounds, env, &mut services);
+        assert_eq!(
+            dark_tex,
+            scene_textures(&render::render(&mut tree, env, &mut services).expect("dark eq"))
+        );
+
+        // Live switch Dark -> Light invalidates and re-renders surface, dividers, chevrons, titles.
+        tree.update(&make_inherited(light), env, &mut services);
+        let _ = poll::poll(&mut tree, env, &mut services);
+        layout::layout(&mut tree, bounds, env, &mut services);
+        let light_tex =
+            scene_textures(&render::render(&mut tree, env, &mut services).expect("light"));
+        assert_eq!(light_tex.len(), dark_tex.len());
+        assert_ne!(light_tex, dark_tex);
+
+        // Probe with transparent border/divider + chevrons drops 4 objects (1 border + 1 divider + 2 chevrons).
+        tree.update(&make_inherited(probe), env, &mut services);
+        let _ = poll::poll(&mut tree, env, &mut services);
+        layout::layout(&mut tree, bounds, env, &mut services);
+        let probe_tex =
+            scene_textures(&render::render(&mut tree, env, &mut services).expect("probe"));
+        assert_eq!(probe_tex.len() + 4, dark_tex.len());
+
+        // Explicit .style(...) override ignores enclosing Provide(probe) and keeps cached textures.
+        let explicit_style = AccordionStyle::from_palette(&dark);
+        let make_explicit = |outer: ControlPalette| {
+            Provide::new(
+                outer,
+                Accordion::single(Some(0))
+                    .style(explicit_style.clone())
+                    .item("Section A", crate::layout::Empty::new())
+                    .item("Section B", crate::layout::Empty::new()),
+            )
+        };
+        let mut explicit_tree = Tree::new();
+        explicit_tree.update(&make_explicit(probe), env, &mut services);
+        let _ = poll::poll(&mut explicit_tree, env, &mut services);
+        layout::layout(&mut explicit_tree, bounds, env, &mut services);
+        let tex1 =
+            scene_textures(&render::render(&mut explicit_tree, env, &mut services).expect("exp 1"));
+        assert_eq!(tex1.len(), dark_tex.len());
+
+        explicit_tree.update(&make_explicit(light), env, &mut services);
+        let _ = poll::poll(&mut explicit_tree, env, &mut services);
+        layout::layout(&mut explicit_tree, bounds, env, &mut services);
+        let tex2 =
+            scene_textures(&render::render(&mut explicit_tree, env, &mut services).expect("exp 2"));
+        assert_eq!(tex1, tex2);
     }
 }

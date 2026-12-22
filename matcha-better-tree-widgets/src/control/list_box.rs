@@ -26,10 +26,14 @@ use nalgebra::{Matrix4, Vector3};
 
 use crate::function::SharedCallback;
 use crate::metrics::{
-    EdgeInsets, sanitize_measured, sanitize_non_negative, sanitize_range,
+    EdgeInsets, sanitize_limit, sanitize_measured, sanitize_non_negative, sanitize_range,
 };
 use crate::model::resources::has_positive_xy;
-use crate::model::{Color, CornerRadius, ShapeStyle, Text, TextStyle};
+use crate::model::text::TextContent;
+use crate::model::{
+    Color, CornerRadius, PaintSink, ShapeStyle, TextAlign, TextEngine, TextStyle, TextVisual,
+    TextWrap, Visual,
+};
 
 use super::style::{
     ControlPalette, FOCUS_RING_WIDTH, caption_text_style, control_text_style, paint_visual_at,
@@ -205,11 +209,158 @@ impl fmt::Debug for ListSelection {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ListBoxTextRole {
+    secondary: bool,
+    disabled: bool,
+    selected: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum ListBoxTextStyle {
+    Inherited(ListBoxTextRole),
+    Explicit(TextStyle),
+}
+
+impl ListBoxTextStyle {
+    #[must_use]
+    fn layout_style(&self) -> TextStyle {
+        match self {
+            Self::Inherited(role) => {
+                if role.secondary {
+                    caption_text_style(Color::WHITE)
+                } else {
+                    control_text_style(Color::WHITE)
+                }
+            }
+            Self::Explicit(style) => style.clone(),
+        }
+    }
+
+    #[must_use]
+    fn resolve_render(&self, ctx: &mut Context<'_>) -> TextStyle {
+        match self {
+            Self::Inherited(role) => {
+                let palette = ctx
+                    .inherited::<ControlPalette>()
+                    .map_or_else(ControlPalette::default, |p| *p);
+                let style = ListBoxStyle::from_palette(&palette);
+                if role.secondary {
+                    resolve_secondary_style(&style, role.disabled, role.selected)
+                } else {
+                    resolve_primary_style(&style, role.disabled, role.selected)
+                }
+            }
+            Self::Explicit(style) => style.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct ListBoxText {
+    content: String,
+    style: ListBoxTextStyle,
+}
+
+impl View for ListBoxText {
+    type ChildData = ();
+
+    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
+        ListBoxTextWidget {
+            content: self.content.clone(),
+            style: self.style.clone(),
+        }
+    }
+}
+
+struct ListBoxTextWidget {
+    content: String,
+    style: ListBoxTextStyle,
+}
+
+impl Widget for ListBoxTextWidget {
+    type V = ListBoxText;
+
+    fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
+        let prev_layout = self.style.layout_style().color(Color::TRANSPARENT);
+        let next_layout = view.style.layout_style().color(Color::TRANSPARENT);
+        let layout_changed = self.content != view.content || prev_layout != next_layout;
+        let render_changed = layout_changed || self.style != view.style;
+
+        self.content = view.content.clone();
+        self.style = view.style.clone();
+
+        let mut dirty = Dirty::empty();
+        if layout_changed {
+            dirty |= Dirty::LAYOUT;
+        }
+        if render_changed {
+            dirty |= Dirty::RENDER;
+        }
+        dirty
+    }
+
+    fn hit_policy(&self) -> HitPolicy {
+        HitPolicy::PASSTHROUGH
+    }
+
+    fn measure(
+        &self,
+        constraints: Constraints,
+        _children: MeasureChildren<'_, ()>,
+        ctx: &mut Context<'_>,
+    ) -> Measured {
+        if self.content.is_empty() {
+            return Measured::exact(Bounds::xy(0.0, 0.0));
+        }
+        let engine = ctx.get_or_init_resource(TextEngine::new);
+        let content = TextContent::Plain(self.content.clone());
+        let style = self.style.layout_style();
+        let mut shaped = engine.shape_content(&content, &style, TextWrap::Wrap);
+        let max_x = sanitize_limit(constraints.max_x());
+        let hint_w = max_x.is_finite().then_some(max_x);
+        shaped.break_lines(hint_w, TextAlign::Start, None);
+        let [raw_w, raw_h] = shaped.size();
+        let pref_w = sanitize_non_negative(raw_w);
+        let pref_h = sanitize_non_negative(raw_h);
+        let cw = shaped.content_widths();
+        let min_x = sanitize_non_negative(cw.min).min(pref_w);
+        let max_x = sanitize_non_negative(cw.max).max(pref_w);
+        sanitize_measured(
+            Bounds::xy(min_x, pref_h),
+            Bounds::xy(pref_w, pref_h),
+            Bounds::xy(max_x, pref_h),
+        )
+    }
+
+    fn layout(
+        &mut self,
+        _bounds: Bounds,
+        _children: Children<'_, ()>,
+        _ctx: &mut Context<'_>,
+    ) -> LayoutEffect {
+        LayoutEffect::Unchanged
+    }
+
+    fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
+        let mut draw = Draw::default();
+        if !has_positive_xy(bounds) || self.content.is_empty() {
+            return draw;
+        }
+        let style = self.style.resolve_render(ctx);
+        TextVisual::new(self.content.as_str())
+            .style(style)
+            .wrap(TextWrap::Wrap)
+            .paint(bounds, ctx, &mut PaintSink::new(&mut draw));
+        draw
+    }
+}
+
 #[derive(Debug, Clone)]
 struct ListBoxEntry {
     disabled: bool,
-    primary: Text,
-    secondary: Option<Text>,
+    primary: ListBoxText,
+    secondary: Option<ListBoxText>,
 }
 
 /// Non-virtual selectable list control supporting single-selection ([`ListBox::single`])
@@ -223,7 +374,7 @@ pub struct ListBox {
     entries: Vec<ListBoxEntry>,
     selection: ListSelection,
     disabled: bool,
-    style: ListBoxStyle,
+    style: Option<ListBoxStyle>,
     key: Option<u64>,
     label: Option<String>,
 }
@@ -263,20 +414,29 @@ impl ListBox {
     }
 
     fn from_parts(items: Vec<ListBoxItem>, selection: ListSelection) -> Self {
-        let style = ListBoxStyle::default();
         let entries = items
             .into_iter()
             .enumerate()
             .map(|(idx, item)| {
                 let is_selected = selection.is_selected(idx);
-                let primary_style = resolve_primary_style(&style, item.disabled, is_selected);
-                let secondary_style = resolve_secondary_style(&style, item.disabled, is_selected);
                 ListBoxEntry {
                     disabled: item.disabled,
-                    primary: Text::new(item.label).style(primary_style),
-                    secondary: item
-                        .secondary
-                        .map(|sec| Text::new(sec).style(secondary_style)),
+                    primary: ListBoxText {
+                        content: item.label,
+                        style: ListBoxTextStyle::Inherited(ListBoxTextRole {
+                            secondary: false,
+                            disabled: item.disabled,
+                            selected: is_selected,
+                        }),
+                    },
+                    secondary: item.secondary.map(|sec| ListBoxText {
+                        content: sec,
+                        style: ListBoxTextStyle::Inherited(ListBoxTextRole {
+                            secondary: true,
+                            disabled: item.disabled,
+                            selected: is_selected,
+                        }),
+                    }),
                 }
             })
             .collect();
@@ -284,7 +444,7 @@ impl ListBox {
             entries,
             selection,
             disabled: false,
-            style,
+            style: None,
             key: None,
             label: None,
         }
@@ -324,7 +484,7 @@ impl ListBox {
     /// Replaces the [`ListBoxStyle`].
     #[must_use]
     pub fn style(mut self, style: ListBoxStyle) -> Self {
-        self.style = style;
+        self.style = Some(style);
         self.sync_text_styles();
         self
     }
@@ -354,15 +514,30 @@ impl ListBox {
             let row_disabled = self.disabled || entry.disabled;
             let is_selected = self.selection.is_selected(idx);
 
-            let primary_style = resolve_primary_style(&self.style, row_disabled, is_selected);
-            let prev_primary = std::mem::replace(&mut entry.primary, Text::new(""));
-            entry.primary = prev_primary.style(primary_style);
+            entry.primary.style = match &self.style {
+                Some(style) => {
+                    ListBoxTextStyle::Explicit(resolve_primary_style(style, row_disabled, is_selected))
+                }
+                None => ListBoxTextStyle::Inherited(ListBoxTextRole {
+                    secondary: false,
+                    disabled: row_disabled,
+                    selected: is_selected,
+                }),
+            };
 
             if let Some(sec) = entry.secondary.as_mut() {
-                let secondary_style =
-                    resolve_secondary_style(&self.style, row_disabled, is_selected);
-                let prev_sec = std::mem::replace(sec, Text::new(""));
-                *sec = prev_sec.style(secondary_style);
+                sec.style = match &self.style {
+                    Some(style) => ListBoxTextStyle::Explicit(resolve_secondary_style(
+                        style,
+                        row_disabled,
+                        is_selected,
+                    )),
+                    None => ListBoxTextStyle::Inherited(ListBoxTextRole {
+                        secondary: true,
+                        disabled: row_disabled,
+                        selected: is_selected,
+                    }),
+                };
             }
         }
     }
@@ -490,7 +665,7 @@ struct ListBoxWidget {
     items: Vec<ListItemMeta>,
     selection: ListSelection,
     disabled: bool,
-    style: ListBoxStyle,
+    style: Option<ListBoxStyle>,
     row_rects: Vec<RowRect>,
     hovered_index: Option<usize>,
     pressed_index: Option<usize>,
@@ -501,11 +676,41 @@ struct ListBoxWidget {
     space_pressed: bool,
 }
 
+#[inline]
+#[must_use]
+fn style_padding(style: Option<&ListBoxStyle>) -> EdgeInsets {
+    style.map_or_else(|| EdgeInsets::all(4.0), |s| s.padding)
+}
+
+#[inline]
+#[must_use]
+fn style_row_padding(style: Option<&ListBoxStyle>) -> EdgeInsets {
+    style.map_or_else(|| EdgeInsets::symmetric(10.0, 8.0), |s| s.row_padding)
+}
+
+#[inline]
+#[must_use]
+fn style_row_gap(style: Option<&ListBoxStyle>) -> f32 {
+    sanitize_non_negative(style.map_or(2.0, |s| s.row_gap))
+}
+
 impl ListBoxWidget {
     #[inline]
     #[must_use]
+    fn padding(&self) -> EdgeInsets {
+        style_padding(self.style.as_ref())
+    }
+
+    #[inline]
+    #[must_use]
+    fn row_padding(&self) -> EdgeInsets {
+        style_row_padding(self.style.as_ref())
+    }
+
+    #[inline]
+    #[must_use]
     fn row_gap(&self) -> f32 {
-        sanitize_non_negative(self.style.row_gap)
+        style_row_gap(self.style.as_ref())
     }
 
     #[inline]
@@ -896,10 +1101,9 @@ impl Widget for ListBoxWidget {
                 .iter()
                 .zip(&next_items)
                 .any(|(a, b)| a.has_secondary != b.has_secondary)
-            || self.style.padding != view.style.padding
-            || self.style.row_padding != view.style.row_padding
-            || sanitize_non_negative(self.style.row_gap)
-                != sanitize_non_negative(view.style.row_gap);
+            || style_padding(self.style.as_ref()) != style_padding(view.style.as_ref())
+            || style_row_padding(self.style.as_ref()) != style_row_padding(view.style.as_ref())
+            || style_row_gap(self.style.as_ref()) != style_row_gap(view.style.as_ref());
 
         let selection_changed = !self.selection.value_eq(&view.selection);
         let render_changed = selection_changed
@@ -1041,8 +1245,8 @@ impl Widget for ListBoxWidget {
         mut children: MeasureChildren<'_, ()>,
         ctx: &mut Context<'_>,
     ) -> Measured {
-        let pad = self.style.padding;
-        let row_pad = self.style.row_padding;
+        let pad = self.padding();
+        let row_pad = self.row_padding();
         let gap = self.row_gap();
 
         if children.is_empty() {
@@ -1126,8 +1330,8 @@ impl Widget for ListBoxWidget {
         mut children: Children<'_, ()>,
         ctx: &mut Context<'_>,
     ) -> LayoutEffect {
-        let pad = self.style.padding;
-        let row_pad = self.style.row_padding;
+        let pad = self.padding();
+        let row_pad = self.row_padding();
         let gap = self.row_gap();
 
         let inner_x = pad.left();
@@ -1224,12 +1428,24 @@ impl Widget for ListBoxWidget {
             return draw;
         }
 
+        let inherited_style;
+        let style = match &self.style {
+            Some(style) => style,
+            None => {
+                let palette = ctx
+                    .inherited::<ControlPalette>()
+                    .map_or_else(ControlPalette::default, |p| *p);
+                inherited_style = ListBoxStyle::from_palette(&palette);
+                &inherited_style
+            }
+        };
+
         // 1. Outer list container background and border.
         let mut container =
-            ShapeStyle::rounded_corners(self.style.radius).fill(self.style.background);
-        let bw = sanitize_non_negative(self.style.border_width);
-        if bw > 0.0 && !self.style.border_color.is_transparent() {
-            container = container.stroke(bw, self.style.border_color);
+            ShapeStyle::rounded_corners(style.radius).fill(style.background);
+        let bw = sanitize_non_negative(style.border_width);
+        if bw > 0.0 && !style.border_color.is_transparent() {
+            container = container.stroke(bw, style.border_color);
         }
         paint_visual_at(&container, bounds, [0.0, 0.0], ctx, &mut draw);
 
@@ -1250,31 +1466,29 @@ impl Widget for ListBoxWidget {
 
             let row_fill = if is_selected {
                 if is_disabled {
-                    self.style
-                        .row_selected_bg
-                        .lerp(self.style.background, 0.55)
+                    style.row_selected_bg.lerp(style.background, 0.55)
                 } else if is_pressed {
-                    self.style.row_selected_bg.lerp(Color::BLACK, 0.12)
+                    style.row_selected_bg.lerp(Color::BLACK, 0.12)
                 } else if is_hovered {
-                    self.style.row_selected_hover_bg
+                    style.row_selected_hover_bg
                 } else {
-                    self.style.row_selected_bg
+                    style.row_selected_bg
                 }
             } else if is_pressed {
-                self.style.row_hover_bg.lerp(Color::BLACK, 0.08)
+                style.row_hover_bg.lerp(Color::BLACK, 0.08)
             } else if is_hovered {
-                self.style.row_hover_bg
+                style.row_hover_bg
             } else {
                 Color::TRANSPARENT
             };
 
             if !row_fill.is_transparent() || is_active_ring {
-                let mut shape = ShapeStyle::rounded_corners(self.style.row_radius);
+                let mut shape = ShapeStyle::rounded_corners(style.row_radius);
                 if !row_fill.is_transparent() {
                     shape = shape.fill(row_fill);
                 }
                 if is_active_ring {
-                    shape = shape.stroke(FOCUS_RING_WIDTH, self.style.active_ring_color);
+                    shape = shape.stroke(FOCUS_RING_WIDTH, style.active_ring_color);
                 }
                 paint_visual_at(
                     &shape,
@@ -1602,5 +1816,103 @@ mod tests {
         let mut device = DeviceEventState::default();
         click_at(&mut device, &mut tree, [40.0, 18.0], env, &mut services);
         assert!(emitted.lock().expect("lock").is_empty());
+    }
+
+    #[test]
+    fn listbox_inherits_palette_for_surface_and_row_texts_switches_live_shadows_and_respects_overrides() {
+        use matcha_better_tree::provide::Provide;
+
+        let env = FrameEnv::default();
+        let mut services = Services::new();
+        let bounds = Bounds::xy(240.0, 160.0);
+        let items = vec![
+            ListBoxItem::new("Primary").secondary("Supporting caption"),
+            ListBoxItem::new("Second").secondary("Muted details"),
+        ];
+
+        let mut borderless = ControlPalette::light();
+        borderless.border = Color::TRANSPARENT;
+
+        // Inherited ListBox updates container, border, and row text children live Dark -> Light.
+        let list = ListBox::single(items.clone(), Some(0));
+        let mut tree = Tree::new();
+        tree.update(&Provide::new(ControlPalette::dark(), list.clone()), env, &mut services);
+        let _ = poll::poll(&mut tree, env, &mut services);
+        layout::layout(&mut tree, bounds, env, &mut services);
+        let dark_scene = render::render(&mut tree, env, &mut services).expect("dark");
+        let dark_count = dark_scene.phases[0].objects.len();
+
+        tree.update(&Provide::new(ControlPalette::light(), list.clone()), env, &mut services);
+        let _ = poll::poll(&mut tree, env, &mut services);
+        let light_scene = render::render(&mut tree, env, &mut services).expect("light");
+
+        assert_ne!(
+            dark_scene.phases[0].objects[0].texture,
+            light_scene.phases[0].objects[0].texture
+        );
+        assert_ne!(
+            dark_scene.phases[0].objects.last().expect("row text").texture,
+            light_scene.phases[0].objects.last().expect("row text").texture
+        );
+
+        tree.update(&Provide::new(borderless, list), env, &mut services);
+        let _ = poll::poll(&mut tree, env, &mut services);
+        let borderless_scene = render::render(&mut tree, env, &mut services).expect("borderless");
+        assert_eq!(borderless_scene.phases[0].objects.len(), dark_count - 1);
+
+        // Subtree shadowing: inner Provide overrides outer Provide and prunes outer changes.
+        let shadow_list = ListBox::single(items.clone(), Some(0));
+        let mut shadow_tree = Tree::new();
+        shadow_tree.update(
+            &Provide::new(
+                ControlPalette::dark(),
+                Provide::new(borderless, shadow_list.clone()),
+            ),
+            env,
+            &mut services,
+        );
+        let _ = poll::poll(&mut shadow_tree, env, &mut services);
+        layout::layout(&mut shadow_tree, bounds, env, &mut services);
+        let shadow_1 = render::render(&mut shadow_tree, env, &mut services).expect("shadow 1");
+        assert_eq!(shadow_1.phases[0].objects.len(), dark_count - 1);
+
+        shadow_tree.update(
+            &Provide::new(
+                ControlPalette::light(),
+                Provide::new(borderless, shadow_list),
+            ),
+            env,
+            &mut services,
+        );
+        let _ = poll::poll(&mut shadow_tree, env, &mut services);
+        let shadow_2 = render::render(&mut shadow_tree, env, &mut services).expect("shadow 2");
+        assert_eq!(
+            shadow_1.phases[0].objects[0].texture,
+            shadow_2.phases[0].objects[0].texture
+        );
+
+        // Explicit .palette(&dark) ignores ancestor Provide switches (including row texts).
+        let explicit = ListBox::single(items, Some(0)).palette(&ControlPalette::dark());
+        let mut exp_tree = Tree::new();
+        exp_tree.update(
+            &Provide::new(ControlPalette::dark(), explicit.clone()),
+            env,
+            &mut services,
+        );
+        let _ = poll::poll(&mut exp_tree, env, &mut services);
+        layout::layout(&mut exp_tree, bounds, env, &mut services);
+        let exp_dark = render::render(&mut exp_tree, env, &mut services).expect("exp dark");
+        exp_tree.update(&Provide::new(borderless, explicit), env, &mut services);
+        let _ = poll::poll(&mut exp_tree, env, &mut services);
+        let exp_light = render::render(&mut exp_tree, env, &mut services).expect("exp light");
+        assert_eq!(exp_light.phases[0].objects.len(), dark_count);
+        assert_eq!(
+            exp_dark.phases[0].objects[0].texture,
+            exp_light.phases[0].objects[0].texture
+        );
+        assert_eq!(
+            exp_dark.phases[0].objects.last().expect("row text").texture,
+            exp_light.phases[0].objects.last().expect("row text").texture
+        );
     }
 }

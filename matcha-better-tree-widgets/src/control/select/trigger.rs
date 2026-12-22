@@ -16,7 +16,7 @@ use crate::metrics::{sanitize_measured, sanitize_non_negative, sanitize_range};
 use crate::model::resources::has_positive_xy;
 use crate::model::{Color, PaintSink, ShapeStyle, TextEngine, Visual};
 
-use super::super::style::FOCUS_RING_WIDTH;
+use super::super::style::{ControlPalette, FOCUS_RING_WIDTH};
 use super::paint::{
     build_trigger_chevron_paint, measure_single_line_text, paint_single_line_label,
     rounded_box_shape, select_text_style,
@@ -25,7 +25,7 @@ use super::state::{
     PopupState, combine_poll_dirty, has_command_modifier, initial_active_index, is_confirm_key,
     rect_hit_test,
 };
-use super::{Select, SelectOption, SelectStyle};
+use super::{Select, SelectOption, SelectStyle, apply_select_palette};
 
 const CHEVRON_BOX_SIZE: f32 = 12.0;
 const CHEVRON_GAP: f32 = 8.0;
@@ -37,6 +37,7 @@ pub struct SelectWidget {
     disabled: bool,
     invalid: bool,
     style: SelectStyle,
+    explicit_palette: bool,
     popup: PopupState,
     last_open: bool,
     hover_presence: Presence,
@@ -57,6 +58,7 @@ impl SelectWidget {
             disabled: view.disabled,
             invalid: view.invalid,
             style: view.style,
+            explicit_palette: view.explicit_palette,
             popup: view.popup.clone(),
             last_open: false,
             hover_presence: Presence::None,
@@ -65,6 +67,17 @@ impl SelectWidget {
             pressed: false,
             font_version: None,
         }
+    }
+
+    #[must_use]
+    fn resolve_style(&self, ctx: &mut Context<'_>) -> SelectStyle {
+        if self.explicit_palette {
+            return self.style;
+        }
+        let palette = ctx
+            .inherited::<ControlPalette>()
+            .map_or_else(ControlPalette::default, |p| *p);
+        apply_select_palette(self.style, &palette)
     }
 
     #[must_use]
@@ -90,21 +103,21 @@ impl SelectWidget {
             && matches!(self.focus_reason, Some(FocusReason::Keyboard))
     }
 
-    fn resolve_background(&self) -> Color {
+    fn resolve_background(&self, style: &SelectStyle) -> Color {
         if self.disabled {
-            self.style.disabled_background
+            style.disabled_background
         } else if self.last_open {
-            self.style.open_background
+            style.open_background
         } else if self.is_hovered() {
-            self.style.hover_background
+            style.hover_background
         } else {
-            self.style.background
+            style.background
         }
     }
 
-    fn resolve_border(&self, base_width: f32) -> (f32, Color) {
+    fn resolve_border(&self, style: &SelectStyle, base_width: f32) -> (f32, Color) {
         if self.disabled {
-            return (base_width, self.style.border_color);
+            return (base_width, style.border_color);
         }
         let ring = self.is_focus_visible() || self.last_open;
         if self.invalid {
@@ -113,14 +126,14 @@ impl SelectWidget {
             } else {
                 base_width
             };
-            (width, self.style.invalid_border_color)
+            (width, style.invalid_border_color)
         } else if ring {
             (
                 base_width.max(FOCUS_RING_WIDTH),
-                self.style.focus_border_color,
+                style.focus_border_color,
             )
         } else {
-            (base_width, self.style.border_color)
+            (base_width, style.border_color)
         }
     }
 
@@ -234,7 +247,8 @@ impl Widget for SelectWidget {
             || self.placeholder != view.placeholder
             || self.disabled != view.disabled
             || self.invalid != view.invalid
-            || self.style != view.style;
+            || self.style != view.style
+            || self.explicit_palette != view.explicit_palette;
 
         if !self.disabled && view.disabled {
             self.pressed = false;
@@ -247,6 +261,7 @@ impl Widget for SelectWidget {
         self.disabled = view.disabled;
         self.invalid = view.invalid;
         self.style = view.style;
+        self.explicit_palette = view.explicit_palette;
 
         let mut dirty = Dirty::empty();
         if layout_changed {
@@ -393,11 +408,12 @@ impl Widget for SelectWidget {
             return draw;
         }
 
-        let radius = sanitize_non_negative(self.style.radius);
-        let base_bw = sanitize_non_negative(self.style.border_width);
-        let pad_x = sanitize_non_negative(self.style.padding_x);
-        let bg = self.resolve_background();
-        let (border_w, border_color) = self.resolve_border(base_bw);
+        let style = self.resolve_style(ctx);
+        let radius = sanitize_non_negative(style.radius);
+        let base_bw = sanitize_non_negative(style.border_width);
+        let pad_x = sanitize_non_negative(style.padding_x);
+        let bg = self.resolve_background(&style);
+        let (border_w, border_color) = self.resolve_border(&style, base_bw);
 
         rounded_box_shape(radius, bg, border_w, border_color).paint(
             bounds,
@@ -406,9 +422,9 @@ impl Widget for SelectWidget {
         );
 
         let chevron_color = if self.disabled {
-            self.style.disabled_text_color
+            style.disabled_text_color
         } else {
-            self.style.chevron_color
+            style.chevron_color
         };
         let chevron_x = (bounds.x - pad_x - CHEVRON_BOX_SIZE).max(pad_x);
         let chevron_y = ((bounds.y - CHEVRON_BOX_SIZE) * 0.5).max(0.0);
@@ -428,11 +444,11 @@ impl Widget for SelectWidget {
         let (label, is_placeholder) = self.display_text();
         let text_avail_w = (bounds.x - 2.0 * pad_x - CHEVRON_GAP - CHEVRON_BOX_SIZE).max(0.0);
         let text_color = if self.disabled {
-            self.style.disabled_text_color
+            style.disabled_text_color
         } else if is_placeholder {
-            self.style.placeholder_color
+            style.placeholder_color
         } else {
-            self.style.text_color
+            style.text_color
         };
 
         let text_clip = ShapeStyle::rect()
@@ -444,7 +460,7 @@ impl Widget for SelectWidget {
             });
         paint_single_line_label(
             label,
-            self.style.font_size,
+            style.font_size,
             text_color,
             [pad_x, 0.0],
             text_avail_w,

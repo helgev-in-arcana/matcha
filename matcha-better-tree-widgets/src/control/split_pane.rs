@@ -99,7 +99,7 @@ pub struct SplitPane<A: View, B: View> {
     ratio: RatioMode,
     min_first: f32,
     min_second: f32,
-    style: SplitPaneStyle,
+    style: Option<SplitPaneStyle>,
     on_ratio_change: Option<SharedCallback<f32>>,
     key: Option<u64>,
     label: Option<String>,
@@ -135,7 +135,7 @@ impl<A: View, B: View> SplitPane<A, B> {
             ratio: RatioMode::Initial(DEFAULT_RATIO),
             min_first: DEFAULT_MIN_PANE,
             min_second: DEFAULT_MIN_PANE,
-            style: SplitPaneStyle::default(),
+            style: None,
             on_ratio_change: None,
             key: None,
             label: None,
@@ -189,7 +189,7 @@ impl<A: View, B: View> SplitPane<A, B> {
     /// Replaces the [`SplitPaneStyle`].
     #[must_use]
     pub fn style(mut self, style: SplitPaneStyle) -> Self {
-        self.style = style;
+        self.style = Some(style);
         self
     }
 
@@ -361,7 +361,7 @@ struct SplitPaneWidget<A: View, B: View> {
     controlled_ratio: Option<f32>,
     min_first: f32,
     min_second: f32,
-    style: SplitPaneStyle,
+    style: Option<SplitPaneStyle>,
     on_ratio_change: Option<SharedCallback<f32>>,
     divider_hovered: bool,
     focus_presence: Presence,
@@ -371,6 +371,24 @@ struct SplitPaneWidget<A: View, B: View> {
 }
 
 impl<A: View, B: View> SplitPaneWidget<A, B> {
+    #[inline]
+    #[must_use]
+    fn layout_style(&self) -> SplitPaneStyle {
+        self.style.unwrap_or_default()
+    }
+
+    #[must_use]
+    fn resolve_render_style(&self, ctx: &mut Context<'_>) -> SplitPaneStyle {
+        match self.style {
+            Some(style) => style,
+            None => {
+                let palette = ctx
+                    .inherited::<ControlPalette>()
+                    .map_or_else(ControlPalette::default, |p| *p);
+                SplitPaneStyle::from_palette(&palette)
+            }
+        }
+    }
     #[must_use]
     fn effective_ratio(&self) -> f32 {
         self.controlled_ratio.unwrap_or(self.ratio)
@@ -405,7 +423,7 @@ impl<A: View, B: View> SplitPaneWidget<A, B> {
             self.axis,
             bounds,
             self.effective_ratio(),
-            self.style.divider_thickness,
+            self.layout_style().divider_thickness,
             self.min_first,
             self.min_second,
         )
@@ -577,10 +595,12 @@ impl<A: View, B: View> Widget for SplitPaneWidget<A, B> {
     fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
         self.on_ratio_change = view.on_ratio_change.clone();
 
+        let prev_divider = self.layout_style().divider_thickness;
+        let next_divider = view.style.unwrap_or_default().divider_thickness;
         let mut layout_changed = self.axis != view.axis
             || self.min_first != view.min_first
             || self.min_second != view.min_second
-            || self.style.divider_thickness != view.style.divider_thickness;
+            || prev_divider != next_divider;
 
         match view.ratio {
             RatioMode::Controlled(r) => {
@@ -696,7 +716,7 @@ impl<A: View, B: View> Widget for SplitPaneWidget<A, B> {
         let [_, raw_max_cross] = sanitize_range(self.axis.cross_range(constraints));
         let max_main = sanitize_limit(raw_max_main);
         let max_cross = sanitize_limit(raw_max_cross);
-        let divider = sanitize_non_negative(self.style.divider_thickness);
+        let divider = sanitize_non_negative(self.layout_style().divider_thickness);
 
         let (first_main_max, second_main_max) = if max_main.is_finite() {
             let eff_div = divider.min(max_main);
@@ -806,14 +826,15 @@ impl<A: View, B: View> Widget for SplitPaneWidget<A, B> {
             return Draw::default();
         };
 
+        let style = self.resolve_render_style(ctx);
         let mut draw = Draw::default();
         let dragging = self.drag.is_some();
         let line_color = if dragging {
-            self.style.divider_dragging_color
+            style.divider_dragging_color
         } else if self.divider_hovered {
-            self.style.divider_hover_color
+            style.divider_hover_color
         } else {
-            self.style.divider_color
+            style.divider_color
         };
 
         // 1. Subtle hit-strip highlight while hovered or actively dragging.
@@ -833,7 +854,7 @@ impl<A: View, B: View> Widget for SplitPaneWidget<A, B> {
         }
 
         // 2. Center hairline rule spanning the full cross extent.
-        let line_t = sanitize_non_negative(self.style.line_thickness).min(geom.divider);
+        let line_t = sanitize_non_negative(style.line_thickness).min(geom.divider);
         if line_t > 0.0 {
             let line_shape = ShapeStyle::rect().fill(line_color);
             let line_main = geom.divider_start + (geom.divider - line_t) * 0.5;
@@ -845,13 +866,13 @@ impl<A: View, B: View> Widget for SplitPaneWidget<A, B> {
         }
 
         // 3. Centered grip pill.
-        let grip_len = sanitize_non_negative(self.style.grip_length).min(geom.cross);
+        let grip_len = sanitize_non_negative(style.grip_length).min(geom.cross);
         let grip_t = (geom.divider * 0.5).clamp(2.0, 4.0).min(geom.divider);
         if grip_len > 0.0 && grip_t > 0.0 {
             let grip_color = if dragging {
-                self.style.divider_dragging_color
+                style.divider_dragging_color
             } else {
-                self.style.grip_color
+                style.grip_color
             };
             let grip_shape = ShapeStyle::rounded(grip_t * 0.5).fill(grip_color);
             let grip_main = geom.divider_start + (geom.divider - grip_t) * 0.5;
@@ -866,7 +887,7 @@ impl<A: View, B: View> Widget for SplitPaneWidget<A, B> {
         // 4. Keyboard focus-visible ring around the divider strip.
         if self.focus_visible() && geom.divider > 0.0 {
             let ring_shape = ShapeStyle::rounded(2.0)
-                .stroke(FOCUS_RING_WIDTH, self.style.focus_ring_color);
+                .stroke(FOCUS_RING_WIDTH, style.focus_ring_color);
             let (ring_size, ring_offset) = match self.axis {
                 Axis::Horizontal => (
                     Bounds::xy(geom.divider, geom.cross),
@@ -1100,7 +1121,7 @@ mod tests {
             .min_second(40.0)
             .palette(&light)
             .on_ratio_change(move |r| ratios_c.lock().expect("ratios").push(r));
-        assert_eq!(pane.style, SplitPaneStyle::from_palette(&light));
+        assert_eq!(pane.style, Some(SplitPaneStyle::from_palette(&light)));
 
         let (mut tree, mut services, env) = setup_tree(&pane, Bounds::xy(160.0, 206.0));
         let mut device = DeviceEventState::default();
@@ -1284,5 +1305,94 @@ mod tests {
         assert_eq!(m_unbounded.preferred.y, 80.0);
         assert_eq!(m_finite.preferred.x, 226.0);
         assert_eq!(m_finite.preferred.y, 80.0);
+    }
+
+    #[test]
+    fn split_pane_inherits_palette_switches_live_shadows_and_respects_overrides() {
+        use matcha_better_tree::provide::Provide;
+
+        let env = FrameEnv::default();
+        let mut services = Services::new();
+        let bounds = Bounds::xy(300.0, 120.0);
+
+        let mut hidden_line = ControlPalette::light();
+        hidden_line.border = Color::TRANSPARENT;
+
+        let pane = SplitPane::horizontal(Empty::new(), Empty::new());
+        let mut tree = Tree::new();
+        tree.update(&Provide::new(ControlPalette::dark(), pane.clone()), env, &mut services);
+        let _ = poll::poll(&mut tree, env, &mut services);
+        layout::layout(&mut tree, bounds, env, &mut services);
+        let dark_scene = render::render(&mut tree, env, &mut services).expect("dark");
+        assert_eq!(dark_scene.phases[0].objects.len(), 2);
+
+        tree.update(&Provide::new(ControlPalette::light(), pane.clone()), env, &mut services);
+        let _ = poll::poll(&mut tree, env, &mut services);
+        let light_scene = render::render(&mut tree, env, &mut services).expect("light");
+        assert_ne!(
+            dark_scene.phases[0].objects[0].texture,
+            light_scene.phases[0].objects[0].texture
+        );
+        assert_ne!(
+            dark_scene.phases[0].objects[1].texture,
+            light_scene.phases[0].objects[1].texture
+        );
+
+        tree.update(&Provide::new(hidden_line, pane), env, &mut services);
+        let _ = poll::poll(&mut tree, env, &mut services);
+        let hidden_scene = render::render(&mut tree, env, &mut services).expect("hidden");
+        assert_eq!(hidden_scene.phases[0].objects.len(), 1);
+
+        // Subtree shadowing: inner Provide overrides outer Provide and prunes outer changes.
+        let shadow_pane = SplitPane::horizontal(Empty::new(), Empty::new());
+        let mut shadow_tree = Tree::new();
+        shadow_tree.update(
+            &Provide::new(
+                ControlPalette::dark(),
+                Provide::new(hidden_line, shadow_pane.clone()),
+            ),
+            env,
+            &mut services,
+        );
+        let _ = poll::poll(&mut shadow_tree, env, &mut services);
+        layout::layout(&mut shadow_tree, bounds, env, &mut services);
+        let shadow_1 = render::render(&mut shadow_tree, env, &mut services).expect("shadow 1");
+        assert_eq!(shadow_1.phases[0].objects.len(), 1);
+
+        shadow_tree.update(
+            &Provide::new(
+                ControlPalette::light(),
+                Provide::new(hidden_line, shadow_pane),
+            ),
+            env,
+            &mut services,
+        );
+        let _ = poll::poll(&mut shadow_tree, env, &mut services);
+        let shadow_2 = render::render(&mut shadow_tree, env, &mut services).expect("shadow 2");
+        assert_eq!(
+            shadow_1.phases[0].objects[0].texture,
+            shadow_2.phases[0].objects[0].texture
+        );
+
+        // Explicit .palette(&dark) ignores ancestor Provide switches.
+        let explicit =
+            SplitPane::horizontal(Empty::new(), Empty::new()).palette(&ControlPalette::dark());
+        let mut exp_tree = Tree::new();
+        exp_tree.update(
+            &Provide::new(ControlPalette::dark(), explicit.clone()),
+            env,
+            &mut services,
+        );
+        let _ = poll::poll(&mut exp_tree, env, &mut services);
+        layout::layout(&mut exp_tree, bounds, env, &mut services);
+        let exp_dark = render::render(&mut exp_tree, env, &mut services).expect("exp dark");
+        exp_tree.update(&Provide::new(hidden_line, explicit), env, &mut services);
+        let _ = poll::poll(&mut exp_tree, env, &mut services);
+        let exp_light = render::render(&mut exp_tree, env, &mut services).expect("exp light");
+        assert_eq!(exp_light.phases[0].objects.len(), 2);
+        assert_eq!(
+            exp_dark.phases[0].objects[0].texture,
+            exp_light.phases[0].objects[0].texture
+        );
     }
 }

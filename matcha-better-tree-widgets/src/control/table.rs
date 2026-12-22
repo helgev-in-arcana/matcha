@@ -266,7 +266,7 @@ pub struct Table {
     selected_row: Option<usize>,
     sort: Option<(usize, SortDirection)>,
     striped: bool,
-    style: TableStyle,
+    style: Option<TableStyle>,
     on_select_row: Option<SharedCallback<usize>>,
     on_sort: Option<SharedCallback<(usize, SortDirection)>>,
     on_column_resize: Option<SharedCallback<(usize, f32)>>,
@@ -305,7 +305,7 @@ impl Table {
             selected_row: None,
             sort: None,
             striped: true,
-            style: TableStyle::default(),
+            style: None,
             on_select_row: None,
             on_sort: None,
             on_column_resize: None,
@@ -338,7 +338,7 @@ impl Table {
     /// Replaces the [`TableStyle`].
     #[must_use]
     pub fn style(mut self, style: TableStyle) -> Self {
-        self.style = style;
+        self.style = Some(style);
         self
     }
 
@@ -458,7 +458,7 @@ struct TableWidget {
     selected_row: Option<usize>,
     sort: Option<(usize, SortDirection)>,
     striped: bool,
-    style: TableStyle,
+    style: Option<TableStyle>,
     on_select_row: Option<SharedCallback<usize>>,
     on_sort: Option<SharedCallback<(usize, SortDirection)>>,
     on_column_resize: Option<SharedCallback<(usize, f32)>>,
@@ -468,11 +468,40 @@ struct TableWidget {
     focus_reason: Option<FocusReason>,
 }
 
+const DEFAULT_BORDER_WIDTH: f32 = 1.0;
+const DEFAULT_HEADER_HEIGHT: f32 = 34.0;
+const DEFAULT_ROW_HEIGHT: f32 = 32.0;
+const DEFAULT_CELL_PADDING_X: f32 = 10.0;
+
+#[inline]
+#[must_use]
+fn style_border_width(style: Option<&TableStyle>) -> f32 {
+    sanitize_non_negative(style.map_or(DEFAULT_BORDER_WIDTH, |s| s.border_width))
+}
+
+#[inline]
+#[must_use]
+fn style_header_height(style: Option<&TableStyle>) -> f32 {
+    sanitize_non_negative(style.map_or(DEFAULT_HEADER_HEIGHT, |s| s.header_height))
+}
+
+#[inline]
+#[must_use]
+fn style_row_height(style: Option<&TableStyle>) -> f32 {
+    sanitize_non_negative(style.map_or(DEFAULT_ROW_HEIGHT, |s| s.row_height))
+}
+
+#[inline]
+#[must_use]
+fn style_cell_padding_x(style: Option<&TableStyle>) -> f32 {
+    sanitize_non_negative(style.map_or(DEFAULT_CELL_PADDING_X, |s| s.cell_padding_x))
+}
+
 impl TableWidget {
     #[inline]
     #[must_use]
     fn border_width(&self) -> f32 {
-        sanitize_non_negative(self.style.border_width)
+        style_border_width(self.style.as_ref())
     }
 
     #[inline]
@@ -481,20 +510,20 @@ impl TableWidget {
         if self.columns.is_empty() {
             0.0
         } else {
-            sanitize_non_negative(self.style.header_height)
+            style_header_height(self.style.as_ref())
         }
     }
 
     #[inline]
     #[must_use]
     fn row_height(&self) -> f32 {
-        sanitize_non_negative(self.style.row_height)
+        style_row_height(self.style.as_ref())
     }
 
     #[inline]
     #[must_use]
     fn cell_padding_x(&self) -> f32 {
-        sanitize_non_negative(self.style.cell_padding_x)
+        style_cell_padding_x(self.style.as_ref())
     }
 
     #[inline]
@@ -896,12 +925,10 @@ impl Widget for TableWidget {
             || self.columns.iter().zip(&view.columns).any(|(a, b)| {
                 a.sanitized_min_width() != b.sanitized_min_width()
             })
-            || sanitize_non_negative(self.style.header_height)
-                != sanitize_non_negative(view.style.header_height)
-            || sanitize_non_negative(self.style.row_height)
-                != sanitize_non_negative(view.style.row_height)
-            || sanitize_non_negative(self.style.border_width)
-                != sanitize_non_negative(view.style.border_width);
+            || style_header_height(self.style.as_ref())
+                != style_header_height(view.style.as_ref())
+            || style_row_height(self.style.as_ref()) != style_row_height(view.style.as_ref())
+            || style_border_width(self.style.as_ref()) != style_border_width(view.style.as_ref());
 
         let render_changed = layout_changed
             || self.columns != view.columns
@@ -1077,6 +1104,18 @@ impl Widget for TableWidget {
             return draw;
         }
 
+        let inherited_style;
+        let style = match &self.style {
+            Some(style) => style,
+            None => {
+                let palette = ctx
+                    .inherited::<ControlPalette>()
+                    .map_or_else(ControlPalette::default, |p| *p);
+                inherited_style = TableStyle::from_palette(&palette);
+                &inherited_style
+            }
+        };
+
         let border = self.border_width();
         let inner_w = (bounds.x - border * 2.0).max(0.0);
         let header_h = self.header_height();
@@ -1084,15 +1123,15 @@ impl Widget for TableWidget {
         let pad_x = self.cell_padding_x();
 
         // Clip interior fills, grid lines, and cells cleanly to the rounded outer container.
-        draw.mask = ShapeStyle::rounded_corners(self.style.radius).clip_mask(bounds, ctx);
+        draw.mask = ShapeStyle::rounded_corners(style.radius).clip_mask(bounds, ctx);
 
         // 1. Base table background.
-        let bg_shape = ShapeStyle::rounded_corners(self.style.radius).fill(self.style.background);
+        let bg_shape = ShapeStyle::rounded_corners(style.radius).fill(style.background);
         paint_visual_at(&bg_shape, bounds, [0.0, 0.0], ctx, &mut draw);
 
         // 2. Header bar background, hover highlight, labels, sort indicator, and column dividers.
         if header_h > 0.0 && inner_w > 0.0 {
-            let header_fill = ShapeStyle::rect().fill(self.style.header_bg);
+            let header_fill = ShapeStyle::rect().fill(style.header_bg);
             paint_visual_at(
                 &header_fill,
                 Bounds::xy(inner_w, header_h),
@@ -1112,7 +1151,7 @@ impl Widget for TableWidget {
                     let is_hovered =
                         col.sortable && self.hover == TableHover::Header(col_idx);
                     if is_hovered {
-                        let hover_rect = ShapeStyle::rect().fill(self.style.header_hover_bg);
+                        let hover_rect = ShapeStyle::rect().fill(style.header_hover_bg);
                         paint_visual_at(
                             &hover_rect,
                             Bounds::xy(visible_w, header_h),
@@ -1135,7 +1174,7 @@ impl Widget for TableWidget {
                     if text_w > 0.0 {
                         paint_clipped_single_line_text(
                             &col.header,
-                            &self.style.header_text_style,
+                            &style.header_text_style,
                             col.align,
                             [text_x, border, text_w, header_h],
                             ctx,
@@ -1151,7 +1190,7 @@ impl Widget for TableWidget {
                             && let Some(paint) = build_sort_triangle_paint(
                                 [tri_cx, tri_cy],
                                 dir,
-                                self.style.sort_indicator_color,
+                                style.sort_indicator_color,
                                 ctx,
                             )
                         {
@@ -1162,8 +1201,8 @@ impl Widget for TableWidget {
 
                 // Vertical divider at column right border.
                 let right_x = col_x + col_w;
-                if right_x < bounds.x - border && !self.style.grid_color.is_transparent() {
-                    let vline = ShapeStyle::rect().fill(self.style.grid_color);
+                if right_x < bounds.x - border && !style.grid_color.is_transparent() {
+                    let vline = ShapeStyle::rect().fill(style.grid_color);
                     paint_visual_at(
                         &vline,
                         Bounds::xy(GRID_LINE_WIDTH, header_h),
@@ -1177,8 +1216,8 @@ impl Widget for TableWidget {
             }
 
             // Header bottom separator line.
-            if !self.style.border_color.is_transparent() {
-                let hline = ShapeStyle::rect().fill(self.style.border_color);
+            if !style.border_color.is_transparent() {
+                let hline = ShapeStyle::rect().fill(style.border_color);
                 paint_visual_at(
                     &hline,
                     Bounds::xy(inner_w, GRID_LINE_WIDTH),
@@ -1199,11 +1238,11 @@ impl Widget for TableWidget {
                 }
 
                 let row_bg = if self.selected_row == Some(row_idx) {
-                    Some(self.style.row_selected_bg)
+                    Some(style.row_selected_bg)
                 } else if self.hover == TableHover::Row(row_idx) {
-                    Some(self.style.row_hover_bg)
+                    Some(style.row_hover_bg)
                 } else if self.striped && row_idx % 2 == 1 {
-                    Some(self.style.row_alt_bg)
+                    Some(style.row_alt_bg)
                 } else {
                     None
                 };
@@ -1234,7 +1273,7 @@ impl Widget for TableWidget {
                         if text_w > 0.0 {
                             paint_clipped_single_line_text(
                                 cell_text,
-                                &self.style.cell_text_style,
+                                &style.cell_text_style,
                                 col.align,
                                 [text_x, row_y, text_w, row_h],
                                 ctx,
@@ -1244,8 +1283,8 @@ impl Widget for TableWidget {
                     }
 
                     let right_x = col_x + col_w;
-                    if right_x < bounds.x - border && !self.style.grid_color.is_transparent() {
-                        let vline = ShapeStyle::rect().fill(self.style.grid_color);
+                    if right_x < bounds.x - border && !style.grid_color.is_transparent() {
+                        let vline = ShapeStyle::rect().fill(style.grid_color);
                         paint_visual_at(
                             &vline,
                             Bounds::xy(GRID_LINE_WIDTH, row_h),
@@ -1258,8 +1297,8 @@ impl Widget for TableWidget {
                 }
 
                 // Row bottom divider (except after last row where outer border sits).
-                if row_idx + 1 < self.rows.len() && !self.style.grid_color.is_transparent() {
-                    let hline = ShapeStyle::rect().fill(self.style.grid_color);
+                if row_idx + 1 < self.rows.len() && !style.grid_color.is_transparent() {
+                    let hline = ShapeStyle::rect().fill(style.grid_color);
                     paint_visual_at(
                         &hline,
                         Bounds::xy(inner_w, GRID_LINE_WIDTH),
@@ -1280,7 +1319,7 @@ impl Widget for TableWidget {
             },
         };
         if let Some((col_idx, is_dragging)) = active_resize_col
-            && !self.style.resize_handle_color.is_transparent()
+            && !style.resize_handle_color.is_transparent()
         {
             let handle_x = border
                 + self
@@ -1295,7 +1334,7 @@ impl Widget for TableWidget {
                 header_h
             };
             if handle_h > 0.0 {
-                let handle = ShapeStyle::rect().fill(self.style.resize_handle_color);
+                let handle = ShapeStyle::rect().fill(style.resize_handle_color);
                 paint_visual_at(
                     &handle,
                     Bounds::xy(RESIZE_HANDLE_VISUAL_WIDTH, handle_h),
@@ -1308,12 +1347,12 @@ impl Widget for TableWidget {
 
         // 5. Outer border / keyboard focus-visible ring drawn on top.
         if self.focus_visible() {
-            let focus_border = ShapeStyle::rounded_corners(self.style.radius)
-                .stroke(FOCUS_RING_WIDTH, self.style.focus_ring_color);
+            let focus_border = ShapeStyle::rounded_corners(style.radius)
+                .stroke(FOCUS_RING_WIDTH, style.focus_ring_color);
             paint_visual_at(&focus_border, bounds, [0.0, 0.0], ctx, &mut draw);
-        } else if border > 0.0 && !self.style.border_color.is_transparent() {
-            let outer_border = ShapeStyle::rounded_corners(self.style.radius)
-                .stroke(border, self.style.border_color);
+        } else if border > 0.0 && !style.border_color.is_transparent() {
+            let outer_border = ShapeStyle::rounded_corners(style.radius)
+                .stroke(border, style.border_color);
             paint_visual_at(&outer_border, bounds, [0.0, 0.0], ctx, &mut draw);
         }
 
@@ -1874,5 +1913,99 @@ mod tests {
         assert!((measured.min.y - expected_h).abs() < 1e-3);
         assert!((measured.preferred.y - expected_h).abs() < 1e-3);
         assert!((measured.max.y - expected_h).abs() < 1e-3);
+    }
+
+    #[test]
+    fn table_inherits_palette_switches_live_shadows_and_respects_overrides() {
+        use matcha_better_tree::provide::Provide;
+
+        let env = FrameEnv::default();
+        let mut services = Services::new();
+        let bounds = Bounds::xy(360.0, 140.0);
+        let rows = vec![
+            TableRow::with_id(1, vec!["Alpha".into(), "Active".into(), "10".into()]),
+            TableRow::with_id(2, vec!["Beta".into(), "Idle".into(), "20".into()]),
+        ];
+
+        let mut gridless = ControlPalette::light();
+        gridless.border = Color::TRANSPARENT;
+
+        let table = Table::new(sample_columns(), rows.clone()).selected_row(Some(0));
+        let mut tree = Tree::new();
+        tree.update(&Provide::new(ControlPalette::dark(), table.clone()), env, &mut services);
+        let _ = poll::poll(&mut tree, env, &mut services);
+        layout::layout(&mut tree, bounds, env, &mut services);
+        let dark_scene = render::render(&mut tree, env, &mut services).expect("dark");
+        let dark_count = dark_scene.phases[0].objects.len();
+
+        tree.update(&Provide::new(ControlPalette::light(), table.clone()), env, &mut services);
+        let _ = poll::poll(&mut tree, env, &mut services);
+        let light_scene = render::render(&mut tree, env, &mut services).expect("light");
+        assert_ne!(
+            dark_scene.phases[0].objects[0].texture,
+            light_scene.phases[0].objects[0].texture
+        );
+        assert_ne!(
+            dark_scene.phases[0].objects[1].texture,
+            light_scene.phases[0].objects[1].texture
+        );
+
+        tree.update(&Provide::new(gridless, table), env, &mut services);
+        let _ = poll::poll(&mut tree, env, &mut services);
+        let gridless_scene = render::render(&mut tree, env, &mut services).expect("gridless");
+        assert!(gridless_scene.phases[0].objects.len() < dark_count);
+
+        // Subtree shadowing: inner Provide overrides outer Provide and prunes outer changes.
+        let shadow_table = Table::new(sample_columns(), rows.clone()).selected_row(Some(0));
+        let mut shadow_tree = Tree::new();
+        shadow_tree.update(
+            &Provide::new(
+                ControlPalette::dark(),
+                Provide::new(gridless, shadow_table.clone()),
+            ),
+            env,
+            &mut services,
+        );
+        let _ = poll::poll(&mut shadow_tree, env, &mut services);
+        layout::layout(&mut shadow_tree, bounds, env, &mut services);
+        let shadow_1 = render::render(&mut shadow_tree, env, &mut services).expect("shadow 1");
+        assert!(shadow_1.phases[0].objects.len() < dark_count);
+
+        shadow_tree.update(
+            &Provide::new(
+                ControlPalette::light(),
+                Provide::new(gridless, shadow_table),
+            ),
+            env,
+            &mut services,
+        );
+        let _ = poll::poll(&mut shadow_tree, env, &mut services);
+        let shadow_2 = render::render(&mut shadow_tree, env, &mut services).expect("shadow 2");
+        assert_eq!(
+            shadow_1.phases[0].objects[0].texture,
+            shadow_2.phases[0].objects[0].texture
+        );
+
+        // Explicit .palette(&dark) ignores ancestor Provide switches.
+        let explicit = Table::new(sample_columns(), rows)
+            .selected_row(Some(0))
+            .palette(&ControlPalette::dark());
+        let mut exp_tree = Tree::new();
+        exp_tree.update(
+            &Provide::new(ControlPalette::dark(), explicit.clone()),
+            env,
+            &mut services,
+        );
+        let _ = poll::poll(&mut exp_tree, env, &mut services);
+        layout::layout(&mut exp_tree, bounds, env, &mut services);
+        let exp_dark = render::render(&mut exp_tree, env, &mut services).expect("exp dark");
+        exp_tree.update(&Provide::new(gridless, explicit), env, &mut services);
+        let _ = poll::poll(&mut exp_tree, env, &mut services);
+        let exp_light = render::render(&mut exp_tree, env, &mut services).expect("exp light");
+        assert_eq!(exp_light.phases[0].objects.len(), dark_count);
+        assert_eq!(
+            exp_dark.phases[0].objects[0].texture,
+            exp_light.phases[0].objects[0].texture
+        );
     }
 }

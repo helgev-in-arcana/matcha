@@ -106,7 +106,7 @@ pub struct Slider {
     max: f32,
     step: Option<f32>,
     disabled: bool,
-    style: SliderStyle,
+    style: Option<SliderStyle>,
     on_change: Option<SharedCallback<f32>>,
     on_commit: Option<SharedCallback<f32>>,
     key: Option<u64>,
@@ -145,7 +145,7 @@ impl Slider {
             max,
             step: None,
             disabled: false,
-            style: SliderStyle::default(),
+            style: None,
             on_change: None,
             on_commit: None,
             key: None,
@@ -172,7 +172,7 @@ impl Slider {
     /// Replaces the [`SliderStyle`].
     #[must_use]
     pub fn style(mut self, style: SliderStyle) -> Self {
-        self.style = style;
+        self.style = Some(style);
         self
     }
 
@@ -291,7 +291,7 @@ struct SliderWidget {
     max: f32,
     step: Option<f32>,
     disabled: bool,
-    style: SliderStyle,
+    style: Option<SliderStyle>,
     on_change: Option<SharedCallback<f32>>,
     on_commit: Option<SharedCallback<f32>>,
     hovered: bool,
@@ -301,6 +301,24 @@ struct SliderWidget {
 }
 
 impl SliderWidget {
+    #[inline]
+    #[must_use]
+    fn layout_style(&self) -> SliderStyle {
+        self.style.unwrap_or_default()
+    }
+
+    #[must_use]
+    fn resolve_render_style(&self, ctx: &mut Context<'_>) -> SliderStyle {
+        match self.style {
+            Some(style) => style,
+            None => {
+                let palette = ctx
+                    .inherited::<ControlPalette>()
+                    .map_or_else(ControlPalette::default, |p| *p);
+                SliderStyle::from_palette(&palette)
+            }
+        }
+    }
     #[must_use]
     fn focus_visible(&self) -> bool {
         !self.disabled
@@ -333,7 +351,8 @@ impl SliderWidget {
         if !span.is_finite() || span <= 0.0 {
             return self.min;
         }
-        let Some(geom) = SliderGeometry::compute(bounds, &self.style) else {
+        let style = self.layout_style();
+        let Some(geom) = SliderGeometry::compute(bounds, &style) else {
             return self.value;
         };
         let x = sanitize_finite(local_x, geom.thumb_radius);
@@ -544,9 +563,11 @@ impl Widget for SliderWidget {
         self.on_change = view.on_change.clone();
         self.on_commit = view.on_commit.clone();
 
-        let layout_changed = self.style.height != view.style.height
-            || self.style.min_width != view.style.min_width
-            || self.style.preferred_width != view.style.preferred_width;
+        let prev_layout = self.layout_style();
+        let next_layout = view.style.unwrap_or_default();
+        let layout_changed = prev_layout.height != next_layout.height
+            || prev_layout.min_width != next_layout.min_width
+            || prev_layout.preferred_width != next_layout.preferred_width;
 
         let render_changed = self.value != view.value
             || self.min != view.min
@@ -657,9 +678,10 @@ impl Widget for SliderWidget {
         _children: MeasureChildren<'_, ()>,
         _ctx: &mut Context<'_>,
     ) -> Measured {
-        let height = sanitize_non_negative(self.style.height);
-        let min_w = sanitize_non_negative(self.style.min_width);
-        let pref_w = sanitize_non_negative(self.style.preferred_width).max(min_w);
+        let style = self.layout_style();
+        let height = sanitize_non_negative(style.height);
+        let min_w = sanitize_non_negative(style.min_width);
+        let pref_w = sanitize_non_negative(style.preferred_width).max(min_w);
         sanitize_measured(
             Bounds::xy(min_w, height),
             Bounds::xy(pref_w, height),
@@ -677,7 +699,8 @@ impl Widget for SliderWidget {
     }
 
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
-        let Some(geom) = SliderGeometry::compute(bounds, &self.style) else {
+        let style = self.resolve_render_style(ctx);
+        let Some(geom) = SliderGeometry::compute(bounds, &style) else {
             return Draw::default();
         };
 
@@ -688,7 +711,7 @@ impl Widget for SliderWidget {
         let track_radius = geom.track_h * 0.5;
 
         // 1. Unfilled track background.
-        let track_shape = ShapeStyle::rounded(track_radius).fill(self.style.track_color);
+        let track_shape = ShapeStyle::rounded(track_radius).fill(style.track_color);
         paint_visual_at(
             &track_shape,
             Bounds::xy(geom.track_w, geom.track_h),
@@ -700,9 +723,9 @@ impl Widget for SliderWidget {
         // 2. Active filled track bar.
         if t > 0.0 {
             let fill_color = if self.disabled {
-                self.style.disabled_fill_color
+                style.disabled_fill_color
             } else {
-                self.style.fill_color
+                style.fill_color
             };
             let fill_w = (thumb_cx - geom.track_x).clamp(0.0, geom.track_w);
             let fill_shape = ShapeStyle::rounded(track_radius).fill(fill_color);
@@ -719,7 +742,7 @@ impl Widget for SliderWidget {
         if self.focus_visible() && geom.thumb_diameter > 0.0 {
             let ring_d = geom.thumb_diameter + 2.0 * FOCUS_RING_OUTSET;
             let ring_shape =
-                ShapeStyle::circle().stroke(FOCUS_RING_WIDTH, self.style.focus_ring_color);
+                ShapeStyle::circle().stroke(FOCUS_RING_WIDTH, style.focus_ring_color);
             paint_visual_at(
                 &ring_shape,
                 Bounds::xy(ring_d, ring_d),
@@ -732,13 +755,13 @@ impl Widget for SliderWidget {
         // 4. Circular thumb handle with border.
         if geom.thumb_diameter > 0.0 {
             let (thumb_fill, thumb_border) = if self.disabled {
-                (self.style.disabled_thumb_color, self.style.disabled_fill_color)
+                (style.disabled_thumb_color, style.disabled_fill_color)
             } else if self.drag.is_some() {
-                (self.style.thumb_active_color, self.style.thumb_border_color)
+                (style.thumb_active_color, style.thumb_border_color)
             } else if self.hovered {
-                (self.style.thumb_hover_color, self.style.thumb_border_color)
+                (style.thumb_hover_color, style.thumb_border_color)
             } else {
-                (self.style.thumb_color, self.style.thumb_border_color)
+                (style.thumb_color, style.thumb_border_color)
             };
             let thumb_shape = ShapeStyle::circle()
                 .fill(thumb_fill)
@@ -1062,7 +1085,7 @@ mod tests {
 
         let light = ControlPalette::light();
         let themed = Slider::new(50.0, 0.0..=100.0).palette(&light);
-        assert_eq!(themed.style, SliderStyle::from_palette(&light));
+        assert_eq!(themed.style, Some(SliderStyle::from_palette(&light)));
 
         let changes = Arc::new(Mutex::new(Vec::<f32>::new()));
         let changes_c = Arc::clone(&changes);
@@ -1120,5 +1143,89 @@ mod tests {
         assert_eq!(eff_ctrl.propagation, Propagation::Continue);
 
         assert!(changes.lock().expect("changes").is_empty());
+    }
+
+    #[test]
+    fn slider_inherits_palette_switches_live_shadows_and_respects_overrides() {
+        use matcha_better_tree::provide::Provide;
+
+        let env = FrameEnv::default();
+        let mut services = Services::new();
+        let bounds = Bounds::xy(218.0, 28.0);
+
+        let mut trackless = ControlPalette::light();
+        trackless.well = Color::TRANSPARENT;
+
+        let slider = Slider::new(50.0, 0.0..=100.0);
+        let mut tree = Tree::new();
+        tree.update(&Provide::new(ControlPalette::dark(), slider.clone()), env, &mut services);
+        let _ = poll::poll(&mut tree, env, &mut services);
+        layout::layout(&mut tree, bounds, env, &mut services);
+        let dark_scene = render::render(&mut tree, env, &mut services).expect("dark");
+        let dark_count = dark_scene.phases[0].objects.len();
+
+        tree.update(&Provide::new(ControlPalette::light(), slider.clone()), env, &mut services);
+        let _ = poll::poll(&mut tree, env, &mut services);
+        let light_scene = render::render(&mut tree, env, &mut services).expect("light");
+        assert_ne!(
+            dark_scene.phases[0].objects[0].texture,
+            light_scene.phases[0].objects[0].texture
+        );
+
+        tree.update(&Provide::new(trackless, slider), env, &mut services);
+        let _ = poll::poll(&mut tree, env, &mut services);
+        let trackless_scene = render::render(&mut tree, env, &mut services).expect("trackless");
+        assert_eq!(trackless_scene.phases[0].objects.len(), dark_count - 1);
+
+        // Subtree shadowing: inner Provide overrides outer Provide and prunes outer changes.
+        let shadow_slider = Slider::new(50.0, 0.0..=100.0);
+        let mut shadow_tree = Tree::new();
+        shadow_tree.update(
+            &Provide::new(
+                ControlPalette::dark(),
+                Provide::new(trackless, shadow_slider.clone()),
+            ),
+            env,
+            &mut services,
+        );
+        let _ = poll::poll(&mut shadow_tree, env, &mut services);
+        layout::layout(&mut shadow_tree, bounds, env, &mut services);
+        let shadow_1 = render::render(&mut shadow_tree, env, &mut services).expect("shadow 1");
+        assert_eq!(shadow_1.phases[0].objects.len(), dark_count - 1);
+
+        shadow_tree.update(
+            &Provide::new(
+                ControlPalette::light(),
+                Provide::new(trackless, shadow_slider),
+            ),
+            env,
+            &mut services,
+        );
+        let _ = poll::poll(&mut shadow_tree, env, &mut services);
+        let shadow_2 = render::render(&mut shadow_tree, env, &mut services).expect("shadow 2");
+        assert_eq!(
+            shadow_1.phases[0].objects[0].texture,
+            shadow_2.phases[0].objects[0].texture
+        );
+
+        // Explicit .palette(&dark) ignores ancestor Provide switches.
+        let explicit = Slider::new(50.0, 0.0..=100.0).palette(&ControlPalette::dark());
+        let mut exp_tree = Tree::new();
+        exp_tree.update(
+            &Provide::new(ControlPalette::dark(), explicit.clone()),
+            env,
+            &mut services,
+        );
+        let _ = poll::poll(&mut exp_tree, env, &mut services);
+        layout::layout(&mut exp_tree, bounds, env, &mut services);
+        let exp_dark = render::render(&mut exp_tree, env, &mut services).expect("exp dark");
+        exp_tree.update(&Provide::new(trackless, explicit), env, &mut services);
+        let _ = poll::poll(&mut exp_tree, env, &mut services);
+        let exp_light = render::render(&mut exp_tree, env, &mut services).expect("exp light");
+        assert_eq!(exp_light.phases[0].objects.len(), dark_count);
+        assert_eq!(
+            exp_dark.phases[0].objects[0].texture,
+            exp_light.phases[0].objects[0].texture
+        );
     }
 }

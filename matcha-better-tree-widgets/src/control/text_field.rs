@@ -99,6 +99,43 @@ enum TextFieldSource {
     Shared(TextState),
 }
 
+#[derive(Debug, Clone, PartialEq)]
+enum TextFieldAppearance {
+    Inherited,
+    Explicit(Box<TextFieldStyle>),
+}
+
+impl TextFieldAppearance {
+    #[must_use]
+    fn layout_padding(&self) -> EdgeInsets {
+        match self {
+            Self::Inherited => TextFieldStyle::default().padding,
+            Self::Explicit(style) => style.padding,
+        }
+    }
+
+    #[must_use]
+    fn layout_radius(&self) -> CornerRadius {
+        match self {
+            Self::Inherited => TextFieldStyle::default().radius,
+            Self::Explicit(style) => style.radius,
+        }
+    }
+
+    #[must_use]
+    fn resolve_chrome(&self, disabled: bool, invalid: bool, ctx: &mut Context<'_>) -> BoxChrome {
+        match self {
+            Self::Inherited => {
+                let palette = ctx
+                    .inherited::<ControlPalette>()
+                    .map_or_else(ControlPalette::default, |p| *p);
+                BoxChrome::from_style(&TextFieldStyle::from_palette(&palette), disabled, invalid)
+            }
+            Self::Explicit(style) => BoxChrome::from_style(style, disabled, invalid),
+        }
+    }
+}
+
 /// Styled text-input [`View`] wrapping [`TextInput`] in a reactive rounded box.
 ///
 /// Supports uncontrolled ([`Self::new`] / [`Self::initial_value`]), controlled
@@ -110,7 +147,7 @@ pub struct TextField {
     disabled: bool,
     read_only: bool,
     invalid: bool,
-    style: TextFieldStyle,
+    appearance: TextFieldAppearance,
     on_change: Option<SharedCallback<String>>,
     on_submit: Option<SharedCallback<String>>,
     key: Option<u64>,
@@ -127,7 +164,7 @@ impl Clone for TextField {
             disabled: self.disabled,
             read_only: self.read_only,
             invalid: self.invalid,
-            style: self.style.clone(),
+            appearance: self.appearance.clone(),
             on_change: self.on_change.clone(),
             on_submit: self.on_submit.clone(),
             key: self.key,
@@ -146,7 +183,7 @@ impl fmt::Debug for TextField {
             .field("disabled", &self.disabled)
             .field("read_only", &self.read_only)
             .field("invalid", &self.invalid)
-            .field("style", &self.style)
+            .field("appearance", &self.appearance)
             .field("has_on_change", &self.on_change.is_some())
             .field("has_on_submit", &self.on_submit.is_some())
             .field("key", &self.key)
@@ -186,7 +223,7 @@ impl TextField {
             disabled: false,
             read_only: false,
             invalid: false,
-            style: TextFieldStyle::default(),
+            appearance: TextFieldAppearance::Inherited,
             on_change: None,
             on_submit: None,
             key: None,
@@ -256,7 +293,7 @@ impl TextField {
     #[must_use]
     pub fn style(mut self, style: TextFieldStyle) -> Self {
         let _ = self.input.take();
-        self.style = style;
+        self.appearance = TextFieldAppearance::Explicit(Box::new(style));
         self
     }
 
@@ -303,23 +340,6 @@ impl TextField {
     }
 
     #[must_use]
-    fn box_chrome(&self) -> BoxChrome {
-        BoxChrome {
-            background: self.style.background,
-            disabled_background: self.style.disabled_background,
-            border_color: self.style.border_color,
-            hover_border_color: self.style.hover_border_color,
-            focused_border_color: self.style.focused_border_color,
-            error_border_color: self.style.error_border_color,
-            border_width: sanitize_non_negative(self.style.border_width),
-            focused_border_width: sanitize_non_negative(self.style.focused_border_width),
-            radius: self.style.radius,
-            disabled: self.disabled,
-            invalid: self.invalid,
-        }
-    }
-
-    #[must_use]
     fn build_input(&self) -> TextInput {
         let mut input = match &self.source {
             TextFieldSource::Initial(initial) => TextInput::new(initial.clone()),
@@ -327,24 +347,62 @@ impl TextField {
             TextFieldSource::Shared(state) => TextInput::with_state(state.clone()),
         };
 
-        let text_style = if self.disabled {
-            self.style
-                .text_style
-                .clone()
-                .color(self.style.disabled_text_color)
-        } else {
-            self.style.text_style.clone()
-        };
-
         input = input
             .multiline(self.multiline)
             .disabled(self.disabled)
             .read_only(self.read_only)
-            .placeholder(self.placeholder.clone())
-            .placeholder_color(self.style.placeholder_color)
-            .style(text_style)
-            .selection_color(self.style.selection_color)
-            .caret_color(self.style.caret_color);
+            .placeholder(self.placeholder.clone());
+
+        match &self.appearance {
+            TextFieldAppearance::Inherited => {
+                let base = TextFieldStyle::default();
+                let text_style = if self.disabled {
+                    base.text_style.color(base.disabled_text_color)
+                } else {
+                    base.text_style
+                };
+                input = input
+                    .style(text_style)
+                    .placeholder_color(base.placeholder_color)
+                    .selection_color(base.selection_color)
+                    .caret_color(base.caret_color)
+                    .color_resolver(if self.disabled {
+                        |ctx, colors| {
+                            let palette = ctx
+                                .inherited::<ControlPalette>()
+                                .map_or_else(ControlPalette::default, |p| *p);
+                            let style = TextFieldStyle::from_palette(&palette);
+                            colors.text = style.disabled_text_color;
+                            colors.placeholder = style.placeholder_color;
+                            colors.selection = style.selection_color;
+                            colors.caret = style.caret_color;
+                        }
+                    } else {
+                        |ctx, colors| {
+                            let palette = ctx
+                                .inherited::<ControlPalette>()
+                                .map_or_else(ControlPalette::default, |p| *p);
+                            let style = TextFieldStyle::from_palette(&palette);
+                            colors.text = style.text_style.text_color();
+                            colors.placeholder = style.placeholder_color;
+                            colors.selection = style.selection_color;
+                            colors.caret = style.caret_color;
+                        }
+                    });
+            }
+            TextFieldAppearance::Explicit(style) => {
+                let text_style = if self.disabled {
+                    style.text_style.clone().color(style.disabled_text_color)
+                } else {
+                    style.text_style.clone()
+                };
+                input = input
+                    .placeholder_color(style.placeholder_color)
+                    .style(text_style)
+                    .selection_color(style.selection_color)
+                    .caret_color(style.caret_color);
+            }
+        }
 
         if let Some(cb) = &self.on_change {
             let cb = Arc::clone(cb);
@@ -371,14 +429,12 @@ impl View for TextField {
     }
 
     fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        let chrome = self.box_chrome();
-        let active_shape = chrome.resolve_shape(false, false);
         TextFieldWidget {
-            chrome,
-            padding: self.style.padding,
+            appearance: self.appearance.clone(),
+            disabled: self.disabled,
+            invalid: self.invalid,
             hovered: false,
             focused: false,
-            active_shape,
         }
     }
 
@@ -405,6 +461,23 @@ struct BoxChrome {
 }
 
 impl BoxChrome {
+    #[must_use]
+    fn from_style(style: &TextFieldStyle, disabled: bool, invalid: bool) -> Self {
+        Self {
+            background: style.background,
+            disabled_background: style.disabled_background,
+            border_color: style.border_color,
+            hover_border_color: style.hover_border_color,
+            focused_border_color: style.focused_border_color,
+            error_border_color: style.error_border_color,
+            border_width: sanitize_non_negative(style.border_width),
+            focused_border_width: sanitize_non_negative(style.focused_border_width),
+            radius: style.radius,
+            disabled,
+            invalid,
+        }
+    }
+
     #[must_use]
     fn resolve_shape(&self, hovered: bool, focused: bool) -> ShapeStyle {
         let bg = if self.disabled {
@@ -438,36 +511,30 @@ impl BoxChrome {
 }
 
 struct TextFieldWidget {
-    chrome: BoxChrome,
-    padding: EdgeInsets,
+    appearance: TextFieldAppearance,
+    disabled: bool,
+    invalid: bool,
     hovered: bool,
     focused: bool,
-    active_shape: ShapeStyle,
-}
-
-impl TextFieldWidget {
-    fn sync_shape(&mut self) -> Dirty {
-        let next = self.chrome.resolve_shape(self.hovered, self.focused);
-        if next != self.active_shape {
-            self.active_shape = next;
-            Dirty::RENDER
-        } else {
-            Dirty::empty()
-        }
-    }
 }
 
 impl Widget for TextFieldWidget {
     type V = TextField;
 
     fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-        let padding_changed = self.padding != view.style.padding;
-        self.padding = view.style.padding;
-        self.chrome = view.box_chrome();
+        let padding_changed = self.appearance.layout_padding() != view.appearance.layout_padding();
+        let render_changed = self.appearance != view.appearance
+            || self.disabled != view.disabled
+            || self.invalid != view.invalid;
+        self.appearance = view.appearance.clone();
+        self.disabled = view.disabled;
+        self.invalid = view.invalid;
 
-        let mut dirty = self.sync_shape();
+        let mut dirty = Dirty::empty();
         if padding_changed {
-            dirty |= Dirty::LAYOUT;
+            dirty |= Dirty::LAYOUT | Dirty::RENDER;
+        } else if render_changed {
+            dirty |= Dirty::RENDER;
         }
         dirty
     }
@@ -477,7 +544,7 @@ impl Widget for TextFieldWidget {
     }
 
     fn focus_policy(&self) -> FocusPolicy {
-        if self.chrome.disabled {
+        if self.disabled {
             FocusPolicy::None
         } else {
             FocusPolicy::Delegate
@@ -485,7 +552,7 @@ impl Widget for TextFieldWidget {
     }
 
     fn cursor(&self, _bounds: Bounds, _ray: MouseRay, _ctx: &mut Context<'_>) -> Option<CursorIcon> {
-        if self.chrome.disabled {
+        if self.disabled {
             None
         } else {
             Some(CursorIcon::Text)
@@ -493,18 +560,30 @@ impl Widget for TextFieldWidget {
     }
 
     fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context<'_>) -> bool {
-        self.active_shape.hit_test(bounds, ray, ctx)
+        ShapeStyle::rounded_corners(self.appearance.layout_radius()).hit_test(bounds, ray, ctx)
     }
 
     fn notify(&mut self, event: WidgetEvent, _ctx: &mut Context<'_>) -> Dirty {
         match event {
             WidgetEvent::HoverChanged(presence) => {
-                self.hovered = presence.is_within();
-                self.sync_shape()
+                let next = presence.is_within();
+                if self.hovered != next {
+                    self.hovered = next;
+                    if !self.disabled {
+                        return Dirty::RENDER;
+                    }
+                }
+                Dirty::empty()
             }
             WidgetEvent::FocusChanged { presence, .. } => {
-                self.focused = presence.is_within();
-                self.sync_shape()
+                let next = presence.is_within();
+                if self.focused != next {
+                    self.focused = next;
+                    if !self.disabled {
+                        return Dirty::RENDER;
+                    }
+                }
+                Dirty::empty()
             }
             WidgetEvent::ActiveChanged(_) | WidgetEvent::CaptureLost => Dirty::empty(),
         }
@@ -516,7 +595,8 @@ impl Widget for TextFieldWidget {
         mut children: MeasureChildren<'_, ()>,
         ctx: &mut Context<'_>,
     ) -> Measured {
-        let inner_constraints = self.padding.deflate_constraints(constraints);
+        let padding = self.appearance.layout_padding();
+        let inner_constraints = padding.deflate_constraints(constraints);
         let mut child_m = Measured::default();
         let mut seen = false;
         children.for_each(|_, mut child| {
@@ -526,7 +606,7 @@ impl Widget for TextFieldWidget {
                 child_m = m;
             }
         });
-        let inflated = self.padding.inflate_measured(child_m);
+        let inflated = padding.inflate_measured(child_m);
         sanitize_measured(
             inflated.min,
             Bounds::new(
@@ -544,12 +624,10 @@ impl Widget for TextFieldWidget {
         mut children: Children<'_, ()>,
         ctx: &mut Context<'_>,
     ) -> LayoutEffect {
-        let inner_bounds = self.padding.deflate_bounds(bounds);
-        let affine = Matrix4::new_translation(&Vector3::new(
-            self.padding.left(),
-            self.padding.top(),
-            0.0,
-        ));
+        let padding = self.appearance.layout_padding();
+        let inner_bounds = padding.deflate_bounds(bounds);
+        let affine =
+            Matrix4::new_translation(&Vector3::new(padding.left(), padding.top(), 0.0));
         children.for_each(|_, mut child| {
             child.layout(
                 Position {
@@ -564,7 +642,11 @@ impl Widget for TextFieldWidget {
 
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         let mut draw = Draw::default();
-        self.active_shape
+        let chrome = self
+            .appearance
+            .resolve_chrome(self.disabled, self.invalid, ctx);
+        chrome
+            .resolve_shape(self.hovered, self.focused)
             .paint(bounds, ctx, &mut PaintSink::new(&mut draw));
         draw
     }
@@ -905,9 +987,13 @@ mod tests {
     #[test]
     fn builder_mutation_after_mount_invalidates_cache_and_palette_dims_disabled() {
         let light = ControlPalette::light();
+        let expected_style = TextFieldStyle::from_palette(&light);
         let themed = TextField::new().value("hello").palette(&light);
-        assert_eq!(themed.style, TextFieldStyle::from_palette(&light));
-        assert_eq!(themed.style.disabled_text_color, light.disabled_fg);
+        assert_eq!(
+            themed.appearance,
+            TextFieldAppearance::Explicit(Box::new(expected_style.clone()))
+        );
+        assert_eq!(expected_style.disabled_text_color, light.disabled_fg);
 
         let (mut tree, mut services, env) = setup_tree(&themed, Bounds::xy(240.0, 44.0));
         let initial_scene = render::render(&mut tree, env, &mut services).expect("initial render");
@@ -926,8 +1012,9 @@ mod tests {
 
         // Disabling applies disabled_text_color to the inner TextInput cleanly.
         let disabled = invalid.disabled(true);
-        assert!(disabled.box_chrome().disabled);
-        assert_eq!(disabled.box_chrome().disabled_background, light.disabled_bg);
+        let disabled_chrome = BoxChrome::from_style(&expected_style, disabled.disabled, disabled.invalid);
+        assert!(disabled_chrome.disabled);
+        assert_eq!(disabled_chrome.disabled_background, light.disabled_bg);
         tree.update(&disabled, env, &mut services);
         let _ = poll::poll(&mut tree, env, &mut services);
         layout::layout(&mut tree, Bounds::xy(240.0, 44.0), env, &mut services);
@@ -1026,5 +1113,71 @@ mod tests {
             "clicking disabled TextField must not focus it"
         );
         assert_eq!(disabled_state.text(), "off");
+    }
+
+    #[test]
+    fn inherits_provided_control_palette_and_respects_explicit_override() {
+        use matcha_better_tree::provide::Provide;
+
+        let dark = ControlPalette::dark();
+        let light = ControlPalette::light();
+
+        // Inherited TextField (with non-color builder `.placeholder`) follows Provide Dark <-> Light.
+        let make_inherited = || TextField::new().value("Hello").placeholder("Enter text");
+        let (mut tree, mut services, env) =
+            setup_tree(&Provide::new(dark, make_inherited()), Bounds::xy(240.0, 44.0));
+        let dark_scene = render::render(&mut tree, env, &mut services).expect("render dark");
+        assert!(dark_scene.phases[0].objects.len() >= 3);
+        let dark_textures: Vec<_> = dark_scene.phases[0]
+            .objects
+            .iter()
+            .map(|o| o.texture)
+            .collect();
+
+        tree.update(&Provide::new(light, make_inherited()), env, &mut services);
+        let _ = poll::poll(&mut tree, env, &mut services);
+        let light_scene = render::render(&mut tree, env, &mut services).expect("render light");
+        let light_textures: Vec<_> = light_scene.phases[0]
+            .objects
+            .iter()
+            .map(|o| o.texture)
+            .collect();
+        assert_ne!(light_textures[0], dark_textures[0], "box fill must update");
+        assert_ne!(light_textures[1], dark_textures[1], "box border must update");
+        assert_ne!(
+            light_textures[2], dark_textures[2],
+            "inner TextInput text must update via color_resolver"
+        );
+
+        // Toggle back Light -> Dark repaints box fill, border, and inner TextInput text again.
+        tree.update(&Provide::new(dark, make_inherited()), env, &mut services);
+        let _ = poll::poll(&mut tree, env, &mut services);
+        let dark_again = render::render(&mut tree, env, &mut services).expect("render dark again");
+        assert_ne!(dark_again.phases[0].objects[0].texture, light_textures[0]);
+        assert_ne!(dark_again.phases[0].objects[1].texture, light_textures[1]);
+        assert_ne!(dark_again.phases[0].objects[2].texture, light_textures[2]);
+
+        // Explicit `.palette(&dark)` overrides ancestor `Provide(light)` and ignores toggles.
+        let make_explicit = || TextField::new().value("Hello").palette(&dark);
+        let (mut ov_tree, mut ov_services, ov_env) =
+            setup_tree(&Provide::new(light, make_explicit()), Bounds::xy(240.0, 44.0));
+        let ov_under_light = render::render(&mut ov_tree, ov_env, &mut ov_services).expect("ov1");
+        let ov_tex_1: Vec<_> = ov_under_light.phases[0]
+            .objects
+            .iter()
+            .map(|o| o.texture)
+            .collect();
+        ov_tree.update(&Provide::new(dark, make_explicit()), ov_env, &mut ov_services);
+        let _ = poll::poll(&mut ov_tree, ov_env, &mut ov_services);
+        let ov_under_dark = render::render(&mut ov_tree, ov_env, &mut ov_services).expect("ov2");
+        let ov_tex_2: Vec<_> = ov_under_dark.phases[0]
+            .objects
+            .iter()
+            .map(|o| o.texture)
+            .collect();
+        assert_eq!(
+            ov_tex_1, ov_tex_2,
+            "explicit .palette() must override ancestor Provide<ControlPalette>"
+        );
     }
 }

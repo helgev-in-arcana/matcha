@@ -245,7 +245,7 @@ pub enum ControlsMsg {
     TreeExpandAll,
     TreeCollapseAll,
 
-    // Overlays & Floating Controls (Tooltip, Popover, Select, Dialog)
+    // Overlays & Floating Controls (Tooltip, Popover, Select, Dialog) & Subtree Provide demo
     SetPopoverOpen(bool),
     PopoverAutoCloseChanged(bool),
     PopoverPinToolbarChanged(bool),
@@ -253,6 +253,8 @@ pub enum ControlsMsg {
     SetDialogOpen(bool),
     DialogTargetEnvChanged(usize),
     ConfirmDialog,
+    SubtreeCheckboxChanged(bool),
+    SubtreeSelectChanged(usize),
 }
 
 /// Section 5 showcase component demonstrating all standard controls and live
@@ -336,6 +338,8 @@ pub struct ControlsSection {
     dialog_target_env: Option<usize>,
     dialog_confirm_count: usize,
     dialog_last_summary: String,
+    subtree_checked: bool,
+    subtree_select: Option<usize>,
 }
 
 impl Default for ControlsSection {
@@ -408,6 +412,8 @@ impl Default for ControlsSection {
             dialog_target_env: Some(0),
             dialog_confirm_count: 0,
             dialog_last_summary: String::from("(not confirmed yet)"),
+            subtree_checked: true,
+            subtree_select: Some(0),
         }
     }
 }
@@ -477,7 +483,6 @@ impl ControlsSection {
             .child(
                 Switch::new(self.light_theme)
                     .text("Light Palette")
-                    .palette(palette)
                     .on_change(events.map(ControlsMsg::SetLightTheme))
                     .label("controls_palette_switch"),
             )
@@ -493,7 +498,6 @@ impl ControlsSection {
                     } else {
                         ButtonVariant::Primary
                     })
-                    .palette(palette)
                     .on_click(events.emit(ControlsMsg::SetLightTheme(false))),
             )
             .child(
@@ -503,7 +507,6 @@ impl ControlsSection {
                     } else {
                         ButtonVariant::Ghost
                     })
-                    .palette(palette)
                     .on_click(events.emit(ControlsMsg::SetLightTheme(true))),
             );
 
@@ -543,43 +546,36 @@ impl ControlsSection {
             .child(
                 Button::new("Primary")
                     .variant(ButtonVariant::Primary)
-                    .palette(palette)
                     .on_click(events.emit(ControlsMsg::ButtonClicked("Primary"))),
             )
             .child(
                 Button::new("Secondary")
                     .variant(ButtonVariant::Secondary)
-                    .palette(palette)
                     .on_click(events.emit(ControlsMsg::ButtonClicked("Secondary"))),
             )
             .child(
                 Button::new("Ghost")
                     .variant(ButtonVariant::Ghost)
-                    .palette(palette)
                     .on_click(events.emit(ControlsMsg::ButtonClicked("Ghost"))),
             )
             .child(
                 Button::new("Danger")
                     .variant(ButtonVariant::Danger)
-                    .palette(palette)
                     .on_click(events.emit(ControlsMsg::ButtonClicked("Danger"))),
             )
             .child(
                 Button::new("Link Variant")
                     .variant(ButtonVariant::Link)
-                    .palette(palette)
                     .on_click(events.emit(ControlsMsg::ButtonClicked("Link"))),
             )
             .child(
                 Button::with_child(custom_child)
                     .variant(ButtonVariant::Secondary)
-                    .palette(palette)
                     .on_click(events.emit(ControlsMsg::ButtonClicked("Custom Child"))),
             )
             .child(
                 Button::new("Disabled")
                     .variant(ButtonVariant::Primary)
-                    .palette(palette)
                     .disabled(true),
             );
 
@@ -614,29 +610,21 @@ impl ControlsSection {
             .child(Self::palette_caption("ToggleButton:", palette))
             .child(
                 ToggleButton::new("Bold", self.toggle_bold)
-                    .palette(palette)
                     .on_change(events.map(ControlsMsg::ToggleBold)),
             )
             .child(
                 ToggleButton::new("Italic", self.toggle_italic)
-                    .palette(palette)
                     .on_change(events.map(ControlsMsg::ToggleItalic)),
             )
             .child(
                 ToggleButton::new("Underline", self.toggle_underline)
-                    .palette(palette)
                     .on_change(events.map(ControlsMsg::ToggleUnderline)),
             )
             .child(
                 ToggleButton::with_child(pin_child, self.toggle_pinned)
-                    .palette(palette)
                     .on_change(events.map(ControlsMsg::TogglePinned)),
             )
-            .child(
-                ToggleButton::new("Locked", true)
-                    .palette(palette)
-                    .disabled(true),
-            );
+            .child(ToggleButton::new("Locked", true).disabled(true));
 
         let mut active_toggles = Vec::new();
         if self.toggle_bold {
@@ -671,7 +659,6 @@ impl ControlsSection {
             .child(
                 Button::new("Reset Counter")
                     .variant(ButtonVariant::Ghost)
-                    .palette(palette)
                     .disabled(self.click_count == 0)
                     .on_click(events.emit(ControlsMsg::ResetClicks)),
             );
@@ -686,7 +673,7 @@ impl ControlsSection {
                 ))
                 .child(variant_row)
                 .child(toggle_row)
-                .child(Separator::horizontal().palette(palette))
+                .child(Separator::horizontal())
                 .child(readout_row),
         )
         .style(Self::inner_card_style(palette))
@@ -711,7 +698,6 @@ impl ControlsSection {
             .child(
                 Checkbox::tristate(select_all)
                     .text(format!("Select All ({state_label})"))
-                    .palette(palette)
                     .on_change(events.map(ControlsMsg::ToggleAllPermissions)),
             );
 
@@ -720,7 +706,6 @@ impl ControlsSection {
             child_boxes = child_boxes.child(
                 Checkbox::new(self.permissions[idx])
                     .text(*label)
-                    .palette(palette)
                     .on_change(
                         events.map(move |checked| ControlsMsg::TogglePermission(idx, checked)),
                     ),
@@ -733,18 +718,8 @@ impl ControlsSection {
                 row()
                     .gap(14.0)
                     .cross_align(CrossAlign::Center)
-                    .child(
-                        Checkbox::new(true)
-                            .text("Disabled On")
-                            .palette(palette)
-                            .disabled(true),
-                    )
-                    .child(
-                        Checkbox::new(false)
-                            .text("Disabled Off")
-                            .palette(palette)
-                            .disabled(true),
-                    ),
+                    .child(Checkbox::new(true).text("Disabled On").disabled(true))
+                    .child(Checkbox::new(false).text("Disabled Off").disabled(true)),
             );
 
         let switch_col = column()
@@ -758,7 +733,6 @@ impl ControlsSection {
                     } else {
                         "Notifications: Muted"
                     })
-                    .palette(palette)
                     .on_change(events.map(ControlsMsg::ToggleNotifications)),
             )
             .child(
@@ -768,25 +742,14 @@ impl ControlsSection {
                     } else {
                         "Compact Density: Off"
                     })
-                    .palette(palette)
                     .on_change(events.map(ControlsMsg::ToggleCompact)),
             )
             .child(
                 row()
                     .gap(14.0)
                     .cross_align(CrossAlign::Center)
-                    .child(
-                        Switch::new(true)
-                            .text("Locked On")
-                            .palette(palette)
-                            .disabled(true),
-                    )
-                    .child(
-                        Switch::new(false)
-                            .text("Locked Off")
-                            .palette(palette)
-                            .disabled(true),
-                    ),
+                    .child(Switch::new(true).text("Locked On").disabled(true))
+                    .child(Switch::new(false).text("Locked Off").disabled(true)),
             )
             .child(Self::palette_caption(
                 "Separated by a vertical Separator stretching across row height.",
@@ -798,7 +761,7 @@ impl ControlsSection {
                 .gap(16.0)
                 .cross_align(CrossAlign::Stretch)
                 .expand(checkbox_col, 1.0)
-                .child(Separator::vertical().palette(palette).margin(2.0))
+                .child(Separator::vertical().margin(2.0))
                 .expand(switch_col, 1.0),
         )
         .style(Self::inner_card_style(palette))
@@ -818,7 +781,6 @@ impl ControlsSection {
             ))
             .child(
                 Slider::new(self.continuous_value, 0.0..=100.0)
-                    .palette(palette)
                     .on_change(events.map(ControlsMsg::ContinuousChanged))
                     .on_commit(events.map(ControlsMsg::ContinuousCommitted))
                     .label("controls_slider_continuous"),
@@ -834,7 +796,6 @@ impl ControlsSection {
             .child(
                 Slider::new(self.stepped_value, 0.0..=100.0)
                     .step(10.0)
-                    .palette(palette)
                     .on_change(events.map(ControlsMsg::SteppedChanged))
                     .on_commit(events.map(ControlsMsg::SteppedCommitted))
                     .label("controls_slider_stepped"),
@@ -846,7 +807,6 @@ impl ControlsSection {
             .child(Self::palette_caption("Disabled (fixed at 35)", palette))
             .child(
                 Slider::new(35.0, 0.0..=100.0)
-                    .palette(palette)
                     .disabled(true)
                     .label("controls_slider_disabled"),
             );
@@ -870,7 +830,6 @@ impl ControlsSection {
             )
             .child(
                 Slider::new(self.responsive_value, 0.0..=100.0)
-                    .palette(palette)
                     .on_change(events.map(ControlsMsg::ResponsiveChanged))
                     .on_commit(events.map(ControlsMsg::ResponsiveCommitted))
                     .label("controls_slider_responsive")
@@ -894,7 +853,7 @@ impl ControlsSection {
                         .expand(disabled_block, 1.0),
                 )
                 .child(responsive_block)
-                .child(Separator::horizontal().palette(palette))
+                .child(Separator::horizontal())
                 .child(Self::palette_mono(
                     format!(
                         "Commits: {} · Last commit: {}",
@@ -938,7 +897,6 @@ impl ControlsSection {
         }
 
         let vertical_area = ScrollArea::vertical(self.v_scroll.clone(), v_list.padding_all(8.0))
-            .palette(palette)
             .auto_hide(false)
             .on_scroll(events.emit_any(ControlsMsg::ScrollChanged))
             .label("controls_vertical_scroll_area")
@@ -1001,7 +959,6 @@ impl ControlsSection {
             );
 
         let standalone_h_bar = Scrollbar::horizontal(self.h_scroll.clone())
-            .palette(palette)
             .auto_hide(false)
             .on_scroll(events.emit_any(ControlsMsg::ScrollChanged))
             .label("controls_standalone_h_scrollbar")
@@ -1026,13 +983,11 @@ impl ControlsSection {
                             .child(
                                 Button::new("Start")
                                     .variant(ButtonVariant::Ghost)
-                                    .palette(palette)
                                     .on_click(events.emit(ControlsMsg::JumpHorizontalStart)),
                             )
                             .child(
                                 Button::new("End")
                                     .variant(ButtonVariant::Ghost)
-                                    .palette(palette)
                                     .on_click(events.emit(ControlsMsg::JumpHorizontalEnd)),
                             ),
                     ),
@@ -1055,7 +1010,7 @@ impl ControlsSection {
                 .gap(14.0)
                 .cross_align(CrossAlign::Stretch)
                 .child(vertical_col)
-                .child(Separator::horizontal().palette(palette))
+                .child(Separator::horizontal())
                 .child(horizontal_col),
         )
         .style(Self::inner_card_style(palette))
@@ -1080,7 +1035,6 @@ impl ControlsSection {
             .value(self.validated_name.as_str())
             .placeholder("Enter at least 3 characters...")
             .invalid(validation_error.is_some())
-            .palette(palette)
             .on_change(events.map(ControlsMsg::ValidatedChanged))
             .on_submit(events.map(ControlsMsg::ValidatedSubmitted))
             .label("controls_tf_validated");
@@ -1089,8 +1043,7 @@ impl ControlsSection {
             "Project Name (Controlled + Live Validation)",
             validated_input,
         )
-        .required(true)
-        .palette(palette);
+        .required(true);
 
         if let Some(err) = validation_error {
             validated_field = validated_field.error_text(err);
@@ -1114,12 +1067,10 @@ impl ControlsSection {
                     "Shared TextState (SSoT)",
                     TextField::with_state(self.shared_text.clone())
                         .placeholder("Type or use buttons below...")
-                        .palette(palette)
                         .on_change(events.emit_any(ControlsMsg::SharedChanged))
                         .label("controls_tf_shared"),
                 )
-                .helper_text(format!("Shared buffer length: {shared_len} chars"))
-                .palette(palette),
+                .helper_text(format!("Shared buffer length: {shared_len} chars")),
             )
             .child(
                 row()
@@ -1128,13 +1079,11 @@ impl ControlsSection {
                     .child(
                         Button::new("Fill Preset")
                             .variant(ButtonVariant::Secondary)
-                            .palette(palette)
                             .on_click(events.emit(ControlsMsg::SharedFillPreset)),
                     )
                     .child(
                         Button::new("Reset")
                             .variant(ButtonVariant::Ghost)
-                            .palette(palette)
                             .on_click(events.emit(ControlsMsg::SharedReset)),
                     ),
             );
@@ -1147,15 +1096,13 @@ impl ControlsSection {
                 .value(self.multiline_value.as_str())
                 .placeholder("Write multi-line notes...")
                 .multiline(true)
-                .palette(palette)
                 .on_change(events.map(ControlsMsg::MultilineChanged))
                 .label("controls_tf_multiline"),
         )
         .helper_text(format!(
             "{multiline_lines} line(s) · {} chars",
             self.multiline_value.chars().count()
-        ))
-        .palette(palette);
+        ));
 
         // 4. Read-only & Disabled TextFields
         let readonly_field = Field::labeled(
@@ -1163,22 +1110,18 @@ impl ControlsSection {
             TextField::new()
                 .initial_value("matcha_ctrl_readonly_token_v1")
                 .read_only(true)
-                .palette(palette)
                 .label("controls_tf_readonly"),
         )
-        .helper_text("Focusable and selectable for copy, ignores edits.")
-        .palette(palette);
+        .helper_text("Focusable and selectable for copy, ignores edits.");
 
         let disabled_field = Field::labeled(
             "Disabled (.disabled(true))",
             TextField::new()
                 .initial_value("Disabled input value")
                 .disabled(true)
-                .palette(palette)
                 .label("controls_tf_disabled"),
         )
-        .helper_text("Skips focus traversal and pointer/keyboard input.")
-        .palette(palette);
+        .helper_text("Skips focus traversal and pointer/keyboard input.");
 
         Card::new(
             column()
@@ -1203,7 +1146,7 @@ impl ControlsSection {
                         .expand(readonly_field, 1.0)
                         .expand(disabled_field, 1.0),
                 )
-                .child(Separator::horizontal().palette(palette))
+                .child(Separator::horizontal())
                 .child(
                     row()
                         .gap(12.0)
@@ -1213,7 +1156,6 @@ impl ControlsSection {
                             self.project_name_focus_seq,
                             Button::new("Focus Project Name (FocusTarget)")
                                 .variant(ButtonVariant::Secondary)
-                                .palette(palette)
                                 .on_click(events.emit(ControlsMsg::FocusProjectNameField)),
                         ))
                         .expand(
@@ -1255,14 +1197,12 @@ impl ControlsSection {
             .child(
                 RadioGroup::new(profile_opts, self.radio_profile)
                     .axis(Axis::Vertical)
-                    .palette(palette)
                     .on_change(events.map(ControlsMsg::RadioProfileChanged))
                     .label("controls_radio_profile"),
             )
             .child(
                 RadioGroup::new(density_opts, self.radio_density)
                     .axis(Axis::Horizontal)
-                    .palette(palette)
                     .on_change(events.map(ControlsMsg::RadioDensityChanged))
                     .label("controls_radio_density"),
             )
@@ -1294,7 +1234,6 @@ impl ControlsSection {
             .child(Self::palette_body("SegmentedControl", palette))
             .child(
                 SegmentedControl::new(segment_opts, self.segment_index)
-                    .palette(palette)
                     .on_change(events.map(ControlsMsg::SegmentChanged))
                     .label("controls_segmented_timeframe"),
             )
@@ -1321,7 +1260,6 @@ impl ControlsSection {
             .child(Self::palette_body("ListBox::single", palette))
             .child(
                 ListBox::single(single_items, self.list_single)
-                    .palette(palette)
                     .on_select(events.map(ControlsMsg::ListSingleSelected))
                     .label("controls_listbox_single"),
             )
@@ -1360,7 +1298,6 @@ impl ControlsSection {
             .child(Self::palette_body("ListBox::multi", palette))
             .child(
                 ListBox::multi(multi_items, self.list_multi.clone())
-                    .palette(palette)
                     .on_change(events.map(ControlsMsg::ListMultiChanged))
                     .label("controls_listbox_multi"),
             )
@@ -1386,10 +1323,10 @@ impl ControlsSection {
                         .gap(18.0)
                         .cross_align(CrossAlign::Start)
                         .expand(radio_col, 1.0)
-                        .child(Separator::vertical().palette(palette).margin(2.0))
+                        .child(Separator::vertical().margin(2.0))
                         .expand(segmented_col, 1.0),
                 )
-                .child(Separator::horizontal().palette(palette))
+                .child(Separator::horizontal())
                 .child(
                     row()
                         .gap(16.0)
@@ -1434,7 +1371,6 @@ impl ControlsSection {
                 RangeSlider::new(self.range_low, self.range_high, 0.0..=100.0)
                     .step(5.0)
                     .min_gap(10.0)
-                    .palette(palette)
                     .on_change(map2(events, ControlsMsg::RangeChanged))
                     .on_commit(map2(events, ControlsMsg::RangeCommitted))
                     .label("controls_range_slider")
@@ -1449,7 +1385,6 @@ impl ControlsSection {
                 .step(0.05)
                 .precision(2)
                 .scrubbable(true)
-                .palette(palette)
                 .on_change(events.map(ControlsMsg::NumberScaleChanged))
                 .label("controls_num_scale"),
         )
@@ -1457,8 +1392,7 @@ impl ControlsSection {
         .helper_text(format!(
             "Current scale: {:.2}× (use +/-, arrows, or horizontal scrub)",
             self.num_scale
-        ))
-        .palette(palette);
+        ));
 
         let batch_too_high = self.num_batch > 64.0;
         let mut batch_field = Field::labeled(
@@ -1468,11 +1402,9 @@ impl ControlsSection {
                 .step(4.0)
                 .precision(0)
                 .invalid(batch_too_high)
-                .palette(palette)
                 .on_change(events.map(ControlsMsg::NumberBatchChanged))
                 .label("controls_num_batch"),
-        )
-        .palette(palette);
+        );
 
         if batch_too_high {
             batch_field = batch_field.error_text(format!(
@@ -1544,7 +1476,6 @@ impl ControlsSection {
                     .child(
                         Button::new("Reset 50/50")
                             .variant(ButtonVariant::Ghost)
-                            .palette(palette)
                             .on_click(events.emit(ControlsMsg::SplitRatioReset)),
                     ),
             );
@@ -1553,7 +1484,6 @@ impl ControlsSection {
             .ratio(self.split_ratio)
             .min_first(120.0)
             .min_second(120.0)
-            .palette(palette)
             .on_ratio_change(events.map(ControlsMsg::SplitRatioChanged))
             .label("controls_split_pane")
             .sized(Length::FULL, Length::px(200.0));
@@ -1567,7 +1497,7 @@ impl ControlsSection {
                     palette,
                 ))
                 .child(range_block)
-                .child(Separator::horizontal().palette(palette))
+                .child(Separator::horizontal())
                 .child(
                     row()
                         .gap(16.0)
@@ -1575,7 +1505,7 @@ impl ControlsSection {
                         .expand(scale_field, 1.0)
                         .expand(batch_field, 1.0),
                 )
-                .child(Separator::horizontal().palette(palette))
+                .child(Separator::horizontal())
                 .child(split_header)
                 .child(split_stage),
         )
@@ -1634,7 +1564,6 @@ impl ControlsSection {
             .tab_item(
                 TabItem::new("Audit (Disabled)", Empty::new()).disabled(true),
             )
-            .palette(palette)
             .on_change(events.map(ControlsMsg::TabChanged))
             .label("controls_tabs");
 
@@ -1659,7 +1588,6 @@ impl ControlsSection {
                             palette,
                         )),
                 )
-                .palette(palette)
                 .on_toggle(events.map(ControlsMsg::CollapsibleToggled))
                 .label("controls_collapsible_main"),
             )
@@ -1669,8 +1597,7 @@ impl ControlsSection {
                     false,
                     Self::palette_caption("Hidden body", palette),
                 )
-                .disabled(true)
-                .palette(palette),
+                .disabled(true),
             );
 
         // 3. Accordion (Single + Multi)
@@ -1698,11 +1625,10 @@ impl ControlsSection {
                     .item(
                         "3. Palette Consistency",
                         Self::palette_caption(
-                            "Every control derives colors from ControlPalette::dark() or light().",
+                            "Every control inherits ControlPalette automatically via Provide.",
                             palette,
                         ),
                     )
-                    .palette(palette)
                     .on_change(events.map(ControlsMsg::AccordionSingleChanged))
                     .label("controls_accordion_single"),
             );
@@ -1734,7 +1660,6 @@ impl ControlsSection {
                             palette,
                         ),
                     )
-                    .palette(palette)
                     .on_change_multi(events.map(ControlsMsg::AccordionMultiChanged))
                     .label("controls_accordion_multi"),
             );
@@ -1748,9 +1673,9 @@ impl ControlsSection {
                     palette,
                 ))
                 .child(tabs)
-                .child(Separator::horizontal().palette(palette))
+                .child(Separator::horizontal())
                 .child(collapsible_block)
-                .child(Separator::horizontal().palette(palette))
+                .child(Separator::horizontal())
                 .child(
                     row()
                         .gap(16.0)
@@ -1782,13 +1707,11 @@ impl ControlsSection {
                     .child(
                         Button::new("-10%")
                             .variant(ButtonVariant::Secondary)
-                            .palette(palette)
                             .on_click(events.emit(ControlsMsg::MeterAdjust(-10.0))),
                     )
                     .child(
                         Button::new("+10%")
                             .variant(ButtonVariant::Secondary)
-                            .palette(palette)
                             .on_click(events.emit(ControlsMsg::MeterAdjust(10.0))),
                     ),
             );
@@ -1801,42 +1724,36 @@ impl ControlsSection {
             .child(
                 Meter::new(self.meter_value, 0.0..=100.0)
                     .variant(MeterVariant::Accent)
-                    .palette(palette)
                     .width(Length::FULL),
             )
             .child(Self::palette_caption("Success", palette))
             .child(
                 Meter::fraction((self.meter_value + 15.0).min(100.0) / 100.0)
                     .variant(MeterVariant::Success)
-                    .palette(palette)
                     .width(Length::FULL),
             )
             .child(Self::palette_caption("Warning", palette))
             .child(
                 Meter::new(self.meter_value, 0.0..=100.0)
                     .variant(MeterVariant::Warning)
-                    .palette(palette)
                     .width(Length::FULL),
             )
             .child(Self::palette_caption("Danger", palette))
             .child(
                 Meter::new((self.meter_value * 0.5).max(12.0), 0.0..=100.0)
                     .variant(MeterVariant::Danger)
-                    .palette(palette)
                     .width(Length::FULL),
             )
             .child(Self::palette_caption("Info", palette))
             .child(
                 Meter::new(self.meter_value, 0.0..=100.0)
                     .variant(MeterVariant::Info)
-                    .palette(palette)
                     .width(Length::FULL),
             )
             .child(Self::palette_caption("Indeterminate", palette))
             .child(
                 Meter::indeterminate()
                     .variant(MeterVariant::Accent)
-                    .palette(palette)
                     .width(Length::FULL),
             );
 
@@ -1854,22 +1771,19 @@ impl ControlsSection {
                         Spinner::new()
                             .size(16.0)
                             .stroke_width(2.0)
-                            .running(self.spinner_running)
-                            .palette(palette),
+                            .running(self.spinner_running),
                     )
                     .child(
                         Spinner::new()
                             .size(24.0)
                             .stroke_width(2.5)
-                            .running(self.spinner_running)
-                            .palette(palette),
+                            .running(self.spinner_running),
                     )
                     .child(
                         Spinner::new()
                             .size(32.0)
                             .stroke_width(3.0)
                             .running(self.spinner_running)
-                            .palette(palette)
                             .color(palette.success),
                     )
                     .child(Self::palette_mono(
@@ -1884,26 +1798,24 @@ impl ControlsSection {
             .child(
                 Switch::new(self.spinner_running)
                     .text("Running")
-                    .palette(palette)
                     .on_change(events.map(ControlsMsg::SpinnerRunningChanged)),
             );
 
         // 3. Badge variants + removable tags
         let static_badges = Wrap::horizontal()
             .gap(8.0)
-            .child(Badge::new("Neutral").variant(BadgeVariant::Neutral).palette(palette))
-            .child(Badge::new("Accent").variant(BadgeVariant::Accent).palette(palette))
-            .child(Badge::new("Success").variant(BadgeVariant::Success).palette(palette))
-            .child(Badge::new("Warning").variant(BadgeVariant::Warning).palette(palette))
-            .child(Badge::new("Danger").variant(BadgeVariant::Danger).palette(palette))
-            .child(Badge::new("Info").variant(BadgeVariant::Info).palette(palette));
+            .child(Badge::new("Neutral").variant(BadgeVariant::Neutral))
+            .child(Badge::new("Accent").variant(BadgeVariant::Accent))
+            .child(Badge::new("Success").variant(BadgeVariant::Success))
+            .child(Badge::new("Warning").variant(BadgeVariant::Warning))
+            .child(Badge::new("Danger").variant(BadgeVariant::Danger))
+            .child(Badge::new("Info").variant(BadgeVariant::Info));
 
         let mut tag_wrap = Wrap::horizontal().gap(8.0);
         for &(tag, variant) in &self.badge_tags {
             tag_wrap = tag_wrap.child(
                 Badge::new(tag)
                     .variant(variant)
-                    .palette(palette)
                     .on_remove(events.emit(ControlsMsg::RemoveBadgeTag(tag))),
             );
         }
@@ -1929,7 +1841,6 @@ impl ControlsSection {
                     .child(
                         Button::new("Restore Tags")
                             .variant(ButtonVariant::Ghost)
-                            .palette(palette)
                             .disabled(self.badge_tags.len() == INITIAL_BADGE_TAGS.len())
                             .on_click(events.emit(ControlsMsg::RestoreBadgeTags)),
                     ),
@@ -1976,7 +1887,6 @@ impl ControlsSection {
                     .child(
                         Button::new("Restore Alerts")
                             .variant(ButtonVariant::Ghost)
-                            .palette(palette)
                             .disabled(visible_alerts == 4)
                             .on_click(events.emit(ControlsMsg::RestoreAlerts)),
                     ),
@@ -1987,7 +1897,6 @@ impl ControlsSection {
                 alert_col = alert_col.child(
                     Alert::titled(title, msg)
                         .variant(variant)
-                        .palette(palette)
                         .on_dismiss(events.emit(ControlsMsg::DismissAlert(idx))),
                 );
             }
@@ -2009,11 +1918,11 @@ impl ControlsSection {
                 ))
                 .child(meter_controls)
                 .child(meters_grid)
-                .child(Separator::horizontal().palette(palette))
+                .child(Separator::horizontal())
                 .child(spinner_row)
-                .child(Separator::horizontal().palette(palette))
+                .child(Separator::horizontal())
                 .child(badge_section)
-                .child(Separator::horizontal().palette(palette))
+                .child(Separator::horizontal())
                 .child(alert_col),
         )
         .style(Self::inner_card_style(palette))
@@ -2099,7 +2008,6 @@ impl ControlsSection {
                     .selected_row(self.table_selected)
                     .sort(self.table_sort)
                     .striped(true)
-                    .palette(palette)
                     .on_select_row(events.map(ControlsMsg::TableRowSelected))
                     .on_sort(map2(events, ControlsMsg::TableSorted))
                     .on_column_resize(map2(events, ControlsMsg::TableColumnResized))
@@ -2181,19 +2089,16 @@ impl ControlsSection {
                     .child(
                         Switch::new(self.tree_show_guides)
                             .text("Guides")
-                            .palette(palette)
                             .on_change(events.map(ControlsMsg::TreeGuidesChanged)),
                     )
                     .child(
                         Button::new("Expand All")
                             .variant(ButtonVariant::Ghost)
-                            .palette(palette)
                             .on_click(events.emit(ControlsMsg::TreeExpandAll)),
                     )
                     .child(
                         Button::new("Collapse All")
                             .variant(ButtonVariant::Ghost)
-                            .palette(palette)
                             .on_click(events.emit(ControlsMsg::TreeCollapseAll)),
                     ),
             );
@@ -2207,7 +2112,6 @@ impl ControlsSection {
                     .expanded(self.tree_expanded.iter().copied())
                     .selected(self.tree_selected)
                     .show_guides(self.tree_show_guides)
-                    .palette(palette)
                     .on_toggle(map2(events, ControlsMsg::TreeToggled))
                     .on_select(events.map(ControlsMsg::TreeSelected))
                     .label("controls_tree_view"),
@@ -2231,7 +2135,7 @@ impl ControlsSection {
                     palette,
                 ))
                 .child(table_section)
-                .child(Separator::horizontal().palette(palette))
+                .child(Separator::horizontal())
                 .child(tree_section),
         )
         .style(Self::inner_card_style(palette))
@@ -2250,35 +2154,28 @@ impl ControlsSection {
                 Tooltip::new(
                     Button::new("Hover (Instant · Top)")
                         .variant(ButtonVariant::Secondary)
-                        .palette(palette)
                         .on_click(events.emit(ControlsMsg::ButtonClicked("Tooltip Trigger"))),
                     "Instant tooltip (Duration::ZERO) positioned above the trigger.",
                 )
                 .placement(AnchorPlacement::Top)
-                .delay(Duration::ZERO)
-                .palette(palette),
+                .delay(Duration::ZERO),
             )
             .child(
                 Tooltip::new(
                     Button::new("Hover (300ms · Bottom)")
                         .variant(ButtonVariant::Primary)
-                        .palette(palette)
                         .on_click(events.emit(ControlsMsg::ButtonClicked("Delayed Tooltip"))),
                     "Default 300ms hover delay · auto-flips if near viewport edge.",
                 )
-                .placement(AnchorPlacement::Bottom)
-                .palette(palette),
+                .placement(AnchorPlacement::Bottom),
             )
             .child(
                 Tooltip::new(
-                    Badge::new("Hover Badge · Right")
-                        .variant(BadgeVariant::Info)
-                        .palette(palette),
+                    Badge::new("Hover Badge · Right").variant(BadgeVariant::Info),
                     "Non-modal HitPolicy::PASSTHROUGH tooltip escaping ScrollView clip.",
                 )
                 .placement(AnchorPlacement::Right)
-                .delay(Duration::from_millis(120))
-                .palette(palette),
+                .delay(Duration::from_millis(120)),
             );
 
         let tooltip_section = column()
@@ -2301,7 +2198,6 @@ impl ControlsSection {
         } else {
             ButtonVariant::Secondary
         })
-        .palette(palette)
         .on_click(events.emit(ControlsMsg::SetPopoverOpen(!self.popover_open)));
 
         let popover_panel = column()
@@ -2311,16 +2207,14 @@ impl ControlsSection {
             .child(
                 Checkbox::new(self.popover_auto_close)
                     .text("Auto-close after apply")
-                    .palette(palette)
                     .on_change(events.map(ControlsMsg::PopoverAutoCloseChanged)),
             )
             .child(
                 Switch::new(self.popover_pin_toolbar)
                     .text("Pin floating toolbar")
-                    .palette(palette)
                     .on_change(events.map(ControlsMsg::PopoverPinToolbarChanged)),
             )
-            .child(Separator::horizontal().palette(palette))
+            .child(Separator::horizontal())
             .child(
                 row()
                     .gap(8.0)
@@ -2328,15 +2222,13 @@ impl ControlsSection {
                     .child(
                         Button::new("Done")
                             .variant(ButtonVariant::Primary)
-                            .palette(palette)
                             .on_click(events.emit(ControlsMsg::SetPopoverOpen(false))),
                     ),
             );
 
         let popover_demo = Popover::new(self.popover_open, popover_trigger, popover_panel)
             .placement(AnchorPlacement::BottomStart)
-            .on_dismiss(events.emit(ControlsMsg::SetPopoverOpen(false)))
-            .palette(palette);
+            .on_dismiss(events.emit(ControlsMsg::SetPopoverOpen(false)));
 
         let popover_section = column()
             .gap(8.0)
@@ -2378,33 +2270,27 @@ impl ControlsSection {
                     Select::new(export_options)
                         .selected(self.export_preset)
                         .placeholder("Choose format...")
-                        .palette(palette)
                         .on_change(events.map(ControlsMsg::ExportPresetChanged)),
                 )
-                .helper_text(format!("Selected: {active_preset_label}"))
-                .palette(palette),
+                .helper_text(format!("Selected: {active_preset_label}")),
             )
             .child(
                 Field::labeled(
                     "Invalid Select",
                     Select::new(["Low", "Medium", "High"])
                         .placeholder("Required selection...")
-                        .invalid(true)
-                        .palette(palette),
+                        .invalid(true),
                 )
-                .error_text("Select a priority level")
-                .palette(palette),
+                .error_text("Select a priority level"),
             )
             .child(
                 Field::labeled(
                     "Disabled Select",
                     Select::new(["Locked preset"])
                         .selected(Some(0))
-                        .disabled(true)
-                        .palette(palette),
+                        .disabled(true),
                 )
-                .helper_text("Read-only control")
-                .palette(palette),
+                .helper_text("Read-only control"),
             );
 
         let select_section = column()
@@ -2431,11 +2317,9 @@ impl ControlsSection {
                     Select::new(deploy_options)
                         .selected(self.dialog_target_env)
                         .placeholder("Pick environment...")
-                        .palette(palette)
                         .on_change(events.map(ControlsMsg::DialogTargetEnvChanged)),
                 )
-                .helper_text("Dropdown opens in a nested Overlay stacked above this modal.")
-                .palette(palette),
+                .helper_text("Dropdown opens in a nested Overlay stacked above this modal."),
             )
             .child(
                 row()
@@ -2443,21 +2327,18 @@ impl ControlsSection {
                     .cross_align(CrossAlign::Center)
                     .child(
                         Tooltip::new(
-                            Badge::new("Hover Nested Tooltip")
-                                .variant(BadgeVariant::Accent)
-                                .palette(palette),
+                            Badge::new("Hover Nested Tooltip").variant(BadgeVariant::Accent),
                             "Nested Tooltip inside Dialog renders & tracks above the modal panel.",
                         )
                         .placement(AnchorPlacement::Top)
-                        .delay(Duration::ZERO)
-                        .palette(palette),
+                        .delay(Duration::ZERO),
                     )
                     .child(Self::palette_caption(
                         "Nested overlays render & hit-test cleanly above the dialog.",
                         palette,
                     )),
             )
-            .child(Separator::horizontal().palette(palette))
+            .child(Separator::horizontal())
             .child(
                 row()
                     .gap(8.0)
@@ -2465,13 +2346,11 @@ impl ControlsSection {
                     .child(
                         Button::new("Cancel")
                             .variant(ButtonVariant::Secondary)
-                            .palette(palette)
                             .on_click(events.emit(ControlsMsg::SetDialogOpen(false))),
                     )
                     .child(
                         Button::new("Confirm Deploy")
                             .variant(ButtonVariant::Primary)
-                            .palette(palette)
                             .on_click(events.emit(ControlsMsg::ConfirmDialog)),
                     ),
             );
@@ -2481,8 +2360,7 @@ impl ControlsSection {
             .description(
                 "Choose a target environment and confirm deployment. Press Escape or click the dimmed backdrop to dismiss.",
             )
-            .on_dismiss(events.emit(ControlsMsg::SetDialogOpen(false)))
-            .palette(palette);
+            .on_dismiss(events.emit(ControlsMsg::SetDialogOpen(false)));
 
         let dialog_section = column()
             .gap(8.0)
@@ -2498,7 +2376,6 @@ impl ControlsSection {
                     .child(
                         Button::new("Open Modal Dialog")
                             .variant(ButtonVariant::Primary)
-                            .palette(palette)
                             .on_click(events.emit(ControlsMsg::SetDialogOpen(true))),
                     )
                     .child(Self::palette_caption(
@@ -2511,6 +2388,78 @@ impl ControlsSection {
             )
             .child(modal_dialog);
 
+        // 5. Subtree Theme Override (`Provide`) — Dark-in-Light / Light-in-Dark shadowing + Overlay inheritance!
+        let inverted_palette = if self.light_theme {
+            ControlPalette::dark()
+        } else {
+            ControlPalette::light()
+        };
+        let subtree_heading = if self.light_theme {
+            "Subtree Theme Override (Provide::new(ControlPalette::dark(), ...))"
+        } else {
+            "Subtree Theme Override (Provide::new(ControlPalette::light(), ...))"
+        };
+
+        let subtree_override_card = Provide::new(
+            inverted_palette,
+            Card::new(
+                column()
+                    .gap(10.0)
+                    .cross_align(CrossAlign::Stretch)
+                    .child(Self::palette_title(subtree_heading, &inverted_palette))
+                    .child(Self::palette_caption(
+                        "Zero .palette(...) calls on controls below — Card, Button, Badge, Checkbox, Tooltip & Select all inherit the shadowed palette (including across Overlay portals). One button demonstrates explicit .palette(...) override precedence.",
+                        &inverted_palette,
+                    ))
+                    .child(
+                        Wrap::new()
+                            .spacing(10.0)
+                            .run_spacing(8.0)
+                            .cross_align(CrossAlign::Center)
+                            .child(
+                                Button::new("Inherited Action")
+                                    .variant(ButtonVariant::Primary)
+                                    .on_click(
+                                        events.emit(ControlsMsg::ButtonClicked("Subtree Inherited")),
+                                    ),
+                            )
+                            .child(
+                                Button::new("Explicit Outer Override")
+                                    .variant(ButtonVariant::Secondary)
+                                    .palette(palette)
+                                    .on_click(
+                                        events.emit(ControlsMsg::ButtonClicked("Explicit Override")),
+                                    ),
+                            )
+                            .child(Badge::new("Shadowed Accent").variant(BadgeVariant::Accent))
+                            .child(Badge::new("Shadowed Success").variant(BadgeVariant::Success))
+                            .child(
+                                Checkbox::new(self.subtree_checked)
+                                    .text("Inherited Checkbox")
+                                    .on_change(events.map(ControlsMsg::SubtreeCheckboxChanged)),
+                            )
+                            .child(
+                                Tooltip::new(
+                                    Badge::new("Hover Subtree Tooltip").variant(BadgeVariant::Info),
+                                    "Tooltip bubble inherits the shadowed Provide<ControlPalette> across Overlay!",
+                                )
+                                .placement(AnchorPlacement::Top)
+                                .delay(Duration::ZERO),
+                            )
+                            .child(
+                                Select::new([
+                                    "Shadowed Menu Option A",
+                                    "Shadowed Menu Option B",
+                                    "Shadowed Menu Option C",
+                                ])
+                                .selected(self.subtree_select)
+                                .on_change(events.map(ControlsMsg::SubtreeSelectChanged)),
+                            ),
+                    ),
+            )
+            .padding(EdgeInsets::all(14.0)),
+        );
+
         Card::new(
             column()
                 .gap(14.0)
@@ -2520,12 +2469,14 @@ impl ControlsSection {
                     palette,
                 ))
                 .child(tooltip_section)
-                .child(Separator::horizontal().palette(palette))
+                .child(Separator::horizontal())
                 .child(popover_section)
-                .child(Separator::horizontal().palette(palette))
+                .child(Separator::horizontal())
                 .child(select_section)
-                .child(Separator::horizontal().palette(palette))
-                .child(dialog_section),
+                .child(Separator::horizontal())
+                .child(dialog_section)
+                .child(Separator::horizontal())
+                .child(subtree_override_card),
         )
         .style(Self::inner_card_style(palette))
     }
@@ -2747,6 +2698,12 @@ impl Component for ControlsSection {
                 self.dialog_last_summary = String::from(target);
                 self.dialog_open = false;
             }
+            ControlsMsg::SubtreeCheckboxChanged(checked) => {
+                self.subtree_checked = checked;
+            }
+            ControlsMsg::SubtreeSelectChanged(idx) => {
+                self.subtree_select = Some(idx);
+            }
         }
     }
 
@@ -2757,27 +2714,29 @@ impl Component for ControlsSection {
     ) -> impl View {
         let palette = self.active_palette();
 
-        let preview_card = Card::new(
-            column()
-                .gap(16.0)
-                .cross_align(CrossAlign::Stretch)
-                .child(self.build_palette_toolbar(&palette, &events))
-                .child(Separator::horizontal().palette(&palette))
-                .child(self.build_buttons_card(&palette, &events))
-                .child(self.build_toggles_card(&palette, &events))
-                .child(self.build_sliders_card(&palette, &events))
-                .child(self.build_scroll_card(&palette, &events))
-                .child(self.build_text_fields_card(&palette, &events))
-                .child(self.build_selection_card(&palette, &events))
-                .child(self.build_range_numeric_split_card(&palette, &events))
-                .child(self.build_navigation_disclosure_card(&palette, &events))
-                .child(self.build_feedback_status_card(&palette, &events))
-                .child(self.build_data_display_card(&palette, &events))
-                .child(self.build_overlays_card(&palette, &events)),
-        )
-        .palette(&palette)
-        .padding(EdgeInsets::all(18.0))
-        .label("controls_palette_preview_card");
+        let preview_card = Provide::new(
+            palette,
+            Card::new(
+                column()
+                    .gap(16.0)
+                    .cross_align(CrossAlign::Stretch)
+                    .child(self.build_palette_toolbar(&palette, &events))
+                    .child(Separator::horizontal())
+                    .child(self.build_buttons_card(&palette, &events))
+                    .child(self.build_toggles_card(&palette, &events))
+                    .child(self.build_sliders_card(&palette, &events))
+                    .child(self.build_scroll_card(&palette, &events))
+                    .child(self.build_text_fields_card(&palette, &events))
+                    .child(self.build_selection_card(&palette, &events))
+                    .child(self.build_range_numeric_split_card(&palette, &events))
+                    .child(self.build_navigation_disclosure_card(&palette, &events))
+                    .child(self.build_feedback_status_card(&palette, &events))
+                    .child(self.build_data_display_card(&palette, &events))
+                    .child(self.build_overlays_card(&palette, &events)),
+            )
+            .padding(EdgeInsets::all(18.0))
+            .label("controls_palette_preview_card"),
+        );
 
         theme::section_card(
             "Standard Controls",
