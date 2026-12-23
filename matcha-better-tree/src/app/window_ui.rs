@@ -61,7 +61,6 @@ impl ReconcileHost for WindowedReconcile<'_> {
     ) -> Option<FrameEnv> {
         let entry = if let Some(entry) = self.windows.entry_for_node_mut(node) {
             spec.config.apply_updates(entry.window());
-            entry.window().request_redraw();
             entry.set_close_handler(spec.on_close_requested.clone());
             entry
         } else {
@@ -72,7 +71,6 @@ impl ReconcileHost for WindowedReconcile<'_> {
                     return None;
                 }
             };
-            window.request_redraw();
             self.windows
                 .register(node, window, spec.on_close_requested.clone())
         };
@@ -87,15 +85,6 @@ impl ReconcileHost for WindowedReconcile<'_> {
 
     fn remove_window(&mut self, node: NodeId) {
         self.windows.remove_node(node);
-    }
-
-    fn on_window_invalidated(&mut self, node: NodeId, dirty: Dirty) {
-        if !dirty.is_empty()
-            && let Some(entry) = self.windows.entry_for_node_mut(node)
-        {
-            entry.note_dirty(dirty);
-            entry.window().request_redraw();
-        }
     }
 }
 
@@ -209,7 +198,6 @@ impl WindowedUi {
         let entry = self.windows.entry_mut(id)?;
         let content = self.tree.window_content(entry.node());
         let (env, changed) = entry.begin_pass(frame_time);
-        let pending_dirty = entry.take_pending_dirty();
         let (platform, input) = entry.platform_and_input_mut();
         let mut summary = poll_subtree(
             &mut self.tree,
@@ -220,7 +208,6 @@ impl WindowedUi {
             &mut self.shared,
             input,
         );
-        summary.dirty |= pending_dirty;
         if changed.contains(EnvMask::VIEWPORT_SIZE)
             && self.tree.is_subtree_resized(content, env.bounds())
         {
@@ -235,7 +222,6 @@ impl WindowedUi {
             return false;
         };
         let (content, env) = prepare_content(&mut self.tree, entry, frame_time);
-        entry.clear_pending_dirty(Dirty::LAYOUT);
         layout_subtree(
             &mut self.tree,
             content,
@@ -267,7 +253,6 @@ impl WindowedUi {
             entry.platform(),
             &mut self.shared,
         )?;
-        entry.clear_pending_dirty(Dirty::RENDER);
         Ok(Some(scene))
     }
 

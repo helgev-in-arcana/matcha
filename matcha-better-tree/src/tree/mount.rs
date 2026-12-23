@@ -28,6 +28,8 @@ pub struct ChildLink<P> {
 
 struct Mounted<W: Widget> {
     widget: W,
+    // Only Provide nodes allocate storage for an inherited value.
+    provided: Option<Box<ProvidedValue>>,
     children: Vec<ChildLink<<W::V as View>::ChildData>>,
     // Indices into children in ascending z-order. Empty when declaration order already matches.
     z_order: Vec<usize>,
@@ -48,6 +50,11 @@ pub struct BuiltBody {
     pub(super) kind: NodeKind,
     pub(super) phase: WidgetPhase,
     pub(super) body: Box<dyn AnyWidget>,
+}
+
+pub(crate) struct BodyUpdate {
+    pub dirty: Dirty,
+    pub changed_provider: Option<TypeId>,
 }
 
 pub trait AnyView: Any {
@@ -95,25 +102,21 @@ impl<V: View> AnyView for V {
         };
         let mut mounted = Mounted {
             widget,
+            provided: provided.map(Box::new),
             children,
             z_order: Vec::new(),
         };
         mounted.refresh_z_order();
-        let body: Box<dyn AnyWidget> = match provided {
-            Some(provided) => Box::new(MountedProvided {
-                inner: mounted,
-                provided,
-            }),
-            None => Box::new(mounted),
-        };
-        BuiltBody { kind, phase, body }
+        BuiltBody {
+            kind,
+            phase,
+            body: Box::new(mounted),
+        }
     }
 }
 
 pub trait AnyWidget: utils::MaybeSendSync {
-    fn provided_value(&self) -> Option<ProvidedValue> {
-        None
-    }
+    fn provided_value(&self) -> Option<ProvidedValue>;
     fn child_count(&self) -> usize;
     fn child_id(&self, index: usize) -> NodeId;
     fn child_id_at_z_order_index(&self, index: usize) -> NodeId;
@@ -124,7 +127,7 @@ pub trait AnyWidget: utils::MaybeSendSync {
         tree: &mut Tree,
         id: NodeId,
         rec: &mut ReconcileCtx<'_>,
-    ) -> Option<Dirty>;
+    ) -> Option<BodyUpdate>;
     fn preview_input(
         &mut self,
         bounds: Bounds,
@@ -165,6 +168,10 @@ impl dyn AnyWidget + '_ {
 }
 
 impl<W: Widget> AnyWidget for Mounted<W> {
+    fn provided_value(&self) -> Option<ProvidedValue> {
+        self.provided.as_deref().cloned()
+    }
+
     fn child_count(&self) -> usize {
         self.children.len()
     }
@@ -192,16 +199,34 @@ impl<W: Widget> AnyWidget for Mounted<W> {
         tree: &mut Tree,
         id: NodeId,
         rec: &mut ReconcileCtx<'_>,
-    ) -> Option<Dirty> {
+    ) -> Option<BodyUpdate> {
         let view = (view as &dyn Any).downcast_ref::<W::V>()?;
         let old_children = tree.child_candidates(self);
-        let mut result = self.widget.update(view, &mut rec.node_context(id));
-        let declaration = DeclContext::from_view(view, id, old_children);
-        if declaration.update_children(tree, rec, &mut self.children) {
-            result |= Dirty::LAYOUT;
+        let mut dirty = self.widget.update(view, &mut rec.node_context(id));
+        let mut declaration = DeclContext::from_view(view, id, old_children);
+        let mut changed_provider = None;
+        let layout_changed = if let Some(current) = self.provided.as_deref_mut() {
+            // A view can delegate to Provide::children conditionally. Keep the
+            // mounted scope for retiring children when that declaration disappears.
+            if let Some(next) = declaration.take_provided()
+                && !current.same_value(&next)
+            {
+                changed_provider = Some(next.type_id());
+                *current = next;
+            }
+            let mut child_rec = rec.with_provided(current.clone());
+            declaration.update_children(tree, &mut child_rec, &mut self.children)
+        } else {
+            declaration.update_children(tree, rec, &mut self.children)
+        };
+        if layout_changed {
+            dirty |= Dirty::LAYOUT;
         }
         self.refresh_z_order();
-        Some(result)
+        Some(BodyUpdate {
+            dirty,
+            changed_provider,
+        })
     }
 
     fn preview_input(
@@ -280,133 +305,5 @@ impl<W: Widget> AnyWidget for Mounted<W> {
 
     fn render(&self, bounds: Bounds, ctx: &mut Context) -> Draw {
         self.widget.render(bounds, ctx)
-    }
-}
-
-/// Retained body for a [`Provide`](crate::provide::Provide) node.
-///
-/// Kept as a separate `AnyWidget` wrapper so non-`Provide` nodes pay zero memory overhead
-/// while `MountedProvided` remains the single source of truth for the retained value.
-struct MountedProvided<W: Widget> {
-    inner: Mounted<W>,
-    provided: ProvidedValue,
-}
-
-impl<W: Widget> AnyWidget for MountedProvided<W> {
-    fn provided_value(&self) -> Option<ProvidedValue> {
-        Some(self.provided.clone())
-    }
-
-    fn child_count(&self) -> usize {
-        self.inner.child_count()
-    }
-
-    fn child_id(&self, index: usize) -> NodeId {
-        self.inner.child_id(index)
-    }
-
-    fn child_id_at_z_order_index(&self, index: usize) -> NodeId {
-        self.inner.child_id_at_z_order_index(index)
-    }
-
-    fn retain_children(&mut self, keep: &mut dyn FnMut(NodeId) -> bool) {
-        self.inner.retain_children(keep);
-    }
-
-    fn try_update(
-        &mut self,
-        view: &dyn AnyView,
-        tree: &mut Tree,
-        id: NodeId,
-        rec: &mut ReconcileCtx<'_>,
-    ) -> Option<Dirty> {
-        let view = (view as &dyn Any).downcast_ref::<W::V>()?;
-        let old_children = tree.child_candidates(&self.inner);
-        let mut result = self.inner.widget.update(view, &mut rec.node_context(id));
-        let mut declaration = DeclContext::from_view(view, id, old_children);
-        if let Some(new_provided) = declaration.take_provided()
-            && !self.provided.same_value(&new_provided)
-        {
-            self.provided = new_provided;
-        }
-        let mut child_rec = rec.with_provided(self.provided.clone());
-        if declaration.update_children(tree, &mut child_rec, &mut self.inner.children) {
-            result |= Dirty::LAYOUT;
-        }
-        self.inner.refresh_z_order();
-        Some(result)
-    }
-
-    fn preview_input(
-        &mut self,
-        bounds: Bounds,
-        event: &DeviceEvent,
-        ctx: &mut Context,
-    ) -> InputEffect {
-        self.inner.preview_input(bounds, event, ctx)
-    }
-
-    fn input(&mut self, bounds: Bounds, event: &DeviceEvent, ctx: &mut Context) -> InputEffect {
-        self.inner.input(bounds, event, ctx)
-    }
-
-    fn notify(&mut self, event: WidgetEvent, ctx: &mut Context) -> Dirty {
-        self.inner.notify(event, ctx)
-    }
-
-    fn poll(&mut self, info: PollInfo, ctx: &mut Context) -> PollEffect {
-        self.inner.poll(info, ctx)
-    }
-
-    fn hit_policy(&self) -> HitPolicy {
-        self.inner.hit_policy()
-    }
-
-    fn focus_policy(&self) -> FocusPolicy {
-        self.inner.focus_policy()
-    }
-
-    fn focus_scope(&self) -> FocusScope {
-        self.inner.focus_scope()
-    }
-
-    fn focus_handle(&self) -> Option<FocusHandle> {
-        self.inner.focus_handle()
-    }
-
-    fn cursor(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context) -> Option<CursorIcon> {
-        self.inner.cursor(bounds, ray, ctx)
-    }
-
-    fn ime(&self, bounds: Bounds, ctx: &mut Context) -> Option<ImeConfig> {
-        self.inner.ime(bounds, ctx)
-    }
-
-    fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context) -> bool {
-        self.inner.hit_test(bounds, ray, ctx)
-    }
-
-    fn measure(
-        &self,
-        constraints: Constraints,
-        tree: &mut Tree,
-        layout: &mut ChildGeometry,
-        ctx: &mut Context,
-    ) -> Measured {
-        self.inner.measure(constraints, tree, layout, ctx)
-    }
-
-    fn layout(
-        &mut self,
-        bounds: Bounds,
-        tree: &mut Tree,
-        layout: &mut ChildGeometry,
-        ctx: &mut Context,
-    ) -> LayoutEffect {
-        self.inner.layout(bounds, tree, layout, ctx)
-    }
-
-    fn render(&self, bounds: Bounds, ctx: &mut Context) -> Draw {
-        self.inner.render(bounds, ctx)
     }
 }

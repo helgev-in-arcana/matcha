@@ -16,19 +16,22 @@ bitflags::bitflags! {
     }
 }
 
-/// Compact, immutable cache dependencies combining frame environment reads and inherited types.
-///
-/// `inherited` is `None` when empty so caches that do not read inherited values incur zero
-/// heap allocation.
+/// Immutable dependencies of one cached measurement, layout, or draw.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct ReadDeps {
     env: EnvMask,
+    // The ANCHOR bit distinguishes reading None from never reading the anchor.
+    anchor: Option<Box<PositionBits>>,
     inherited: Option<Box<[TypeId]>>,
 }
 
 impl ReadDeps {
     pub fn env(&self) -> EnvMask {
         self.env
+    }
+
+    pub fn matches_anchor(&self, anchor: Option<PositionBits>) -> bool {
+        !self.env.contains(EnvMask::ANCHOR) || self.anchor.as_deref() == anchor.as_ref()
     }
 
     pub fn contains_inherited(&self, ty: TypeId) -> bool {
@@ -86,7 +89,7 @@ impl ReadRecorder {
         self.inherited.retain(|existing| *existing != ty);
     }
 
-    pub fn into_deps(mut self) -> ReadDeps {
+    pub fn into_deps(mut self, anchor: Option<PositionBits>) -> ReadDeps {
         let inherited = if self.inherited.is_empty() {
             None
         } else {
@@ -96,6 +99,9 @@ impl ReadRecorder {
         };
         ReadDeps {
             env: self.env,
+            anchor: anchor
+                .filter(|_| self.env.contains(EnvMask::ANCHOR))
+                .map(Box::new),
             inherited,
         }
     }
@@ -164,16 +170,14 @@ pub(crate) struct GeometryEnvironment {
     overridden: EnvMask,
     viewport_bits: [u32; 2],
     frame_time: Instant,
-    anchor_bits: Option<PositionBits>,
 }
 
 impl GeometryEnvironment {
-    pub fn from_env(env: FrameEnv, anchor: Option<Position>, overridden: EnvMask) -> Self {
+    pub fn from_env(env: FrameEnv, overridden: EnvMask) -> Self {
         Self {
             overridden,
             viewport_bits: env.viewport_size.map(f32::to_bits),
             frame_time: env.frame_time,
-            anchor_bits: anchor.map(PositionBits::from_position),
         }
     }
 
@@ -183,6 +187,30 @@ impl GeometryEnvironment {
         let local = (self.overridden | other.overridden) & dependencies;
         (!local.contains(EnvMask::VIEWPORT_SIZE) || self.viewport_bits == other.viewport_bits)
             && (!local.contains(EnvMask::FRAME_TIME) || self.frame_time == other.frame_time)
-            && (!dependencies.contains(EnvMask::ANCHOR) || self.anchor_bits == other.anchor_bits)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn anchor_cache_distinguishes_unread_absent_and_present() {
+        let anchor = PositionBits::from_position(Position::default());
+        let mut reads = ReadRecorder::default();
+        let unread = reads.clone().into_deps(Some(anchor));
+        assert!(unread.anchor.is_none());
+        assert!(unread.matches_anchor(None));
+        assert!(unread.matches_anchor(Some(anchor)));
+
+        reads.record_env(EnvMask::ANCHOR);
+        let absent = reads.clone().into_deps(None);
+        assert!(absent.anchor.is_none());
+        assert!(absent.matches_anchor(None));
+        assert!(!absent.matches_anchor(Some(anchor)));
+
+        let present = reads.into_deps(Some(anchor));
+        assert!(!present.matches_anchor(None));
+        assert!(present.matches_anchor(Some(anchor)));
     }
 }

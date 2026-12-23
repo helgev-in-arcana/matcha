@@ -7,7 +7,6 @@ use crate::context::Context;
 use crate::env::FrameEnv;
 use crate::provide::{InheritedScope, ProvidedValue};
 use crate::services::Services;
-use crate::widget::Dirty;
 use crate::window::config::WindowSpec;
 
 /// Host hooks supplied during reconciliation to handle window scopes and services.
@@ -26,9 +25,6 @@ pub(crate) trait ReconcileHost {
     fn leave_window(&mut self);
 
     fn remove_window(&mut self, node: NodeId);
-
-    /// Notify the host when an inherited context update invalidated caches inside a nested window.
-    fn on_window_invalidated(&mut self, _node: NodeId, _dirty: Dirty) {}
 }
 
 pub(crate) struct ReconcileCtx<'a> {

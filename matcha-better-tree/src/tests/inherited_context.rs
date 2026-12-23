@@ -14,7 +14,7 @@ use web_time::Instant;
 use super::*;
 use crate::app::window_ui::WindowedUi;
 use crate::layer::{Background, Overlay};
-use crate::provide::Provide;
+use crate::provide::{InheritedScope, Provide};
 use crate::window::Window;
 use crate::window::config::{Apply, WindowConfig};
 
@@ -275,6 +275,7 @@ impl Widget for FullProbeWidget {
 struct StackView<C: View> {
     key: Option<u64>,
     children: Vec<C>,
+    delegated: Option<Provide<NonCloneToken, C>>,
     measure_children_in_layout: bool,
     measure_calls: Arc<AtomicUsize>,
     layout_calls: Arc<AtomicUsize>,
@@ -287,6 +288,7 @@ impl<C: View> StackView<C> {
         Self {
             key: None,
             children,
+            delegated: None,
             measure_children_in_layout: true,
             measure_calls: Arc::new(AtomicUsize::new(0)),
             layout_calls: Arc::new(AtomicUsize::new(0)),
@@ -334,6 +336,9 @@ impl<C: View> View for StackView<C> {
     }
 
     fn children<'a>(&'a self, ctx: &mut DeclContext<'a>) {
+        if let Some(provider) = &self.delegated {
+            provider.children(ctx);
+        }
         for child in &self.children {
             ctx.child(child);
         }
@@ -701,6 +706,23 @@ fn selective_invalidation_isolates_measure_layout_render_and_non_readers() {
 }
 
 #[test]
+fn a_view_can_stop_delegating_its_children_to_provide() {
+    let mut tree = Tree::new();
+    let mut services = Services::new();
+    let env = FrameEnv::default();
+    let mut view = StackView::new(Vec::new());
+    let child = FullProbeView::new(Arc::default()).with_key(10);
+    view.delegated = Some(Provide::new(NonCloneToken(1), child));
+    tree.update(&view, env, &mut services);
+    let leaf = find_by_key(&tree, 10);
+
+    view.delegated = None;
+    tree.update(&view, env, &mut services);
+    let _ = poll::poll(&mut tree, env, &mut services);
+    assert!(tree.node_ref(leaf).is_none());
+}
+
+#[test]
 fn equal_value_and_shared_arc_trigger_zero_invalidation() {
     let log = Arc::new(Mutex::new(ProbeLog::default()));
     let mut tree = Tree::new();
@@ -725,6 +747,11 @@ fn equal_value_and_shared_arc_trigger_zero_invalidation() {
     );
     tree.update(&view_equal, env, &mut services);
     let leaf = find_by_key(&tree, 10);
+    let scope = InheritedScope::resolve_ancestors(&tree, leaf);
+    assert!(std::ptr::eq(
+        scope.get::<NonCloneToken>().unwrap(),
+        shared.as_ref()
+    ));
     let c = tree.node_ref(leaf).unwrap().caches();
     assert!(c.has_measure());
     assert!(c.has_layout());
@@ -917,31 +944,28 @@ fn replacing_or_removing_shadowing_provide_restores_outer_and_inserting_provide_
     );
 
     // Step 4: Replace Provide<NonCloneToken> at key=2 with Provide<OtherToken> adopting key=10.
-    let typed_a = Provide::new(
-        NonCloneToken(55),
+    // Use distinct caches to detect missing invalidation of either type.
+    let probe = || {
         FullProbeView::new(Arc::clone(&log))
             .with_key(10)
-            .reading(false, false, true)
-            .with_other_in_render(),
-    )
-    .with_key(2);
+            .reading(false, true, false)
+            .with_other_in_render()
+    };
+    let typed_a = Provide::new(NonCloneToken(55), probe()).with_key(2);
     tree.update(&typed_a, env, &mut services);
     layout::layout(&mut tree, Bounds::xy(200.0, 100.0), env, &mut services);
     render::render(&mut tree, env, &mut services).unwrap();
     let leaf_id = find_by_key(&tree, 10);
+    let cached = tree.node_ref(leaf_id).unwrap().caches();
+    assert!(cached.has_layout() && cached.has_render());
     log.lock().unwrap().stages.clear();
 
-    let typed_b = Provide::new(
-        OtherToken(9),
-        FullProbeView::new(Arc::clone(&log))
-            .with_key(10)
-            .reading(false, false, true)
-            .with_other_in_render(),
-    )
-    .with_key(2);
+    let typed_b = Provide::new(OtherToken(9), probe()).with_key(2);
     tree.update(&typed_b, env, &mut services);
     assert_eq!(find_by_key(&tree, 10), leaf_id);
-    assert!(!tree.node_ref(leaf_id).unwrap().caches().has_render());
+    let cached = tree.node_ref(leaf_id).unwrap().caches();
+    assert!(!cached.has_layout());
+    assert!(!cached.has_render());
     layout::layout(&mut tree, Bounds::xy(200.0, 100.0), env, &mut services);
     render::render(&mut tree, env, &mut services).unwrap();
     assert!(
@@ -949,7 +973,7 @@ fn replacing_or_removing_shadowing_provide_restores_outer_and_inserting_provide_
             .unwrap()
             .stages
             .iter()
-            .any(|&(s, v)| s == "render" && v.is_none())
+            .any(|&(s, v)| s == "layout" && v.is_none())
     );
 }
 
@@ -1178,7 +1202,7 @@ impl<A: View, B: View, C: View> Widget for ThreeWindowsWidget<A, B, C> {
 }
 
 #[test]
-fn provide_crosses_window_boundaries_invalidates_and_triggers_redraw_and_respects_shadowing() {
+fn provide_selectively_invalidates_across_window_boundaries_and_respects_shadowing() {
     let win_a_log = Arc::new(Mutex::new(ProbeLog::default()));
     let win_b_log = Arc::new(Mutex::new(ProbeLog::default()));
     let shadowed_log = Arc::new(Mutex::new(ProbeLog::default()));
@@ -1275,20 +1299,25 @@ fn provide_crosses_window_boundaries_invalidates_and_triggers_redraw_and_respect
             .any(|&(s, v)| s == "render" && v == Some(99))
     );
 
-    // Same root value -> zero invalidation, zero pending dirty.
+    // The same value preserves every window's cached draw.
     ui.try_update(&make_view(1, 99), now, &mut open).unwrap();
-    assert!(ui.poll_window(id_a, now).unwrap().dirty.is_empty());
-    assert!(ui.poll_window(id_b, now).unwrap().dirty.is_empty());
-    assert!(ui.poll_window(id_c, now).unwrap().dirty.is_empty());
+    let has_draw = |ui: &WindowedUi, key| {
+        let node = find_by_key(ui.tree(), key);
+        ui.tree().node_ref(node).unwrap().caches().has_render()
+    };
+    let assert_clean_poll = |ui: &mut WindowedUi| {
+        for id in [id_a, id_b, id_c] {
+            assert!(ui.poll_window(id, now).unwrap().dirty.is_empty());
+        }
+    };
+    assert_clean_poll(&mut ui);
+    assert!([10, 20, 30].into_iter().all(|key| has_draw(&ui, key)));
 
-    // Change root Provide(1 -> 2):
-    // - Window A caches invalidated, marked Dirty::LAYOUT | Dirty::RENDER, redraw requested.
-    // - Window B (non-reader) stays cached, zero pending dirty.
-    // - Window C (shadowed by inner Provide(99)) stays cached, zero pending dirty.
-    let redraws_a_before = event_loop.redraw_request_count(id_a).unwrap();
+    // A reads the outer value. B ignores it and C shadows it. App owns redraw requests.
+    let redraws = || [id_a, id_b, id_c].map(|id| event_loop.redraw_request_count(id).unwrap());
+    let before = redraws();
     ui.try_update(&make_view(2, 99), now, &mut open).unwrap();
-    let redraws_a_after = event_loop.redraw_request_count(id_a).unwrap();
-    assert!(redraws_a_after > redraws_a_before);
+    assert_eq!(redraws(), before);
 
     let caches_a = ui.tree().node_ref(find_by_key(ui.tree(), 10)).unwrap().caches();
     assert!(!caches_a.has_measure());
@@ -1303,12 +1332,7 @@ fn provide_crosses_window_boundaries_invalidates_and_triggers_redraw_and_respect
     assert!(caches_c.has_layout());
     assert!(caches_c.has_render());
 
-    assert_eq!(
-        ui.poll_window(id_a, now).unwrap().dirty,
-        Dirty::LAYOUT | Dirty::RENDER
-    );
-    assert!(ui.poll_window(id_b, now).unwrap().dirty.is_empty());
-    assert!(ui.poll_window(id_c, now).unwrap().dirty.is_empty());
+    assert_clean_poll(&mut ui);
 
     // Re-layout and re-render Window A; input/cursor/IME now see 2.
     ui.layout_window(id_a, now);
@@ -1326,18 +1350,12 @@ fn provide_crosses_window_boundaries_invalidates_and_triggers_redraw_and_respect
         })
     );
 
-    // Now change Window C's inner Provide(99 -> 42): ONLY Window C is invalidated & dirty!
+    // Only C reads the inner value, and only during rendering.
     ui.try_update(&make_view(2, 42), now, &mut open).unwrap();
-    assert!(ui.poll_window(id_a, now).unwrap().dirty.is_empty());
-    assert!(ui.poll_window(id_b, now).unwrap().dirty.is_empty());
-    assert_eq!(ui.poll_window(id_c, now).unwrap().dirty, Dirty::RENDER);
-    assert!(
-        !ui.tree()
-            .node_ref(find_by_key(ui.tree(), 30))
-            .unwrap()
-            .caches()
-            .has_render()
-    );
+    assert_clean_poll(&mut ui);
+    assert!(has_draw(&ui, 10));
+    assert!(has_draw(&ui, 20));
+    assert!(!has_draw(&ui, 30));
     ui.render_window(id_c, now).unwrap();
     assert!(
         shadowed_log
@@ -1455,6 +1473,8 @@ fn app_root_provide_updates_window_descendants_end_to_end() {
     adapter.init(Box::new(proxy.clone()), &event_loop);
     adapter.create_surface(&event_loop);
     let win_id = event_loop.created_window_ids()[0];
+    let redraws = || event_loop.redraw_request_count(win_id).unwrap();
+    assert_eq!(redraws(), 1);
     adapter.render(win_id);
 
     assert_eq!(log.lock().unwrap().layout_calls, 1);
@@ -1468,10 +1488,12 @@ fn app_root_provide_updates_window_descendants_end_to_end() {
     );
 
     // Same token update -> cached layout & render stay valid!
+    let before = redraws();
     handle.lock().unwrap().as_ref().unwrap().request();
     for cmd in proxy.drain_commands() {
         adapter.ui_command(&event_loop, cmd);
     }
+    assert_eq!(redraws(), before + 1);
     adapter.render(win_id);
     assert_eq!(log.lock().unwrap().layout_calls, 1);
     assert_eq!(log.lock().unwrap().render_calls, 1);
@@ -1479,12 +1501,12 @@ fn app_root_provide_updates_window_descendants_end_to_end() {
     // Distinct token (1 -> 2) -> root Provide invalidates window caches and triggers redraw!
     token.store(2, Ordering::Relaxed);
     log.lock().unwrap().stages.clear();
-    let redraws_before = event_loop.redraw_request_count(win_id).unwrap();
+    let before = redraws();
     handle.lock().unwrap().as_ref().unwrap().request();
     for cmd in proxy.drain_commands() {
         adapter.ui_command(&event_loop, cmd);
     }
-    assert!(event_loop.redraw_request_count(win_id).unwrap() > redraws_before);
+    assert_eq!(redraws(), before + 1);
     adapter.render(win_id);
     assert_eq!(log.lock().unwrap().layout_calls, 2);
     assert_eq!(log.lock().unwrap().render_calls, 2);

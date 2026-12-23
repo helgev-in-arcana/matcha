@@ -275,96 +275,37 @@ impl FocusState {
         request: PendingFocusRequest,
         ctx: &mut Context,
     ) -> Dirty {
-        match request {
-            PendingFocusRequest::Request(node_id) => {
-                if let Some(path) = resolve_focus_target_or_delegate(tree, root, node_id) {
-                    self.set_target(
-                        tree,
-                        root,
-                        Some(path),
-                        FocusReason::Programmatic,
-                        TargetTransition::Voluntary,
-                        ctx,
-                    )
-                } else {
-                    Dirty::empty()
-                }
+        use PendingFocusRequest as Focus;
+
+        let target = match request {
+            Focus::Release { caller }
+            | Focus::Transfer { caller, .. }
+            | Focus::TransferHandle { caller, .. }
+                if !self.holds_focus(tree, root, caller) =>
+            {
+                return Dirty::empty();
             }
-            PendingFocusRequest::RequestWithin(container) => {
-                if let Some(path) = resolve_focus_within(tree, root, container) {
-                    self.set_target(
-                        tree,
-                        root,
-                        Some(path),
-                        FocusReason::Programmatic,
-                        TargetTransition::Voluntary,
-                        ctx,
-                    )
-                } else {
-                    Dirty::empty()
-                }
+            Focus::Request(node) | Focus::Transfer { target: node, .. } => {
+                resolve_focus_target_or_delegate(tree, root, node)
             }
-            PendingFocusRequest::RequestHandle(handle) => {
-                if let Some(path) = resolve_focus_for_handle(tree, root, handle) {
-                    self.set_target(
-                        tree,
-                        root,
-                        Some(path),
-                        FocusReason::Programmatic,
-                        TargetTransition::Voluntary,
-                        ctx,
-                    )
-                } else {
-                    Dirty::empty()
-                }
+            Focus::RequestHandle(handle) | Focus::TransferHandle { handle, .. } => {
+                resolve_focus_for_handle(tree, root, handle)
             }
-            PendingFocusRequest::Release { caller } => {
-                if self.holds_focus(tree, root, caller) {
-                    self.set_target(
-                        tree,
-                        root,
-                        None,
-                        FocusReason::Programmatic,
-                        TargetTransition::Voluntary,
-                        ctx,
-                    )
-                } else {
-                    Dirty::empty()
-                }
-            }
-            PendingFocusRequest::Transfer { caller, target } => {
-                if self.holds_focus(tree, root, caller)
-                    && let Some(path) = resolve_focus_target_or_delegate(tree, root, target)
-                {
-                    self.set_target(
-                        tree,
-                        root,
-                        Some(path),
-                        FocusReason::Programmatic,
-                        TargetTransition::Voluntary,
-                        ctx,
-                    )
-                } else {
-                    Dirty::empty()
-                }
-            }
-            PendingFocusRequest::TransferHandle { caller, handle } => {
-                if self.holds_focus(tree, root, caller)
-                    && let Some(path) = resolve_focus_for_handle(tree, root, handle)
-                {
-                    self.set_target(
-                        tree,
-                        root,
-                        Some(path),
-                        FocusReason::Programmatic,
-                        TargetTransition::Voluntary,
-                        ctx,
-                    )
-                } else {
-                    Dirty::empty()
-                }
-            }
+            Focus::RequestWithin(container) => resolve_focus_within(tree, root, container),
+            Focus::Release { .. } => None,
+        };
+        // A failed lookup must leave the current focus intact.
+        if target.is_none() && !matches!(request, Focus::Release { .. }) {
+            return Dirty::empty();
         }
+        self.set_target(
+            tree,
+            root,
+            target,
+            FocusReason::Programmatic,
+            TargetTransition::Voluntary,
+            ctx,
+        )
     }
 
     /// Auto-focus the deepest focusable (or delegating) node along `hit_path` (or clear on miss).

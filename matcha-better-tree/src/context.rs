@@ -109,6 +109,17 @@ impl<'a> Context<'a> {
         self
     }
 
+    pub(crate) fn with_child_scope<R>(
+        &mut self,
+        provided: Option<ProvidedValue>,
+        visit: impl FnOnce(&mut Context<'_>) -> R,
+    ) -> R {
+        match provided {
+            Some(value) => visit(&mut self.reborrow().with_provided(value)),
+            None => visit(self),
+        }
+    }
+
     pub(crate) fn inherited_scope(&self) -> &InheritedScope {
         &self.inherited
     }
@@ -202,12 +213,11 @@ impl<'a> Context<'a> {
     }
 
     pub(crate) fn geometry_environment(&self) -> GeometryEnvironment {
-        GeometryEnvironment::from_env(self.env, self.anchor, self.overrides)
+        GeometryEnvironment::from_env(self.env, self.overrides)
     }
 
     pub(crate) fn with_anchor(mut self, anchor: Option<Position>) -> Self {
         self.anchor = anchor;
-        self.overrides.insert(EnvMask::ANCHOR);
         self
     }
 
@@ -250,13 +260,14 @@ impl Context<'_> {
 
     // --- Inherited Values ---
 
-    /// Read the nearest enclosing [`Provide`](crate::provide::Provide) value of type `T`,
+    /// Borrow the nearest enclosing [`Provide`](crate::provide::Provide) value of type `T`,
     /// or `None` if no logical ancestor provides `T`.
     ///
+    /// Copy or clone the value if it must outlive the borrow of this context.
     /// Records a dependency on `T` for the active callback (`measure`, `layout`, or `render`)
     /// so future updates to the enclosing `Provide<T, _>` selectively invalidate this cache.
     #[must_use]
-    pub fn inherited<T: utils::MaybeSendSync + 'static>(&mut self) -> Option<Arc<T>> {
+    pub fn inherited<T: utils::MaybeSendSync + 'static>(&mut self) -> Option<&T> {
         self.record_inherited_read(TypeId::of::<T>());
         self.inherited.get::<T>()
     }

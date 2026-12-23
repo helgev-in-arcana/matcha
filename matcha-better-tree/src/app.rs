@@ -151,11 +151,16 @@ impl<M: Model + utils::MaybeSendSync + 'static> App<M> {
         event_loop.set_control_flow(flow);
     }
 
-    fn attach_surfaces(&mut self) {
+    fn attach_surfaces(&mut self, view_updated: bool) {
         let presentation = &self.presentation;
         self.ui.for_each_window_mut(|window| {
-            if let Err(error) = presentation.attach(window) {
+            let needs_redraw = presentation.attach(window).unwrap_or_else(|error| {
                 log::error!("Attaching surface for {:?}: {error}", window.id());
+                false
+            });
+            // Reconciliation can change paint order without invalidating any local draw.
+            if view_updated || needs_redraw {
+                window.request_redraw();
             }
         });
         self.ui.sync_all_platforms();
@@ -178,8 +183,8 @@ impl<M: Model + utils::MaybeSendSync + 'static> Application for App<M> {
         let resuming = self.active_schedule.is_none();
         self.active_schedule.get_or_insert_default();
         // On resume the OS can accept mounts again, including ones that failed on an earlier pass.
-        self.update_view(event_loop, resuming);
-        self.attach_surfaces();
+        let view_updated = self.update_view(event_loop, resuming);
+        self.attach_surfaces(view_updated);
     }
 
     fn destroy_surface(&mut self, event_loop: &impl EventLoop) {
@@ -269,7 +274,7 @@ impl<M: Model + utils::MaybeSendSync + 'static> Application for App<M> {
     fn ui_command(&mut self, event_loop: &impl EventLoop, (): ()) {
         // During suspension the pending request is consumed by the next create_surface.
         if self.active_schedule.is_some() && self.update_view(event_loop, false) {
-            self.attach_surfaces();
+            self.attach_surfaces(true);
         }
     }
 

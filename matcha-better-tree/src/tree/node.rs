@@ -220,9 +220,9 @@ impl UiNode {
         self.placement = Some(Placement::new(position, self.placement));
     }
 
-    pub fn has_current_layout(&self) -> bool {
+    pub fn current_placement(&self) -> Option<Placement> {
         self.placement
-            .is_some_and(|placement| self.caches.has_layout_for(placement.bounds()))
+            .filter(|placement| self.caches.has_layout_for(placement.bounds()))
     }
 
     pub fn caches(&self) -> &NodeCaches {

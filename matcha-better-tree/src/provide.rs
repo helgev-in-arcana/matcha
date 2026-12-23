@@ -58,7 +58,6 @@ impl ProvidedValue {
 }
 
 struct InheritedEntry {
-    ty: TypeId,
     value: Arc<DynProvided>,
     parent: Option<Arc<InheritedEntry>>,
 }
@@ -77,7 +76,6 @@ impl InheritedScope {
 
     pub fn push(&self, provided: ProvidedValue) -> Self {
         Self(Some(Arc::new(InheritedEntry {
-            ty: provided.ty,
             value: provided.value,
             parent: self.0.clone(),
         })))
@@ -90,12 +88,11 @@ impl InheritedScope {
         }
     }
 
-    pub fn get<T: utils::MaybeSendSync + 'static>(&self) -> Option<Arc<T>> {
-        let target = TypeId::of::<T>();
+    pub fn get<T: utils::MaybeSendSync + 'static>(&self) -> Option<&T> {
         let mut current = self.0.as_deref();
         while let Some(entry) = current {
-            if entry.ty == target {
-                return Arc::clone(&entry.value).downcast::<T>().ok();
+            if let Some(value) = entry.value.downcast_ref::<T>() {
+                return Some(value);
             }
             current = entry.parent.as_deref();
         }

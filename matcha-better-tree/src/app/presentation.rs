@@ -37,12 +37,13 @@ impl Presentation {
         &self.surface_config
     }
 
-    pub fn attach(&self, window: &mut Window) -> Result<(), WindowError> {
-        if !window.has_surface() {
-            window.create_surface(&self.instance, &self.device)?;
-            window.request_redraw();
+    /// Return whether the window needs an initial frame, including on headless backends.
+    pub fn attach(&self, window: &mut Window) -> Result<bool, WindowError> {
+        if window.has_surface() {
+            return Ok(false);
         }
-        Ok(())
+        window.create_surface(&self.instance, &self.device)?;
+        Ok(true)
     }
 
     pub fn reconfigure_surface(&self, window: &Window) {

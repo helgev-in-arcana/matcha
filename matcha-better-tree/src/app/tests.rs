@@ -347,6 +347,26 @@ fn widget_input_batches_messages_and_updates_the_mounted_widget() {
 }
 
 #[test]
+fn surface_creation_and_resume_request_one_redraw_per_window() {
+    let (counter, _observed) = Counter::new();
+    let event_loop = HeadlessEventLoop::new();
+    let mut adapter = Adapter::new(App::new(counter, noop_gpu()));
+    adapter.init(Box::new(HeadlessEventLoopProxy::new()), &event_loop);
+    adapter.create_surface(&event_loop);
+    let id = event_loop.created_window_ids()[0];
+    let redraws = || event_loop.redraw_request_count(id);
+    assert_eq!(redraws(), Some(1));
+
+    adapter.destroy_surface(&event_loop);
+    adapter.create_surface(&event_loop);
+    assert_eq!(redraws(), Some(2));
+
+    // Headless windows stay surfaceless, so attachment alone also needs a frame.
+    adapter.create_surface(&event_loop);
+    assert_eq!(redraws(), Some(3));
+}
+
+#[test]
 fn a_recreated_native_window_has_a_fresh_input_route_and_viewport() {
     let (counter, _observed) = Counter::new();
     let event_loop = HeadlessEventLoop::new();

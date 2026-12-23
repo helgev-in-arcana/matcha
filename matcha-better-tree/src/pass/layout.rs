@@ -19,6 +19,24 @@ pub(crate) struct ChildGeometry {
 }
 
 impl ChildGeometry {
+    /// Include reads from child geometry, except for values supplied inside this subtree.
+    fn observe<R>(
+        ctx: &mut Context,
+        provided: Option<ProvidedValue>,
+        callback: impl FnOnce(&mut Self, &mut Context<'_>) -> R,
+    ) -> (R, ReadRecorder) {
+        let provided_ty = provided.as_ref().map(ProvidedValue::type_id);
+        let mut geometry = Self::default();
+        let (result, mut reads) = ctx.with_child_scope(provided, |ctx| {
+            ctx.observe_reads(|ctx| callback(&mut geometry, ctx))
+        });
+        reads.merge_recorder(&geometry.dependencies);
+        if let Some(ty) = provided_ty {
+            reads.remove_inherited(ty);
+        }
+        (result, reads)
+    }
+
     pub fn measure(
         &mut self,
         tree: &mut Tree,
@@ -28,28 +46,20 @@ impl ChildGeometry {
     ) -> Measured {
         let node = tree.node_ref(id).expect("live measured node");
         let env = ctx.geometry_environment();
-        if let Some((measured, dependencies)) = node.caches().cached_measure(constraints, &env) {
+        let anchor = ctx.anchor_bits();
+        if let Some((measured, dependencies)) =
+            node.caches().cached_measure(constraints, &env, anchor)
+        {
             self.dependencies.merge_deps(dependencies);
             return measured;
         }
 
-        let mut geometry = ChildGeometry::default();
-        let ((measured, provided_ty), mut reads) = tree.with_body(id, |tree, body| {
-            let provided = body.provided_value();
-            let provided_ty = provided.as_ref().map(ProvidedValue::type_id);
-            let (measured, reads) = if let Some(provided) = provided {
-                let mut scoped = ctx.reborrow().with_provided(provided);
-                scoped.observe_reads(|ctx| body.measure(constraints, tree, &mut geometry, ctx))
-            } else {
-                ctx.observe_reads(|ctx| body.measure(constraints, tree, &mut geometry, ctx))
-            };
-            ((measured, provided_ty), reads)
+        let (measured, reads) = tree.with_body(id, |tree, body| {
+            Self::observe(ctx, body.provided_value(), |geometry, ctx| {
+                body.measure(constraints, tree, geometry, ctx)
+            })
         });
-        reads.merge_recorder(&geometry.dependencies);
-        if let Some(ty) = provided_ty {
-            reads.remove_inherited(ty);
-        }
-        let dependencies = reads.into_deps();
+        let dependencies = reads.into_deps(anchor);
         self.dependencies.merge_deps(&dependencies);
         let node = tree
             .node_ref_mut(id)
@@ -176,6 +186,10 @@ fn collect_direct_portals(
         });
         return;
     }
+    let children = node.body().child_ids();
+    if children.len() == 0 {
+        return;
+    }
     let child_inherited = inherited.push_if_provided(node.provided_value());
     let (world, self_anchor) = match node.placement() {
         Some(placement) => {
@@ -188,7 +202,7 @@ fn collect_direct_portals(
         }
         None => (parent_world, None),
     };
-    for child in node.body().child_ids() {
+    for child in children {
         collect_direct_portals(tree, child, world, self_anchor, &child_inherited, out);
     }
 }
@@ -257,30 +271,20 @@ fn layout_node(
 
     // Movement changes placement but does not invalidate the children's local layout.
     let env = ctx.geometry_environment();
-    if let Some(dependencies) = node.caches().cached_layout(position.bounds, &env) {
+    let anchor = ctx.anchor_bits();
+    if let Some(dependencies) = node.caches().cached_layout(position.bounds, &env, anchor) {
         if let Some(out) = deps_out {
             out.merge_deps(dependencies);
         }
         return;
     }
 
-    let mut geometry = ChildGeometry::default();
-    let ((result, provided_ty), mut reads) = tree.with_body_mut(id, |tree, body| {
-        let provided = body.provided_value();
-        let provided_ty = provided.as_ref().map(ProvidedValue::type_id);
-        let (result, reads) = if let Some(provided) = provided {
-            let mut scoped = ctx.reborrow().with_provided(provided);
-            scoped.observe_reads(|ctx| body.layout(position.bounds, tree, &mut geometry, ctx))
-        } else {
-            ctx.observe_reads(|ctx| body.layout(position.bounds, tree, &mut geometry, ctx))
-        };
-        ((result, provided_ty), reads)
+    let (result, reads) = tree.with_body_mut(id, |tree, body| {
+        ChildGeometry::observe(ctx, body.provided_value(), |geometry, ctx| {
+            body.layout(position.bounds, tree, geometry, ctx)
+        })
     });
-    reads.merge_recorder(&geometry.dependencies);
-    if let Some(ty) = provided_ty {
-        reads.remove_inherited(ty);
-    }
-    let dependencies = reads.into_deps();
+    let dependencies = reads.into_deps(anchor);
     if let Some(out) = deps_out {
         out.merge_deps(&dependencies);
     }

@@ -366,23 +366,21 @@ impl Tree {
         let was_window = node.is_window();
         let was_detached_layer = node.is_detached_layer();
         let mut body = node.take_body();
-        let old_provided = body.provided_value();
         if let Some(result) = body.try_update(view, self, id, rec) {
-            let new_provided = body.provided_value();
             let node = self.node_ref_mut(id).expect("live update node");
             node.revive_if_needed(rec.can_poll());
             node.set_identity(view.label(), view.ui_key());
             node.restore_body(body);
-            node.caches_mut().invalidate(result);
-            if let (Some(old), Some(new)) = (old_provided, new_provided)
-                && !old.same_value(&new)
-            {
-                self.invalidate_inherited_from(id, new.type_id(), rec.host());
+            node.caches_mut().invalidate(result.dirty);
+            if let Some(ty) = result.changed_provider {
+                self.invalidate_inherited_from(id, ty);
             }
             // A native window's or detached layer portal's content cannot affect its logical parent's size.
             Reconciled {
                 node: id,
-                layout_changed: result.contains(Dirty::LAYOUT) && !was_window && !was_detached_layer,
+                layout_changed: result.dirty.contains(Dirty::LAYOUT)
+                    && !was_window
+                    && !was_detached_layer,
             }
         } else {
             if was_window {
@@ -401,6 +399,7 @@ impl Tree {
                 }
             });
             let had_old_children = !old_children.is_empty();
+            let old_provided = body.provided_value();
             drop(body);
             // Release the old slot and reserve it immediately so the replacement reuses
             // the same slot with generation + 1, invalidating stale external NodeIds.
@@ -415,18 +414,18 @@ impl Tree {
                 (Some(old), Some(new)) => {
                     if old.type_id() == new.type_id() {
                         if !old.same_value(&new) {
-                            self.invalidate_inherited_from(new_id, new.type_id(), rec.host());
+                            self.invalidate_inherited_from(new_id, new.type_id());
                         }
                     } else {
-                        self.invalidate_inherited_from(new_id, old.type_id(), rec.host());
-                        self.invalidate_inherited_from(new_id, new.type_id(), rec.host());
+                        self.invalidate_inherited_from(new_id, old.type_id());
+                        self.invalidate_inherited_from(new_id, new.type_id());
                     }
                 }
                 (Some(old), None) => {
-                    self.invalidate_inherited_from(new_id, old.type_id(), rec.host());
+                    self.invalidate_inherited_from(new_id, old.type_id());
                 }
                 (None, Some(new)) if had_old_children => {
-                    self.invalidate_inherited_from(new_id, new.type_id(), rec.host());
+                    self.invalidate_inherited_from(new_id, new.type_id());
                 }
                 (None, Some(_)) | (None, None) => {}
             }

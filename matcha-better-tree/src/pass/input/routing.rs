@@ -118,35 +118,27 @@ fn hit_path_from_leaf(
     let mut scoped = ctx.unobserved();
     let placement = node.placement()?;
     let ray = placement.local_ray(ray)?;
-    let policy = node.body().hit_policy();
+    let body = node.body();
+    let policy = body.hit_policy();
 
-    if policy.clips_children() && !node.body().hit_test(placement.bounds(), ray, &mut scoped) {
+    if policy.clips_children() && !body.hit_test(placement.bounds(), ray, &mut scoped) {
         return None;
     }
 
-    let body = node.body();
-    if let Some(provided) = body.provided_value() {
-        let mut child_ctx = scoped.reborrow().with_provided(provided);
-        for index in (0..body.child_count()).rev() {
+    let hit = scoped.with_child_scope(body.provided_value(), |ctx| {
+        (0..body.child_count()).rev().find_map(|index| {
             let child = body.child_id_at_z_order_index(index);
-            if let Some(mut path) = hit_path_from_leaf(tree, child, ray, &mut child_ctx) {
-                path.push(id);
-                return Some(path);
-            }
-        }
-    } else {
-        for index in (0..body.child_count()).rev() {
-            let child = body.child_id_at_z_order_index(index);
-            if let Some(mut path) = hit_path_from_leaf(tree, child, ray, &mut scoped) {
-                path.push(id);
-                return Some(path);
-            }
-        }
+            hit_path_from_leaf(tree, child, ray, ctx)
+        })
+    });
+    if let Some(mut path) = hit {
+        path.push(id);
+        return Some(path);
     }
 
     // A clipping widget already tested this point before visiting its children.
     (policy.hits_self()
-        && (policy.clips_children() || node.body().hit_test(placement.bounds(), ray, &mut scoped)))
+        && (policy.clips_children() || body.hit_test(placement.bounds(), ray, &mut scoped)))
     .then(|| vec![id])
 }
 

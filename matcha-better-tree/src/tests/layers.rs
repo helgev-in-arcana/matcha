@@ -605,6 +605,7 @@ fn detached_portals_are_excluded_from_parent_layout_children_and_cache_invalidat
         seen_child_counts: Arc::clone(&counts),
         layout_calls: Arc::clone(&root_layouts),
         poll_events: Arc::clone(&root_polls),
+        render_calls: Arc::clone(&root.render_calls),
         ..LayeredHostView::new(0)
             .with_child(LayeredHostView::new(1).with_bounds(20.0, 20.0))
             .with_keyed_overlay(100, LayeredHostView::new(10).with_bounds(50.0, 50.0))
@@ -613,16 +614,19 @@ fn detached_portals_are_excluded_from_parent_layout_children_and_cache_invalidat
             .with_child(LayeredHostView::new(2).with_bounds(20.0, 20.0))
     };
     tree.update(&root_with_extra, env, &mut services);
-    // Newly added overlay has not been laid out yet -> LayoutRequired.
+    // An unplaced overlay must prevent even an uncached root from drawing.
+    tree.clear_caches(Dirty::RENDER);
     assert!(matches!(
         render::render(&mut tree, env, &mut services),
         Err(RenderError::LayoutRequired)
     ));
+    assert_eq!(root.render_calls.load(Ordering::Relaxed), 1);
     let _ = poll::poll(&mut tree, env, &mut services);
     assert_eq!(root_polls.lock().unwrap().last(), Some(&(WidgetPhase::Active, false)));
 
     layout::layout(&mut tree, Bounds::xy(200.0, 200.0), env, &mut services);
     render::render(&mut tree, env, &mut services).unwrap();
+    assert_eq!(root.render_calls.load(Ordering::Relaxed), 2);
     // Parent's own layout remained cached despite adding a detached Overlay child!
     assert_eq!(root_layouts.load(Ordering::Relaxed), 1);
 }

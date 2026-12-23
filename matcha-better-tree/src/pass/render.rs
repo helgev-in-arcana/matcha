@@ -63,17 +63,9 @@ pub(crate) fn render_subtree(
     platform: &PlatformState,
     services: &mut SharedServices,
 ) -> Result<Scene, RenderError> {
-    check_render_layout(tree, root)?;
     let root_inherited = InheritedScope::resolve_ancestors(tree, root);
     let mut portals = RenderPortals::default();
-    collect_render_portals(
-        tree,
-        root,
-        Matrix4::identity(),
-        None,
-        &root_inherited,
-        &mut portals,
-    );
+    validate_layout_and_collect_portals(tree, root, None, &root_inherited, &mut portals)?;
 
     let mut scene = Scene::default();
     scene.phases.push(Phase::default());
@@ -111,19 +103,17 @@ pub(crate) fn render_subtree(
     Ok(scene)
 }
 
-fn collect_render_portals(
+// Validate the entire window before the first draw callback, including detached content.
+fn validate_layout_and_collect_portals(
     tree: &Tree,
     id: NodeId,
-    parent_world: Matrix4<f32>,
     parent_anchor: Option<Position>,
     inherited: &InheritedScope,
     out: &mut RenderPortals,
-) {
-    let Some(node) = tree.node_ref(id) else {
-        return;
-    };
+) -> Result<(), RenderError> {
+    let node = tree.node_ref(id).expect("live render tree");
     if !node.is_participating() || node.is_window() {
-        return;
+        return Ok(());
     }
     if let Some(layer) = node.detached_layer() {
         let entry = PortalRender {
@@ -137,25 +127,27 @@ fn collect_render_portals(
         }
         // Portal content starts at window identity; nested portals compose from there.
         for child in node.body().child_ids() {
-            collect_render_portals(tree, child, Matrix4::identity(), None, inherited, out);
+            validate_layout_and_collect_portals(tree, child, None, inherited, out)?;
         }
-        return;
+        return Ok(());
+    }
+    let placement = node
+        .current_placement()
+        .ok_or(RenderError::LayoutRequired)?;
+    let children = node.body().child_ids();
+    if children.len() == 0 {
+        return Ok(());
     }
     let child_inherited = inherited.push_if_provided(node.provided_value());
-    let (world, self_anchor) = match node.placement() {
-        Some(placement) => {
-            let world = parent_world * placement.affine();
-            let anchor = Position {
-                bounds: placement.bounds(),
-                affine: world,
-            };
-            (world, Some(anchor))
-        }
-        None => (parent_world, None),
+    let parent_world = parent_anchor.map_or_else(Matrix4::identity, |anchor| anchor.affine);
+    let anchor = Position {
+        bounds: placement.bounds(),
+        affine: parent_world * placement.affine(),
     };
-    for child in node.body().child_ids() {
-        collect_render_portals(tree, child, world, self_anchor, &child_inherited, out);
+    for child in children {
+        validate_layout_and_collect_portals(tree, child, Some(anchor), &child_inherited, out)?;
     }
+    Ok(())
 }
 
 fn render_portal(
@@ -192,21 +184,6 @@ fn render_portal(
     Ok(())
 }
 
-fn check_render_layout(tree: &Tree, id: NodeId) -> Result<(), RenderError> {
-    let node = tree.node_ref(id).expect("live render tree");
-    if node.is_window() || !node.is_participating() {
-        return Ok(());
-    }
-    // Detached layer wrappers are never placed by their logical parent; validate their contents.
-    if !node.is_detached_layer() && !node.has_current_layout() {
-        return Err(RenderError::LayoutRequired);
-    }
-    for child in node.body().child_ids() {
-        check_render_layout(tree, child)?;
-    }
-    Ok(())
-}
-
 fn render_node(
     tree: &mut Tree,
     id: NodeId,
@@ -228,7 +205,7 @@ fn render_node(
 
         let draw = node.cached_or_render(placement.bounds(), anchor_bits, |widget, bounds| {
             let (draw, reads) = ctx.observe_reads(|ctx| widget.render(bounds, ctx));
-            resources::manage(draw).map(|draw| (draw, reads.into_deps()))
+            resources::manage(draw).map(|draw| (draw, reads.into_deps(anchor_bits)))
         })?;
 
         let subtree_mask = append_draw(scene, draw, world, parent_mask)?;
@@ -236,17 +213,7 @@ fn render_node(
     };
     // Render callbacks cannot change topology. Copy one ID after each short borrow
     // instead of allocating a snapshot of the children for every rendered node.
-    if let Some(provided) = provided {
-        let mut child_ctx = ctx.reborrow().with_provided(provided);
-        for index in 0..child_count {
-            let child = tree
-                .node_ref(id)
-                .expect("live render tree")
-                .body()
-                .child_id_at_z_order_index(index);
-            render_node(tree, child, world, subtree_mask, &mut child_ctx, scene)?;
-        }
-    } else {
+    ctx.with_child_scope(provided, |ctx| {
         for index in 0..child_count {
             let child = tree
                 .node_ref(id)
@@ -255,8 +222,8 @@ fn render_node(
                 .child_id_at_z_order_index(index);
             render_node(tree, child, world, subtree_mask, ctx, scene)?;
         }
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 fn append_draw(

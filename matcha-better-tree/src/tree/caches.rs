@@ -36,36 +36,16 @@ struct GeometryInputs<T> {
 }
 
 impl<T: PartialEq> GeometryInputs<T> {
-    fn matches(&self, input: T, env: &GeometryEnvironment) -> bool {
-        self.input == input && self.env.matches(env, self.reads.env())
+    fn matches(&self, input: T, env: &GeometryEnvironment, anchor: Option<PositionBits>) -> bool {
+        self.input == input
+            && self.env.matches(env, self.reads.env())
+            && self.reads.matches_anchor(anchor)
     }
 }
 
 struct CachedRender {
     draw: Draw,
     reads: ReadDeps,
-    /// Present iff `reads.env().contains(EnvMask::ANCHOR)` so non-anchored renders allocate nothing.
-    anchor: Option<Box<Option<PositionBits>>>,
-}
-
-impl CachedRender {
-    fn new(draw: Draw, reads: ReadDeps, anchor_bits: Option<PositionBits>) -> Self {
-        let anchor = reads
-            .env()
-            .contains(EnvMask::ANCHOR)
-            .then(|| Box::new(anchor_bits));
-        Self {
-            draw,
-            reads,
-            anchor,
-        }
-    }
-
-    fn matches_anchor(&self, anchor_bits: Option<PositionBits>) -> bool {
-        self.anchor
-            .as_deref()
-            .is_none_or(|cached| *cached == anchor_bits)
-    }
 }
 
 #[derive(Default)]
@@ -80,10 +60,11 @@ impl NodeCaches {
         &self,
         constraints: Constraints,
         env: &GeometryEnvironment,
+        anchor: Option<PositionBits>,
     ) -> Option<(Measured, &ReadDeps)> {
         let (inputs, measured) = self.measure.as_ref()?;
         inputs
-            .matches(constraints, env)
+            .matches(constraints, env, anchor)
             .then_some((*measured, &inputs.reads))
     }
 
@@ -102,9 +83,14 @@ impl NodeCaches {
         self.measure = Some((inputs, measured));
     }
 
-    pub fn cached_layout(&self, bounds: Bounds, env: &GeometryEnvironment) -> Option<&ReadDeps> {
+    pub fn cached_layout(
+        &self,
+        bounds: Bounds,
+        env: &GeometryEnvironment,
+        anchor: Option<PositionBits>,
+    ) -> Option<&ReadDeps> {
         let inputs = self.layout.as_ref()?;
-        inputs.matches(bounds, env).then_some(&inputs.reads)
+        inputs.matches(bounds, env, anchor).then_some(&inputs.reads)
     }
 
     pub fn store_layout(
@@ -138,7 +124,7 @@ impl NodeCaches {
         if self
             .render
             .as_ref()
-            .is_some_and(|cached| !cached.matches_anchor(anchor_bits))
+            .is_some_and(|cached| !cached.reads.matches_anchor(anchor_bits))
         {
             self.render = None;
         }
@@ -146,7 +132,7 @@ impl NodeCaches {
             Some(cached) => cached,
             empty @ None => {
                 let (draw, reads) = render()?;
-                empty.insert(CachedRender::new(draw, reads, anchor_bits))
+                empty.insert(CachedRender { draw, reads })
             }
         };
         Ok(&cached.draw)
