@@ -739,10 +739,8 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
-    use matcha_better_tree::pass::{input, layout, poll, render};
-    use matcha_better_tree::services::Services;
-    use matcha_better_tree::tree::Tree;
     use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
     use matcha_window::event::device_event::{
         Code, DeviceEventData, DeviceEventState, ElementState, Key, KeyInput, KeyboardState,
@@ -754,13 +752,7 @@ mod tests {
     use crate::layout::{Align, Empty, SizedBox, Stack, column};
     use crate::metrics::Alignment;
 
-    fn click_at(
-        tree: &mut Tree,
-        state: &mut DeviceEventState,
-        pos: [f32; 2],
-        env: FrameEnv,
-        services: &mut Services,
-    ) {
+    fn click_at(ui: &mut StandaloneUi, state: &mut DeviceEventState, pos: [f32; 2], env: FrameEnv) {
         let moved = state
             .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
                 event: Some(MouseInput::Moved { position: pos }),
@@ -769,7 +761,7 @@ mod tests {
                 dragging_from_middle: None,
             }))
             .expect("moved");
-        let _ = input::input(tree, &moved, env, services);
+        let _ = ui.input(&moved, env);
 
         let pressed = state
             .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
@@ -782,7 +774,7 @@ mod tests {
                 dragging_from_middle: None,
             }))
             .expect("pressed");
-        let _ = input::input(tree, &pressed, env, services);
+        let _ = ui.input(&pressed, env);
 
         let released = state
             .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
@@ -795,7 +787,7 @@ mod tests {
                 dragging_from_middle: None,
             }))
             .expect("released");
-        let _ = input::input(tree, &released, env, services);
+        let _ = ui.input(&released, env);
     }
 
     fn key_escape(modifiers: Modifiers) -> DeviceEvent {
@@ -816,8 +808,7 @@ mod tests {
     fn popover_open_closed_toggle_mounts_and_unmounts_overlay() {
         let viewport = Bounds::xy(400.0, 300.0);
         let env = FrameEnv::default().with_viewport_size([viewport.x, viewport.y]);
-        let mut services = Services::new();
-        let mut tree = Tree::new();
+        let mut ui = StandaloneUi::new();
 
         let closed = Popover::new(
             false,
@@ -829,10 +820,10 @@ mod tests {
         assert_eq!(View::key(&closed), Some(7));
         assert_eq!(View::label(&closed), Some("options-popover"));
 
-        tree.update(&closed, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, viewport, env, &mut services);
-        let scene_closed = render::render(&mut tree, env, &mut services).expect("render closed");
+        ui.update(&closed, env);
+        let _ = ui.poll(env);
+        ui.layout(viewport, env);
+        let scene_closed = ui.render(env).expect("render closed");
         assert!(scene_closed.phases[0].objects.is_empty());
 
         let opened = Popover::new(
@@ -840,21 +831,20 @@ mod tests {
             SizedBox::fixed(80.0, 30.0, Empty::new()),
             SizedBox::fixed(120.0, 60.0, Empty::new()),
         );
-        tree.update(&opened, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, viewport, env, &mut services);
-        let scene_open = render::render(&mut tree, env, &mut services).expect("render open");
+        ui.update(&opened, env);
+        let _ = ui.poll(env);
+        ui.layout(viewport, env);
+        let scene_open = ui.render(env).expect("render open");
         assert!(
             !scene_open.phases[0].objects.is_empty(),
             "open popover should render panel surface"
         );
 
         // Toggle back to closed -> overlay unmounts.
-        tree.update(&closed, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, viewport, env, &mut services);
-        let scene_reclosed =
-            render::render(&mut tree, env, &mut services).expect("render reclosed");
+        ui.update(&closed, env);
+        let _ = ui.poll(env);
+        ui.layout(viewport, env);
+        let scene_reclosed = ui.render(env).expect("render reclosed");
         assert!(scene_reclosed.phases[0].objects.is_empty());
     }
 
@@ -892,15 +882,14 @@ mod tests {
                 None,
             );
 
-        let mut services = Services::new();
-        let mut tree = Tree::new();
+        let mut ui = StandaloneUi::new();
         let mut event_state = DeviceEventState::default();
-        tree.update(&root, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, viewport, env, &mut services);
+        ui.update(&root, env);
+        let _ = ui.poll(env);
+        ui.layout(viewport, env);
 
         // Click on the background button outside the popover panel -> dismisses without hitting background button.
-        click_at(&mut tree, &mut event_state, [270.0, 32.0], env, &mut services);
+        click_at(&mut ui, &mut event_state, [270.0, 32.0], env);
         assert_eq!(dismissals.load(Ordering::Relaxed), 1);
         assert_eq!(bg_clicks.load(Ordering::Relaxed), 0);
     }
@@ -940,14 +929,13 @@ mod tests {
                 None,
             );
 
-        let mut services = Services::new();
-        let mut tree = Tree::new();
+        let mut ui = StandaloneUi::new();
         let mut event_state = DeviceEventState::default();
-        tree.update(&root, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, viewport, env, &mut services);
+        ui.update(&root, env);
+        let _ = ui.poll(env);
+        ui.layout(viewport, env);
 
-        click_at(&mut tree, &mut event_state, [270.0, 32.0], env, &mut services);
+        click_at(&mut ui, &mut event_state, [270.0, 32.0], env);
         assert_eq!(dismissals.load(Ordering::Relaxed), 0);
         assert_eq!(bg_clicks.load(Ordering::Relaxed), 1);
     }
@@ -983,20 +971,19 @@ mod tests {
             ),
         );
 
-        let mut services = Services::new();
-        let mut tree = Tree::new();
+        let mut ui = StandaloneUi::new();
         let mut event_state = DeviceEventState::default();
-        tree.update(&root, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, viewport, env, &mut services);
+        ui.update(&root, env);
+        let _ = ui.poll(env);
+        ui.layout(viewport, env);
 
         // Click on the panel padding (inside panel, outside button) -> no dismiss.
-        click_at(&mut tree, &mut event_state, [24.0, 60.0], env, &mut services);
+        click_at(&mut ui, &mut event_state, [24.0, 60.0], env);
         assert_eq!(dismissals.load(Ordering::Relaxed), 0);
         assert_eq!(content_clicks.load(Ordering::Relaxed), 0);
 
         // Click on the button inside content -> fires button callback, does NOT dismiss.
-        click_at(&mut tree, &mut event_state, [55.0, 80.0], env, &mut services);
+        click_at(&mut ui, &mut event_state, [55.0, 80.0], env);
         assert_eq!(content_clicks.load(Ordering::Relaxed), 1);
         assert_eq!(dismissals.load(Ordering::Relaxed), 0);
     }
@@ -1017,23 +1004,22 @@ mod tests {
             dismissals_c.fetch_add(1, Ordering::Relaxed);
         });
 
-        let mut services = Services::new();
-        let mut tree = Tree::new();
-        tree.update(&view, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, viewport, env, &mut services);
+        let mut ui = StandaloneUi::new();
+        ui.update(&view, env);
+        let _ = ui.poll(env);
+        ui.layout(viewport, env);
         // Sync pending focus requested in `PopoverBackdrop::build()`.
-        let _ = input::sync_input_state(&mut tree, env, &mut services);
+        let _ = ui.sync_input_state(env);
 
         // Command-modified Escape must pass through without dismissing.
         for mods in [Modifiers::CONTROL, Modifiers::ALT, Modifiers::META] {
-            let eff = input::input(&mut tree, &key_escape(mods), env, &mut services);
+            let eff = ui.input(&key_escape(mods), env);
             assert_eq!(eff.propagation, Propagation::Continue);
         }
         assert_eq!(dismissals.load(Ordering::Relaxed), 0);
 
         // Unmodified Escape dismisses and stops propagation.
-        let eff = input::input(&mut tree, &key_escape(Modifiers::empty()), env, &mut services);
+        let eff = ui.input(&key_escape(Modifiers::empty()), env);
         assert_eq!(eff.propagation, Propagation::Stop);
         assert_eq!(dismissals.load(Ordering::Relaxed), 1);
 
@@ -1049,13 +1035,12 @@ mod tests {
         .on_dismiss(move || {
             dismissals2_c.fetch_add(1, Ordering::Relaxed);
         });
-        let mut services2 = Services::new();
-        let mut tree2 = Tree::new();
-        tree2.update(&view2, env, &mut services2);
-        let _ = poll::poll(&mut tree2, env, &mut services2);
-        layout::layout(&mut tree2, viewport, env, &mut services2);
-        let _ = input::sync_input_state(&mut tree2, env, &mut services2);
-        let eff2 = input::input(&mut tree2, &key_escape(Modifiers::empty()), env, &mut services2);
+        let mut ui2 = StandaloneUi::new();
+        ui2.update(&view2, env);
+        let _ = ui2.poll(env);
+        ui2.layout(viewport, env);
+        let _ = ui2.sync_input_state(env);
+        let eff2 = ui2.input(&key_escape(Modifiers::empty()), env);
         assert_eq!(eff2.propagation, Propagation::Continue);
         assert_eq!(dismissals2.load(Ordering::Relaxed), 0);
     }
@@ -1089,22 +1074,21 @@ mod tests {
             .state(state.clone())
         };
 
-        let mut services = Services::new();
-        let mut tree = Tree::new();
+        let mut ui = StandaloneUi::new();
         let view = build_tree_view(&scroll_state);
-        tree.update(&view, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, viewport, env, &mut services);
-        let scene0 = render::render(&mut tree, env, &mut services).expect("render 0");
+        ui.update(&view, env);
+        let _ = ui.poll(env);
+        ui.layout(viewport, env);
+        let scene0 = ui.render(env).expect("render 0");
         // Popover panel at y = 120 + 30 + 6 = 156.
         let y0 = scene0.phases[0].objects[0].transform[(1, 3)];
         assert!((y0 - 156.0).abs() < 1e-3, "expected initial y=156, got {y0}");
 
         // Scroll down by 50px; on the very next poll+layout pass the popover moves up by 50px (0-frame lag).
         scroll_state.set_offset(ScrollOffset::new(0.0, 50.0));
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, viewport, env, &mut services);
-        let scene1 = render::render(&mut tree, env, &mut services).expect("render 1");
+        let _ = ui.poll(env);
+        ui.layout(viewport, env);
+        let scene1 = ui.render(env).expect("render 1");
         let y1 = scene1.phases[0].objects[0].transform[(1, 3)];
         assert!(
             (y1 - 106.0).abs() < 1e-3,
@@ -1139,30 +1123,23 @@ mod tests {
     }
 
     fn press_key(
-        tree: &mut Tree,
+        ui: &mut StandaloneUi,
         logical_key: Key,
         modifiers: Modifiers,
         env: FrameEnv,
-        services: &mut Services,
     ) -> InputEffect {
         let down = key_event(logical_key.clone(), ElementState::Pressed(1), modifiers);
-        let eff = input::input(tree, &down, env, services);
+        let eff = ui.input(&down, env);
         let up = key_event(logical_key, ElementState::Released(1), modifiers);
-        let _ = input::input(tree, &up, env, services);
+        let _ = ui.input(&up, env);
         eff
     }
 
-    fn update_and_sync<V: View>(
-        tree: &mut Tree,
-        view: &V,
-        viewport: Bounds,
-        env: FrameEnv,
-        services: &mut Services,
-    ) {
-        tree.update(view, env, services);
-        let _ = poll::poll(tree, env, services);
-        layout::layout(tree, viewport, env, services);
-        let _ = input::sync_input_state(tree, env, services);
+    fn update_and_sync<V: View>(ui: &mut StandaloneUi, view: &V, viewport: Bounds, env: FrameEnv) {
+        ui.update(view, env);
+        let _ = ui.poll(env);
+        ui.layout(viewport, env);
+        let _ = ui.sync_input_state(env);
     }
 
     #[test]
@@ -1209,27 +1186,46 @@ mod tests {
                 None,
             );
 
-        let mut services = Services::new();
-        let mut tree = Tree::new();
-        update_and_sync(&mut tree, &root, viewport, env, &mut services);
+        let mut ui = StandaloneUi::new();
+        update_and_sync(&mut ui, &root, viewport, env);
 
         // Initial focus lands on the first TabStop ("Action 1") inside the popover.
-        let _ = press_key(&mut tree, Key::Named(NamedKey::Enter), Modifiers::empty(), env, &mut services);
+        let _ = press_key(
+            &mut ui,
+            Key::Named(NamedKey::Enter),
+            Modifiers::empty(),
+            env,
+        );
         assert_eq!(action1_clicks.load(Ordering::Relaxed), 1);
 
         // Tab -> "Action 2"
-        let _ = press_key(&mut tree, Key::Named(NamedKey::Tab), Modifiers::empty(), env, &mut services);
-        let _ = press_key(&mut tree, Key::Named(NamedKey::Enter), Modifiers::empty(), env, &mut services);
+        let _ = press_key(&mut ui, Key::Named(NamedKey::Tab), Modifiers::empty(), env);
+        let _ = press_key(
+            &mut ui,
+            Key::Named(NamedKey::Enter),
+            Modifiers::empty(),
+            env,
+        );
         assert_eq!(action2_clicks.load(Ordering::Relaxed), 1);
 
         // Tab wraps back to "Action 1" (trapped; never escapes to Trigger or Background).
-        let _ = press_key(&mut tree, Key::Named(NamedKey::Tab), Modifiers::empty(), env, &mut services);
-        let _ = press_key(&mut tree, Key::Named(NamedKey::Enter), Modifiers::empty(), env, &mut services);
+        let _ = press_key(&mut ui, Key::Named(NamedKey::Tab), Modifiers::empty(), env);
+        let _ = press_key(
+            &mut ui,
+            Key::Named(NamedKey::Enter),
+            Modifiers::empty(),
+            env,
+        );
         assert_eq!(action1_clicks.load(Ordering::Relaxed), 2);
 
         // Shift+Tab wraps back to "Action 2".
-        let _ = press_key(&mut tree, Key::Named(NamedKey::Tab), Modifiers::SHIFT, env, &mut services);
-        let _ = press_key(&mut tree, Key::Named(NamedKey::Enter), Modifiers::empty(), env, &mut services);
+        let _ = press_key(&mut ui, Key::Named(NamedKey::Tab), Modifiers::SHIFT, env);
+        let _ = press_key(
+            &mut ui,
+            Key::Named(NamedKey::Enter),
+            Modifiers::empty(),
+            env,
+        );
         assert_eq!(action2_clicks.load(Ordering::Relaxed), 2);
         assert_eq!(bg_clicks.load(Ordering::Relaxed), 0);
         assert_eq!(trigger_clicks.load(Ordering::Relaxed), 0);
@@ -1267,44 +1263,68 @@ mod tests {
             )
         };
 
-        let mut services = Services::new();
-        let mut tree = Tree::new();
+        let mut ui = StandaloneUi::new();
         let mut event_state = DeviceEventState::default();
-        update_and_sync(&mut tree, &build(false), viewport, env, &mut services);
+        update_and_sync(&mut ui, &build(false), viewport, env);
 
         // Focus trigger via pointer click.
-        click_at(&mut tree, &mut event_state, [45.0, 35.0], env, &mut services);
+        click_at(&mut ui, &mut event_state, [45.0, 35.0], env);
         assert_eq!(trigger_clicks.load(Ordering::Relaxed), 1);
 
         // 1. Escape -> dismisses and restores focus to Trigger.
-        update_and_sync(&mut tree, &build(true), viewport, env, &mut services);
-        let _ = press_key(&mut tree, Key::Named(NamedKey::Enter), Modifiers::empty(), env, &mut services);
+        update_and_sync(&mut ui, &build(true), viewport, env);
+        let _ = press_key(
+            &mut ui,
+            Key::Named(NamedKey::Enter),
+            Modifiers::empty(),
+            env,
+        );
         assert_eq!(inside_clicks.load(Ordering::Relaxed), 1);
 
-        let esc = input::input(&mut tree, &key_escape(Modifiers::empty()), env, &mut services);
+        let esc = ui.input(&key_escape(Modifiers::empty()), env);
         assert_eq!(esc.propagation, Propagation::Stop);
         assert_eq!(dismissals.load(Ordering::Relaxed), 1);
-        update_and_sync(&mut tree, &build(false), viewport, env, &mut services);
+        update_and_sync(&mut ui, &build(false), viewport, env);
 
-        let _ = press_key(&mut tree, Key::Named(NamedKey::Enter), Modifiers::empty(), env, &mut services);
+        let _ = press_key(
+            &mut ui,
+            Key::Named(NamedKey::Enter),
+            Modifiers::empty(),
+            env,
+        );
         assert_eq!(trigger_clicks.load(Ordering::Relaxed), 2);
 
         // 2. Backdrop (outside) click -> dismisses and restores focus to Trigger.
-        update_and_sync(&mut tree, &build(true), viewport, env, &mut services);
-        click_at(&mut tree, &mut event_state, [350.0, 250.0], env, &mut services);
+        update_and_sync(&mut ui, &build(true), viewport, env);
+        click_at(&mut ui, &mut event_state, [350.0, 250.0], env);
         assert_eq!(dismissals.load(Ordering::Relaxed), 2);
-        update_and_sync(&mut tree, &build(false), viewport, env, &mut services);
+        update_and_sync(&mut ui, &build(false), viewport, env);
 
-        let _ = press_key(&mut tree, Key::Named(NamedKey::Enter), Modifiers::empty(), env, &mut services);
+        let _ = press_key(
+            &mut ui,
+            Key::Named(NamedKey::Enter),
+            Modifiers::empty(),
+            env,
+        );
         assert_eq!(trigger_clicks.load(Ordering::Relaxed), 3);
 
         // 3. Programmatic close while focus is inside -> restores focus to Trigger.
-        update_and_sync(&mut tree, &build(true), viewport, env, &mut services);
-        let _ = press_key(&mut tree, Key::Named(NamedKey::Enter), Modifiers::empty(), env, &mut services);
+        update_and_sync(&mut ui, &build(true), viewport, env);
+        let _ = press_key(
+            &mut ui,
+            Key::Named(NamedKey::Enter),
+            Modifiers::empty(),
+            env,
+        );
         assert_eq!(inside_clicks.load(Ordering::Relaxed), 2);
-        update_and_sync(&mut tree, &build(false), viewport, env, &mut services);
+        update_and_sync(&mut ui, &build(false), viewport, env);
 
-        let _ = press_key(&mut tree, Key::Named(NamedKey::Enter), Modifiers::empty(), env, &mut services);
+        let _ = press_key(
+            &mut ui,
+            Key::Named(NamedKey::Enter),
+            Modifiers::empty(),
+            env,
+        );
         assert_eq!(trigger_clicks.load(Ordering::Relaxed), 4);
     }
 
@@ -1346,21 +1366,25 @@ mod tests {
                 )
         };
 
-        let mut services = Services::new();
-        let mut tree = Tree::new();
+        let mut ui = StandaloneUi::new();
         let mut event_state = DeviceEventState::default();
-        update_and_sync(&mut tree, &build_click_out(false), viewport, env, &mut services);
+        update_and_sync(&mut ui, &build_click_out(false), viewport, env);
 
         // Focus trigger -> open popover -> click External button -> close popover.
-        click_at(&mut tree, &mut event_state, [45.0, 35.0], env, &mut services);
+        click_at(&mut ui, &mut event_state, [45.0, 35.0], env);
         assert_eq!(trigger_clicks.load(Ordering::Relaxed), 1);
 
-        update_and_sync(&mut tree, &build_click_out(true), viewport, env, &mut services);
-        click_at(&mut tree, &mut event_state, [270.0, 32.0], env, &mut services);
+        update_and_sync(&mut ui, &build_click_out(true), viewport, env);
+        click_at(&mut ui, &mut event_state, [270.0, 32.0], env);
         assert_eq!(external_clicks.load(Ordering::Relaxed), 1);
 
-        update_and_sync(&mut tree, &build_click_out(false), viewport, env, &mut services);
-        let _ = press_key(&mut tree, Key::Named(NamedKey::Enter), Modifiers::empty(), env, &mut services);
+        update_and_sync(&mut ui, &build_click_out(false), viewport, env);
+        let _ = press_key(
+            &mut ui,
+            Key::Named(NamedKey::Enter),
+            Modifiers::empty(),
+            env,
+        );
         assert_eq!(
             external_clicks.load(Ordering::Relaxed),
             2,
@@ -1398,21 +1422,25 @@ mod tests {
                 )
         };
 
-        let mut services2 = Services::new();
-        let mut tree2 = Tree::new();
+        let mut ui2 = StandaloneUi::new();
         let mut event_state2 = DeviceEventState::default();
-        update_and_sync(&mut tree2, &build_tab_out(false), viewport, env, &mut services2);
+        update_and_sync(&mut ui2, &build_tab_out(false), viewport, env);
 
-        click_at(&mut tree2, &mut event_state2, [45.0, 35.0], env, &mut services2);
+        click_at(&mut ui2, &mut event_state2, [45.0, 35.0], env);
         assert_eq!(trigger_clicks.load(Ordering::Relaxed), 2);
 
-        update_and_sync(&mut tree2, &build_tab_out(true), viewport, env, &mut services2);
+        update_and_sync(&mut ui2, &build_tab_out(true), viewport, env);
         // Declaration order of TabStops: Trigger -> Inside (via Overlay under Popover) -> External.
         // Initial focus is on Inside; pressing Tab with `trap_focus(false)` moves to External!
-        let _ = press_key(&mut tree2, Key::Named(NamedKey::Tab), Modifiers::empty(), env, &mut services2);
-        update_and_sync(&mut tree2, &build_tab_out(false), viewport, env, &mut services2);
+        let _ = press_key(&mut ui2, Key::Named(NamedKey::Tab), Modifiers::empty(), env);
+        update_and_sync(&mut ui2, &build_tab_out(false), viewport, env);
 
-        let _ = press_key(&mut tree2, Key::Named(NamedKey::Enter), Modifiers::empty(), env, &mut services2);
+        let _ = press_key(
+            &mut ui2,
+            Key::Named(NamedKey::Enter),
+            Modifiers::empty(),
+            env,
+        );
         assert_eq!(
             external_clicks.load(Ordering::Relaxed),
             3,
@@ -1435,7 +1463,6 @@ mod tests {
 
         let viewport = Bounds::xy(400.0, 300.0);
         let env = FrameEnv::default().with_viewport_size([viewport.x, viewport.y]);
-        let mut services = Services::new();
         let dark = ControlPalette::dark();
         let light = ControlPalette::light();
         let probe = ControlPalette {
@@ -1462,16 +1489,15 @@ mod tests {
             )
         };
 
-        let mut tree = Tree::new();
-        update_and_sync(&mut tree, &make(dark), viewport, env, &mut services);
-        let dark_tex = scene_textures(&render::render(&mut tree, env, &mut services).expect("dark"));
+        let mut ui = StandaloneUi::new();
+        update_and_sync(&mut ui, &make(dark), viewport, env);
+        let dark_tex = scene_textures(&ui.render(env).expect("dark"));
         // 2 panels * (fill + border) = 4 paint objects.
         assert_eq!(dark_tex.len(), 4);
 
         // Live switch Dark -> Light while both nested Popover overlays are OPEN!
-        update_and_sync(&mut tree, &make(light), viewport, env, &mut services);
-        let light_tex =
-            scene_textures(&render::render(&mut tree, env, &mut services).expect("light"));
+        update_and_sync(&mut ui, &make(light), viewport, env);
+        let light_tex = scene_textures(&ui.render(env).expect("light"));
         assert_eq!(light_tex.len(), 4);
         assert!(
             dark_tex.iter().zip(&light_tex).all(|(a, b)| a != b),
@@ -1479,9 +1505,8 @@ mod tests {
         );
 
         // Transparent surface + border probe empties both outer and nested panels.
-        update_and_sync(&mut tree, &make(probe), viewport, env, &mut services);
-        let probe_tex =
-            scene_textures(&render::render(&mut tree, env, &mut services).expect("probe"));
+        update_and_sync(&mut ui, &make(probe), viewport, env);
+        let probe_tex = scene_textures(&ui.render(env).expect("probe"));
         assert!(probe_tex.is_empty());
 
         // Explicit .palette(&dark) inside Provide(probe) keeps both fill + border and never re-renders.
@@ -1496,15 +1521,13 @@ mod tests {
                 .palette(&dark),
             )
         };
-        let mut exp_tree = Tree::new();
-        update_and_sync(&mut exp_tree, &make_explicit(probe), viewport, env, &mut services);
-        let tex1 =
-            scene_textures(&render::render(&mut exp_tree, env, &mut services).expect("exp 1"));
+        let mut exp_ui = StandaloneUi::new();
+        update_and_sync(&mut exp_ui, &make_explicit(probe), viewport, env);
+        let tex1 = scene_textures(&exp_ui.render(env).expect("exp 1"));
         assert_eq!(tex1.len(), 2);
 
-        update_and_sync(&mut exp_tree, &make_explicit(light), viewport, env, &mut services);
-        let tex2 =
-            scene_textures(&render::render(&mut exp_tree, env, &mut services).expect("exp 2"));
+        update_and_sync(&mut exp_ui, &make_explicit(light), viewport, env);
+        let tex2 = scene_textures(&exp_ui.render(env).expect("exp 2"));
         assert_eq!(tex1, tex2);
     }
 }

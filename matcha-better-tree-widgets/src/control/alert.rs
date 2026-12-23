@@ -1339,10 +1339,8 @@ mod tests {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
-    use matcha_better_tree::pass::{input, layout, poll, render};
-    use matcha_better_tree::services::Services;
-    use matcha_better_tree::tree::Tree;
     use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
     use matcha_window::event::device_event::{
         Code, DeviceEventData, DeviceEventState, ElementState, Key, KeyInput, KeyboardState,
@@ -1423,23 +1421,21 @@ mod tests {
         }
     }
 
-    fn setup_tree<V: View>(view: &V, bounds: Bounds) -> (Tree, Services, FrameEnv) {
+    fn setup_ui<V: View>(view: &V, bounds: Bounds) -> (StandaloneUi, FrameEnv) {
         let env = FrameEnv::default();
-        let mut services = Services::new();
-        let mut tree = Tree::new();
-        tree.update(view, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, bounds, env, &mut services);
-        let _ = input::sync_input_state(&mut tree, env, &mut services);
-        (tree, services, env)
+        let mut ui = StandaloneUi::new();
+        ui.update(view, env);
+        let _ = ui.poll(env);
+        ui.layout(bounds, env);
+        let _ = ui.sync_input_state(env);
+        (ui, env)
     }
 
     fn click_at(
         device: &mut DeviceEventState,
-        tree: &mut Tree,
+        ui: &mut StandaloneUi,
         pos: [f32; 2],
         env: FrameEnv,
-        services: &mut Services,
     ) {
         let moved = device
             .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
@@ -1449,7 +1445,7 @@ mod tests {
                 event: Some(MouseInput::Moved { position: pos }),
             }))
             .expect("move event");
-        let _ = input::input(tree, &moved, env, services);
+        let _ = ui.input(&moved, env);
 
         for state in [ElementState::Pressed(0), ElementState::Released(0)] {
             let ev = device
@@ -1463,7 +1459,7 @@ mod tests {
                     }),
                 }))
                 .expect("click event");
-            let _ = input::input(tree, &ev, env, services);
+            let _ = ui.input(&ev, env);
         }
     }
 
@@ -1539,11 +1535,10 @@ mod tests {
             .child(Empty::new().sized_px(360.0, 800.0));
 
         let env = FrameEnv::default();
-        let mut services = Services::new();
-        let mut tree = Tree::new();
-        tree.update(&page, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, Bounds::xy(360.0, 1000.0), env, &mut services);
+        let mut ui = StandaloneUi::new();
+        ui.update(&page, env);
+        let _ = ui.poll(env);
+        ui.layout(Bounds::xy(360.0, 1000.0), env);
 
         let m = observed.lock().expect("probe lock").expect("measured");
         assert!(m.preferred.y > 0.0 && m.preferred.y < 150.0, "height must stay intrinsic, got {}", m.preferred.y);
@@ -1557,8 +1552,8 @@ mod tests {
             AlertVariant::Danger,
         ] {
             let v = Alert::titled("Status", "Details").variant(variant);
-            let (mut vtree, mut vservices, venv) = setup_tree(&v, Bounds::xy(320.0, 68.0));
-            let scene = render::render(&mut vtree, venv, &mut vservices).expect("render variant");
+            let (mut vui, venv) = setup_ui(&v, Bounds::xy(320.0, 68.0));
+            let scene = vui.render(venv).expect("render variant");
             // Background + clipped accent stripe + border + icon backdrop + icon glyph(s) + text
             assert!(scene.phases[0].objects.len() >= 5);
             assert!(scene.phases[0].objects[1].mask.is_some());
@@ -1576,34 +1571,34 @@ mod tests {
             });
 
         let bounds = Bounds::xy(320.0, 68.0);
-        let (mut tree, mut services, env) = setup_tree(&alert, bounds);
+        let (mut ui, env) = setup_ui(&alert, bounds);
         let mut device = DeviceEventState::default();
 
         // Dismiss button is at top-right: x = 320 - 14 - 22 = 284..306, y = 12..34 -> center (295, 23).
-        click_at(&mut device, &mut tree, [40.0, 23.0], env, &mut services);
+        click_at(&mut device, &mut ui, [40.0, 23.0], env);
         assert_eq!(dismissed.load(Ordering::Relaxed), 0);
 
-        click_at(&mut device, &mut tree, [295.0, 23.0], env, &mut services);
-        assert_eq!(services.cursor_icon(), CursorIcon::Pointer);
+        click_at(&mut device, &mut ui, [295.0, 23.0], env);
+        assert_eq!(ui.cursor_icon(), CursorIcon::Pointer);
         assert_eq!(dismissed.load(Ordering::Relaxed), 1);
 
         // Keyboard focus via Tab -> Enter and Space dismiss, while Alt+Enter passes through.
         let tab = key_event(Key::Named(NamedKey::Tab), ElementState::Pressed(1), Modifiers::empty());
-        let _ = input::input(&mut tree, &tab, env, &mut services);
+        let _ = ui.input(&tab, env);
 
         let alt_enter = key_event(Key::Named(NamedKey::Enter), ElementState::Pressed(1), Modifiers::ALT);
-        let _ = input::input(&mut tree, &alt_enter, env, &mut services);
+        let _ = ui.input(&alt_enter, env);
         assert_eq!(dismissed.load(Ordering::Relaxed), 1);
 
         let enter = key_event(Key::Named(NamedKey::Enter), ElementState::Pressed(1), Modifiers::empty());
-        let _ = input::input(&mut tree, &enter, env, &mut services);
+        let _ = ui.input(&enter, env);
         assert_eq!(dismissed.load(Ordering::Relaxed), 2);
 
         let space_down = key_event(Key::Character(" ".into()), ElementState::Pressed(1), Modifiers::empty());
-        let _ = input::input(&mut tree, &space_down, env, &mut services);
+        let _ = ui.input(&space_down, env);
         assert_eq!(dismissed.load(Ordering::Relaxed), 2);
         let space_up = key_event(Key::Character(" ".into()), ElementState::Released(1), Modifiers::empty());
-        let _ = input::input(&mut tree, &space_up, env, &mut services);
+        let _ = ui.input(&space_up, env);
         assert_eq!(dismissed.load(Ordering::Relaxed), 3);
     }
 
@@ -1612,7 +1607,6 @@ mod tests {
         use matcha_better_tree::provide::Provide;
 
         let env = FrameEnv::default();
-        let mut services = Services::new();
         let bounds = Bounds::xy(320.0, 72.0);
 
         let mut accentless = ControlPalette::light();
@@ -1621,16 +1615,16 @@ mod tests {
         // Inherited Alert updates banner, accent stripe, title, and message live Dark -> Light.
         let alert = Alert::titled("Heads up", "Theme switched cleanly.")
             .variant(AlertVariant::Warning);
-        let mut tree = Tree::new();
-        tree.update(&Provide::new(ControlPalette::dark(), alert.clone()), env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, bounds, env, &mut services);
-        let dark_scene = render::render(&mut tree, env, &mut services).expect("dark");
+        let mut ui = StandaloneUi::new();
+        ui.update(&Provide::new(ControlPalette::dark(), alert.clone()), env);
+        let _ = ui.poll(env);
+        ui.layout(bounds, env);
+        let dark_scene = ui.render(env).expect("dark");
         let dark_count = dark_scene.phases[0].objects.len();
 
-        tree.update(&Provide::new(ControlPalette::light(), alert.clone()), env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        let light_scene = render::render(&mut tree, env, &mut services).expect("light");
+        ui.update(&Provide::new(ControlPalette::light(), alert.clone()), env);
+        let _ = ui.poll(env);
+        let light_scene = ui.render(env).expect("light");
 
         // Banner background (0), accent stripe (1), and child text objects all update live.
         assert_ne!(
@@ -1647,38 +1641,36 @@ mod tests {
         );
 
         // Transparent warning tone omits stripe & status icon (proving actual color read).
-        tree.update(&Provide::new(accentless, alert), env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        let accentless_scene = render::render(&mut tree, env, &mut services).expect("accentless");
+        ui.update(&Provide::new(accentless, alert), env);
+        let _ = ui.poll(env);
+        let accentless_scene = ui.render(env).expect("accentless");
         assert!(accentless_scene.phases[0].objects.len() < dark_count);
 
         // Subtree shadowing: inner Provide shadows outer Provide and prunes outer changes.
         let shadow_alert = Alert::titled("Heads up", "Theme switched cleanly.")
             .variant(AlertVariant::Warning);
-        let mut shadow_tree = Tree::new();
-        shadow_tree.update(
+        let mut shadow_ui = StandaloneUi::new();
+        shadow_ui.update(
             &Provide::new(
                 ControlPalette::dark(),
                 Provide::new(accentless, shadow_alert.clone()),
             ),
             env,
-            &mut services,
         );
-        let _ = poll::poll(&mut shadow_tree, env, &mut services);
-        layout::layout(&mut shadow_tree, bounds, env, &mut services);
-        let shadow_1 = render::render(&mut shadow_tree, env, &mut services).expect("shadow 1");
+        let _ = shadow_ui.poll(env);
+        shadow_ui.layout(bounds, env);
+        let shadow_1 = shadow_ui.render(env).expect("shadow 1");
         assert!(shadow_1.phases[0].objects.len() < dark_count);
 
-        shadow_tree.update(
+        shadow_ui.update(
             &Provide::new(
                 ControlPalette::light(),
                 Provide::new(accentless, shadow_alert),
             ),
             env,
-            &mut services,
         );
-        let _ = poll::poll(&mut shadow_tree, env, &mut services);
-        let shadow_2 = render::render(&mut shadow_tree, env, &mut services).expect("shadow 2");
+        let _ = shadow_ui.poll(env);
+        let shadow_2 = shadow_ui.render(env).expect("shadow 2");
         assert_eq!(
             shadow_1.phases[0].objects[0].texture,
             shadow_2.phases[0].objects[0].texture
@@ -1688,18 +1680,14 @@ mod tests {
         let explicit = Alert::titled("Heads up", "Theme switched cleanly.")
             .variant(AlertVariant::Warning)
             .palette(&ControlPalette::dark());
-        let mut exp_tree = Tree::new();
-        exp_tree.update(
-            &Provide::new(ControlPalette::dark(), explicit.clone()),
-            env,
-            &mut services,
-        );
-        let _ = poll::poll(&mut exp_tree, env, &mut services);
-        layout::layout(&mut exp_tree, bounds, env, &mut services);
-        let exp_dark = render::render(&mut exp_tree, env, &mut services).expect("exp dark");
-        exp_tree.update(&Provide::new(accentless, explicit), env, &mut services);
-        let _ = poll::poll(&mut exp_tree, env, &mut services);
-        let exp_light = render::render(&mut exp_tree, env, &mut services).expect("exp light");
+        let mut exp_ui = StandaloneUi::new();
+        exp_ui.update(&Provide::new(ControlPalette::dark(), explicit.clone()), env);
+        let _ = exp_ui.poll(env);
+        exp_ui.layout(bounds, env);
+        let exp_dark = exp_ui.render(env).expect("exp dark");
+        exp_ui.update(&Provide::new(accentless, explicit), env);
+        let _ = exp_ui.poll(env);
+        let exp_light = exp_ui.render(env).expect("exp light");
         assert_eq!(exp_light.phases[0].objects.len(), dark_count);
         assert_eq!(
             exp_dark.phases[0].objects[0].texture,

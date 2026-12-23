@@ -2,12 +2,11 @@ use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use matcha_better_tree::StandaloneUi;
 use matcha_better_tree::context::{BuildContext, Context};
 use matcha_better_tree::env::FrameEnv;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
-use matcha_better_tree::pass::{input, layout, poll, render};
-use matcha_better_tree::services::Services;
-use matcha_better_tree::tree::Tree;
+use matcha_better_tree::pass::poll::PollSummary;
 use matcha_better_tree::tree::reconcile::DeclContext;
 use matcha_better_tree::widget::{
     Children, DeviceEvent, Dirty, Draw, HitPolicy, InputEffect, LayoutEffect, MeasureChildren,
@@ -174,37 +173,25 @@ impl<V: View> Widget for SelectTestSceneWidget<V> {
     }
 }
 
-fn setup_tree<V: View>(view: &V, viewport: Bounds) -> (Tree, Services, FrameEnv) {
+fn setup_ui<V: View>(view: &V, viewport: Bounds) -> (StandaloneUi, FrameEnv) {
     let env = FrameEnv::default().with_viewport_size([viewport.x, viewport.y]);
-    let mut services = Services::new();
-    let mut tree = Tree::new();
-    tree.update(view, env, &mut services);
-    let summary = poll::poll(&mut tree, env, &mut services);
+    let mut ui = StandaloneUi::new();
+    ui.update(view, env);
+    let summary = ui.poll(env);
     assert_eq!(summary.next_poll, NextPoll::Wait);
-    layout::layout(&mut tree, viewport, env, &mut services);
-    let _ = input::sync_input_state(&mut tree, env, &mut services);
-    (tree, services, env)
+    ui.layout(viewport, env);
+    let _ = ui.sync_input_state(env);
+    (ui, env)
 }
 
-fn settle_frame(
-    tree: &mut Tree,
-    viewport: Bounds,
-    env: FrameEnv,
-    services: &mut Services,
-) -> poll::PollSummary {
-    let summary = poll::poll(tree, env, services);
-    layout::layout(tree, viewport, env, services);
-    let _ = input::sync_input_state(tree, env, services);
+fn settle_frame(ui: &mut StandaloneUi, viewport: Bounds, env: FrameEnv) -> PollSummary {
+    let summary = ui.poll(env);
+    ui.layout(viewport, env);
+    let _ = ui.sync_input_state(env);
     summary
 }
 
-fn click_at(
-    device: &mut DeviceEventState,
-    tree: &mut Tree,
-    pos: [f32; 2],
-    env: FrameEnv,
-    services: &mut Services,
-) {
+fn click_at(device: &mut DeviceEventState, ui: &mut StandaloneUi, pos: [f32; 2], env: FrameEnv) {
     for ev_data in [
         DeviceEventData::MouseInput {
             dragging_from_primary: None,
@@ -234,17 +221,16 @@ fn click_at(
         let ev = device
             .process(DeviceEvent::stateless(ev_data))
             .expect("mouse event");
-        let _ = input::input(tree, &ev, env, services);
+        let _ = ui.input(&ev, env);
     }
 }
 
 fn scroll_at(
     device: &mut DeviceEventState,
-    tree: &mut Tree,
+    ui: &mut StandaloneUi,
     pos: [f32; 2],
     delta: [f32; 2],
     env: FrameEnv,
-    services: &mut Services,
 ) {
     let move_ev = device
         .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
@@ -254,7 +240,7 @@ fn scroll_at(
             event: Some(MouseInput::Moved { position: pos }),
         }))
         .expect("move");
-    let _ = input::input(tree, &move_ev, env, services);
+    let _ = ui.input(&move_ev, env);
 
     let scroll_ev = device
         .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
@@ -266,7 +252,7 @@ fn scroll_at(
             }),
         }))
         .expect("scroll");
-    let _ = input::input(tree, &scroll_ev, env, services);
+    let _ = ui.input(&scroll_ev, env);
 }
 
 fn key_event(logical_key: Key, state: ElementState, mods: Modifiers) -> DeviceEvent {
@@ -284,16 +270,15 @@ fn key_event(logical_key: Key, state: ElementState, mods: Modifiers) -> DeviceEv
 }
 
 fn press_key(
-    tree: &mut Tree,
+    ui: &mut StandaloneUi,
     logical_key: Key,
     mods: Modifiers,
     env: FrameEnv,
-    services: &mut Services,
 ) -> InputEffect {
     let down = key_event(logical_key.clone(), ElementState::Pressed(0), mods);
-    let eff = input::input(tree, &down, env, services);
+    let eff = ui.input(&down, env);
     let up = key_event(logical_key, ElementState::Released(0), mods);
-    let _ = input::input(tree, &up, env, services);
+    let _ = ui.input(&up, env);
     eff
 }
 
@@ -338,8 +323,8 @@ fn trigger_renders_placeholder_and_selected_label() {
             .with_key(1)
             .with_label("fruit-select"),
     );
-    let (mut tree, mut services, env) = setup_tree(&view_placeholder, viewport);
-    let scene_placeholder = render::render(&mut tree, env, &mut services).expect("render");
+    let (mut ui, env) = setup_ui(&view_placeholder, viewport);
+    let scene_placeholder = ui.render(env).expect("render");
     assert!(
         scene_placeholder.phases[0].objects.len() >= 2,
         "trigger should paint box + chevron (+ text)"
@@ -353,10 +338,10 @@ fn trigger_renders_placeholder_and_selected_label() {
             .with_key(1)
             .with_label("fruit-select"),
     );
-    tree.update(&view_selected, env, &mut services);
-    let summary = settle_frame(&mut tree, viewport, env, &mut services);
+    ui.update(&view_selected, env);
+    let summary = settle_frame(&mut ui, viewport, env);
     assert_eq!(summary.next_poll, NextPoll::Wait);
-    let scene_selected = render::render(&mut tree, env, &mut services).expect("render");
+    let scene_selected = ui.render(env).expect("render");
     assert!(scene_selected.phases[0].objects.len() >= 2);
 }
 
@@ -379,29 +364,28 @@ fn click_opens_anchors_width_survives_rebuild_and_selects_enabled_option() {
         .with_trigger_size(240.0, 34.0)
     };
 
-    let (mut tree, mut services, env) = setup_tree(&make_scene(None), viewport);
+    let (mut ui, env) = setup_ui(&make_scene(None), viewport);
     let mut device = DeviceEventState::default();
 
-    let closed_scene = render::render(&mut tree, env, &mut services).expect("closed render");
+    let closed_scene = ui.render(env).expect("closed render");
     let closed_count = closed_scene.phases[0].objects.len();
 
     // Click trigger center (100 + 120, 80 + 17).
-    click_at(&mut device, &mut tree, [220.0, 97.0], env, &mut services);
-    let summary = settle_frame(&mut tree, viewport, env, &mut services);
+    click_at(&mut device, &mut ui, [220.0, 97.0], env);
+    let summary = settle_frame(&mut ui, viewport, env);
     assert_eq!(summary.next_poll, NextPoll::Wait);
 
-    let open_scene = render::render(&mut tree, env, &mut services).expect("open render");
+    let open_scene = ui.render(env).expect("open render");
     assert!(
         open_scene.phases[0].objects.len() > closed_count,
         "open dropdown should render menu panel and items in overlay layer"
     );
 
     // First verify that rebuilding the View keeps the dropdown open.
-    tree.update(&make_scene(None), env, &mut services);
-    let rebuild_summary = settle_frame(&mut tree, viewport, env, &mut services);
+    ui.update(&make_scene(None), env);
+    let rebuild_summary = settle_frame(&mut ui, viewport, env);
     assert_eq!(rebuild_summary.next_poll, NextPoll::Wait);
-    let after_rebuild_scene =
-        render::render(&mut tree, env, &mut services).expect("post-rebuild render");
+    let after_rebuild_scene = ui.render(env).expect("post-rebuild render");
     assert_eq!(
         after_rebuild_scene.phases[0].objects.len(),
         open_scene.phases[0].objects.len(),
@@ -409,20 +393,19 @@ fn click_opens_anchors_width_survives_rebuild_and_selects_enabled_option() {
     );
 
     // Clicking disabled option 1 (y = 118 + 4 + 30 + 15 = 167) must NOT fire on_change or close.
-    click_at(&mut device, &mut tree, [200.0, 167.0], env, &mut services);
-    let _ = settle_frame(&mut tree, viewport, env, &mut services);
+    click_at(&mut device, &mut ui, [200.0, 167.0], env);
+    let _ = settle_frame(&mut ui, viewport, env);
     assert!(chosen.lock().expect("lock").is_empty());
-    let still_open_scene =
-        render::render(&mut tree, env, &mut services).expect("still open render");
+    let still_open_scene = ui.render(env).expect("still open render");
     assert!(still_open_scene.phases[0].objects.len() > closed_count);
 
     // Clicking enabled option 2 near the right edge of the matched trigger width (x = 330, y = 118 + 4 + 60 + 15 = 197).
-    click_at(&mut device, &mut tree, [330.0, 197.0], env, &mut services);
-    let close_summary = settle_frame(&mut tree, viewport, env, &mut services);
+    click_at(&mut device, &mut ui, [330.0, 197.0], env);
+    let close_summary = settle_frame(&mut ui, viewport, env);
     assert_eq!(close_summary.next_poll, NextPoll::Wait);
     assert_eq!(*chosen.lock().expect("lock"), vec![2]);
 
-    let closed_again = render::render(&mut tree, env, &mut services).expect("closed again");
+    let closed_again = ui.render(env).expect("closed again");
     assert_eq!(closed_again.phases[0].objects.len(), closed_count);
 }
 
@@ -441,33 +424,22 @@ fn outside_click_light_dismisses_and_blocks_underlying_widgets() {
     .with_trigger_size(180.0, 34.0)
     .with_bg_clicks(Arc::clone(&bg_clicks));
 
-    let (mut tree, mut services, env) = setup_tree(&scene, viewport);
+    let (mut ui, env) = setup_ui(&scene, viewport);
     let mut device = DeviceEventState::default();
-    let closed_count = render::render(&mut tree, env, &mut services)
-        .expect("closed")
-        .phases[0]
-        .objects
-        .len();
+    let closed_count = ui.render(env).expect("closed").phases[0].objects.len();
 
     // While closed, clicking outside reaches the underlying background widget.
-    click_at(&mut device, &mut tree, [500.0, 400.0], env, &mut services);
+    click_at(&mut device, &mut ui, [500.0, 400.0], env);
     assert_eq!(bg_clicks.load(Ordering::Relaxed), 1);
 
     // Open the dropdown.
-    click_at(&mut device, &mut tree, [150.0, 95.0], env, &mut services);
-    let _ = settle_frame(&mut tree, viewport, env, &mut services);
-    assert!(
-        render::render(&mut tree, env, &mut services)
-            .expect("open")
-            .phases[0]
-            .objects
-            .len()
-            > closed_count
-    );
+    click_at(&mut device, &mut ui, [150.0, 95.0], env);
+    let _ = settle_frame(&mut ui, viewport, env);
+    assert!(ui.render(env).expect("open").phases[0].objects.len() > closed_count);
 
     // Clicking outside while open must dismiss the menu AND block the underlying background widget!
-    click_at(&mut device, &mut tree, [500.0, 400.0], env, &mut services);
-    let summary = settle_frame(&mut tree, viewport, env, &mut services);
+    click_at(&mut device, &mut ui, [500.0, 400.0], env);
+    let summary = settle_frame(&mut ui, viewport, env);
     assert_eq!(summary.next_poll, NextPoll::Wait);
     assert_eq!(
         bg_clicks.load(Ordering::Relaxed),
@@ -476,16 +448,12 @@ fn outside_click_light_dismisses_and_blocks_underlying_widgets() {
     );
     assert!(chosen.lock().expect("lock").is_empty());
     assert_eq!(
-        render::render(&mut tree, env, &mut services)
-            .expect("dismissed")
-            .phases[0]
-            .objects
-            .len(),
+        ui.render(env).expect("dismissed").phases[0].objects.len(),
         closed_count
     );
 
     // After dismissal, clicking outside reaches the underlying widget again.
-    click_at(&mut device, &mut tree, [500.0, 400.0], env, &mut services);
+    click_at(&mut device, &mut ui, [500.0, 400.0], env);
     assert_eq!(bg_clicks.load(Ordering::Relaxed), 2);
 }
 
@@ -515,36 +483,23 @@ fn keyboard_navigation_escape_and_command_modifier_passthrough() {
         Propagation::Continue
     });
 
-    let (mut tree, mut services, env) = setup_tree(&view, viewport);
-    let closed_count = render::render(&mut tree, env, &mut services)
-        .expect("closed")
-        .phases[0]
-        .objects
-        .len();
+    let (mut ui, env) = setup_ui(&view, viewport);
+    let closed_count = ui.render(env).expect("closed").phases[0].objects.len();
 
     // Tab to focus the Select trigger.
-    let _ = press_key(
-        &mut tree,
-        Key::Named(NamedKey::Tab),
-        Modifiers::empty(),
-        env,
-        &mut services,
-    );
+    let _ = press_key(&mut ui, Key::Named(NamedKey::Tab), Modifiers::empty(), env);
 
     // Ctrl+ArrowDown on trigger must pass through and NOT open.
     let ctrl_down = press_key(
-        &mut tree,
+        &mut ui,
         Key::Named(NamedKey::ArrowDown),
         Modifiers::CONTROL,
         env,
-        &mut services,
     );
     assert_eq!(ctrl_down.propagation, Propagation::Continue);
-    let _ = settle_frame(&mut tree, viewport, env, &mut services);
+    let _ = settle_frame(&mut ui, viewport, env);
     assert_eq!(
-        render::render(&mut tree, env, &mut services)
-            .expect("still closed")
-            .phases[0]
+        ui.render(env).expect("still closed").phases[0]
             .objects
             .len(),
         closed_count
@@ -559,37 +514,26 @@ fn keyboard_navigation_escape_and_command_modifier_passthrough() {
 
     // Unmodified Enter opens the dropdown with active_index = 0.
     let open_eff = press_key(
-        &mut tree,
+        &mut ui,
         Key::Named(NamedKey::Enter),
         Modifiers::empty(),
         env,
-        &mut services,
     );
     assert_eq!(open_eff.propagation, Propagation::Stop);
-    let _ = settle_frame(&mut tree, viewport, env, &mut services);
-    assert!(
-        render::render(&mut tree, env, &mut services)
-            .expect("open")
-            .phases[0]
-            .objects
-            .len()
-            > closed_count
-    );
+    let _ = settle_frame(&mut ui, viewport, env);
+    assert!(ui.render(env).expect("open").phases[0].objects.len() > closed_count);
 
     // Ctrl+Escape while open must pass through and NOT close.
     let ctrl_esc = press_key(
-        &mut tree,
+        &mut ui,
         Key::Named(NamedKey::Escape),
         Modifiers::CONTROL,
         env,
-        &mut services,
     );
     assert_eq!(ctrl_esc.propagation, Propagation::Continue);
-    let _ = settle_frame(&mut tree, viewport, env, &mut services);
+    let _ = settle_frame(&mut ui, viewport, env);
     assert!(
-        render::render(&mut tree, env, &mut services)
-            .expect("still open after ctrl+esc")
-            .phases[0]
+        ui.render(env).expect("still open after ctrl+esc").phases[0]
             .objects
             .len()
             > closed_count
@@ -597,27 +541,23 @@ fn keyboard_navigation_escape_and_command_modifier_passthrough() {
 
     // ArrowDown skips disabled index 1 -> lands on index 2, Enter selects index 2 & closes.
     let nav_eff = press_key(
-        &mut tree,
+        &mut ui,
         Key::Named(NamedKey::ArrowDown),
         Modifiers::empty(),
         env,
-        &mut services,
     );
     assert_eq!(nav_eff.propagation, Propagation::Stop);
     let confirm_eff = press_key(
-        &mut tree,
+        &mut ui,
         Key::Named(NamedKey::Enter),
         Modifiers::empty(),
         env,
-        &mut services,
     );
     assert_eq!(confirm_eff.propagation, Propagation::Stop);
-    let _ = settle_frame(&mut tree, viewport, env, &mut services);
+    let _ = settle_frame(&mut ui, viewport, env);
     assert_eq!(*chosen.lock().expect("lock"), vec![2]);
     assert_eq!(
-        render::render(&mut tree, env, &mut services)
-            .expect("closed after enter")
-            .phases[0]
+        ui.render(env).expect("closed after enter").phases[0]
             .objects
             .len(),
         closed_count
@@ -625,36 +565,26 @@ fn keyboard_navigation_escape_and_command_modifier_passthrough() {
 
     // Focus returned to trigger: ArrowDown re-opens, End jumps to 3, Escape closes without selecting!
     let reopen_eff = press_key(
-        &mut tree,
+        &mut ui,
         Key::Named(NamedKey::ArrowDown),
         Modifiers::empty(),
         env,
-        &mut services,
     );
     assert_eq!(reopen_eff.propagation, Propagation::Stop);
-    let _ = settle_frame(&mut tree, viewport, env, &mut services);
+    let _ = settle_frame(&mut ui, viewport, env);
 
-    let _ = press_key(
-        &mut tree,
-        Key::Named(NamedKey::End),
-        Modifiers::empty(),
-        env,
-        &mut services,
-    );
+    let _ = press_key(&mut ui, Key::Named(NamedKey::End), Modifiers::empty(), env);
     let esc_eff = press_key(
-        &mut tree,
+        &mut ui,
         Key::Named(NamedKey::Escape),
         Modifiers::empty(),
         env,
-        &mut services,
     );
     assert_eq!(esc_eff.propagation, Propagation::Stop);
-    let _ = settle_frame(&mut tree, viewport, env, &mut services);
+    let _ = settle_frame(&mut ui, viewport, env);
     assert_eq!(*chosen.lock().expect("lock"), vec![2]);
     assert_eq!(
-        render::render(&mut tree, env, &mut services)
-            .expect("closed after escape")
-            .phases[0]
+        ui.render(env).expect("closed after escape").phases[0]
             .objects
             .len(),
         closed_count
@@ -676,47 +606,32 @@ fn disabled_select_ignores_interaction_and_closes_when_disabled_while_open() {
         .with_trigger_size(180.0, 34.0)
     };
 
-    let (mut tree, mut services, env) = setup_tree(&make(true), viewport);
+    let (mut ui, env) = setup_ui(&make(true), viewport);
     let mut device = DeviceEventState::default();
-    let closed_count = render::render(&mut tree, env, &mut services)
-        .expect("closed")
-        .phases[0]
-        .objects
-        .len();
+    let closed_count = ui.render(env).expect("closed").phases[0].objects.len();
 
     // Clicking disabled trigger does not open.
-    click_at(&mut device, &mut tree, [150.0, 95.0], env, &mut services);
-    let _ = settle_frame(&mut tree, viewport, env, &mut services);
+    click_at(&mut device, &mut ui, [150.0, 95.0], env);
+    let _ = settle_frame(&mut ui, viewport, env);
     assert_eq!(
-        render::render(&mut tree, env, &mut services)
-            .expect("still closed")
-            .phases[0]
+        ui.render(env).expect("still closed").phases[0]
             .objects
             .len(),
         closed_count
     );
 
     // Enable, open, then disable while open -> dropdown closes cleanly.
-    tree.update(&make(false), env, &mut services);
-    let _ = settle_frame(&mut tree, viewport, env, &mut services);
-    click_at(&mut device, &mut tree, [150.0, 95.0], env, &mut services);
-    let _ = settle_frame(&mut tree, viewport, env, &mut services);
-    assert!(
-        render::render(&mut tree, env, &mut services)
-            .expect("open")
-            .phases[0]
-            .objects
-            .len()
-            > closed_count
-    );
+    ui.update(&make(false), env);
+    let _ = settle_frame(&mut ui, viewport, env);
+    click_at(&mut device, &mut ui, [150.0, 95.0], env);
+    let _ = settle_frame(&mut ui, viewport, env);
+    assert!(ui.render(env).expect("open").phases[0].objects.len() > closed_count);
 
-    tree.update(&make(true), env, &mut services);
-    let summary = settle_frame(&mut tree, viewport, env, &mut services);
+    ui.update(&make(true), env);
+    let summary = settle_frame(&mut ui, viewport, env);
     assert_eq!(summary.next_poll, NextPoll::Wait);
     assert_eq!(
-        render::render(&mut tree, env, &mut services)
-            .expect("closed after disable")
-            .phases[0]
+        ui.render(env).expect("closed after disable").phases[0]
             .objects
             .len(),
         closed_count
@@ -744,28 +659,21 @@ fn long_option_list_scrolls_within_menu_max_height() {
     )
     .with_trigger_size(180.0, 34.0);
 
-    let (mut tree, mut services, env) = setup_tree(&view, viewport);
+    let (mut ui, env) = setup_ui(&view, viewport);
     let mut device = DeviceEventState::default();
 
     // Open menu (menu top = 50 + 34 + 4 = 88, inner top = 92, height = 100 -> bottom = 188).
-    click_at(&mut device, &mut tree, [150.0, 67.0], env, &mut services);
-    let _ = settle_frame(&mut tree, viewport, env, &mut services);
+    click_at(&mut device, &mut ui, [150.0, 67.0], env);
+    let _ = settle_frame(&mut ui, viewport, env);
 
     // Wheel scroll down by 150px (negative dy in wheel convention increases scroll_offset).
-    scroll_at(
-        &mut device,
-        &mut tree,
-        [150.0, 120.0],
-        [0.0, -150.0],
-        env,
-        &mut services,
-    );
-    let summary = settle_frame(&mut tree, viewport, env, &mut services);
+    scroll_at(&mut device, &mut ui, [150.0, 120.0], [0.0, -150.0], env);
+    let summary = settle_frame(&mut ui, viewport, env);
     assert_eq!(summary.next_poll, NextPoll::Wait);
 
     // At scroll_offset = 150px, top visible row at y = 92 + 15 = 107 is content_y = 165 -> index 5!
-    click_at(&mut device, &mut tree, [150.0, 107.0], env, &mut services);
-    let _ = settle_frame(&mut tree, viewport, env, &mut services);
+    click_at(&mut device, &mut ui, [150.0, 107.0], env);
+    let _ = settle_frame(&mut ui, viewport, env);
     assert_eq!(*chosen.lock().expect("lock"), vec![5]);
 }
 
@@ -809,33 +717,48 @@ fn tab_and_shift_tab_are_trapped_while_select_menu_is_open() {
             None,
         );
 
-    let (mut tree, mut services, env) = setup_tree(&root, viewport);
+    let (mut ui, env) = setup_ui(&root, viewport);
 
     // Tab -> Before, Tab -> Select trigger.
-    let _ = press_key(&mut tree, Key::Named(NamedKey::Tab), Modifiers::empty(), env, &mut services);
-    let _ = press_key(&mut tree, Key::Named(NamedKey::Tab), Modifiers::empty(), env, &mut services);
+    let _ = press_key(&mut ui, Key::Named(NamedKey::Tab), Modifiers::empty(), env);
+    let _ = press_key(&mut ui, Key::Named(NamedKey::Tab), Modifiers::empty(), env);
 
     // Open Select menu via Enter.
-    let open_eff = press_key(&mut tree, Key::Named(NamedKey::Enter), Modifiers::empty(), env, &mut services);
+    let open_eff = press_key(
+        &mut ui,
+        Key::Named(NamedKey::Enter),
+        Modifiers::empty(),
+        env,
+    );
     assert_eq!(open_eff.propagation, Propagation::Stop);
-    let _ = settle_frame(&mut tree, viewport, env, &mut services);
+    let _ = settle_frame(&mut ui, viewport, env);
 
     // While open, Tab and Shift+Tab must stay trapped inside the popup (never escape to Before/After).
-    let _ = press_key(&mut tree, Key::Named(NamedKey::Tab), Modifiers::empty(), env, &mut services);
-    let _ = press_key(&mut tree, Key::Named(NamedKey::Tab), Modifiers::empty(), env, &mut services);
-    let _ = press_key(&mut tree, Key::Named(NamedKey::Tab), Modifiers::SHIFT, env, &mut services);
+    let _ = press_key(&mut ui, Key::Named(NamedKey::Tab), Modifiers::empty(), env);
+    let _ = press_key(&mut ui, Key::Named(NamedKey::Tab), Modifiers::empty(), env);
+    let _ = press_key(&mut ui, Key::Named(NamedKey::Tab), Modifiers::SHIFT, env);
 
     // Pressing Enter must still commit option 0 in the open menu, NOT activate Before or After!
-    let commit_eff = press_key(&mut tree, Key::Named(NamedKey::Enter), Modifiers::empty(), env, &mut services);
+    let commit_eff = press_key(
+        &mut ui,
+        Key::Named(NamedKey::Enter),
+        Modifiers::empty(),
+        env,
+    );
     assert_eq!(commit_eff.propagation, Propagation::Stop);
-    let _ = settle_frame(&mut tree, viewport, env, &mut services);
+    let _ = settle_frame(&mut ui, viewport, env);
     assert_eq!(*chosen.lock().expect("lock"), vec![0]);
     assert_eq!(before_clicks.load(Ordering::Relaxed), 0);
     assert_eq!(after_clicks.load(Ordering::Relaxed), 0);
 
     // Now that the menu is closed, focus is back on Select trigger, so Tab moves to "After"!
-    let _ = press_key(&mut tree, Key::Named(NamedKey::Tab), Modifiers::empty(), env, &mut services);
-    let _ = press_key(&mut tree, Key::Named(NamedKey::Enter), Modifiers::empty(), env, &mut services);
+    let _ = press_key(&mut ui, Key::Named(NamedKey::Tab), Modifiers::empty(), env);
+    let _ = press_key(
+        &mut ui,
+        Key::Named(NamedKey::Enter),
+        Modifiers::empty(),
+        env,
+    );
     assert_eq!(after_clicks.load(Ordering::Relaxed), 1);
 }
 
@@ -853,84 +776,78 @@ fn closing_select_via_escape_enter_space_option_click_and_backdrop_click_restore
     )
     .with_trigger_size(200.0, 34.0);
 
-    let (mut tree, mut services, env) = setup_tree(&scene, viewport);
+    let (mut ui, env) = setup_ui(&scene, viewport);
     let mut device = DeviceEventState::default();
 
-    let closed_count = render::render(&mut tree, env, &mut services)
-        .expect("closed")
-        .phases[0]
-        .objects
-        .len();
+    let closed_count = ui.render(env).expect("closed").phases[0].objects.len();
 
-    let assert_trigger_focused_by_reopening =
-        |tree: &mut Tree, services: &mut Services, label: &str| {
-            let eff = press_key(
-                tree,
-                Key::Named(NamedKey::ArrowDown),
-                Modifiers::empty(),
-                env,
-                services,
-            );
-            assert_eq!(
-                eff.propagation,
-                Propagation::Stop,
-                "ArrowDown should be handled by focused trigger after {label}"
-            );
-            let _ = settle_frame(tree, viewport, env, services);
-            let open_objs = render::render(tree, env, services)
-                .expect("reopen")
-                .phases[0]
-                .objects
-                .len();
-            assert!(
-                open_objs > closed_count,
-                "menu should reopen via keyboard after focus returned on {label}"
-            );
-        };
+    let assert_trigger_focused_by_reopening = |ui: &mut StandaloneUi, label: &str| {
+        let eff = press_key(ui, Key::Named(NamedKey::ArrowDown), Modifiers::empty(), env);
+        assert_eq!(
+            eff.propagation,
+            Propagation::Stop,
+            "ArrowDown should be handled by focused trigger after {label}"
+        );
+        let _ = settle_frame(ui, viewport, env);
+        let open_objs = ui.render(env).expect("reopen").phases[0].objects.len();
+        assert!(
+            open_objs > closed_count,
+            "menu should reopen via keyboard after focus returned on {label}"
+        );
+    };
 
     // Focus trigger via Tab and open with ArrowDown.
-    let _ = press_key(&mut tree, Key::Named(NamedKey::Tab), Modifiers::empty(), env, &mut services);
-    assert_trigger_focused_by_reopening(&mut tree, &mut services, "initial Tab");
+    let _ = press_key(&mut ui, Key::Named(NamedKey::Tab), Modifiers::empty(), env);
+    assert_trigger_focused_by_reopening(&mut ui, "initial Tab");
 
     // 1. Escape -> closes and restores focus to trigger.
-    let esc_eff = press_key(&mut tree, Key::Named(NamedKey::Escape), Modifiers::empty(), env, &mut services);
-    assert_eq!(esc_eff.propagation, Propagation::Stop);
-    let _ = settle_frame(&mut tree, viewport, env, &mut services);
-    assert_trigger_focused_by_reopening(&mut tree, &mut services, "Escape");
-
-    // 2. Enter commit -> selects index 0, closes, and restores focus to trigger.
-    let enter_eff = press_key(&mut tree, Key::Named(NamedKey::Enter), Modifiers::empty(), env, &mut services);
-    assert_eq!(enter_eff.propagation, Propagation::Stop);
-    let _ = settle_frame(&mut tree, viewport, env, &mut services);
-    assert_eq!(*chosen.lock().expect("lock"), vec![0]);
-    assert_trigger_focused_by_reopening(&mut tree, &mut services, "Enter commit");
-
-    // 3. Space commit -> moves to index 1, commits with Space, closes, and restores focus to trigger.
-    let _ = press_key(&mut tree, Key::Named(NamedKey::ArrowDown), Modifiers::empty(), env, &mut services);
-    let space_eff = press_key(
-        &mut tree,
-        Key::Character(" ".into()),
+    let esc_eff = press_key(
+        &mut ui,
+        Key::Named(NamedKey::Escape),
         Modifiers::empty(),
         env,
-        &mut services,
     );
+    assert_eq!(esc_eff.propagation, Propagation::Stop);
+    let _ = settle_frame(&mut ui, viewport, env);
+    assert_trigger_focused_by_reopening(&mut ui, "Escape");
+
+    // 2. Enter commit -> selects index 0, closes, and restores focus to trigger.
+    let enter_eff = press_key(
+        &mut ui,
+        Key::Named(NamedKey::Enter),
+        Modifiers::empty(),
+        env,
+    );
+    assert_eq!(enter_eff.propagation, Propagation::Stop);
+    let _ = settle_frame(&mut ui, viewport, env);
+    assert_eq!(*chosen.lock().expect("lock"), vec![0]);
+    assert_trigger_focused_by_reopening(&mut ui, "Enter commit");
+
+    // 3. Space commit -> moves to index 1, commits with Space, closes, and restores focus to trigger.
+    let _ = press_key(
+        &mut ui,
+        Key::Named(NamedKey::ArrowDown),
+        Modifiers::empty(),
+        env,
+    );
+    let space_eff = press_key(&mut ui, Key::Character(" ".into()), Modifiers::empty(), env);
     assert_eq!(space_eff.propagation, Propagation::Stop);
-    let _ = settle_frame(&mut tree, viewport, env, &mut services);
+    let _ = settle_frame(&mut ui, viewport, env);
     assert_eq!(*chosen.lock().expect("lock"), vec![0, 1]);
-    assert_trigger_focused_by_reopening(&mut tree, &mut services, "Space commit");
+    assert_trigger_focused_by_reopening(&mut ui, "Space commit");
 
     // 4. Option pointer click -> selects option 2 (y = 80 + 34 + 4 + 4 + 60 + 15 = 197),
     // closes, and restores focus to trigger.
-    click_at(&mut device, &mut tree, [150.0, 197.0], env, &mut services);
-    let _ = settle_frame(&mut tree, viewport, env, &mut services);
+    click_at(&mut device, &mut ui, [150.0, 197.0], env);
+    let _ = settle_frame(&mut ui, viewport, env);
     assert_eq!(*chosen.lock().expect("lock"), vec![0, 1, 2]);
-    assert_trigger_focused_by_reopening(&mut tree, &mut services, "option click");
+    assert_trigger_focused_by_reopening(&mut ui, "option click");
 
     // 5. Backdrop outside click -> dismisses and restores focus to trigger!
-    click_at(&mut device, &mut tree, [600.0, 450.0], env, &mut services);
-    let _ = settle_frame(&mut tree, viewport, env, &mut services);
+    click_at(&mut device, &mut ui, [600.0, 450.0], env);
+    let _ = settle_frame(&mut ui, viewport, env);
     assert_eq!(*chosen.lock().expect("lock"), vec![0, 1, 2]);
-    assert_trigger_focused_by_reopening(&mut tree, &mut services, "backdrop click");
+    assert_trigger_focused_by_reopening(&mut ui, "backdrop click");
 }
 
 #[test]
@@ -959,20 +876,25 @@ fn disabling_select_while_open_closes_silently_without_stealing_focus() {
             )
     };
 
-    let (mut tree, mut services, env) = setup_tree(&make(false), viewport);
+    let (mut ui, env) = setup_ui(&make(false), viewport);
     let mut device = DeviceEventState::default();
 
     // Open Select via click.
-    click_at(&mut device, &mut tree, [80.0, 35.0], env, &mut services);
-    let _ = settle_frame(&mut tree, viewport, env, &mut services);
+    click_at(&mut device, &mut ui, [80.0, 35.0], env);
+    let _ = settle_frame(&mut ui, viewport, env);
 
     // Disable Select while open -> closes silently, releases Tab trap, and does not steal focus.
-    tree.update(&make(true), env, &mut services);
-    let _ = settle_frame(&mut tree, viewport, env, &mut services);
+    ui.update(&make(true), env);
+    let _ = settle_frame(&mut ui, viewport, env);
 
     // Pressing Tab now reaches "Other" (Select is disabled & trap is released).
-    let _ = press_key(&mut tree, Key::Named(NamedKey::Tab), Modifiers::empty(), env, &mut services);
-    let _ = press_key(&mut tree, Key::Named(NamedKey::Enter), Modifiers::empty(), env, &mut services);
+    let _ = press_key(&mut ui, Key::Named(NamedKey::Tab), Modifiers::empty(), env);
+    let _ = press_key(
+        &mut ui,
+        Key::Named(NamedKey::Enter),
+        Modifiers::empty(),
+        env,
+    );
     assert_eq!(other_clicks.load(Ordering::Relaxed), 1);
 }
 
@@ -990,7 +912,6 @@ fn select_inherits_provided_palette_on_trigger_and_open_menu_with_live_switch_an
 
     let viewport = Bounds::xy(600.0, 400.0);
     let env = FrameEnv::default().with_viewport_size([viewport.x, viewport.y]);
-    let mut services = Services::new();
     let dark = ControlPalette::dark();
     let light = ControlPalette::light();
     let probe = ControlPalette {
@@ -1014,21 +935,21 @@ fn select_inherits_provided_palette_on_trigger_and_open_menu_with_live_switch_an
         )
     };
 
-    let mut tree = Tree::new();
+    let mut ui = StandaloneUi::new();
     let mut device = DeviceEventState::default();
-    tree.update(&make(dark), env, &mut services);
-    let _ = settle_frame(&mut tree, viewport, env, &mut services);
+    ui.update(&make(dark), env);
+    let _ = settle_frame(&mut ui, viewport, env);
 
     // Click trigger to open popup menu under Dark palette.
-    click_at(&mut device, &mut tree, [100.0, 55.0], env, &mut services);
-    let _ = settle_frame(&mut tree, viewport, env, &mut services);
-    let dark_tex = scene_textures(&render::render(&mut tree, env, &mut services).expect("dark"));
+    click_at(&mut device, &mut ui, [100.0, 55.0], env);
+    let _ = settle_frame(&mut ui, viewport, env);
+    let dark_tex = scene_textures(&ui.render(env).expect("dark"));
     assert!(dark_tex.len() >= 6);
 
     // Live-switch Provide Dark -> Light while dropdown menu Overlay is STILL OPEN!
-    tree.update(&make(light), env, &mut services);
-    let _ = settle_frame(&mut tree, viewport, env, &mut services);
-    let light_tex = scene_textures(&render::render(&mut tree, env, &mut services).expect("light"));
+    ui.update(&make(light), env);
+    let _ = settle_frame(&mut ui, viewport, env);
+    let light_tex = scene_textures(&ui.render(env).expect("light"));
     assert_eq!(light_tex.len(), dark_tex.len());
     assert!(
         dark_tex.iter().zip(&light_tex).all(|(a, b)| a != b),
@@ -1036,9 +957,9 @@ fn select_inherits_provided_palette_on_trigger_and_open_menu_with_live_switch_an
     );
 
     // Transparent probe drops trigger fill/focus-border + menu bg/border/active-ring objects.
-    tree.update(&make(probe), env, &mut services);
-    let _ = settle_frame(&mut tree, viewport, env, &mut services);
-    let probe_tex = scene_textures(&render::render(&mut tree, env, &mut services).expect("probe"));
+    ui.update(&make(probe), env);
+    let _ = settle_frame(&mut ui, viewport, env);
+    let probe_tex = scene_textures(&ui.render(env).expect("probe"));
     assert!(probe_tex.len() + 4 <= dark_tex.len());
 
     // Explicit .palette(&dark) inside Provide(probe) keeps full dark trigger + open menu
@@ -1055,18 +976,18 @@ fn select_inherits_provided_palette_on_trigger_and_open_menu_with_live_switch_an
             .with_trigger_size(180.0, 34.0),
         )
     };
-    let mut exp_tree = Tree::new();
+    let mut exp_ui = StandaloneUi::new();
     let mut exp_device = DeviceEventState::default();
-    exp_tree.update(&make_explicit(probe), env, &mut services);
-    let _ = settle_frame(&mut exp_tree, viewport, env, &mut services);
-    click_at(&mut exp_device, &mut exp_tree, [100.0, 55.0], env, &mut services);
-    let _ = settle_frame(&mut exp_tree, viewport, env, &mut services);
-    let exp_tex_1 = scene_textures(&render::render(&mut exp_tree, env, &mut services).expect("e1"));
+    exp_ui.update(&make_explicit(probe), env);
+    let _ = settle_frame(&mut exp_ui, viewport, env);
+    click_at(&mut exp_device, &mut exp_ui, [100.0, 55.0], env);
+    let _ = settle_frame(&mut exp_ui, viewport, env);
+    let exp_tex_1 = scene_textures(&exp_ui.render(env).expect("e1"));
     assert_eq!(exp_tex_1.len(), dark_tex.len());
 
-    exp_tree.update(&make_explicit(light), env, &mut services);
-    let _ = settle_frame(&mut exp_tree, viewport, env, &mut services);
-    let exp_tex_2 = scene_textures(&render::render(&mut exp_tree, env, &mut services).expect("e2"));
+    exp_ui.update(&make_explicit(light), env);
+    let _ = settle_frame(&mut exp_ui, viewport, env);
+    let exp_tex_2 = scene_textures(&exp_ui.render(env).expect("e2"));
     assert_eq!(exp_tex_1, exp_tex_2);
 }
 
@@ -1077,7 +998,6 @@ fn select_nested_inside_dialog_inherits_provided_palette_across_both_overlays() 
 
     let viewport = Bounds::xy(800.0, 600.0);
     let env = FrameEnv::default().with_viewport_size([viewport.x, viewport.y]);
-    let mut services = Services::new();
     let dark = ControlPalette::dark();
     let light = ControlPalette::light();
     let probe = ControlPalette {
@@ -1099,20 +1019,25 @@ fn select_nested_inside_dialog_inherits_provided_palette_across_both_overlays() 
         )
     };
 
-    let mut tree = Tree::new();
-    tree.update(&make(dark), env, &mut services);
-    let _ = settle_frame(&mut tree, viewport, env, &mut services);
+    let mut ui = StandaloneUi::new();
+    ui.update(&make(dark), env);
+    let _ = settle_frame(&mut ui, viewport, env);
 
     // Dialog focuses the Select inside it; press ArrowDown to open the nested Select menu Overlay.
-    let _ = press_key(&mut tree, Key::Named(NamedKey::ArrowDown), Modifiers::empty(), env, &mut services);
-    let _ = settle_frame(&mut tree, viewport, env, &mut services);
-    let dark_tex = scene_textures(&render::render(&mut tree, env, &mut services).expect("dark nested"));
+    let _ = press_key(
+        &mut ui,
+        Key::Named(NamedKey::ArrowDown),
+        Modifiers::empty(),
+        env,
+    );
+    let _ = settle_frame(&mut ui, viewport, env);
+    let dark_tex = scene_textures(&ui.render(env).expect("dark nested"));
     assert!(dark_tex.len() >= 10);
 
     // Switch Provide Dark -> Light while Dialog + nested Select menu are BOTH open!
-    tree.update(&make(light), env, &mut services);
-    let _ = settle_frame(&mut tree, viewport, env, &mut services);
-    let light_tex = scene_textures(&render::render(&mut tree, env, &mut services).expect("light nested"));
+    ui.update(&make(light), env);
+    let _ = settle_frame(&mut ui, viewport, env);
+    let light_tex = scene_textures(&ui.render(env).expect("light nested"));
     assert_eq!(light_tex.len(), dark_tex.len());
     assert!(
         dark_tex.iter().zip(&light_tex).all(|(a, b)| a != b),
@@ -1120,8 +1045,8 @@ fn select_nested_inside_dialog_inherits_provided_palette_across_both_overlays() 
     );
 
     // Probe confirms Dialog + Select trigger + Select menu all read the inherited palette.
-    tree.update(&make(probe), env, &mut services);
-    let _ = settle_frame(&mut tree, viewport, env, &mut services);
-    let probe_tex = scene_textures(&render::render(&mut tree, env, &mut services).expect("probe nested"));
+    ui.update(&make(probe), env);
+    let _ = settle_frame(&mut ui, viewport, env);
+    let probe_tex = scene_textures(&ui.render(env).expect("probe nested"));
     assert!(probe_tex.len() + 6 <= dark_tex.len());
 }

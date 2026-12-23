@@ -96,11 +96,11 @@ impl Widget for RenderTestWidget {
     }
 }
 
-fn laid_out_tree(view: &RenderTestView, env: FrameEnv, services: &mut Services) -> Tree {
-    let mut tree = Tree::new();
-    tree.update(view, env, services);
-    layout::layout(&mut tree, bounds(), env, services);
-    tree
+fn laid_out_ui(view: &RenderTestView, env: FrameEnv) -> StandaloneUi {
+    let mut ui = StandaloneUi::new();
+    ui.update(view, env);
+    ui.layout(bounds(), env);
+    ui
 }
 
 fn dummy_mesh() -> MeshSource {
@@ -193,9 +193,8 @@ fn per_color_masks_compose_under_draw_mask_without_leaking_to_siblings_or_childr
         .with_child(RenderTestView::new(2, child_draw), child_affine);
 
     let env = FrameEnv::default();
-    let mut services = Services::new();
-    let mut tree = laid_out_tree(&view, env, &mut services);
-    let scene = render::render(&mut tree, env, &mut services).unwrap();
+    let mut ui = laid_out_ui(&view, env);
+    let scene = ui.render(env).unwrap();
 
     // Expected pixel_masks order:
     // [0] parent Draw::mask (parent: None)
@@ -257,9 +256,8 @@ fn shared_mask_source_across_colors_reuses_managed_mask_id_in_scene() {
 
     let view = RenderTestView::new(1, draw);
     let env = FrameEnv::default();
-    let mut services = Services::new();
-    let mut tree = laid_out_tree(&view, env, &mut services);
-    let scene = render::render(&mut tree, env, &mut services).unwrap();
+    let mut ui = laid_out_ui(&view, env);
+    let scene = ui.render(env).unwrap();
 
     assert_eq!(scene.pixel_masks.len(), 2);
     assert_ne!(scene.pixel_masks[0].texture, shared_mask.id());
@@ -275,7 +273,6 @@ fn reads_backdrop_splits_phases_mid_widget_and_reuses_empty_leading_phase() {
     let mesh = dummy_mesh();
     let texture = dummy_texture();
     let env = FrameEnv::default();
-    let mut services = Services::new();
 
     // Leading backdrop color reuses empty phase 0 instead of leaving an empty leading phase.
     let leading_view = RenderTestView::new(
@@ -289,8 +286,8 @@ fn reads_backdrop_splits_phases_mid_widget_and_reuses_empty_leading_phase() {
             mask: None,
         },
     );
-    let mut leading_tree = laid_out_tree(&leading_view, env, &mut services);
-    let leading_scene = render::render(&mut leading_tree, env, &mut services).unwrap();
+    let mut leading_ui = laid_out_ui(&leading_view, env);
+    let leading_scene = leading_ui.render(env).unwrap();
     let leading_phases: Vec<Vec<f32>> = leading_scene
         .phases
         .iter()
@@ -312,8 +309,8 @@ fn reads_backdrop_splits_phases_mid_widget_and_reuses_empty_leading_phase() {
             mask: None,
         },
     );
-    let mut mid_tree = laid_out_tree(&mid_view, env, &mut services);
-    let mid_scene = render::render(&mut mid_tree, env, &mut services).unwrap();
+    let mut mid_ui = laid_out_ui(&mid_view, env);
+    let mid_scene = mid_ui.render(env).unwrap();
     let mid_phases: Vec<Vec<f32>> = mid_scene
         .phases
         .iter()
@@ -362,11 +359,10 @@ fn reads_backdrop_refreshes_texture_id_per_scene_while_keeping_draw_and_child_ca
     let parent_calls = Arc::clone(&parent_view.render_calls);
 
     let env = FrameEnv::default();
-    let mut services = Services::new();
-    let mut tree = laid_out_tree(&parent_view, env, &mut services);
+    let mut ui = laid_out_ui(&parent_view, env);
 
-    let scene1 = render::render(&mut tree, env, &mut services).unwrap();
-    let scene2 = render::render(&mut tree, env, &mut services).unwrap();
+    let scene1 = ui.render(env).unwrap();
+    let scene2 = ui.render(env).unwrap();
 
     // Cached Draw is retained across repeated renders on both parent and pure child.
     assert_eq!(parent_calls.load(Ordering::Relaxed), 1);
@@ -426,11 +422,10 @@ fn per_object_backdrop_texture_splits_phase_without_per_scene_id_churn() {
     let calls = Arc::clone(&view.render_calls);
 
     let env = FrameEnv::default();
-    let mut services = Services::new();
-    let mut tree = laid_out_tree(&view, env, &mut services);
+    let mut ui = laid_out_ui(&view, env);
 
-    let scene1 = render::render(&mut tree, env, &mut services).unwrap();
-    let scene2 = render::render(&mut tree, env, &mut services).unwrap();
+    let scene1 = ui.render(env).unwrap();
+    let scene2 = ui.render(env).unwrap();
 
     assert_eq!(calls.load(Ordering::Relaxed), 1);
     assert_eq!(scene1.phases.len(), 2);

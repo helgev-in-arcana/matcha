@@ -154,10 +154,8 @@ impl<V: View> Widget for PaddingWidget<V> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
-    use matcha_better_tree::pass::{layout, poll, render};
-    use matcha_better_tree::services::Services;
-    use matcha_better_tree::tree::Tree;
     use matcha_better_tree::widget::Paint;
     use render_interface::{MeshDescriptor, MeshSource, TextureDescriptor, TextureSource};
     use std::sync::{Arc, Mutex};
@@ -349,12 +347,11 @@ mod tests {
         };
 
         let env = FrameEnv::default();
-        let mut services = Services::new();
-        let mut tree = Tree::new();
-        tree.update(&driver, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, Bounds::new(120.0, 80.0, 6.0), env, &mut services);
-        let scene = render::render(&mut tree, env, &mut services).expect("render succeeds");
+        let mut ui = StandaloneUi::new();
+        ui.update(&driver, env);
+        let _ = ui.poll(env);
+        ui.layout(Bounds::new(120.0, 80.0, 6.0), env);
+        let scene = ui.render(env).expect("render succeeds");
 
         let guard = state.lock().expect("probe lock");
         assert_eq!(
@@ -388,28 +385,27 @@ mod tests {
             state: Arc::clone(&state),
         };
         let env = FrameEnv::default();
-        let mut services = Services::new();
-        let mut tree = Tree::new();
+        let mut ui = StandaloneUi::new();
 
         let p1 = Padding::all(25.0, leaf.clone());
-        tree.update(&p1, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, Bounds::new(30.0, 40.0, 4.0), env, &mut services);
+        ui.update(&p1, env);
+        let _ = ui.poll(env);
+        ui.layout(Bounds::new(30.0, 40.0, 4.0), env);
         assert_eq!(
             state.lock().expect("lock").layout_bounds,
             vec![Bounds::new(0.0, 0.0, 4.0)]
         );
 
         // Unchanged update does not re-run layout.
-        tree.update(&p1, env, &mut services);
-        layout::layout(&mut tree, Bounds::new(30.0, 40.0, 4.0), env, &mut services);
+        ui.update(&p1, env);
+        ui.layout(Bounds::new(30.0, 40.0, 4.0), env);
         assert_eq!(state.lock().expect("lock").layout_bounds.len(), 1);
 
         // Changed symmetric padding updates placement.
         let p2 = Padding::symmetric(5.0, 10.0, leaf);
-        tree.update(&p2, env, &mut services);
-        layout::layout(&mut tree, Bounds::new(30.0, 40.0, 4.0), env, &mut services);
-        let scene = render::render(&mut tree, env, &mut services).expect("render succeeds");
+        ui.update(&p2, env);
+        ui.layout(Bounds::new(30.0, 40.0, 4.0), env);
+        let scene = ui.render(env).expect("render succeeds");
         assert_eq!(
             state.lock().expect("lock").layout_bounds,
             vec![Bounds::new(0.0, 0.0, 4.0), Bounds::new(20.0, 20.0, 4.0)]

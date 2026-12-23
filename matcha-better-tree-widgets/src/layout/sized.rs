@@ -314,10 +314,8 @@ impl<V: View> Widget for SizedBoxWidget<V> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
-    use matcha_better_tree::pass::{layout, poll, render};
-    use matcha_better_tree::services::Services;
-    use matcha_better_tree::tree::Tree;
     use matcha_better_tree::widget::Paint;
     use render_interface::{MeshDescriptor, MeshSource, TextureDescriptor, TextureSource};
     use std::sync::{Arc, Mutex};
@@ -485,12 +483,11 @@ mod tests {
         root_bounds: Bounds,
     ) -> (Measured, Vec<Constraints>, Vec<Bounds>, render_interface::Scene) {
         let env = FrameEnv::default();
-        let mut services = Services::new();
-        let mut tree = Tree::new();
-        tree.update(view, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, root_bounds, env, &mut services);
-        let scene = render::render(&mut tree, env, &mut services).expect("render succeeds");
+        let mut ui = StandaloneUi::new();
+        ui.update(view, env);
+        let _ = ui.poll(env);
+        ui.layout(root_bounds, env);
+        let scene = ui.render(env).expect("render succeeds");
         let guard = view.state.lock().expect("probe lock");
         let m = *guard.parent_measured.last().expect("measured recorded");
         (
@@ -697,20 +694,14 @@ mod tests {
         // Layout sanitizes negative/non-finite bounds before forwarding to the child.
         let malformed_state = Arc::new(Mutex::new(ProbeState::default()));
         let env = FrameEnv::default();
-        let mut services = Services::new();
-        let mut tree = Tree::new();
+        let mut ui = StandaloneUi::new();
         let boxed = SizedBox::new(ProbeLeaf {
             reported: child_m,
             state: Arc::clone(&malformed_state),
         });
-        tree.update(&boxed, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(
-            &mut tree,
-            Bounds::new(-10.0, f32::NAN, f32::INFINITY),
-            env,
-            &mut services,
-        );
+        ui.update(&boxed, env);
+        let _ = ui.poll(env);
+        ui.layout(Bounds::new(-10.0, f32::NAN, f32::INFINITY), env);
         assert_eq!(
             malformed_state.lock().expect("probe lock").layout_bounds,
             vec![Bounds::new(0.0, 0.0, 0.0)]
@@ -725,29 +716,28 @@ mod tests {
             state: Arc::clone(&state),
         };
         let env = FrameEnv::default();
-        let mut services = Services::new();
-        let mut tree = Tree::new();
+        let mut ui = StandaloneUi::new();
 
         let v1 = MeasureDriver {
             constraints: Constraints::new([0.0, 100.0], [0.0, 100.0], [0.0, 0.0]),
             state: Arc::clone(&state),
             child: SizedBox::fixed(20.0, 30.0, leaf.clone()),
         };
-        tree.update(&v1, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, Bounds::xy(100.0, 100.0), env, &mut services);
+        ui.update(&v1, env);
+        let _ = ui.poll(env);
+        ui.layout(Bounds::xy(100.0, 100.0), env);
         assert_eq!(state.lock().expect("lock").measured_constraints.len(), 1);
 
         // Same dimensions: SizedBox::update returns Dirty::empty() so leaf is not re-measured.
-        let mut tree_s = Tree::new();
+        let mut ui_s = StandaloneUi::new();
         let s1 = SizedBox::fixed(20.0, 30.0, leaf.clone());
-        tree_s.update(&s1, env, &mut services);
-        let _ = poll::poll(&mut tree_s, env, &mut services);
-        layout::layout(&mut tree_s, Bounds::xy(100.0, 100.0), env, &mut services);
+        ui_s.update(&s1, env);
+        let _ = ui_s.poll(env);
+        ui_s.layout(Bounds::xy(100.0, 100.0), env);
         let count_after_first = state.lock().expect("lock").measured_constraints.len();
 
-        tree_s.update(&s1, env, &mut services);
-        layout::layout(&mut tree_s, Bounds::xy(100.0, 100.0), env, &mut services);
+        ui_s.update(&s1, env);
+        ui_s.layout(Bounds::xy(100.0, 100.0), env);
         assert_eq!(
             state.lock().expect("lock").measured_constraints.len(),
             count_after_first
@@ -755,15 +745,15 @@ mod tests {
 
         // Changing min_width marks SizedBox dirty with Dirty::LAYOUT and changes resolved measure.
         let s2 = SizedBox::fixed(20.0, 30.0, leaf).min_width(40.0);
-        let mut tree_u = Tree::new();
+        let mut ui_u = StandaloneUi::new();
         let d1 = MeasureDriver {
             constraints: Constraints::new([0.0, 100.0], [0.0, 100.0], [0.0, 0.0]),
             state: Arc::clone(&state),
             child: s1,
         };
-        tree_u.update(&d1, env, &mut services);
-        let _ = poll::poll(&mut tree_u, env, &mut services);
-        layout::layout(&mut tree_u, Bounds::xy(100.0, 100.0), env, &mut services);
+        ui_u.update(&d1, env);
+        let _ = ui_u.poll(env);
+        ui_u.layout(Bounds::xy(100.0, 100.0), env);
         let before = state.lock().expect("lock").parent_measured.len();
 
         let d2 = MeasureDriver {
@@ -771,8 +761,8 @@ mod tests {
             state: Arc::clone(&state),
             child: s2,
         };
-        tree_u.update(&d2, env, &mut services);
-        layout::layout(&mut tree_u, Bounds::xy(100.0, 100.0), env, &mut services);
+        ui_u.update(&d2, env);
+        ui_u.layout(Bounds::xy(100.0, 100.0), env);
         let guard = state.lock().expect("lock");
         assert_eq!(guard.parent_measured.len(), before + 1);
         assert_eq!(

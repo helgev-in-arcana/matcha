@@ -105,11 +105,10 @@ mod tests {
     use super::*;
     use std::sync::Mutex;
 
+    use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::context::BuildContext;
     use matcha_better_tree::env::FrameEnv;
     use matcha_better_tree::metrics::{Constraints, Measured};
-    use matcha_better_tree::services::Services;
-    use matcha_better_tree::tree::Tree;
     use matcha_better_tree::widget::{Children, Dirty, LayoutEffect, MeasureChildren, View, Widget};
     use nalgebra::{Matrix4, Point3, Vector3};
 
@@ -162,15 +161,13 @@ mod tests {
 
         let ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let ran_clone = std::sync::Arc::clone(&ran);
-        let mut services = Services::new();
-        let mut tree = Tree::new();
-        tree.update(
+        let mut ui = StandaloneUi::new();
+        ui.update(
             &ProbeView(Mutex::new(Some(move |ctx: &mut Context<'_>| {
                 ran_clone.store(true, std::sync::atomic::Ordering::Relaxed);
                 f(ctx);
             }))),
             FrameEnv::default(),
-            &mut services,
         );
         assert!(
             ran.load(std::sync::atomic::Ordering::Relaxed),

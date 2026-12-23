@@ -1,4 +1,4 @@
-//! Widget-local drawing definitions (`Draw`, `Color`, and `Mask`).
+//! Widget-local drawing definitions ([`Draw`], [`Paint`], and [`Mask`]).
 
 use nalgebra::Matrix4;
 use smallvec::SmallVec;
@@ -22,12 +22,13 @@ pub struct Paint {
     /// Object-local -> widget-local; ancestors' placement is composed during Scene assembly.
     pub transform: Matrix4<f32>,
     pub opacity: f32,
-    /// Coverage applied only to this Color, composed under any enclosing [`Draw::mask`].
+    /// Coverage applied only to this paint, composed under any enclosing [`Draw::mask`].
     /// `mask.transform` is mask-local -> widget-local, matching [`Draw::mask`].
     pub mask: Option<Mask>,
     /// Whether `texture` reads the phase-start snapshot.
-    /// Scene assembly opens a new `Phase` before this Color (when the current phase is non-empty)
-    /// and assigns a fresh `TextureId` on each Scene build while retaining this widget's `Draw` cache.
+    /// Scene assembly starts a new phase before this paint if the current phase has objects.
+    /// Shared snapshot readers get a fresh texture ID on each scene build. Per-object
+    /// textures keep their managed ID and are prepared for each referencing object.
     pub reads_backdrop: bool,
 }
 

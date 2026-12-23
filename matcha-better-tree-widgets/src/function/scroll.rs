@@ -891,10 +891,8 @@ fn extract_scroll_delta(event: &DeviceEvent) -> Option<[f32; 2]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
-    use matcha_better_tree::pass::{input, layout, poll, render};
-    use matcha_better_tree::services::Services;
-    use matcha_better_tree::tree::Tree;
     use matcha_window::event::device_event::DeviceEventState;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -1127,11 +1125,10 @@ mod tests {
     }
 
     fn dispatch_wheel(
-        tree: &mut Tree,
+        ui: &mut StandaloneUi,
         position: [f32; 2],
         delta: ScrollDelta,
         env: FrameEnv,
-        services: &mut Services,
     ) -> InputEffect {
         let mut device = DeviceEventState::default();
         let moved = device
@@ -1142,7 +1139,7 @@ mod tests {
                 event: Some(MouseInput::Moved { position }),
             }))
             .expect("move event");
-        let _ = input::input(tree, &moved, env, services);
+        let _ = ui.input(&moved, env);
 
         let scrolled = device
             .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
@@ -1152,15 +1149,10 @@ mod tests {
                 event: Some(MouseInput::ScrollRaw { delta }),
             }))
             .expect("scroll event");
-        input::input(tree, &scrolled, env, services)
+        ui.input(&scrolled, env)
     }
 
-    fn dispatch_move(
-        tree: &mut Tree,
-        position: [f32; 2],
-        env: FrameEnv,
-        services: &mut Services,
-    ) {
+    fn dispatch_move(ui: &mut StandaloneUi, position: [f32; 2], env: FrameEnv) {
         let mut device = DeviceEventState::default();
         let moved = device
             .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
@@ -1170,7 +1162,7 @@ mod tests {
                 event: Some(MouseInput::Moved { position }),
             }))
             .expect("move event");
-        let _ = input::input(tree, &moved, env, services);
+        let _ = ui.input(&moved, env);
     }
 
     #[test]
@@ -1255,12 +1247,11 @@ mod tests {
         };
 
         let env = FrameEnv::default();
-        let mut services = Services::new();
-        let mut tree = Tree::new();
-        tree.update(&driver, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, Bounds::new(100.0, 150.0, 4.0), env, &mut services);
-        let scene = render::render(&mut tree, env, &mut services).expect("render succeeds");
+        let mut ui = StandaloneUi::new();
+        ui.update(&driver, env);
+        let _ = ui.poll(env);
+        ui.layout(Bounds::new(100.0, 150.0, 4.0), env);
+        let scene = ui.render(env).expect("render succeeds");
 
         let guard = data.lock().expect("probe lock");
         // Measure passed X=[10, 200], Y=[0, UNBOUNDED], Z=[1, 9] to child.
@@ -1300,60 +1291,56 @@ mod tests {
         };
 
         let env = FrameEnv::default();
-        let mut services = Services::new();
-        let mut tree = Tree::new();
-        tree.update(&make_view(Arc::clone(&events_cb)), env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, Bounds::xy(100.0, 100.0), env, &mut services);
+        let mut ui = StandaloneUi::new();
+        ui.update(&make_view(Arc::clone(&events_cb)), env);
+        let _ = ui.poll(env);
+        ui.layout(Bounds::xy(100.0, 100.0), env);
 
         // Initial offset 50 translates child by -50, so pointer at y=20 hits child at y=70.
-        dispatch_move(&mut tree, [10.0, 20.0], env, &mut services);
+        dispatch_move(&mut ui, [10.0, 20.0], env);
         assert_eq!(data.lock().expect("probe lock").last_pointer, Some([10.0, 70.0]));
 
         // Wheel down (negative dy = -120) increases offset from 50 -> 170.
         let eff = dispatch_wheel(
-            &mut tree,
+            &mut ui,
             [10.0, 20.0],
             ScrollDelta::PixelDelta([0.0, -120.0]),
             env,
-            &mut services,
         );
         assert_eq!(eff.propagation, Propagation::Stop);
         assert!(eff.dirty.contains(Dirty::LAYOUT));
 
-        layout::layout(&mut tree, Bounds::xy(100.0, 100.0), env, &mut services);
-        dispatch_move(&mut tree, [10.0, 20.0], env, &mut services);
+        ui.layout(Bounds::xy(100.0, 100.0), env);
+        dispatch_move(&mut ui, [10.0, 20.0], env);
         assert_eq!(data.lock().expect("probe lock").last_pointer, Some([10.0, 190.0]));
 
         // Re-updating with Init(50) and a new callback must NOT reset retained offset 170
         // and must return Dirty::empty() (no redundant relayout).
         let layouts_before = data.lock().expect("probe lock").layout_bounds.len();
-        tree.update(&make_view(Arc::clone(&events_cb)), env, &mut services);
-        layout::layout(&mut tree, Bounds::xy(100.0, 100.0), env, &mut services);
+        ui.update(&make_view(Arc::clone(&events_cb)), env);
+        ui.layout(Bounds::xy(100.0, 100.0), env);
         assert_eq!(
             data.lock().expect("probe lock").layout_bounds.len(),
             layouts_before
         );
-        dispatch_move(&mut tree, [10.0, 20.0], env, &mut services);
+        dispatch_move(&mut ui, [10.0, 20.0], env);
         assert_eq!(data.lock().expect("probe lock").last_pointer, Some([10.0, 190.0]));
 
         // Wheel way past bottom clamps to max_offset = 400 - 100 = 300.
         let eff = dispatch_wheel(
-            &mut tree,
+            &mut ui,
             [10.0, 20.0],
             ScrollDelta::PixelDelta([0.0, -500.0]),
             env,
-            &mut services,
         );
         assert_eq!(eff.propagation, Propagation::Stop);
 
         // Already at bottom edge -> returns Continue and emits no callback.
         let eff_edge = dispatch_wheel(
-            &mut tree,
+            &mut ui,
             [10.0, 20.0],
             ScrollDelta::PixelDelta([0.0, -40.0]),
             env,
-            &mut services,
         );
         assert_eq!(eff_edge.propagation, Propagation::Continue);
         assert_eq!(eff_edge.dirty, Dirty::empty());
@@ -1377,11 +1364,10 @@ mod tests {
         .on_scroll(move |m| events_cb.lock().expect("events lock").push(m));
 
         let env = FrameEnv::default();
-        let mut services = Services::new();
-        let mut tree = Tree::new();
-        tree.update(&view, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, Bounds::xy(100.0, 100.0), env, &mut services);
+        let mut ui = StandaloneUi::new();
+        ui.update(&view, env);
+        let _ = ui.poll(env);
+        ui.layout(Bounds::xy(100.0, 100.0), env);
 
         // Send a raw ScrollRaw::LineDelta directly (bypassing DeviceEventState conversion)
         // to exercise ScrollView's built-in 40 px/line fallback.
@@ -1393,7 +1379,7 @@ mod tests {
                 delta: ScrollDelta::LineDelta(0.0, -2.0),
             }),
         });
-        let eff = input::input(&mut tree, &raw_event, env, &mut services);
+        let eff = ui.input(&raw_event, env);
         assert_eq!(eff.propagation, Propagation::Stop);
         let recorded = events.lock().expect("events lock");
         assert_eq!(recorded.len(), 1);
@@ -1420,19 +1406,17 @@ mod tests {
             .on_scroll(move |m| outer_cb.lock().expect("outer lock").push(m.offset));
 
         let env = FrameEnv::default();
-        let mut services = Services::new();
-        let mut tree = Tree::new();
-        tree.update(&outer, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, Bounds::xy(100.0, 100.0), env, &mut services);
+        let mut ui = StandaloneUi::new();
+        ui.update(&outer, env);
+        let _ = ui.poll(env);
+        ui.layout(Bounds::xy(100.0, 100.0), env);
 
         // First scroll down by 50 reaches inner's max_offset (250 - 200 = 50); outer untouched.
         let eff1 = dispatch_wheel(
-            &mut tree,
+            &mut ui,
             [20.0, 20.0],
             ScrollDelta::PixelDelta([0.0, -50.0]),
             env,
-            &mut services,
         );
         assert_eq!(eff1.propagation, Propagation::Stop);
         assert_eq!(
@@ -1441,15 +1425,14 @@ mod tests {
         );
         assert!(outer_events.lock().expect("outer lock").is_empty());
 
-        layout::layout(&mut tree, Bounds::xy(100.0, 100.0), env, &mut services);
+        ui.layout(Bounds::xy(100.0, 100.0), env);
 
         // Second scroll down: inner is at bottom edge -> Continue -> outer scrolls by 30!
         let eff2 = dispatch_wheel(
-            &mut tree,
+            &mut ui,
             [20.0, 20.0],
             ScrollDelta::PixelDelta([0.0, -30.0]),
             env,
-            &mut services,
         );
         assert_eq!(eff2.propagation, Propagation::Stop);
         assert_eq!(inner_events.lock().expect("inner lock").len(), 1);
@@ -1479,11 +1462,10 @@ mod tests {
         });
 
         let env = FrameEnv::default();
-        let mut services = Services::new();
-        let mut tree = Tree::new();
-        tree.update(&view, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, Bounds::xy(100.0, 100.0), env, &mut services);
+        let mut ui = StandaloneUi::new();
+        ui.update(&view, env);
+        let _ = ui.poll(env);
+        ui.layout(Bounds::xy(100.0, 100.0), env);
         assert_eq!(
             state.metrics(),
             ScrollMetrics {
@@ -1495,15 +1477,15 @@ mod tests {
 
         // External mutation picked up via `poll` without requiring a new `tree.update`.
         state.set_offset(ScrollOffset::new(0.0, 150.0));
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, Bounds::xy(100.0, 100.0), env, &mut services);
-        dispatch_move(&mut tree, [10.0, 10.0], env, &mut services);
+        let _ = ui.poll(env);
+        ui.layout(Bounds::xy(100.0, 100.0), env);
+        dispatch_move(&mut ui, [10.0, 10.0], env);
         assert_eq!(data.lock().expect("probe lock").last_pointer, Some([10.0, 160.0]));
 
         // Subsequent poll without mutation causes no redundant relayout.
         let layout_count_before = data.lock().expect("probe lock").layout_bounds.len();
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, Bounds::xy(100.0, 100.0), env, &mut services);
+        let _ = ui.poll(env);
+        ui.layout(Bounds::xy(100.0, 100.0), env);
         assert_eq!(
             data.lock().expect("probe lock").layout_bounds.len(),
             layout_count_before
@@ -1511,11 +1493,10 @@ mod tests {
 
         // Wheel updates `ScrollState` directly and fires `on_scroll` safely.
         let eff = dispatch_wheel(
-            &mut tree,
+            &mut ui,
             [10.0, 10.0],
             ScrollDelta::PixelDelta([0.0, -50.0]),
             env,
-            &mut services,
         );
         assert_eq!(eff.propagation, Propagation::Stop);
         assert_eq!(state.offset(), ScrollOffset::new(0.0, 200.0));
@@ -1541,23 +1522,20 @@ mod tests {
         };
 
         let env = FrameEnv::default();
-        let mut services = Services::new();
-        let mut tree = Tree::new();
-        tree.update(
+        let mut ui = StandaloneUi::new();
+        ui.update(
             &make_view(ScrollOffset::new(0.0, 20.0), Arc::clone(&proposed_cb)),
             env,
-            &mut services,
         );
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, Bounds::xy(100.0, 100.0), env, &mut services);
+        let _ = ui.poll(env);
+        ui.layout(Bounds::xy(100.0, 100.0), env);
 
         // Wheel proposes 20 + 60 = 80, returns Stop + Dirty::empty(), does NOT move child.
         let eff = dispatch_wheel(
-            &mut tree,
+            &mut ui,
             [10.0, 10.0],
             ScrollDelta::PixelDelta([0.0, -60.0]),
             env,
-            &mut services,
         );
         assert_eq!(eff.propagation, Propagation::Stop);
         assert_eq!(eff.dirty, Dirty::empty());
@@ -1567,8 +1545,8 @@ mod tests {
             ScrollOffset::new(0.0, 80.0)
         );
 
-        layout::layout(&mut tree, Bounds::xy(100.0, 100.0), env, &mut services);
-        dispatch_move(&mut tree, [10.0, 10.0], env, &mut services);
+        ui.layout(Bounds::xy(100.0, 100.0), env);
+        dispatch_move(&mut ui, [10.0, 10.0], env);
         assert_eq!(
             data.lock().expect("probe lock").last_pointer,
             Some([10.0, 30.0]),
@@ -1576,28 +1554,25 @@ mod tests {
         );
 
         // Parent applies the proposed offset -> child moves to 80.
-        tree.update(
+        ui.update(
             &make_view(ScrollOffset::new(0.0, 80.0), Arc::clone(&proposed_cb)),
             env,
-            &mut services,
         );
-        layout::layout(&mut tree, Bounds::xy(100.0, 100.0), env, &mut services);
-        dispatch_move(&mut tree, [10.0, 10.0], env, &mut services);
+        ui.layout(Bounds::xy(100.0, 100.0), env);
+        dispatch_move(&mut ui, [10.0, 10.0], env);
         assert_eq!(data.lock().expect("probe lock").last_pointer, Some([10.0, 90.0]));
 
         // Wheel at top edge (offset=0, dy > 0) returns Continue.
-        tree.update(
+        ui.update(
             &make_view(ScrollOffset::ZERO, Arc::clone(&proposed_cb)),
             env,
-            &mut services,
         );
-        layout::layout(&mut tree, Bounds::xy(100.0, 100.0), env, &mut services);
+        ui.layout(Bounds::xy(100.0, 100.0), env);
         let eff_edge = dispatch_wheel(
-            &mut tree,
+            &mut ui,
             [10.0, 10.0],
             ScrollDelta::PixelDelta([0.0, 40.0]),
             env,
-            &mut services,
         );
         assert_eq!(eff_edge.propagation, Propagation::Continue);
     }
@@ -1616,19 +1591,17 @@ mod tests {
         .on_scroll(move |m| hits_cb.lock().expect("hits lock").push(m.offset));
 
         let env = FrameEnv::default();
-        let mut services = Services::new();
-        let mut tree = Tree::new();
-        tree.update(&view_swapped, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, Bounds::xy(100.0, 100.0), env, &mut services);
+        let mut ui = StandaloneUi::new();
+        ui.update(&view_swapped, env);
+        let _ = ui.poll(env);
+        ui.layout(Bounds::xy(100.0, 100.0), env);
 
         // Default wheel_swap_for_horizontal(true) maps dy=-45 to dx=-45 -> offset.x = 45.
         let eff = dispatch_wheel(
-            &mut tree,
+            &mut ui,
             [10.0, 10.0],
             ScrollDelta::PixelDelta([0.0, -45.0]),
             env,
-            &mut services,
         );
         assert_eq!(eff.propagation, Propagation::Stop);
         assert_eq!(
@@ -1648,15 +1621,14 @@ mod tests {
         .on_scroll(move |_| {
             calls_cb.fetch_add(1, Ordering::Relaxed);
         });
-        tree.update(&view_no_swap, env, &mut services);
-        layout::layout(&mut tree, Bounds::xy(100.0, 100.0), env, &mut services);
+        ui.update(&view_no_swap, env);
+        ui.layout(Bounds::xy(100.0, 100.0), env);
 
         let eff_ignored = dispatch_wheel(
-            &mut tree,
+            &mut ui,
             [10.0, 10.0],
             ScrollDelta::PixelDelta([0.0, -45.0]),
             env,
-            &mut services,
         );
         assert_eq!(eff_ignored.propagation, Propagation::Continue);
         assert_eq!(calls.load(Ordering::Relaxed), 0);
@@ -1677,20 +1649,18 @@ mod tests {
         };
 
         let env = FrameEnv::default();
-        let mut services = Services::new();
-        let mut tree = Tree::new();
+        let mut ui = StandaloneUi::new();
 
         // Finite Y constraint [0, 100]: 80x500 child reports preferred.y == 100.0.
-        tree.update(
+        ui.update(
             &make_driver(
                 Constraints::new([0.0, 200.0], [0.0, 100.0], [0.0, 0.0]),
                 ScrollAxis::Vertical,
             ),
             env,
-            &mut services,
         );
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, Bounds::xy(200.0, 100.0), env, &mut services);
+        let _ = ui.poll(env);
+        ui.layout(Bounds::xy(200.0, 100.0), env);
         assert_eq!(
             data.lock().expect("probe lock").parent_measured.last().copied(),
             Some(Measured::new(
@@ -1701,15 +1671,14 @@ mod tests {
         );
 
         // Unbounded Y constraint [0, UNBOUNDED]: preferred.y stays unclamped at 500.0.
-        tree.update(
+        ui.update(
             &make_driver(
                 Constraints::new([0.0, 200.0], [0.0, Constraints::UNBOUNDED], [0.0, 0.0]),
                 ScrollAxis::Vertical,
             ),
             env,
-            &mut services,
         );
-        layout::layout(&mut tree, Bounds::xy(200.0, 100.0), env, &mut services);
+        ui.layout(Bounds::xy(200.0, 100.0), env);
         assert_eq!(
             data.lock().expect("probe lock").parent_measured.last().copied(),
             Some(Measured::new(
@@ -1720,15 +1689,14 @@ mod tests {
         );
 
         // Both-axis scrolling with finite X=[0, 50], Y=[0, 100] clamps both preferred axes.
-        tree.update(
+        ui.update(
             &make_driver(
                 Constraints::new([0.0, 50.0], [0.0, 100.0], [0.0, 0.0]),
                 ScrollAxis::Both,
             ),
             env,
-            &mut services,
         );
-        layout::layout(&mut tree, Bounds::xy(50.0, 100.0), env, &mut services);
+        ui.layout(Bounds::xy(50.0, 100.0), env);
         assert_eq!(
             data.lock().expect("probe lock").parent_measured.last().copied(),
             Some(Measured::new(
@@ -1748,32 +1716,31 @@ mod tests {
         };
 
         let env = FrameEnv::default();
-        let mut services = Services::new();
-        let mut tree = Tree::new();
+        let mut ui = StandaloneUi::new();
 
         // 1. Always(120) -> Init(5): applied offset 120 must be preserved (not reset to 5).
         let controlled = ScrollView::new(make_leaf()).offset(ScrollOffset::new(0.0, 120.0));
-        tree.update(&controlled, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, Bounds::xy(100.0, 100.0), env, &mut services);
+        ui.update(&controlled, env);
+        let _ = ui.poll(env);
+        ui.layout(Bounds::xy(100.0, 100.0), env);
 
         let uncontrolled = ScrollView::new(make_leaf()).initial_offset(ScrollOffset::new(0.0, 5.0));
-        tree.update(&uncontrolled, env, &mut services);
-        layout::layout(&mut tree, Bounds::xy(100.0, 100.0), env, &mut services);
-        dispatch_move(&mut tree, [10.0, 20.0], env, &mut services);
+        ui.update(&uncontrolled, env);
+        ui.layout(Bounds::xy(100.0, 100.0), env);
+        dispatch_move(&mut ui, [10.0, 20.0], env);
         assert_eq!(data.lock().expect("probe lock").last_pointer, Some([10.0, 140.0]));
 
         // 2. Shared(150) -> Init(10): applied offset 150 must be preserved (not reset to 10).
         let state = ScrollState::with_offset(ScrollOffset::new(0.0, 150.0));
         let shared = ScrollView::new(make_leaf()).state(state);
-        tree.update(&shared, env, &mut services);
-        layout::layout(&mut tree, Bounds::xy(100.0, 100.0), env, &mut services);
+        ui.update(&shared, env);
+        ui.layout(Bounds::xy(100.0, 100.0), env);
 
         let uncontrolled2 =
             ScrollView::new(make_leaf()).initial_offset(ScrollOffset::new(0.0, 10.0));
-        tree.update(&uncontrolled2, env, &mut services);
-        layout::layout(&mut tree, Bounds::xy(100.0, 100.0), env, &mut services);
-        dispatch_move(&mut tree, [10.0, 20.0], env, &mut services);
+        ui.update(&uncontrolled2, env);
+        ui.layout(Bounds::xy(100.0, 100.0), env);
+        dispatch_move(&mut ui, [10.0, 20.0], env);
         assert_eq!(data.lock().expect("probe lock").last_pointer, Some([10.0, 170.0]));
     }
 
@@ -1796,18 +1763,16 @@ mod tests {
             .on_scroll(move |m| outer_cb.lock().expect("outer lock").push(m.offset));
 
         let env = FrameEnv::default();
-        let mut services = Services::new();
-        let mut tree = Tree::new();
-        tree.update(&outer, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, Bounds::xy(100.0, 100.0), env, &mut services);
+        let mut ui = StandaloneUi::new();
+        ui.update(&outer, env);
+        let _ = ui.poll(env);
+        ui.layout(Bounds::xy(100.0, 100.0), env);
 
         let eff = dispatch_wheel(
-            &mut tree,
+            &mut ui,
             [20.0, 20.0],
             ScrollDelta::PixelDelta([0.0, -35.0]),
             env,
-            &mut services,
         );
         assert_eq!(eff.propagation, Propagation::Stop);
         assert_eq!(
@@ -1829,24 +1794,22 @@ mod tests {
         .on_scroll(move |_| *scrolls_cb.lock().expect("scrolls") += 1);
 
         let env = FrameEnv::default();
-        let mut services = Services::new();
-        let mut tree = Tree::new();
-        tree.update(&view, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
+        let mut ui = StandaloneUi::new();
+        ui.update(&view, env);
+        let _ = ui.poll(env);
 
         // Zero-width viewport with negative Z: child receives sanitized z=0.0, and edge hit [0, 50] is rejected.
-        layout::layout(&mut tree, Bounds::new(0.0, 100.0, -5.0), env, &mut services);
+        ui.layout(Bounds::new(0.0, 100.0, -5.0), env);
         assert_eq!(
             data.lock().expect("probe lock").layout_bounds.last().copied(),
             Some(Bounds::new(0.0, 400.0, 0.0))
         );
 
         let eff = dispatch_wheel(
-            &mut tree,
+            &mut ui,
             [0.0, 50.0],
             ScrollDelta::PixelDelta([0.0, -40.0]),
             env,
-            &mut services,
         );
         assert_eq!(eff.propagation, Propagation::Continue);
         assert_eq!(*scrolls.lock().expect("scrolls"), 0);

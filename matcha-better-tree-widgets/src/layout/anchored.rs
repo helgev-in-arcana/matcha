@@ -533,11 +533,9 @@ mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
 
+    use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
     use matcha_better_tree::layer::Overlay;
-    use matcha_better_tree::pass::{input, layout, poll, render};
-    use matcha_better_tree::services::Services;
-    use matcha_better_tree::tree::Tree;
     use matcha_better_tree::widget::{DeviceEvent, InputEffect, Paint, Propagation};
     use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
     use matcha_window::event::device_event::{
@@ -857,12 +855,11 @@ mod tests {
     ) -> [f32; 2] {
         let scene_view = SceneWithOverlay::new(anchor_pos, anchored);
         let env = FrameEnv::default().with_viewport_size([viewport.x, viewport.y]);
-        let mut services = Services::new();
-        let mut tree = Tree::new();
-        tree.update(&scene_view, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, viewport, env, &mut services);
-        let scene = render::render(&mut tree, env, &mut services).expect("render succeeds");
+        let mut ui = StandaloneUi::new();
+        ui.update(&scene_view, env);
+        let _ = ui.poll(env);
+        ui.layout(viewport, env);
+        let scene = ui.render(env).expect("render succeeds");
         let transform = scene.phases[0].objects[0].transform;
         [transform[(0, 3)], transform[(1, 3)]]
     }
@@ -1175,20 +1172,18 @@ mod tests {
                 Draw::default()
             }
         }
-        let mut check_services = Services::new();
-        let mut check_tree = Tree::new();
-        check_tree.update(&PolicyCheck(anchored.clone()), FrameEnv::default(), &mut check_services);
+        let mut check_ui = StandaloneUi::new();
+        check_ui.update(&PolicyCheck(anchored.clone()), FrameEnv::default());
 
         // End-to-end hit-testing: click inside popup hits popup; click outside passes through to background.
         let scene_view =
             SceneWithOverlay::new(anchor_at(100.0, 100.0, 80.0, 20.0), anchored)
                 .with_backdrop(Arc::clone(&log));
         let env = FrameEnv::default().with_viewport_size([viewport.x, viewport.y]);
-        let mut services = Services::new();
-        let mut tree = Tree::new();
-        tree.update(&scene_view, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, viewport, env, &mut services);
+        let mut ui = StandaloneUi::new();
+        ui.update(&scene_view, env);
+        let _ = ui.poll(env);
+        ui.layout(viewport, env);
 
         let mut event_state = DeviceEventState::default();
         let mut click_at = |x: f32, y: f32| {
@@ -1200,7 +1195,7 @@ mod tests {
                     dragging_from_middle: None,
                 }))
                 .expect("moved event");
-            let _ = input::input(&mut tree, &moved, env, &mut services);
+            let _ = ui.input(&moved, env);
             let pressed = event_state
                 .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
                     event: Some(MouseInput::ButtonInput {
@@ -1212,7 +1207,7 @@ mod tests {
                     dragging_from_middle: None,
                 }))
                 .expect("pressed event");
-            let _ = input::input(&mut tree, &pressed, env, &mut services);
+            let _ = ui.input(&pressed, env);
             let released = event_state
                 .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
                     event: Some(MouseInput::ButtonInput {
@@ -1224,7 +1219,7 @@ mod tests {
                     dragging_from_middle: None,
                 }))
                 .expect("released event");
-            let _ = input::input(&mut tree, &released, env, &mut services);
+            let _ = ui.input(&released, env);
         };
 
         click_at(140.0, 140.0);
@@ -1267,12 +1262,11 @@ mod tests {
         let anchored = Anchored::new(PopupBox::new(100.0, 60.0, log))
             .placement(AnchorPlacement::BottomStart)
             .match_anchor_width(true);
-        let mut services = Services::new();
-        let mut tree = Tree::new();
-        tree.update(&anchored, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, viewport, env, &mut services);
-        let scene = render::render(&mut tree, env, &mut services).expect("render succeeds");
+        let mut ui = StandaloneUi::new();
+        ui.update(&anchored, env);
+        let _ = ui.poll(env);
+        ui.layout(viewport, env);
+        let scene = ui.render(env).expect("render succeeds");
         let t = scene.phases[0].objects[0].transform;
         assert_eq!([t[(0, 3)], t[(1, 3)]], [150.0, 120.0]);
 
@@ -1298,21 +1292,20 @@ mod tests {
         let anchored = Anchored::new(PopupBox::new(60.0, 20.0, log))
             .placement(AnchorPlacement::BottomStart);
 
-        let mut services = Services::new();
-        let mut tree = Tree::new();
+        let mut ui = StandaloneUi::new();
 
         let view1 = SceneWithOverlay::new(anchor_at(100.0, 100.0, 80.0, 30.0), anchored.clone());
-        tree.update(&view1, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, viewport, env, &mut services);
-        let scene1 = render::render(&mut tree, env, &mut services).expect("render 1");
+        ui.update(&view1, env);
+        let _ = ui.poll(env);
+        ui.layout(viewport, env);
+        let scene1 = ui.render(env).expect("render 1");
         let t1 = scene1.phases[0].objects[0].transform;
         assert_eq!([t1[(0, 3)], t1[(1, 3)]], [100.0, 130.0]);
 
         let view2 = SceneWithOverlay::new(anchor_at(250.0, 200.0, 80.0, 30.0), anchored);
-        tree.update(&view2, env, &mut services);
-        layout::layout(&mut tree, viewport, env, &mut services);
-        let scene2 = render::render(&mut tree, env, &mut services).expect("render 2");
+        ui.update(&view2, env);
+        ui.layout(viewport, env);
+        let scene2 = ui.render(env).expect("render 2");
         let t2 = scene2.phases[0].objects[0].transform;
         assert_eq!([t2[(0, 3)], t2[(1, 3)]], [250.0, 230.0]);
     }
@@ -1332,12 +1325,11 @@ mod tests {
         );
         // Anchor near bottom edge (y = 250..280) so it only flips if Stack gave Anchored full viewport height.
         let view = SceneWithOverlay::new(anchor_at(100.0, 250.0, 80.0, 30.0), stacked);
-        let mut services = Services::new();
-        let mut tree = Tree::new();
-        tree.update(&view, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, viewport, env, &mut services);
-        let scene = render::render(&mut tree, env, &mut services).expect("render succeeds");
+        let mut ui = StandaloneUi::new();
+        ui.update(&view, env);
+        let _ = ui.poll(env);
+        ui.layout(viewport, env);
+        let scene = ui.render(env).expect("render succeeds");
         let t = scene.phases[0].objects[0].transform;
         assert_eq!([t[(0, 3)], t[(1, 3)]], [100.0, 190.0]);
     }

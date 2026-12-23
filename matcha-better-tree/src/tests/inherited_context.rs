@@ -502,22 +502,24 @@ fn provide_propagates_non_clone_value_across_all_callbacks() {
         .with_label("token-provider")
     };
 
-    let mut tree = Tree::new();
-    let mut services = Services::new();
+    let mut ui = StandaloneUi::new();
     let env = FrameEnv::default().with_viewport_size([200.0, 100.0]);
 
-    tree.update(&view(1), env, &mut services);
-    let root = tree.root().unwrap();
-    assert_eq!(tree.node_ref(root).unwrap().label(), Some("token-provider"));
-    assert_eq!(tree.node_ref(root).unwrap().explicit_key(), Some(1));
+    ui.update(&view(1), env);
+    let root = ui.tree.root().unwrap();
+    assert_eq!(
+        ui.tree.node_ref(root).unwrap().label(),
+        Some("token-provider")
+    );
+    assert_eq!(ui.tree.node_ref(root).unwrap().explicit_key(), Some(1));
 
     // Update with same value exercises update callback with value 1.
-    tree.update(&view(1), env, &mut services);
-    let _ = poll::poll(&mut tree, env, &mut services);
-    let measured = measure_test(&mut tree, root, Constraints::default(), env, &mut services);
+    ui.update(&view(1), env);
+    let _ = ui.poll(env);
+    let measured = measure_test(&mut ui, root, Constraints::default(), env);
     assert_eq!(measured, Bounds::xy(50.0, 20.0));
-    layout::layout(&mut tree, Bounds::xy(200.0, 100.0), env, &mut services);
-    render::render(&mut tree, env, &mut services).unwrap();
+    ui.layout(Bounds::xy(200.0, 100.0), env);
+    ui.render(env).unwrap();
 
     // Pointer press hits probe (via Provide HitPolicy::PASSTHROUGH), focuses it, triggers
     // hit_test, notify (HoverChanged, ActiveChanged, FocusChanged), preview_input, input, cursor, ime.
@@ -527,11 +529,11 @@ fn provide_propagates_non_clone_value_across_all_callbacks() {
         PhysicalMouseButton::Left,
         ElementState::Pressed(0),
     );
-    let _ = input::input(&mut tree, &press, env, &mut services);
+    let _ = ui.input(&press, env);
 
-    assert_eq!(services.cursor_icon(), CursorIcon::Pointer);
+    assert_eq!(ui.cursor_icon(), CursorIcon::Pointer);
     assert_eq!(
-        services.ime_cursor_area(),
+        ui.ime_cursor_area(),
         Some(ImeConfig {
             position: [1.0, 0.0],
             size: [10.0, 20.0],
@@ -561,17 +563,17 @@ fn provide_propagates_non_clone_value_across_all_callbacks() {
 
     // Update to value 2 and verify all passes observe 2 (including cursor & IME).
     log.lock().unwrap().stages.clear();
-    tree.update(&view(2), env, &mut services);
-    let _ = poll::poll(&mut tree, env, &mut services);
-    measure_test(&mut tree, root, Constraints::default(), env, &mut services);
-    layout::layout(&mut tree, Bounds::xy(200.0, 100.0), env, &mut services);
-    render::render(&mut tree, env, &mut services).unwrap();
+    ui.update(&view(2), env);
+    let _ = ui.poll(env);
+    measure_test(&mut ui, root, Constraints::default(), env);
+    ui.layout(Bounds::xy(200.0, 100.0), env);
+    ui.render(env).unwrap();
     let move_ev = mouse_event(10.0, 10.0);
-    let _ = input::input(&mut tree, &move_ev, env, &mut services);
+    let _ = ui.input(&move_ev, env);
 
-    assert_eq!(services.cursor_icon(), CursorIcon::Text);
+    assert_eq!(ui.cursor_icon(), CursorIcon::Text);
     assert_eq!(
-        services.ime_cursor_area(),
+        ui.ime_cursor_area(),
         Some(ImeConfig {
             position: [2.0, 0.0],
             size: [10.0, 20.0],
@@ -637,39 +639,42 @@ fn selective_invalidation_isolates_measure_layout_render_and_non_readers() {
         Provide::new(OtherToken(other), Provide::new(NonCloneToken(token), stack))
     };
 
-    let mut tree = Tree::new();
-    let mut services = Services::new();
+    let mut ui = StandaloneUi::new();
     let env = FrameEnv::default().with_viewport_size([300.0, 100.0]);
 
-    tree.update(&make_view(1, 100, false), env, &mut services);
-    let root = tree.root().unwrap();
-    measure_test(&mut tree, root, Constraints::default(), env, &mut services);
-    layout::layout(&mut tree, Bounds::xy(300.0, 100.0), env, &mut services);
-    render::render(&mut tree, env, &mut services).unwrap();
+    ui.update(&make_view(1, 100, false), env);
+    let root = ui.tree.root().unwrap();
+    measure_test(&mut ui, root, Constraints::default(), env);
+    ui.layout(Bounds::xy(300.0, 100.0), env);
+    ui.render(env).unwrap();
 
     // Non-reader has zero inherited dependencies (no heap allocation in ReadDeps).
-    let idle_caches = tree.node_ref(find_by_key(&tree, 50)).unwrap().caches();
+    let idle_caches = ui
+        .tree
+        .node_ref(find_by_key(&ui.tree, 50))
+        .unwrap()
+        .caches();
     assert_eq!(idle_caches.measure_inherited_deps(), Some(&[][..]));
     assert_eq!(idle_caches.layout_inherited_deps(), Some(&[][..]));
     assert_eq!(idle_caches.render_inherited_deps(), Some(&[][..]));
 
     // Changing NonCloneToken must selectively invalidate each cache according to its reads.
-    tree.update(&make_view(2, 100, false), env, &mut services);
+    ui.update(&make_view(2, 100, false), env);
 
     let warm = |tree: &Tree, key: u64| {
         let c = tree.node_ref(find_by_key(tree, key)).unwrap().caches();
         (c.has_measure(), c.has_layout(), c.has_render())
     };
-    assert_eq!(warm(&tree, 10), (false, true, true)); // measure only
-    assert_eq!(warm(&tree, 20), (true, false, true)); // layout only
-    assert_eq!(warm(&tree, 30), (true, true, false)); // render only
-    assert_eq!(warm(&tree, 40), (true, true, true)); // reads OtherToken, not NonCloneToken
-    assert_eq!(warm(&tree, 50), (true, true, true)); // reads nothing
+    assert_eq!(warm(&ui.tree, 10), (false, true, true)); // measure only
+    assert_eq!(warm(&ui.tree, 20), (true, false, true)); // layout only
+    assert_eq!(warm(&ui.tree, 30), (true, true, false)); // render only
+    assert_eq!(warm(&ui.tree, 40), (true, true, true)); // reads OtherToken, not NonCloneToken
+    assert_eq!(warm(&ui.tree, 50), (true, true, true)); // reads nothing
 
     // Re-run passes and verify call counts incremented ONLY where invalidated.
-    measure_test(&mut tree, root, Constraints::default(), env, &mut services);
-    layout::layout(&mut tree, Bounds::xy(300.0, 100.0), env, &mut services);
-    render::render(&mut tree, env, &mut services).unwrap();
+    measure_test(&mut ui, root, Constraints::default(), env);
+    ui.layout(Bounds::xy(300.0, 100.0), env);
+    ui.render(env).unwrap();
 
     assert_eq!(log_measure.lock().unwrap().measure_calls, 2);
     assert_eq!(log_measure.lock().unwrap().layout_calls, 1);
@@ -690,16 +695,16 @@ fn selective_invalidation_isolates_measure_layout_render_and_non_readers() {
     assert_eq!(parent_render_calls.load(Ordering::Relaxed), 1);
 
     // Now change ONLY OtherToken: only key 40's render is invalidated; parent layout stays warm!
-    tree.update(&make_view(2, 200, false), env, &mut services);
-    assert_eq!(warm(&tree, 1), (true, true, true));
-    assert_eq!(warm(&tree, 10), (true, true, true));
-    assert_eq!(warm(&tree, 20), (true, true, true));
-    assert_eq!(warm(&tree, 30), (true, true, true));
-    assert_eq!(warm(&tree, 40), (true, true, false));
-    assert_eq!(warm(&tree, 50), (true, true, true));
+    ui.update(&make_view(2, 200, false), env);
+    assert_eq!(warm(&ui.tree, 1), (true, true, true));
+    assert_eq!(warm(&ui.tree, 10), (true, true, true));
+    assert_eq!(warm(&ui.tree, 20), (true, true, true));
+    assert_eq!(warm(&ui.tree, 30), (true, true, true));
+    assert_eq!(warm(&ui.tree, 40), (true, true, false));
+    assert_eq!(warm(&ui.tree, 50), (true, true, true));
 
-    layout::layout(&mut tree, Bounds::xy(300.0, 100.0), env, &mut services);
-    render::render(&mut tree, env, &mut services).unwrap();
+    ui.layout(Bounds::xy(300.0, 100.0), env);
+    ui.render(env).unwrap();
     assert_eq!(parent_layout_calls.load(Ordering::Relaxed), 2); // did NOT re-run
     assert_eq!(log_other.lock().unwrap().render_calls, 2);
     assert_eq!(log_render.lock().unwrap().render_calls, 2);
@@ -707,26 +712,24 @@ fn selective_invalidation_isolates_measure_layout_render_and_non_readers() {
 
 #[test]
 fn a_view_can_stop_delegating_its_children_to_provide() {
-    let mut tree = Tree::new();
-    let mut services = Services::new();
+    let mut ui = StandaloneUi::new();
     let env = FrameEnv::default();
     let mut view = StackView::new(Vec::new());
     let child = FullProbeView::new(Arc::default()).with_key(10);
     view.delegated = Some(Provide::new(NonCloneToken(1), child));
-    tree.update(&view, env, &mut services);
-    let leaf = find_by_key(&tree, 10);
+    ui.update(&view, env);
+    let leaf = find_by_key(&ui.tree, 10);
 
     view.delegated = None;
-    tree.update(&view, env, &mut services);
-    let _ = poll::poll(&mut tree, env, &mut services);
-    assert!(tree.node_ref(leaf).is_none());
+    ui.update(&view, env);
+    let _ = ui.poll(env);
+    assert!(ui.tree.node_ref(leaf).is_none());
 }
 
 #[test]
 fn equal_value_and_shared_arc_trigger_zero_invalidation() {
     let log = Arc::new(Mutex::new(ProbeLog::default()));
-    let mut tree = Tree::new();
-    let mut services = Services::new();
+    let mut ui = StandaloneUi::new();
     let env = FrameEnv::default().with_viewport_size([200.0, 100.0]);
 
     let shared = Arc::new(NonCloneToken(42));
@@ -734,34 +737,34 @@ fn equal_value_and_shared_arc_trigger_zero_invalidation() {
         Arc::clone(&shared),
         FullProbeView::new(Arc::clone(&log)).with_key(10),
     );
-    tree.update(&view_shared, env, &mut services);
-    let root = tree.root().unwrap();
-    measure_test(&mut tree, root, Constraints::default(), env, &mut services);
-    layout::layout(&mut tree, Bounds::xy(200.0, 100.0), env, &mut services);
-    render::render(&mut tree, env, &mut services).unwrap();
+    ui.update(&view_shared, env);
+    let root = ui.tree.root().unwrap();
+    measure_test(&mut ui, root, Constraints::default(), env);
+    ui.layout(Bounds::xy(200.0, 100.0), env);
+    ui.render(env).unwrap();
 
     // Update with a fresh Arc carrying an equal value (PartialEq): zero invalidation.
     let view_equal = Provide::new(
         NonCloneToken(42),
         FullProbeView::new(Arc::clone(&log)).with_key(10),
     );
-    tree.update(&view_equal, env, &mut services);
-    let leaf = find_by_key(&tree, 10);
-    let scope = InheritedScope::resolve_ancestors(&tree, leaf);
+    ui.update(&view_equal, env);
+    let leaf = find_by_key(&ui.tree, 10);
+    let scope = InheritedScope::resolve_ancestors(&ui.tree, leaf);
     assert!(std::ptr::eq(
         scope.get::<NonCloneToken>().unwrap(),
         shared.as_ref()
     ));
-    let c = tree.node_ref(leaf).unwrap().caches();
+    let c = ui.tree.node_ref(leaf).unwrap().caches();
     assert!(c.has_measure());
     assert!(c.has_layout());
     assert!(c.has_render());
 
     // Update again with the same Arc pointer via Provide::shared: zero invalidation.
-    tree.update(&view_shared, env, &mut services);
-    measure_test(&mut tree, root, Constraints::default(), env, &mut services);
-    layout::layout(&mut tree, Bounds::xy(200.0, 100.0), env, &mut services);
-    render::render(&mut tree, env, &mut services).unwrap();
+    ui.update(&view_shared, env);
+    measure_test(&mut ui, root, Constraints::default(), env);
+    ui.layout(Bounds::xy(200.0, 100.0), env);
+    ui.render(env).unwrap();
 
     let log = log.lock().unwrap();
     assert_eq!(log.measure_calls, 1);
@@ -792,22 +795,25 @@ fn shadowing_isolates_outer_updates_and_inner_change_remeasures_parent() {
         Provide::new(NonCloneToken(outer_val), outer_box).with_key(1)
     };
 
-    let mut tree = Tree::new();
-    let mut services = Services::new();
+    let mut ui = StandaloneUi::new();
     let env = FrameEnv::default().with_viewport_size([300.0, 100.0]);
 
-    tree.update(&make_view(100, 25), env, &mut services);
-    let root = tree.root().unwrap();
+    ui.update(&make_view(100, 25), env);
+    let root = ui.tree.root().unwrap();
     assert_eq!(
-        measure_test(&mut tree, root, Constraints::default(), env, &mut services).x,
+        measure_test(&mut ui, root, Constraints::default(), env).x,
         25.0
     );
-    layout::layout(&mut tree, Bounds::xy(300.0, 100.0), env, &mut services);
-    render::render(&mut tree, env, &mut services).unwrap();
+    ui.layout(Bounds::xy(300.0, 100.0), env);
+    ui.render(env).unwrap();
     assert_eq!(*outer_box_widths.lock().unwrap(), vec![25.0]);
 
     // Shadowing isolation: OuterBox's measure/layout deps must NOT contain NonCloneToken.
-    let outer_box_caches = tree.node_ref(find_by_key(&tree, 10)).unwrap().caches();
+    let outer_box_caches = ui
+        .tree
+        .node_ref(find_by_key(&ui.tree, 10))
+        .unwrap()
+        .caches();
     assert!(
         !outer_box_caches
             .measure_inherited_deps()
@@ -822,29 +828,33 @@ fn shadowing_isolates_outer_updates_and_inner_change_remeasures_parent() {
     );
 
     // Changing outer Provide<NonCloneToken> MUST NOT invalidate OuterBox, InnerProvide, or InnerLeaf!
-    tree.update(&make_view(999, 25), env, &mut services);
+    ui.update(&make_view(999, 25), env);
     for key in [10, 20, 30] {
-        let c = tree.node_ref(find_by_key(&tree, key)).unwrap().caches();
+        let c = ui
+            .tree
+            .node_ref(find_by_key(&ui.tree, key))
+            .unwrap()
+            .caches();
         assert!(c.has_measure(), "key {key} measure spuriously invalidated");
         assert!(c.has_layout(), "key {key} layout spuriously invalidated");
         assert!(c.has_render(), "key {key} render spuriously invalidated");
     }
-    measure_test(&mut tree, root, Constraints::default(), env, &mut services);
-    layout::layout(&mut tree, Bounds::xy(300.0, 100.0), env, &mut services);
-    render::render(&mut tree, env, &mut services).unwrap();
+    measure_test(&mut ui, root, Constraints::default(), env);
+    ui.layout(Bounds::xy(300.0, 100.0), env);
+    ui.render(env).unwrap();
     assert_eq!(outer_box_measures.load(Ordering::Relaxed), 1);
     assert_eq!(outer_box_layouts.load(Ordering::Relaxed), 1);
     assert_eq!(inner_log.lock().unwrap().measure_calls, 1);
     assert_eq!(inner_log.lock().unwrap().render_calls, 1);
 
     // Changing inner Provide<NonCloneToken> from 25 -> 60 MUST re-measure InnerLeaf AND OuterBox!
-    tree.update(&make_view(999, 60), env, &mut services);
+    ui.update(&make_view(999, 60), env);
     assert_eq!(
-        measure_test(&mut tree, root, Constraints::default(), env, &mut services).x,
+        measure_test(&mut ui, root, Constraints::default(), env).x,
         60.0
     );
-    layout::layout(&mut tree, Bounds::xy(300.0, 100.0), env, &mut services);
-    render::render(&mut tree, env, &mut services).unwrap();
+    ui.layout(Bounds::xy(300.0, 100.0), env);
+    ui.render(env).unwrap();
     assert_eq!(*outer_box_widths.lock().unwrap(), vec![60.0]);
     assert_eq!(outer_box_measures.load(Ordering::Relaxed), 2);
     assert_eq!(outer_box_layouts.load(Ordering::Relaxed), 2);
@@ -855,8 +865,7 @@ fn shadowing_isolates_outer_updates_and_inner_change_remeasures_parent() {
 #[test]
 fn replacing_or_removing_shadowing_provide_restores_outer_and_inserting_provide_invalidates_adopted_child() {
     let log = Arc::new(Mutex::new(ProbeLog::default()));
-    let mut tree = Tree::new();
-    let mut services = Services::new();
+    let mut ui = StandaloneUi::new();
     let env = FrameEnv::default().with_viewport_size([200.0, 100.0]);
 
     // Step 1: Keyed wrapper (key=2) has NO Provide; adopted child (key=10) reads None.
@@ -866,9 +875,9 @@ fn replacing_or_removing_shadowing_provide_restores_outer_and_inserting_provide_
             .reading(false, false, true),
     ])
     .with_key(2);
-    tree.update(&without_provide, env, &mut services);
-    layout::layout(&mut tree, Bounds::xy(200.0, 100.0), env, &mut services);
-    render::render(&mut tree, env, &mut services).unwrap();
+    ui.update(&without_provide, env);
+    ui.layout(Bounds::xy(200.0, 100.0), env);
+    ui.render(env).unwrap();
     assert_eq!(log.lock().unwrap().render_calls, 1);
     assert!(
         log.lock()
@@ -877,7 +886,7 @@ fn replacing_or_removing_shadowing_provide_restores_outer_and_inserting_provide_
             .iter()
             .any(|&(s, v)| s == "render" && v.is_none())
     );
-    let leaf_id = find_by_key(&tree, 10);
+    let leaf_id = find_by_key(&ui.tree, 10);
 
     // Step 2: Replace key=2 with Provide(NonCloneToken(7)), adopting key=10!
     // Even though key=10 previously saw None, its TypeId read was recorded -> invalidated!
@@ -889,11 +898,11 @@ fn replacing_or_removing_shadowing_provide_restores_outer_and_inserting_provide_
             .reading(false, false, true),
     )
     .with_key(2);
-    tree.update(&with_provide, env, &mut services);
-    assert_eq!(find_by_key(&tree, 10), leaf_id);
-    assert!(!tree.node_ref(leaf_id).unwrap().caches().has_render());
-    layout::layout(&mut tree, Bounds::xy(200.0, 100.0), env, &mut services);
-    render::render(&mut tree, env, &mut services).unwrap();
+    ui.update(&with_provide, env);
+    assert_eq!(find_by_key(&ui.tree, 10), leaf_id);
+    assert!(!ui.tree.node_ref(leaf_id).unwrap().caches().has_render());
+    ui.layout(Bounds::xy(200.0, 100.0), env);
+    ui.render(env).unwrap();
     assert_eq!(log.lock().unwrap().render_calls, 2);
     assert!(
         log.lock()
@@ -915,10 +924,10 @@ fn replacing_or_removing_shadowing_provide_restores_outer_and_inserting_provide_
         )
         .with_key(2),
     );
-    tree.update(&nested_shadow, env, &mut services);
-    layout::layout(&mut tree, Bounds::xy(200.0, 100.0), env, &mut services);
-    render::render(&mut tree, env, &mut services).unwrap();
-    let leaf_id = find_by_key(&tree, 10);
+    ui.update(&nested_shadow, env);
+    ui.layout(Bounds::xy(200.0, 100.0), env);
+    ui.render(env).unwrap();
+    let leaf_id = find_by_key(&ui.tree, 10);
     log.lock().unwrap().stages.clear();
 
     let shadow_removed = Provide::new(
@@ -930,11 +939,11 @@ fn replacing_or_removing_shadowing_provide_restores_outer_and_inserting_provide_
         ])
         .with_key(2),
     );
-    tree.update(&shadow_removed, env, &mut services);
-    assert_eq!(find_by_key(&tree, 10), leaf_id);
-    assert!(!tree.node_ref(leaf_id).unwrap().caches().has_render());
-    layout::layout(&mut tree, Bounds::xy(200.0, 100.0), env, &mut services);
-    render::render(&mut tree, env, &mut services).unwrap();
+    ui.update(&shadow_removed, env);
+    assert_eq!(find_by_key(&ui.tree, 10), leaf_id);
+    assert!(!ui.tree.node_ref(leaf_id).unwrap().caches().has_render());
+    ui.layout(Bounds::xy(200.0, 100.0), env);
+    ui.render(env).unwrap();
     assert!(
         log.lock()
             .unwrap()
@@ -952,22 +961,22 @@ fn replacing_or_removing_shadowing_provide_restores_outer_and_inserting_provide_
             .with_other_in_render()
     };
     let typed_a = Provide::new(NonCloneToken(55), probe()).with_key(2);
-    tree.update(&typed_a, env, &mut services);
-    layout::layout(&mut tree, Bounds::xy(200.0, 100.0), env, &mut services);
-    render::render(&mut tree, env, &mut services).unwrap();
-    let leaf_id = find_by_key(&tree, 10);
-    let cached = tree.node_ref(leaf_id).unwrap().caches();
+    ui.update(&typed_a, env);
+    ui.layout(Bounds::xy(200.0, 100.0), env);
+    ui.render(env).unwrap();
+    let leaf_id = find_by_key(&ui.tree, 10);
+    let cached = ui.tree.node_ref(leaf_id).unwrap().caches();
     assert!(cached.has_layout() && cached.has_render());
     log.lock().unwrap().stages.clear();
 
     let typed_b = Provide::new(OtherToken(9), probe()).with_key(2);
-    tree.update(&typed_b, env, &mut services);
-    assert_eq!(find_by_key(&tree, 10), leaf_id);
-    let cached = tree.node_ref(leaf_id).unwrap().caches();
+    ui.update(&typed_b, env);
+    assert_eq!(find_by_key(&ui.tree, 10), leaf_id);
+    let cached = ui.tree.node_ref(leaf_id).unwrap().caches();
     assert!(!cached.has_layout());
     assert!(!cached.has_render());
-    layout::layout(&mut tree, Bounds::xy(200.0, 100.0), env, &mut services);
-    render::render(&mut tree, env, &mut services).unwrap();
+    ui.layout(Bounds::xy(200.0, 100.0), env);
+    ui.render(env).unwrap();
     assert!(
         log.lock()
             .unwrap()
@@ -1014,14 +1023,13 @@ fn overlay_and_background_portals_inherit_and_invalidate_live_without_invalidati
         )
     };
 
-    let mut tree = Tree::new();
-    let mut services = Services::new();
+    let mut ui = StandaloneUi::new();
     let env = FrameEnv::default().with_viewport_size([200.0, 100.0]);
 
-    tree.update(&make_view(1), env, &mut services);
-    let _ = poll::poll(&mut tree, env, &mut services);
-    layout::layout(&mut tree, Bounds::xy(200.0, 100.0), env, &mut services);
-    render::render(&mut tree, env, &mut services).unwrap();
+    ui.update(&make_view(1), env);
+    let _ = ui.poll(env);
+    ui.layout(Bounds::xy(200.0, 100.0), env);
+    ui.render(env).unwrap();
 
     // Pointer press hits the Overlay first (reverse paint order) and reads token 1.
     let press = mouse_click_event(
@@ -1030,10 +1038,10 @@ fn overlay_and_background_portals_inherit_and_invalidate_live_without_invalidati
         PhysicalMouseButton::Left,
         ElementState::Pressed(0),
     );
-    let _ = input::input(&mut tree, &press, env, &mut services);
-    assert_eq!(services.cursor_icon(), CursorIcon::Pointer);
+    let _ = ui.input(&press, env);
+    assert_eq!(ui.cursor_icon(), CursorIcon::Pointer);
     assert_eq!(
-        services.ime_cursor_area(),
+        ui.ime_cursor_area(),
         Some(ImeConfig {
             position: [1.0, 0.0],
             size: [10.0, 20.0],
@@ -1060,27 +1068,63 @@ fn overlay_and_background_portals_inherit_and_invalidate_live_without_invalidati
     // while non-reading logical parent (wrapper + normal) stays completely cached!
     overlay_log.lock().unwrap().stages.clear();
     bg_log.lock().unwrap().stages.clear();
-    tree.update(&make_view(2), env, &mut services);
+    ui.update(&make_view(2), env);
 
-    assert!(tree.node_ref(find_by_key(&tree, 10)).unwrap().caches().has_layout());
-    assert!(tree.node_ref(find_by_key(&tree, 10)).unwrap().caches().has_render());
-    assert!(!tree.node_ref(find_by_key(&tree, 20)).unwrap().caches().has_layout());
-    assert!(!tree.node_ref(find_by_key(&tree, 20)).unwrap().caches().has_render());
-    assert!(tree.node_ref(find_by_key(&tree, 30)).unwrap().caches().has_layout());
-    assert!(!tree.node_ref(find_by_key(&tree, 30)).unwrap().caches().has_render());
+    assert!(
+        ui.tree
+            .node_ref(find_by_key(&ui.tree, 10))
+            .unwrap()
+            .caches()
+            .has_layout()
+    );
+    assert!(
+        ui.tree
+            .node_ref(find_by_key(&ui.tree, 10))
+            .unwrap()
+            .caches()
+            .has_render()
+    );
+    assert!(
+        !ui.tree
+            .node_ref(find_by_key(&ui.tree, 20))
+            .unwrap()
+            .caches()
+            .has_layout()
+    );
+    assert!(
+        !ui.tree
+            .node_ref(find_by_key(&ui.tree, 20))
+            .unwrap()
+            .caches()
+            .has_render()
+    );
+    assert!(
+        ui.tree
+            .node_ref(find_by_key(&ui.tree, 30))
+            .unwrap()
+            .caches()
+            .has_layout()
+    );
+    assert!(
+        !ui.tree
+            .node_ref(find_by_key(&ui.tree, 30))
+            .unwrap()
+            .caches()
+            .has_render()
+    );
 
-    layout::layout(&mut tree, Bounds::xy(200.0, 100.0), env, &mut services);
-    render::render(&mut tree, env, &mut services).unwrap();
-    let _ = input::input(&mut tree, &mouse_event(10.0, 10.0), env, &mut services);
+    ui.layout(Bounds::xy(200.0, 100.0), env);
+    ui.render(env).unwrap();
+    let _ = ui.input(&mouse_event(10.0, 10.0), env);
 
     assert_eq!(wrapper_layouts.load(Ordering::Relaxed), 1);
     assert_eq!(wrapper_renders.load(Ordering::Relaxed), 1);
     assert_eq!(overlay_log.lock().unwrap().layout_calls, 2);
     assert_eq!(overlay_log.lock().unwrap().render_calls, 2);
     assert_eq!(bg_log.lock().unwrap().render_calls, 2);
-    assert_eq!(services.cursor_icon(), CursorIcon::Text);
+    assert_eq!(ui.cursor_icon(), CursorIcon::Text);
     assert_eq!(
-        services.ime_cursor_area(),
+        ui.ime_cursor_area(),
         Some(ImeConfig {
             position: [2.0, 0.0],
             size: [10.0, 20.0],
@@ -1124,13 +1168,12 @@ fn nested_overlays_inherit_outer_and_shadowing_inner_provide() {
         )
     };
 
-    let mut tree = Tree::new();
-    let mut services = Services::new();
+    let mut ui = StandaloneUi::new();
     let env = FrameEnv::default().with_viewport_size([200.0, 100.0]);
 
-    tree.update(&make_view(1, 2), env, &mut services);
-    layout::layout(&mut tree, Bounds::xy(200.0, 100.0), env, &mut services);
-    render::render(&mut tree, env, &mut services).unwrap();
+    ui.update(&make_view(1, 2), env);
+    ui.layout(Bounds::xy(200.0, 100.0), env);
+    ui.render(env).unwrap();
 
     assert!(
         base_log
@@ -1158,10 +1201,28 @@ fn nested_overlays_inherit_outer_and_shadowing_inner_provide() {
     );
 
     // Changing outer Provide(1 -> 10) invalidates base, but NOT shadowed dialog or dropdown!
-    tree.update(&make_view(10, 2), env, &mut services);
-    assert!(!tree.node_ref(find_by_key(&tree, 10)).unwrap().caches().has_render());
-    assert!(tree.node_ref(find_by_key(&tree, 20)).unwrap().caches().has_render());
-    assert!(tree.node_ref(find_by_key(&tree, 30)).unwrap().caches().has_render());
+    ui.update(&make_view(10, 2), env);
+    assert!(
+        !ui.tree
+            .node_ref(find_by_key(&ui.tree, 10))
+            .unwrap()
+            .caches()
+            .has_render()
+    );
+    assert!(
+        ui.tree
+            .node_ref(find_by_key(&ui.tree, 20))
+            .unwrap()
+            .caches()
+            .has_render()
+    );
+    assert!(
+        ui.tree
+            .node_ref(find_by_key(&ui.tree, 30))
+            .unwrap()
+            .caches()
+            .has_render()
+    );
 }
 
 struct ThreeWindows<A: View, B: View, C: View>(Window<A>, Window<B>, Window<C>);
@@ -1394,23 +1455,40 @@ fn provide_inside_overlay_invalidates_overlay_without_reopening_outer_layout() {
         render_calls: Arc::new(AtomicUsize::new(0)),
     };
 
-    let mut tree = Tree::new();
-    let mut services = Services::new();
+    let mut ui = StandaloneUi::new();
     let env = FrameEnv::default().with_viewport_size([200.0, 100.0]);
 
-    tree.update(&make_view(1), env, &mut services);
-    layout::layout(&mut tree, Bounds::xy(200.0, 100.0), env, &mut services);
-    render::render(&mut tree, env, &mut services).unwrap();
+    ui.update(&make_view(1), env);
+    ui.layout(Bounds::xy(200.0, 100.0), env);
+    ui.render(env).unwrap();
     assert_eq!(wrapper_layouts.load(Ordering::Relaxed), 1);
 
     // Changing Provide inside the Overlay invalidates overlay content, NOT the outer wrapper!
-    tree.update(&make_view(2), env, &mut services);
-    assert!(tree.node_ref(find_by_key(&tree, 10)).unwrap().caches().has_layout());
-    assert!(!tree.node_ref(find_by_key(&tree, 20)).unwrap().caches().has_layout());
-    assert!(!tree.node_ref(find_by_key(&tree, 20)).unwrap().caches().has_render());
+    ui.update(&make_view(2), env);
+    assert!(
+        ui.tree
+            .node_ref(find_by_key(&ui.tree, 10))
+            .unwrap()
+            .caches()
+            .has_layout()
+    );
+    assert!(
+        !ui.tree
+            .node_ref(find_by_key(&ui.tree, 20))
+            .unwrap()
+            .caches()
+            .has_layout()
+    );
+    assert!(
+        !ui.tree
+            .node_ref(find_by_key(&ui.tree, 20))
+            .unwrap()
+            .caches()
+            .has_render()
+    );
 
-    layout::layout(&mut tree, Bounds::xy(200.0, 100.0), env, &mut services);
-    render::render(&mut tree, env, &mut services).unwrap();
+    ui.layout(Bounds::xy(200.0, 100.0), env);
+    ui.render(env).unwrap();
     assert_eq!(wrapper_layouts.load(Ordering::Relaxed), 1);
     assert_eq!(overlay_log.lock().unwrap().layout_calls, 2);
     assert_eq!(overlay_log.lock().unwrap().render_calls, 2);

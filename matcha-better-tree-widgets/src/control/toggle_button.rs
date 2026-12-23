@@ -666,33 +666,29 @@ mod tests {
     use super::*;
     use std::sync::Mutex;
 
+    use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
-    use matcha_better_tree::pass::{input, layout, poll, render};
-    use matcha_better_tree::services::Services;
-    use matcha_better_tree::tree::Tree;
     use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
     use matcha_window::event::device_event::{
         Code, DeviceEventData, DeviceEventState, ElementState, Key, KeyInput, KeyboardState,
         Location, Modifiers, MouseInput, NamedKey,
     };
 
-    fn setup_tree<V: View>(view: &V, bounds: Bounds) -> (Tree, Services, FrameEnv) {
+    fn setup_ui<V: View>(view: &V, bounds: Bounds) -> (StandaloneUi, FrameEnv) {
         let env = FrameEnv::default();
-        let mut services = Services::new();
-        let mut tree = Tree::new();
-        tree.update(view, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, bounds, env, &mut services);
-        let _ = input::sync_input_state(&mut tree, env, &mut services);
-        (tree, services, env)
+        let mut ui = StandaloneUi::new();
+        ui.update(view, env);
+        let _ = ui.poll(env);
+        ui.layout(bounds, env);
+        let _ = ui.sync_input_state(env);
+        (ui, env)
     }
 
     fn click_at(
         device: &mut DeviceEventState,
-        tree: &mut Tree,
+        ui: &mut StandaloneUi,
         pos: [f32; 2],
         env: FrameEnv,
-        services: &mut Services,
     ) {
         for ev_data in [
             DeviceEventData::MouseInput {
@@ -723,7 +719,7 @@ mod tests {
             let ev = device
                 .process(DeviceEvent::stateless(ev_data))
                 .expect("mouse event");
-            let _ = input::input(tree, &ev, env, services);
+            let _ = ui.input(&ev, env);
         }
     }
 
@@ -757,19 +753,19 @@ mod tests {
         assert_eq!(View::label(&off), Some("bold-toggle"));
         assert!(format!("{off:?}").contains("ToggleButton"));
 
-        let (mut tree, mut services, env) = setup_tree(&off, Bounds::xy(84.0, 32.0));
-        let off_scene = render::render(&mut tree, env, &mut services).expect("render off");
+        let (mut ui, env) = setup_ui(&off, Bounds::xy(84.0, 32.0));
+        let off_scene = ui.render(env).expect("render off");
         let off_fill_tex = off_scene.phases[0].objects[0].texture;
 
         // Pointer click emits true.
         let mut device = DeviceEventState::default();
-        click_at(&mut device, &mut tree, [42.0, 16.0], env, &mut services);
+        click_at(&mut device, &mut ui, [42.0, 16.0], env);
         assert_eq!(*emitted.lock().expect("lock"), vec![true]);
 
         // Update to pressed=true -> fill color changes to accent ON styling.
-        tree.update(&make(true), env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        let on_scene = render::render(&mut tree, env, &mut services).expect("render on");
+        ui.update(&make(true), env);
+        let _ = ui.poll(env);
+        let on_scene = ui.render(env).expect("render on");
         let on_fill_tex = on_scene.phases[0].objects[0].texture;
         assert_ne!(
             on_fill_tex, off_fill_tex,
@@ -782,7 +778,7 @@ mod tests {
             ElementState::Pressed(1),
             Modifiers::empty(),
         );
-        let _ = input::input(&mut tree, &tab, env, &mut services);
+        let _ = ui.input(&tab, env);
 
         // Ctrl+Enter must be ignored (command-modifier guard).
         let ctrl_enter = key_event(
@@ -790,7 +786,7 @@ mod tests {
             ElementState::Pressed(1),
             Modifiers::CONTROL,
         );
-        let _ = input::input(&mut tree, &ctrl_enter, env, &mut services);
+        let _ = ui.input(&ctrl_enter, env);
         assert_eq!(*emitted.lock().expect("lock"), vec![true]);
 
         // Plain Enter emits false.
@@ -799,7 +795,7 @@ mod tests {
             ElementState::Pressed(1),
             Modifiers::empty(),
         );
-        let _ = input::input(&mut tree, &enter, env, &mut services);
+        let _ = ui.input(&enter, env);
         assert_eq!(*emitted.lock().expect("lock"), vec![true, false]);
 
         // Space press+release emits false again (still controlled pressed=true).
@@ -808,13 +804,13 @@ mod tests {
             ElementState::Pressed(1),
             Modifiers::empty(),
         );
-        let _ = input::input(&mut tree, &space_down, env, &mut services);
+        let _ = ui.input(&space_down, env);
         let space_up = key_event(
             Key::Character(" ".into()),
             ElementState::Released(1),
             Modifiers::empty(),
         );
-        let _ = input::input(&mut tree, &space_up, env, &mut services);
+        let _ = ui.input(&space_up, env);
         assert_eq!(*emitted.lock().expect("lock"), vec![true, false, false]);
     }
 
@@ -845,21 +841,21 @@ mod tests {
         let disabled = ToggleButton::new("Muted", false)
             .disabled(true)
             .on_change(move |v| emitted_c.lock().expect("lock").push(v));
-        let (mut tree, mut services, env) = setup_tree(&disabled, Bounds::xy(80.0, 32.0));
+        let (mut ui, env) = setup_ui(&disabled, Bounds::xy(80.0, 32.0));
         let mut device = DeviceEventState::default();
-        click_at(&mut device, &mut tree, [40.0, 16.0], env, &mut services);
+        click_at(&mut device, &mut ui, [40.0, 16.0], env);
         let tab = key_event(
             Key::Named(NamedKey::Tab),
             ElementState::Pressed(1),
             Modifiers::empty(),
         );
-        let _ = input::input(&mut tree, &tab, env, &mut services);
+        let _ = ui.input(&tab, env);
         let enter = key_event(
             Key::Named(NamedKey::Enter),
             ElementState::Pressed(1),
             Modifiers::empty(),
         );
-        let _ = input::input(&mut tree, &enter, env, &mut services);
+        let _ = ui.input(&enter, env);
         assert!(emitted.lock().expect("lock").is_empty());
 
         // Custom child keeps its own color untouched and still toggles.
@@ -871,8 +867,8 @@ mod tests {
             .on_change(move |v| custom_c.lock().expect("lock").push(v));
         assert_eq!(custom.child, custom_child);
 
-        let (mut c_tree, mut c_services, c_env) = setup_tree(&custom, Bounds::xy(80.0, 32.0));
-        click_at(&mut device, &mut c_tree, [40.0, 16.0], c_env, &mut c_services);
+        let (mut c_ui, c_env) = setup_ui(&custom, Bounds::xy(80.0, 32.0));
+        click_at(&mut device, &mut c_ui, [40.0, 16.0], c_env);
         assert_eq!(*custom_emitted.lock().expect("lock"), vec![false]);
     }
 
@@ -886,7 +882,7 @@ mod tests {
 
         let setup_with_font = |view: &Provide<ControlPalette, ToggleButton<Text>>| {
             let env = FrameEnv::default();
-            let mut services = Services::new();
+            let mut ui = StandaloneUi::new();
             let font_path = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../matcha-web/src/assets/NotoSansJP-VF.ttf");
             let engine = if let Ok(bytes) = std::fs::read(&font_path) {
@@ -897,33 +893,28 @@ mod tests {
             } else {
                 TextEngine::new()
             };
-            services.insert_resource(engine);
-            let mut tree = Tree::new();
-            tree.update(view, env, &mut services);
-            let _ = poll::poll(&mut tree, env, &mut services);
-            layout::layout(&mut tree, Bounds::xy(100.0, 32.0), env, &mut services);
-            (tree, services, env)
+            ui.resources_mut().insert_resource(engine);
+            ui.update(view, env);
+            let _ = ui.poll(env);
+            ui.layout(Bounds::xy(100.0, 32.0), env);
+            (ui, env)
         };
 
         let dark = ControlPalette::dark();
         let light = ControlPalette::light();
 
         let make_inherited = || ToggleButton::new("Bold", false);
-        let (mut tree, mut services, env) = setup_with_font(&Provide::new(dark, make_inherited()));
-        let dark_textures: Vec<_> = render::render(&mut tree, env, &mut services)
-            .expect("dark")
-            .phases[0]
+        let (mut ui, env) = setup_with_font(&Provide::new(dark, make_inherited()));
+        let dark_textures: Vec<_> = ui.render(env).expect("dark").phases[0]
             .objects
             .iter()
             .map(|o| o.texture)
             .collect();
         assert_eq!(dark_textures.len(), 3);
 
-        tree.update(&Provide::new(light, make_inherited()), env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        let light_textures: Vec<_> = render::render(&mut tree, env, &mut services)
-            .expect("light")
-            .phases[0]
+        ui.update(&Provide::new(light, make_inherited()), env);
+        let _ = ui.poll(env);
+        let light_textures: Vec<_> = ui.render(env).expect("light").phases[0]
             .objects
             .iter()
             .map(|o| o.texture)
@@ -934,20 +925,15 @@ mod tests {
         assert_ne!(light_textures[2], dark_textures[2], "label must update");
 
         let make_explicit = || ToggleButton::new("Bold", false).palette(&dark);
-        let (mut ov_tree, mut ov_services, ov_env) =
-            setup_with_font(&Provide::new(light, make_explicit()));
-        let ov_1: Vec<_> = render::render(&mut ov_tree, ov_env, &mut ov_services)
-            .expect("ov1")
-            .phases[0]
+        let (mut ov_ui, ov_env) = setup_with_font(&Provide::new(light, make_explicit()));
+        let ov_1: Vec<_> = ov_ui.render(ov_env).expect("ov1").phases[0]
             .objects
             .iter()
             .map(|o| o.texture)
             .collect();
-        ov_tree.update(&Provide::new(dark, make_explicit()), ov_env, &mut ov_services);
-        let _ = poll::poll(&mut ov_tree, ov_env, &mut ov_services);
-        let ov_2: Vec<_> = render::render(&mut ov_tree, ov_env, &mut ov_services)
-            .expect("ov2")
-            .phases[0]
+        ov_ui.update(&Provide::new(dark, make_explicit()), ov_env);
+        let _ = ov_ui.poll(ov_env);
+        let ov_2: Vec<_> = ov_ui.render(ov_env).expect("ov2").phases[0]
             .objects
             .iter()
             .map(|o| o.texture)

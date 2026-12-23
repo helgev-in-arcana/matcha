@@ -487,13 +487,12 @@ fn three_layer_paint_order_declaration_order_and_sibling_local_z_index() {
         .with_child_z(sib_a, 100)
         .with_child_z(sib_b, -100);
 
-    let mut tree = Tree::new();
-    let mut services = Services::new();
+    let mut ui = StandaloneUi::new();
     let env = FrameEnv::default().with_viewport_size([400.0, 300.0]);
-    tree.update(&root, env, &mut services);
-    layout::layout(&mut tree, Bounds::xy(400.0, 300.0), env, &mut services);
+    ui.update(&root, env);
+    ui.layout(Bounds::xy(400.0, 300.0), env);
 
-    let scene = render::render(&mut tree, env, &mut services).unwrap();
+    let scene = ui.render(env).unwrap();
     assert_eq!(
         scene_opacities(&scene),
         vec![0.11, 0.12, 0.31, 0.32, 0.51, 0.52, 0.53]
@@ -531,13 +530,12 @@ fn overlay_escapes_ancestor_draw_mask_transform_and_hit_policy_clip() {
         .with_child(clipped_parent)
         .with_log(&log);
 
-    let mut tree = Tree::new();
-    let mut services = Services::new();
+    let mut ui = StandaloneUi::new();
     let env = FrameEnv::default().with_viewport_size([400.0, 300.0]);
-    tree.update(&root, env, &mut services);
-    layout::layout(&mut tree, Bounds::xy(400.0, 300.0), env, &mut services);
+    ui.update(&root, env);
+    ui.layout(Bounds::xy(400.0, 300.0), env);
 
-    let scene = render::render(&mut tree, env, &mut services).unwrap();
+    let scene = ui.render(env).unwrap();
     assert_eq!(scene.phases[0].objects.len(), 2);
     // Clipped Default parent carries the mask and offset (30, 40).
     let parent_obj = &scene.phases[0].objects[0];
@@ -549,7 +547,7 @@ fn overlay_escapes_ancestor_draw_mask_transform_and_hit_policy_clip() {
     assert_eq!(overlay_obj.transform, translation(100.0, 80.0, 0.0));
 
     // Clicking (115, 92) is outside clipped_parent (30..50, 40..60), yet hits popup!
-    let _ = input::input(&mut tree, &mouse_event(115.0, 92.0), env, &mut services);
+    let _ = ui.input(&mouse_event(115.0, 92.0), env);
     let events = log.lock().unwrap().clone();
     // Preview: overlay_root(3) -> popup(2); Bubble: popup(2) -> overlay_root(3).
     // Does NOT bubble to clipped_parent(1) or root(0)!
@@ -580,20 +578,16 @@ fn detached_portals_are_excluded_from_parent_layout_children_and_cache_invalidat
     let root_layouts = Arc::clone(&root.layout_calls);
     let root_polls = Arc::clone(&root.poll_events);
 
-    let mut tree = Tree::new();
-    let mut services = Services::new();
+    let mut ui = StandaloneUi::new();
     let env = FrameEnv::default().with_viewport_size([200.0, 200.0]);
-    tree.update(&root, env, &mut services);
+    ui.update(&root, env);
 
     // Before layout, render must fail with LayoutRequired (validating portal content too).
-    assert!(matches!(
-        render::render(&mut tree, env, &mut services),
-        Err(RenderError::LayoutRequired)
-    ));
+    assert!(matches!(ui.render(env), Err(RenderError::LayoutRequired)));
 
-    layout::layout(&mut tree, Bounds::xy(200.0, 200.0), env, &mut services);
-    render::render(&mut tree, env, &mut services).unwrap();
-    let _ = poll::poll(&mut tree, env, &mut services);
+    ui.layout(Bounds::xy(200.0, 200.0), env);
+    ui.render(env).unwrap();
+    let _ = ui.poll(env);
 
     // Parent only saw the 2 normal children, never the Overlay or Background portals.
     assert_eq!(*counts.lock().unwrap(), vec![(2, 2)]);
@@ -613,19 +607,16 @@ fn detached_portals_are_excluded_from_parent_layout_children_and_cache_invalidat
             .with_keyed_background(200, LayeredHostView::new(20).with_bounds(50.0, 50.0))
             .with_child(LayeredHostView::new(2).with_bounds(20.0, 20.0))
     };
-    tree.update(&root_with_extra, env, &mut services);
+    ui.update(&root_with_extra, env);
     // An unplaced overlay must prevent even an uncached root from drawing.
-    tree.clear_caches(Dirty::RENDER);
-    assert!(matches!(
-        render::render(&mut tree, env, &mut services),
-        Err(RenderError::LayoutRequired)
-    ));
+    ui.clear_caches(Dirty::RENDER);
+    assert!(matches!(ui.render(env), Err(RenderError::LayoutRequired)));
     assert_eq!(root.render_calls.load(Ordering::Relaxed), 1);
-    let _ = poll::poll(&mut tree, env, &mut services);
+    let _ = ui.poll(env);
     assert_eq!(root_polls.lock().unwrap().last(), Some(&(WidgetPhase::Active, false)));
 
-    layout::layout(&mut tree, Bounds::xy(200.0, 200.0), env, &mut services);
-    render::render(&mut tree, env, &mut services).unwrap();
+    ui.layout(Bounds::xy(200.0, 200.0), env);
+    ui.render(env).unwrap();
     assert_eq!(root.render_calls.load(Ordering::Relaxed), 2);
     // Parent's own layout remained cached despite adding a detached Overlay child!
     assert_eq!(root_layouts.load(Ordering::Relaxed), 1);
@@ -678,14 +669,13 @@ fn zero_frame_lag_anchor_tracks_scroll_affine_while_caching_anchor_and_static_ov
         root
     };
 
-    let mut tree = Tree::new();
-    let mut services = Services::new();
+    let mut ui = StandaloneUi::new();
     let env = FrameEnv::default().with_viewport_size([400.0, 300.0]);
 
     // Frame 1: scroll_y = 0
-    tree.update(&build_tree(0.0), env, &mut services);
-    layout::layout(&mut tree, Bounds::xy(400.0, 300.0), env, &mut services);
-    render::render(&mut tree, env, &mut services).unwrap();
+    ui.update(&build_tree(0.0), env);
+    ui.layout(Bounds::xy(400.0, 300.0), env);
+    ui.render(env).unwrap();
 
     // Default tree sees anchor == None.
     assert_eq!(*default_anchors.lock().unwrap(), vec![None]);
@@ -704,9 +694,9 @@ fn zero_frame_lag_anchor_tracks_scroll_affine_while_caching_anchor_and_static_ov
 
     // Frame 2: scroll_y = -15 -> ScrollView only changes scroll_content's placement affine.
     // Anchor widget's own layout stays CACHED!
-    tree.update(&build_tree(-15.0), env, &mut services);
-    layout::layout(&mut tree, Bounds::xy(400.0, 300.0), env, &mut services);
-    render::render(&mut tree, env, &mut services).unwrap();
+    ui.update(&build_tree(-15.0), env);
+    ui.layout(Bounds::xy(400.0, 300.0), env);
+    ui.render(env).unwrap();
 
     let expected_f2 = Some(Position {
         bounds: Bounds::xy(60.0, 25.0),
@@ -783,11 +773,10 @@ fn nested_overlays_resolve_anchors_with_zero_frame_lag_and_stack_in_declaration_
         .with_child(trigger)
         .with_log(&log);
 
-    let mut tree = Tree::new();
-    let mut services = Services::new();
+    let mut ui = StandaloneUi::new();
     let env = FrameEnv::default().with_viewport_size([400.0, 300.0]);
-    tree.update(&root, env, &mut services);
-    layout::layout(&mut tree, Bounds::xy(400.0, 300.0), env, &mut services);
+    ui.update(&root, env);
+    ui.layout(Bounds::xy(400.0, 300.0), env);
 
     // Dropdown received SelectBtn's exact window-space Position (100, 50) (not shifted by trigger's (10, 10)).
     assert_eq!(
@@ -799,12 +788,12 @@ fn nested_overlays_resolve_anchors_with_zero_frame_lag_and_stack_in_declaration_
     );
 
     // Paint order: trigger(0.2) -> dialog(0.5) -> select_btn(0.6) -> dropdown_item(0.9).
-    let scene = render::render(&mut tree, env, &mut services).unwrap();
+    let scene = ui.render(env).unwrap();
     assert_eq!(scene_opacities(&scene), vec![0.2, 0.5, 0.6, 0.9]);
 
     // Dropdown item was placed right below select_btn at (100, 80), size (80, 20).
     // Clicking (110, 85) hits dropdown_item (above dialog_root) and bubbles only to dropdown_root(29)!
-    let _ = input::input(&mut tree, &mouse_event(110.0, 85.0), env, &mut services);
+    let _ = ui.input(&mouse_event(110.0, 85.0), env);
     assert_eq!(
         *log.lock().unwrap(),
         vec![
@@ -854,14 +843,13 @@ fn hit_test_reverse_order_opaque_blocking_and_passthrough_fallthrough() {
         .with_overlay(overlay_2)
         .with_log(&log);
 
-    let mut tree = Tree::new();
-    let mut services = Services::new();
+    let mut ui = StandaloneUi::new();
     let env = FrameEnv::default().with_viewport_size([200.0, 200.0]);
-    tree.update(&root, env, &mut services);
-    layout::layout(&mut tree, Bounds::xy(200.0, 200.0), env, &mut services);
+    ui.update(&root, env);
+    ui.layout(Bounds::xy(200.0, 200.0), env);
 
     // (10, 10): hits Overlay 2 (topmost) and stops at overlay_2(22).
-    let _ = input::input(&mut tree, &mouse_event(10.0, 10.0), env, &mut services);
+    let _ = ui.input(&mouse_event(10.0, 10.0), env);
     assert_eq!(
         *log.lock().unwrap(),
         vec![
@@ -874,7 +862,7 @@ fn hit_test_reverse_order_opaque_blocking_and_passthrough_fallthrough() {
     log.lock().unwrap().clear();
 
     // (35, 35): falls through Overlay 2 (PASSTHROUGH) -> hits Overlay 1 panel (21).
-    let _ = input::input(&mut tree, &mouse_event(35.0, 35.0), env, &mut services);
+    let _ = ui.input(&mouse_event(35.0, 35.0), env);
     assert_eq!(
         *log.lock().unwrap(),
         vec![
@@ -887,7 +875,7 @@ fn hit_test_reverse_order_opaque_blocking_and_passthrough_fallthrough() {
     log.lock().unwrap().clear();
 
     // (75, 75): falls through both Overlays -> hits Default btn (10) -> bubbles to root (0).
-    let _ = input::input(&mut tree, &mouse_event(75.0, 75.0), env, &mut services);
+    let _ = ui.input(&mouse_event(75.0, 75.0), env);
     assert_eq!(
         *log.lock().unwrap(),
         vec![
@@ -900,7 +888,7 @@ fn hit_test_reverse_order_opaque_blocking_and_passthrough_fallthrough() {
     log.lock().unwrap().clear();
 
     // (150, 150): falls through Overlays & Default -> hits Background (30), stops at bg root.
-    let _ = input::input(&mut tree, &mouse_event(150.0, 150.0), env, &mut services);
+    let _ = ui.input(&mouse_event(150.0, 150.0), env);
     assert_eq!(
         *log.lock().unwrap(),
         vec![
@@ -987,11 +975,10 @@ fn focus_keyboard_tab_ime_cursor_and_programmatic_focus_in_overlay_without_doubl
         .with_log(&log)
         .with_notifications(&notifications);
 
-    let mut tree = Tree::new();
-    let mut services = Services::new();
+    let mut ui = StandaloneUi::new();
     let env = FrameEnv::default().with_viewport_size([600.0, 600.0]);
-    tree.update(&root, env, &mut services);
-    layout::layout(&mut tree, Bounds::xy(600.0, 600.0), env, &mut services);
+    ui.update(&root, env);
+    ui.layout(Bounds::xy(600.0, 600.0), env);
 
     // 1. Click overlay_input at (25, 35) -> focuses it, resolves cursor & IME without (300, 400) shift!
     let click = mouse_click_event(
@@ -1000,10 +987,10 @@ fn focus_keyboard_tab_ime_cursor_and_programmatic_focus_in_overlay_without_doubl
         PhysicalMouseButton::Left,
         ElementState::Pressed(0),
     );
-    let _ = input::input(&mut tree, &click, env, &mut services);
-    assert_eq!(services.platform().cursor_icon(), CursorIcon::Text);
+    let _ = ui.input(&click, env);
+    assert_eq!(ui.cursor_icon(), CursorIcon::Text);
     assert_eq!(
-        services.platform().ime_cursor_area(),
+        ui.ime_cursor_area(),
         Some(ImeConfig {
             position: [25.0, 37.0],
             size: [12.0, 16.0],
@@ -1014,12 +1001,7 @@ fn focus_keyboard_tab_ime_cursor_and_programmatic_focus_in_overlay_without_doubl
     // 2. Keyboard event dispatches to overlay_input(20) and bubbles only to dialog(19).
     // (Notice local mouse position is [-20, -30], NOT [-320, -430] — no logical parent transform!)
     log.lock().unwrap().clear();
-    let _ = input::input(
-        &mut tree,
-        &key_press(Key::Named(NamedKey::Enter)),
-        env,
-        &mut services,
-    );
+    let _ = ui.input(&key_press(Key::Named(NamedKey::Enter)), env);
     assert_eq!(
         *log.lock().unwrap(),
         vec![
@@ -1031,23 +1013,18 @@ fn focus_keyboard_tab_ime_cursor_and_programmatic_focus_in_overlay_without_doubl
     );
 
     // 3. Escape triggers ctx.release_focus() -> IME disabled.
-    let _ = input::input(
-        &mut tree,
-        &key_press(Key::Named(NamedKey::Escape)),
-        env,
-        &mut services,
-    );
-    assert_eq!(services.platform().ime_cursor_area(), None);
+    let _ = ui.input(&key_press(Key::Named(NamedKey::Escape)), env);
+    assert_eq!(ui.ime_cursor_area(), None);
 
     // 4. Tab traversal cycles through default_tab(1) -> overlay_input(20) -> bg_tab(30) -> default_tab(1).
     notifications.lock().unwrap().clear();
     let tab = key_press(Key::Named(NamedKey::Tab));
-    let _ = input::input(&mut tree, &tab, env, &mut services); // -> default_tab(1)
-    let _ = input::input(&mut tree, &tab, env, &mut services); // -> overlay_input(20)
-    assert!(services.platform().is_ime_allowed());
-    let _ = input::input(&mut tree, &tab, env, &mut services); // -> bg_tab(30)
-    assert!(!services.platform().is_ime_allowed());
-    let _ = input::input(&mut tree, &tab, env, &mut services); // -> wraps to default_tab(1)
+    let _ = ui.input(&tab, env); // -> default_tab(1)
+    let _ = ui.input(&tab, env); // -> overlay_input(20)
+    assert!(ui.is_ime_allowed());
+    let _ = ui.input(&tab, env); // -> bg_tab(30)
+    assert!(!ui.is_ime_allowed());
+    let _ = ui.input(&tab, env); // -> wraps to default_tab(1)
 
     let focused_keys: Vec<u64> = notifications
         .lock()
@@ -1065,7 +1042,7 @@ fn focus_keyboard_tab_ime_cursor_and_programmatic_focus_in_overlay_without_doubl
 
     // 5. Programmatic request_focus() inside overlay works cleanly.
     notifications.lock().unwrap().clear();
-    let _ = input::input(&mut tree, &mouse_event(130.0, 35.0), env, &mut services);
+    let _ = ui.input(&mouse_event(130.0, 35.0), env);
     let direct_focus: Vec<u64> = notifications
         .lock()
         .unwrap()
@@ -1117,23 +1094,22 @@ fn pointer_capture_exclusive_and_shared_respect_visual_transforms_and_three_laye
         .with_bounds(800.0, 800.0)
         .with_child(shifted);
 
-    let mut tree = Tree::new();
-    let mut services = Services::new();
+    let mut ui = StandaloneUi::new();
     let env = FrameEnv::default().with_viewport_size([800.0, 800.0]);
-    tree.update(&root, env, &mut services);
-    layout::layout(&mut tree, Bounds::xy(800.0, 800.0), env, &mut services);
+    ui.update(&root, env);
+    ui.layout(Bounds::xy(800.0, 800.0), env);
 
     let press = mouse_click_event(25.0, 35.0, PhysicalMouseButton::Left, ElementState::Pressed(0));
-    let _ = input::input(&mut tree, &press, env, &mut services);
+    let _ = ui.input(&press, env);
     log.lock().unwrap().clear();
 
     // Move far outside (100, 150) -> delivered directly to cap_widget with local (80, 120)!
-    let _ = input::input(&mut tree, &mouse_event(100.0, 150.0), env, &mut services);
+    let _ = ui.input(&mouse_event(100.0, 150.0), env);
     assert_eq!(
         *log.lock().unwrap(),
         vec![(10, "input", Some([80.0, 120.0]))]
     );
-    assert_eq!(services.platform().cursor_icon(), CursorIcon::Grabbing);
+    assert_eq!(ui.cursor_icon(), CursorIcon::Grabbing);
 
     // Now test Shared capture reverse paint order across Overlay_2 > Overlay_1 > Default > Background!
     let shared_log = Arc::default();
@@ -1164,20 +1140,19 @@ fn pointer_capture_exclusive_and_shared_respect_visual_transforms_and_three_laye
             LayeredHostView::new(102).with_child(make_shared(4, 120.0, CursorIcon::Crosshair)),
         );
 
-    let mut tree2 = Tree::new();
-    let mut services2 = Services::new();
-    tree2.update(&root_shared, env, &mut services2);
-    layout::layout(&mut tree2, Bounds::xy(400.0, 200.0), env, &mut services2);
+    let mut ui2 = StandaloneUi::new();
+    ui2.update(&root_shared, env);
+    ui2.layout(Bounds::xy(400.0, 200.0), env);
 
     // Acquire shared capture on all 4 in arbitrary order (Background, Default, Overlay1, Overlay2).
     for x in [5.0, 45.0, 85.0, 125.0] {
-        let _ = input::input(&mut tree2, &mouse_event(x, 5.0), env, &mut services2);
+        let _ = ui2.input(&mouse_event(x, 5.0), env);
     }
     shared_log.lock().unwrap().clear();
 
     // Move to empty area (300, 100): all 4 receive direct input in strict reverse paint order:
     // Overlay2(4) -> Overlay1(3) -> Default(2) -> Background(1).
-    let _ = input::input(&mut tree2, &mouse_event(300.0, 100.0), env, &mut services2);
+    let _ = ui2.input(&mouse_event(300.0, 100.0), env);
     let order: Vec<u64> = shared_log
         .lock()
         .unwrap()
@@ -1186,7 +1161,7 @@ fn pointer_capture_exclusive_and_shared_respect_visual_transforms_and_three_laye
         .collect();
     assert_eq!(order, vec![4, 3, 2, 1]);
     // Cursor falls back to highest-priority shared holder -> Overlay2's Crosshair!
-    assert_eq!(services2.platform().cursor_icon(), CursorIcon::Crosshair);
+    assert_eq!(ui2.cursor_icon(), CursorIcon::Crosshair);
 }
 
 #[test]
@@ -1219,47 +1194,40 @@ fn exiting_portal_content_and_exiting_logical_ancestor_render_without_input() {
         .with_bounds(200.0, 200.0)
         .with_child(ancestor);
 
-    let mut tree = Tree::new();
-    let mut services = Services::new();
-    tree.update(&root, env, &mut services);
-    let _ = poll::poll(&mut tree, env, &mut services);
-    layout::layout(&mut tree, Bounds::xy(200.0, 200.0), env, &mut services);
+    let mut ui = StandaloneUi::new();
+    ui.update(&root, env);
+    let _ = ui.poll(env);
+    ui.layout(Bounds::xy(200.0, 200.0), env);
 
     // Click overlay_btn while active -> hits & focuses it.
     let click = mouse_click_event(10.0, 10.0, PhysicalMouseButton::Left, ElementState::Pressed(0));
-    let _ = input::input(&mut tree, &click, env, &mut services);
+    let _ = ui.input(&click, env);
     assert!(log.lock().unwrap().iter().any(|(k, _, _)| *k == 20));
 
     // Now omit the logical ancestor! Ancestor enters Exiting (retaining for `delay`).
     let empty_root = LayeredHostView::new(0).with_bounds(200.0, 200.0);
-    tree.update(&empty_root, env, &mut services);
-    assert_eq!(
-        poll::poll(&mut tree, env, &mut services).next_poll,
-        NextPoll::WaitUntil(now + delay)
-    );
+    ui.update(&empty_root, env);
+    assert_eq!(ui.poll(env).next_poll, NextPoll::WaitUntil(now + delay));
     let mid = env.with_frame_time(now + delay / 2);
-    assert_eq!(
-        poll::poll(&mut tree, mid, &mut services).next_poll,
-        NextPoll::WaitUntil(now + delay)
-    );
-    layout::layout(&mut tree, Bounds::xy(200.0, 200.0), mid, &mut services);
+    assert_eq!(ui.poll(mid).next_poll, NextPoll::WaitUntil(now + delay));
+    ui.layout(Bounds::xy(200.0, 200.0), mid);
 
     // Overlay still renders while its logical ancestor is animating out!
-    let scene = render::render(&mut tree, mid, &mut services).unwrap();
+    let scene = ui.render(mid).unwrap();
     assert_eq!(scene_opacities(&scene), vec![0.3, 0.8]);
 
     // Sync & input: exiting logical ancestor deactivates portal -> focus cleared, no hit!
     log.lock().unwrap().clear();
-    let _ = input::sync_input_state(&mut tree, mid, &mut services);
-    let _ = input::input(&mut tree, &mouse_event(10.0, 10.0), mid, &mut services);
+    let _ = ui.sync_input_state(mid);
+    let _ = ui.input(&mouse_event(10.0, 10.0), mid);
     assert!(log.lock().unwrap().is_empty());
 
     // Once exit animation completes, ancestor and its overlay are dropped.
     let due = env.with_frame_time(now + delay);
-    let summary = poll::poll(&mut tree, due, &mut services);
+    let summary = ui.poll(due);
     assert_eq!(summary.next_poll, NextPoll::Wait);
-    layout::layout(&mut tree, Bounds::xy(200.0, 200.0), due, &mut services);
-    let scene = render::render(&mut tree, due, &mut services).unwrap();
+    ui.layout(Bounds::xy(200.0, 200.0), due);
+    let scene = ui.render(due).unwrap();
     assert!(scene_opacities(&scene).is_empty());
 }
 
@@ -1287,12 +1255,11 @@ fn exiting_content_inside_overlay_continues_rendering_without_receiving_input() 
         .with_bounds(200.0, 200.0)
         .with_keyed_overlay(100, overlay_host_open);
 
-    let mut tree = Tree::new();
-    let mut services = Services::new();
-    tree.update(&root_open, env, &mut services);
-    let _ = poll::poll(&mut tree, env, &mut services);
-    layout::layout(&mut tree, Bounds::xy(200.0, 200.0), env, &mut services);
-    let _ = input::input(&mut tree, &mouse_event(10.0, 10.0), env, &mut services);
+    let mut ui = StandaloneUi::new();
+    ui.update(&root_open, env);
+    let _ = ui.poll(env);
+    ui.layout(Bounds::xy(200.0, 200.0), env);
+    let _ = ui.input(&mouse_event(10.0, 10.0), env);
     assert!(log.lock().unwrap().iter().any(|(k, _, _)| *k == 50));
 
     // Close popup_child inside Overlay -> popup_child enters Exiting and animates out.
@@ -1300,31 +1267,25 @@ fn exiting_content_inside_overlay_continues_rendering_without_receiving_input() 
     let root_closed = LayeredHostView::new(0)
         .with_bounds(200.0, 200.0)
         .with_keyed_overlay(100, overlay_host_closed);
-    tree.update(&root_closed, env, &mut services);
-    assert_eq!(
-        poll::poll(&mut tree, env, &mut services).next_poll,
-        NextPoll::WaitUntil(now + delay)
-    );
+    ui.update(&root_closed, env);
+    assert_eq!(ui.poll(env).next_poll, NextPoll::WaitUntil(now + delay));
 
     let mid = env.with_frame_time(now + delay / 2);
-    assert_eq!(
-        poll::poll(&mut tree, mid, &mut services).next_poll,
-        NextPoll::WaitUntil(now + delay)
-    );
-    layout::layout(&mut tree, Bounds::xy(200.0, 200.0), mid, &mut services);
-    let scene = render::render(&mut tree, mid, &mut services).unwrap();
+    assert_eq!(ui.poll(mid).next_poll, NextPoll::WaitUntil(now + delay));
+    ui.layout(Bounds::xy(200.0, 200.0), mid);
+    let scene = ui.render(mid).unwrap();
     assert_eq!(scene_opacities(&scene), vec![0.75]);
 
     log.lock().unwrap().clear();
-    let _ = input::input(&mut tree, &mouse_event(10.0, 10.0), mid, &mut services);
+    let _ = ui.input(&mouse_event(10.0, 10.0), mid);
     assert!(log.lock().unwrap().is_empty());
 
     let due = env.with_frame_time(now + delay);
-    let summary = poll::poll(&mut tree, due, &mut services);
+    let summary = ui.poll(due);
     assert_eq!(summary.next_poll, NextPoll::Wait);
     assert!(summary.dirty.contains(Dirty::LAYOUT));
-    layout::layout(&mut tree, Bounds::xy(200.0, 200.0), due, &mut services);
-    let scene = render::render(&mut tree, due, &mut services).unwrap();
+    ui.layout(Bounds::xy(200.0, 200.0), due);
+    let scene = ui.render(due).unwrap();
     assert!(scene_opacities(&scene).is_empty());
 }
 

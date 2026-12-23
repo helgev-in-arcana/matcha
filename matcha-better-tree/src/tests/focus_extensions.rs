@@ -432,22 +432,40 @@ impl Widget for FocusWidget {
     }
 }
 
-fn mount_and_layout(view: &FocusNode) -> (Tree, Services, FrameEnv) {
-    let mut tree = Tree::new();
-    let mut services = Services::new();
+fn mount_and_layout(view: &FocusNode) -> (StandaloneUi, FrameEnv) {
+    let mut ui = StandaloneUi::new();
     let env = FrameEnv::default().with_viewport_size([400.0, 400.0]);
-    tree.update(view, env, &mut services);
-    let _ = poll::poll(&mut tree, env, &mut services);
-    layout::layout(&mut tree, Bounds::xy(400.0, 400.0), env, &mut services);
-    let _ = input::sync_input_state(&mut tree, env, &mut services);
-    (tree, services, env)
+    update_and_sync(&mut ui, view, env);
+    (ui, env)
 }
 
-fn update_and_sync(tree: &mut Tree, view: &FocusNode, env: FrameEnv, services: &mut Services) {
-    tree.update(view, env, services);
-    let _ = poll::poll(tree, env, services);
-    layout::layout(tree, Bounds::xy(400.0, 400.0), env, services);
-    let _ = input::sync_input_state(tree, env, services);
+fn update_and_sync(ui: &mut StandaloneUi, view: &FocusNode, env: FrameEnv) {
+    ui.update(view, env);
+    let _ = ui.poll(env);
+    ui.layout(Bounds::xy(400.0, 400.0), env);
+    let _ = ui.sync_input_state(env);
+}
+
+#[test]
+fn clearing_widgets_preserves_host_focus_and_accepts_focus_events_while_empty() {
+    let env = FrameEnv::default();
+    let log = Arc::default();
+    let field = FocusNode::new(1, &log)
+        .with_focus_policy(FocusPolicy::TabStop)
+        .with_on_build(|ctx| ctx.request_focus());
+    let mut ui = StandaloneUi::new();
+    let _ = ui.window_focus(false, env);
+    for _ in 0..2 {
+        update_and_sync(&mut ui, &field, env);
+        assert!(log.lock().unwrap().focus_changes.is_empty());
+        ui.clear();
+    }
+    let _ = ui.window_focus(true, env);
+    update_and_sync(&mut ui, &field, env);
+    assert_eq!(
+        log.lock().unwrap().direct_keys(),
+        [(1, FocusReason::Programmatic)]
+    );
 }
 
 #[test]
@@ -497,8 +515,8 @@ fn context_node_id_and_focused_id_track_live_focus_across_passes_and_windows() {
         .with_child(a)
         .with_child(b);
 
-    let (mut tree, mut services, env) = mount_and_layout(&root);
-    let _ = render::render(&mut tree, env, &mut services).unwrap();
+    let (mut ui, env) = mount_and_layout(&root);
+    let _ = ui.render(env).unwrap();
 
     // Extract node IDs observed during build and verify layout/render observe None.
     let (id_a, id_b) = {
@@ -532,7 +550,7 @@ fn context_node_id_and_focused_id_track_live_focus_across_passes_and_windows() {
 
     // Click A: notify(FocusChanged) and input() on the SAME click must already observe focused_id == Some(id_a).
     log.lock().unwrap().clear();
-    let _ = input::input(&mut tree, &primary_press(10.0, 10.0), env, &mut services);
+    let _ = ui.input(&primary_press(10.0, 10.0), env);
     {
         let locked = log.lock().unwrap();
         assert!(
@@ -554,7 +572,7 @@ fn context_node_id_and_focused_id_track_live_focus_across_passes_and_windows() {
 
     // Subsequent update() and poll() observe focused_id == Some(id_a).
     log.lock().unwrap().clear();
-    update_and_sync(&mut tree, &root, env, &mut services);
+    update_and_sync(&mut ui, &root, env);
     {
         let locked = log.lock().unwrap();
         assert!(
@@ -710,11 +728,11 @@ fn delegate_pointer_press_avoids_blur_and_ime_reset_prefers_tab_stop_and_falls_b
             .with_child(outer_focusable)
     };
 
-    let (mut tree, mut services, env) = mount_and_layout(&build_tree(true));
+    let (mut ui, env) = mount_and_layout(&build_tree(true));
 
     // 1. Click padding of text_field at (5, 30) -> delegates to first TabStop (text_input = 12),
     // skipping the Overlay tooltip (99) and preferring TabStop (12) over Focusable (11).
-    let _ = input::input(&mut tree, &primary_press(5.0, 30.0), env, &mut services);
+    let _ = ui.input(&primary_press(5.0, 30.0), env);
     assert_eq!(
         log.lock().unwrap().direct_keys(),
         vec![(12, FocusReason::Pointer)]
@@ -722,28 +740,24 @@ fn delegate_pointer_press_avoids_blur_and_ime_reset_prefers_tab_stop_and_falls_b
 
     // 2. Start IME composition on text_input (12), then click text_field padding again and click
     // the non-focusable icon (10) -> ZERO FocusChanged events and IME composition stays intact!
-    let _ = input::input(
-        &mut tree,
+    let _ = ui.input(
         &ime_event(ImeEvent::Preedit {
             text: "かな".into(),
             cursor: Some((0, 6)),
         }),
         env,
-        &mut services,
     );
     log.lock().unwrap().clear();
-    let _ = input::input(&mut tree, &primary_press(5.0, 30.0), env, &mut services);
-    let _ = input::input(&mut tree, &primary_press(5.0, 5.0), env, &mut services);
+    let _ = ui.input(&primary_press(5.0, 30.0), env);
+    let _ = ui.input(&primary_press(5.0, 5.0), env);
     assert!(
         log.lock().unwrap().focus_changes.is_empty(),
         "clicking Delegate padding or non-focusable child must produce zero blur/refocus"
     );
     // KeyDown must still be suppressed because is_composing was NOT reset!
-    let _ = input::input(
-        &mut tree,
+    let _ = ui.input(
         &key_press_mods(Key::Character("a".into()), Modifiers::empty()),
         env,
-        &mut services,
     );
     assert!(
         log.lock().unwrap().keys_received.is_empty(),
@@ -752,7 +766,7 @@ fn delegate_pointer_press_avoids_blur_and_ime_reset_prefers_tab_stop_and_falls_b
 
     // 3. Clicking clear_btn (13) directly focuses clear_btn (13), not text_input (12).
     log.lock().unwrap().clear();
-    let _ = input::input(&mut tree, &primary_press(75.0, 10.0), env, &mut services);
+    let _ = ui.input(&primary_press(75.0, 10.0), env);
     assert_eq!(
         log.lock().unwrap().direct_keys(),
         vec![(13, FocusReason::Pointer)]
@@ -760,14 +774,14 @@ fn delegate_pointer_press_avoids_blur_and_ime_reset_prefers_tab_stop_and_falls_b
 
     // 4. Disable all focusable descendants inside text_field -> clicking padding falls through
     // Delegate to outer_focusable (1)!
-    update_and_sync(&mut tree, &build_tree(false), env, &mut services);
+    update_and_sync(&mut ui, &build_tree(false), env);
     log.lock().unwrap().clear();
-    let _ = input::input(&mut tree, &primary_press(5.0, 30.0), env, &mut services);
+    let _ = ui.input(&primary_press(5.0, 30.0), env);
     // Note: outer_focusable (1) already became Direct on sync fallback; click outside first to clear,
     // then click text_field padding to confirm fallback directly from None -> outer_focusable (1).
-    let _ = input::input(&mut tree, &primary_press(350.0, 350.0), env, &mut services);
+    let _ = ui.input(&primary_press(350.0, 350.0), env);
     log.lock().unwrap().clear();
-    let _ = input::input(&mut tree, &primary_press(5.0, 30.0), env, &mut services);
+    let _ = ui.input(&primary_press(5.0, 30.0), env);
     assert_eq!(
         log.lock().unwrap().direct_keys(),
         vec![(1, FocusReason::Pointer)]
@@ -903,7 +917,7 @@ fn request_focus_within_handle_and_id_resolve_direct_delegate_and_descendants_an
             .with_child(within_box)
     };
 
-    let (mut tree, mut services, env) = mount_and_layout(&build(&action));
+    let (mut ui, env) = mount_and_layout(&build(&action));
     let id_direct = recorded_ids.lock().unwrap()[&10];
     let id_none_wrapper = recorded_ids.lock().unwrap()[&20];
     let id_delegate = recorded_ids.lock().unwrap()[&30];
@@ -911,16 +925,16 @@ fn request_focus_within_handle_and_id_resolve_direct_delegate_and_descendants_an
     // 1. layout / render / hit_test focus requests must all be no-ops.
     *action.lock().unwrap() = ReqAction::InLayoutRenderHitTest;
     log.lock().unwrap().clear();
-    update_and_sync(&mut tree, &build(&action), env, &mut services);
-    let _ = render::render(&mut tree, env, &mut services).unwrap();
-    let _ = input::input(&mut tree, &mouse_event(5.0, 5.0), env, &mut services);
-    let _ = input::sync_input_state(&mut tree, env, &mut services);
+    update_and_sync(&mut ui, &build(&action), env);
+    let _ = ui.render(env).unwrap();
+    let _ = ui.input(&mouse_event(5.0, 5.0), env);
+    let _ = ui.sync_input_state(env);
     assert!(log.lock().unwrap().focus_changes.is_empty());
 
     // 2. request_focus() on Delegate recurses through nested Delegate/None -> focuses 31.
     *action.lock().unwrap() = ReqAction::SelfDelegate;
     log.lock().unwrap().clear();
-    update_and_sync(&mut tree, &build(&action), env, &mut services);
+    update_and_sync(&mut ui, &build(&action), env);
     assert_eq!(
         log.lock().unwrap().direct_keys(),
         vec![(31, FocusReason::Programmatic)]
@@ -929,7 +943,7 @@ fn request_focus_within_handle_and_id_resolve_direct_delegate_and_descendants_an
     // 3. request_focus_within() skips detached Overlay (50), prefers TabStop (62) over Focusable (61).
     *action.lock().unwrap() = ReqAction::WithinPreferTab;
     log.lock().unwrap().clear();
-    update_and_sync(&mut tree, &build(&action), env, &mut services);
+    update_and_sync(&mut ui, &build(&action), env);
     assert_eq!(
         log.lock().unwrap().direct_keys(),
         vec![(62, FocusReason::Programmatic)]
@@ -938,7 +952,7 @@ fn request_focus_within_handle_and_id_resolve_direct_delegate_and_descendants_an
     // 4. request_focus_within() falls back to self (40) when no descendant is focusable.
     *action.lock().unwrap() = ReqAction::WithinFallbackSelf;
     log.lock().unwrap().clear();
-    update_and_sync(&mut tree, &build(&action), env, &mut services);
+    update_and_sync(&mut ui, &build(&action), env);
     assert_eq!(
         log.lock().unwrap().direct_keys(),
         vec![(40, FocusReason::Programmatic)]
@@ -947,7 +961,7 @@ fn request_focus_within_handle_and_id_resolve_direct_delegate_and_descendants_an
     // 5. request_focus_for(h_direct) focuses direct target (10).
     *action.lock().unwrap() = ReqAction::ForHandle(h_direct);
     log.lock().unwrap().clear();
-    update_and_sync(&mut tree, &build(&action), env, &mut services);
+    update_and_sync(&mut ui, &build(&action), env);
     assert_eq!(
         log.lock().unwrap().direct_keys(),
         vec![(10, FocusReason::Programmatic)]
@@ -956,7 +970,7 @@ fn request_focus_within_handle_and_id_resolve_direct_delegate_and_descendants_an
     // 6. request_focus_for(h_wrapper) on FocusPolicy::None container focuses first TabStop descendant (21).
     *action.lock().unwrap() = ReqAction::ForHandle(h_wrapper);
     log.lock().unwrap().clear();
-    update_and_sync(&mut tree, &build(&action), env, &mut services);
+    update_and_sync(&mut ui, &build(&action), env);
     assert_eq!(
         log.lock().unwrap().direct_keys(),
         vec![(21, FocusReason::Programmatic)]
@@ -965,7 +979,7 @@ fn request_focus_within_handle_and_id_resolve_direct_delegate_and_descendants_an
     // 7. request_focus_for(h_overlay) finds node inside active Overlay portal (50)!
     *action.lock().unwrap() = ReqAction::ForHandle(h_overlay);
     log.lock().unwrap().clear();
-    update_and_sync(&mut tree, &build(&action), env, &mut services);
+    update_and_sync(&mut ui, &build(&action), env);
     assert_eq!(
         log.lock().unwrap().direct_keys(),
         vec![(50, FocusReason::Programmatic)]
@@ -974,7 +988,7 @@ fn request_focus_within_handle_and_id_resolve_direct_delegate_and_descendants_an
     // 8. request_focus_id: direct (10), Delegate (30 -> 31), None (20 -> no-op!).
     *action.lock().unwrap() = ReqAction::ById(id_direct);
     log.lock().unwrap().clear();
-    update_and_sync(&mut tree, &build(&action), env, &mut services);
+    update_and_sync(&mut ui, &build(&action), env);
     assert_eq!(
         log.lock().unwrap().direct_keys(),
         vec![(10, FocusReason::Programmatic)]
@@ -982,7 +996,7 @@ fn request_focus_within_handle_and_id_resolve_direct_delegate_and_descendants_an
 
     *action.lock().unwrap() = ReqAction::ById(id_delegate);
     log.lock().unwrap().clear();
-    update_and_sync(&mut tree, &build(&action), env, &mut services);
+    update_and_sync(&mut ui, &build(&action), env);
     assert_eq!(
         log.lock().unwrap().direct_keys(),
         vec![(31, FocusReason::Programmatic)]
@@ -990,7 +1004,7 @@ fn request_focus_within_handle_and_id_resolve_direct_delegate_and_descendants_an
 
     *action.lock().unwrap() = ReqAction::ById(id_none_wrapper);
     log.lock().unwrap().clear();
-    update_and_sync(&mut tree, &build(&action), env, &mut services);
+    update_and_sync(&mut ui, &build(&action), env);
     assert!(
         log.lock().unwrap().focus_changes.is_empty(),
         "request_focus_id on FocusPolicy::None must be a no-op"
@@ -1094,12 +1108,12 @@ fn owner_only_release_and_transfer_work_for_direct_or_descendant_across_portals_
         root
     };
 
-    let (mut tree, mut services, env) = mount_and_layout(&build(&cmd, true));
+    let (mut ui, env) = mount_and_layout(&build(&cmd, true));
     // Remove ephemeral node (99) so `stale_id_slot` holds a dead UiId.
-    update_and_sync(&mut tree, &build(&cmd, false), env, &mut services);
+    update_and_sync(&mut ui, &build(&cmd, false), env);
 
     // Focus overlay_leaf (31) at (110, 10).
-    let _ = input::input(&mut tree, &primary_press(110.0, 10.0), env, &mut services);
+    let _ = ui.input(&primary_press(110.0, 10.0), env);
     assert_eq!(
         log.lock().unwrap().direct_keys().last(),
         Some(&(31, FocusReason::Pointer))
@@ -1113,7 +1127,7 @@ fn owner_only_release_and_transfer_work_for_direct_or_descendant_across_portals_
     ] {
         *cmd.lock().unwrap() = non_owner_cmd;
         log.lock().unwrap().clear();
-        update_and_sync(&mut tree, &build(&cmd, false), env, &mut services);
+        update_and_sync(&mut ui, &build(&cmd, false), env);
         assert!(
             log.lock().unwrap().focus_changes.is_empty(),
             "non-owner must not release or steal focus"
@@ -1123,13 +1137,13 @@ fn owner_only_release_and_transfer_work_for_direct_or_descendant_across_portals_
     // Owner ancestor (portal_host 30) transferring to a stale UiId is a safe no-op (keeps focus on 31).
     *cmd.lock().unwrap() = Cmd::OwnerTransferInvalidId;
     log.lock().unwrap().clear();
-    update_and_sync(&mut tree, &build(&cmd, false), env, &mut services);
+    update_and_sync(&mut ui, &build(&cmd, false), env);
     assert!(log.lock().unwrap().focus_changes.is_empty());
 
     // Owner ancestor (portal_host 30) CAN transfer_focus_id across portal -> moves focus to 10!
     *cmd.lock().unwrap() = Cmd::OwnerAncestorTransferId;
     log.lock().unwrap().clear();
-    update_and_sync(&mut tree, &build(&cmd, false), env, &mut services);
+    update_and_sync(&mut ui, &build(&cmd, false), env);
     assert_eq!(
         log.lock().unwrap().direct_keys(),
         vec![(10, FocusReason::Programmatic)]
@@ -1137,10 +1151,10 @@ fn owner_only_release_and_transfer_work_for_direct_or_descendant_across_portals_
 
     // Re-focus overlay_leaf (31), then owner ancestor calls transfer_focus_for(h_target) -> 10!
     *cmd.lock().unwrap() = Cmd::None;
-    let _ = input::input(&mut tree, &primary_press(110.0, 10.0), env, &mut services);
+    let _ = ui.input(&primary_press(110.0, 10.0), env);
     *cmd.lock().unwrap() = Cmd::OwnerAncestorTransferHandle;
     log.lock().unwrap().clear();
-    update_and_sync(&mut tree, &build(&cmd, false), env, &mut services);
+    update_and_sync(&mut ui, &build(&cmd, false), env);
     assert_eq!(
         log.lock().unwrap().direct_keys(),
         vec![(10, FocusReason::Programmatic)]
@@ -1148,10 +1162,10 @@ fn owner_only_release_and_transfer_work_for_direct_or_descendant_across_portals_
 
     // Re-focus overlay_leaf (31), then owner ancestor calls release_focus() -> clears focus!
     *cmd.lock().unwrap() = Cmd::None;
-    let _ = input::input(&mut tree, &primary_press(110.0, 10.0), env, &mut services);
+    let _ = ui.input(&primary_press(110.0, 10.0), env);
     *cmd.lock().unwrap() = Cmd::OwnerAncestorRelease;
     log.lock().unwrap().clear();
-    update_and_sync(&mut tree, &build(&cmd, false), env, &mut services);
+    update_and_sync(&mut ui, &build(&cmd, false), env);
     assert!(
         log.lock()
             .unwrap()
@@ -1228,11 +1242,11 @@ fn focus_scope_trap_cycles_inside_modal_respects_paint_order_nested_traps_empty_
     };
 
     // 1. Two stacked modal traps (modal1 < modal2), logical == None -> Tab enters frontmost modal2!
-    let (mut tree, mut services, env) = mount_and_layout(&build(true, true, true, false));
-    let _ = input::input(&mut tree, &tab_event(false), env, &mut services);
-    let _ = input::input(&mut tree, &tab_event(false), env, &mut services);
-    let _ = input::input(&mut tree, &tab_event(false), env, &mut services);
-    let _ = input::input(&mut tree, &tab_event(true), env, &mut services);
+    let (mut ui, env) = mount_and_layout(&build(true, true, true, false));
+    let _ = ui.input(&tab_event(false), env);
+    let _ = ui.input(&tab_event(false), env);
+    let _ = ui.input(&tab_event(false), env);
+    let _ = ui.input(&tab_event(true), env);
     assert_eq!(
         log.lock().unwrap().direct_keys(),
         vec![
@@ -1245,12 +1259,12 @@ fn focus_scope_trap_cycles_inside_modal_respects_paint_order_nested_traps_empty_
 
     // 2. Close modal2; focus default_btn (10) outside modal1 -> pressing Tab jumps into modal1
     // and cycles strictly between 21 and 22 (never escaping to 10 or 90).
-    update_and_sync(&mut tree, &build(true, false, true, false), env, &mut services);
-    let _ = input::input(&mut tree, &primary_press(5.0, 5.0), env, &mut services);
+    update_and_sync(&mut ui, &build(true, false, true, false), env);
+    let _ = ui.input(&primary_press(5.0, 5.0), env);
     log.lock().unwrap().clear();
-    let _ = input::input(&mut tree, &tab_event(false), env, &mut services);
-    let _ = input::input(&mut tree, &tab_event(false), env, &mut services);
-    let _ = input::input(&mut tree, &tab_event(false), env, &mut services);
+    let _ = ui.input(&tab_event(false), env);
+    let _ = ui.input(&tab_event(false), env);
+    let _ = ui.input(&tab_event(false), env);
     assert_eq!(
         log.lock().unwrap().direct_keys(),
         vec![
@@ -1261,21 +1275,20 @@ fn focus_scope_trap_cycles_inside_modal_respects_paint_order_nested_traps_empty_
     );
 
     // 3. Omit modal1 while it retains on exit (Exiting phase) -> trap immediately deactivates!
-    update_and_sync(&mut tree, &build(false, false, true, false), env, &mut services);
+    update_and_sync(&mut ui, &build(false, false, true, false), env);
     log.lock().unwrap().clear();
-    let _ = input::input(&mut tree, &tab_event(false), env, &mut services);
-    let _ = input::input(&mut tree, &tab_event(false), env, &mut services);
+    let _ = ui.input(&tab_event(false), env);
+    let _ = ui.input(&tab_event(false), env);
     assert_eq!(
         log.lock().unwrap().direct_keys(),
         vec![(90, FocusReason::Keyboard), (10, FocusReason::Keyboard)]
     );
 
     // 4. Empty trap (no TabStops inside modal) traps Tab without escaping to default_btn (10)!
-    let (mut empty_tree, mut empty_services, env) =
-        mount_and_layout(&build(true, false, false, true));
+    let (mut empty_ui, env) = mount_and_layout(&build(true, false, false, true));
     log.lock().unwrap().clear();
-    let _ = input::input(&mut empty_tree, &tab_event(false), env, &mut empty_services);
-    let _ = input::input(&mut empty_tree, &tab_event(true), env, &mut empty_services);
+    let _ = empty_ui.input(&tab_event(false), env);
+    let _ = empty_ui.input(&tab_event(true), env);
     assert!(
         log.lock().unwrap().focus_changes.is_empty(),
         "empty trap must not allow Tab to escape behind modal"
@@ -1323,15 +1336,13 @@ fn focus_scope_restore_handles_modal_exiting_voluntary_blur_multistep_inline_nes
 
     // A1: Focus trigger (10) -> open modal (focuses 21) -> close modal (retained in Exiting) ->
     // trigger (10) restores IMMEDIATELY on Exiting without waiting for exit animation!
-    let (mut tree, mut services, env) =
-        mount_and_layout(&build_modal(false, false, true, FocusScope::MODAL));
-    let _ = input::input(&mut tree, &primary_press(10.0, 10.0), env, &mut services);
+    let (mut ui, env) = mount_and_layout(&build_modal(false, false, true, FocusScope::MODAL));
+    let _ = ui.input(&primary_press(10.0, 10.0), env);
     log.lock().unwrap().clear();
     update_and_sync(
-        &mut tree,
+        &mut ui,
         &build_modal(true, true, true, FocusScope::MODAL),
         env,
-        &mut services,
     );
     assert_eq!(
         log.lock().unwrap().direct_keys(),
@@ -1341,10 +1352,9 @@ fn focus_scope_restore_handles_modal_exiting_voluntary_blur_multistep_inline_nes
     log.lock().unwrap().clear();
     // Omit modal -> enters Exiting (retained on exit), sync_input_state restores trigger (10) immediately!
     update_and_sync(
-        &mut tree,
+        &mut ui,
         &build_modal(false, false, true, FocusScope::MODAL),
         env,
-        &mut services,
     );
     assert_eq!(
         log.lock().unwrap().direct_keys(),
@@ -1353,57 +1363,49 @@ fn focus_scope_restore_handles_modal_exiting_voluntary_blur_multistep_inline_nes
 
     // A2: Non-modal popover (FocusScope::RESTORE) + voluntary click on outside_btn (11) ->
     // drops restore entry so closing popover NEVER steals focus back to trigger (10)!
-    let (mut tree, mut services, env) =
-        mount_and_layout(&build_modal(false, false, false, FocusScope::RESTORE));
-    let _ = input::input(&mut tree, &primary_press(10.0, 10.0), env, &mut services);
+    let (mut ui, env) = mount_and_layout(&build_modal(false, false, false, FocusScope::RESTORE));
+    let _ = ui.input(&primary_press(10.0, 10.0), env);
     update_and_sync(
-        &mut tree,
+        &mut ui,
         &build_modal(true, true, false, FocusScope::RESTORE),
         env,
-        &mut services,
     );
     // Voluntarily click outside_btn (11) at (70, 10).
-    let _ = input::input(&mut tree, &primary_press(70.0, 10.0), env, &mut services);
+    let _ = ui.input(&primary_press(70.0, 10.0), env);
     log.lock().unwrap().clear();
     // Now close popover -> focus MUST remain on outside_btn (11), zero focus changes!
     update_and_sync(
-        &mut tree,
+        &mut ui,
         &build_modal(false, false, false, FocusScope::RESTORE),
         env,
-        &mut services,
     );
     assert!(log.lock().unwrap().focus_changes.is_empty());
 
     // A3: Opened when logical == None -> closing leaves focus None.
-    let (mut tree, mut services, env) =
-        mount_and_layout(&build_modal(true, true, false, FocusScope::MODAL));
+    let (mut ui, env) = mount_and_layout(&build_modal(true, true, false, FocusScope::MODAL));
     log.lock().unwrap().clear();
     update_and_sync(
-        &mut tree,
+        &mut ui,
         &build_modal(false, false, false, FocusScope::MODAL),
         env,
-        &mut services,
     );
     assert!(log.lock().unwrap().direct_keys().is_empty());
 
     // A4: Window focus lost & regained preserves restore_stack (both stay-open and close-while-unfocused).
-    let (mut tree, mut services, env) =
-        mount_and_layout(&build_modal(false, false, false, FocusScope::MODAL));
-    let _ = input::input(&mut tree, &primary_press(10.0, 10.0), env, &mut services);
+    let (mut ui, env) = mount_and_layout(&build_modal(false, false, false, FocusScope::MODAL));
+    let _ = ui.input(&primary_press(10.0, 10.0), env);
     update_and_sync(
-        &mut tree,
+        &mut ui,
         &build_modal(true, true, false, FocusScope::MODAL),
         env,
-        &mut services,
     );
-    let _ = input::window_focus_lost(&mut tree, env, &mut services);
-    let _ = input::window_focus_gained(&mut tree, env, &mut services);
+    let _ = ui.window_focus(false, env);
+    let _ = ui.window_focus(true, env);
     log.lock().unwrap().clear();
     update_and_sync(
-        &mut tree,
+        &mut ui,
         &build_modal(false, false, false, FocusScope::MODAL),
         env,
-        &mut services,
     );
     assert_eq!(
         log.lock().unwrap().direct_keys(),
@@ -1412,20 +1414,15 @@ fn focus_scope_restore_handles_modal_exiting_voluntary_blur_multistep_inline_nes
 
     // Close modal while window is unfocused -> regain focus restores trigger (10)!
     update_and_sync(
-        &mut tree,
+        &mut ui,
         &build_modal(true, true, false, FocusScope::MODAL),
         env,
-        &mut services,
     );
-    let _ = input::window_focus_lost(&mut tree, env, &mut services);
-    tree.update(
-        &build_modal(false, false, false, FocusScope::MODAL),
-        env,
-        &mut services,
-    );
-    let _ = poll::poll(&mut tree, env, &mut services);
+    let _ = ui.window_focus(false, env);
+    ui.update(&build_modal(false, false, false, FocusScope::MODAL), env);
+    let _ = ui.poll(env);
     log.lock().unwrap().clear();
-    let _ = input::window_focus_gained(&mut tree, env, &mut services);
+    let _ = ui.window_focus(true, env);
     assert_eq!(
         log.lock().unwrap().direct_keys(),
         vec![(10, FocusReason::Programmatic)]
@@ -1456,16 +1453,16 @@ fn focus_scope_restore_handles_modal_exiting_voluntary_blur_multistep_inline_nes
         }
         root
     };
-    let (mut tree, mut services, env) = mount_and_layout(&build_multistep(false, false));
-    let _ = input::input(&mut tree, &primary_press(10.0, 10.0), env, &mut services);
-    update_and_sync(&mut tree, &build_multistep(true, true), env, &mut services);
+    let (mut ui, env) = mount_and_layout(&build_multistep(false, false));
+    let _ = ui.input(&primary_press(10.0, 10.0), env);
+    update_and_sync(&mut ui, &build_multistep(true, true), env);
     // Remove step1 while non-focusable dialog stays open -> focus drops to None (must NOT restore 10 yet!).
     log.lock().unwrap().clear();
-    update_and_sync(&mut tree, &build_multistep(true, false), env, &mut services);
+    update_and_sync(&mut ui, &build_multistep(true, false), env);
     assert!(log.lock().unwrap().direct_keys().is_empty());
     // Now close dialog while logical == None -> STILL restores trigger (10)!
     log.lock().unwrap().clear();
-    update_and_sync(&mut tree, &build_multistep(false, false), env, &mut services);
+    update_and_sync(&mut ui, &build_multistep(false, false), env);
     assert_eq!(
         log.lock().unwrap().direct_keys(),
         vec![(10, FocusReason::Programmatic)]
@@ -1496,11 +1493,11 @@ fn focus_scope_restore_handles_modal_exiting_voluntary_blur_multistep_inline_nes
             .with_hit_policy(HitPolicy::PASSTHROUGH)
             .with_child(panel)
     };
-    let (mut tree, mut services, env) = mount_and_layout(&build_inline(false));
-    let _ = input::input(&mut tree, &primary_press(10.0, 10.0), env, &mut services);
-    update_and_sync(&mut tree, &build_inline(true), env, &mut services);
+    let (mut ui, env) = mount_and_layout(&build_inline(false));
+    let _ = ui.input(&primary_press(10.0, 10.0), env);
+    update_and_sync(&mut ui, &build_inline(true), env);
     log.lock().unwrap().clear();
-    update_and_sync(&mut tree, &build_inline(false), env, &mut services);
+    update_and_sync(&mut ui, &build_inline(false), env);
     assert_eq!(
         log.lock().unwrap().direct_keys(),
         vec![(10, FocusReason::Programmatic)],
@@ -1544,34 +1541,34 @@ fn focus_scope_restore_handles_modal_exiting_voluntary_blur_multistep_inline_nes
     };
 
     // D1: Close Select alone -> restores SelectTrigger (21); then close Dialog -> restores Trigger (10).
-    let (mut tree, mut services, env) = mount_and_layout(&build_nested(false, false));
-    let _ = input::input(&mut tree, &primary_press(10.0, 10.0), env, &mut services);
-    update_and_sync(&mut tree, &build_nested(true, false), env, &mut services);
-    update_and_sync(&mut tree, &build_nested(true, true), env, &mut services);
+    let (mut ui, env) = mount_and_layout(&build_nested(false, false));
+    let _ = ui.input(&primary_press(10.0, 10.0), env);
+    update_and_sync(&mut ui, &build_nested(true, false), env);
+    update_and_sync(&mut ui, &build_nested(true, true), env);
     assert_eq!(
         log.lock().unwrap().direct_keys().last(),
         Some(&(31, FocusReason::Programmatic))
     );
 
     log.lock().unwrap().clear();
-    update_and_sync(&mut tree, &build_nested(true, false), env, &mut services);
+    update_and_sync(&mut ui, &build_nested(true, false), env);
     assert_eq!(
         log.lock().unwrap().direct_keys(),
         vec![(21, FocusReason::Programmatic)]
     );
 
     log.lock().unwrap().clear();
-    update_and_sync(&mut tree, &build_nested(false, false), env, &mut services);
+    update_and_sync(&mut ui, &build_nested(false, false), env);
     assert_eq!(
         log.lock().unwrap().direct_keys(),
         vec![(10, FocusReason::Programmatic)]
     );
 
     // D2: Close BOTH Dialog and Select in the SAME frame -> unwinds both and restores Trigger (10)!
-    update_and_sync(&mut tree, &build_nested(true, false), env, &mut services);
-    update_and_sync(&mut tree, &build_nested(true, true), env, &mut services);
+    update_and_sync(&mut ui, &build_nested(true, false), env);
+    update_and_sync(&mut ui, &build_nested(true, true), env);
     log.lock().unwrap().clear();
-    update_and_sync(&mut tree, &build_nested(false, false), env, &mut services);
+    update_and_sync(&mut ui, &build_nested(false, false), env);
     assert_eq!(
         log.lock().unwrap().direct_keys(),
         vec![(10, FocusReason::Programmatic)]
@@ -1606,18 +1603,18 @@ fn disabling_restore_focus_dynamically_drops_entry_without_restoring() {
         root
     };
 
-    let (mut tree, mut services, env) = mount_and_layout(&build(false, false, true));
-    let _ = input::input(&mut tree, &primary_press(10.0, 10.0), env, &mut services);
-    update_and_sync(&mut tree, &build(true, true, true), env, &mut services);
+    let (mut ui, env) = mount_and_layout(&build(false, false, true));
+    let _ = ui.input(&primary_press(10.0, 10.0), env);
+    update_and_sync(&mut ui, &build(true, true, true), env);
 
     // Disable restore_focus while removing focused child in the same update -> must NOT restore 10!
     log.lock().unwrap().clear();
-    update_and_sync(&mut tree, &build(true, false, false), env, &mut services);
+    update_and_sync(&mut ui, &build(true, false, false), env);
     assert!(log.lock().unwrap().direct_keys().is_empty());
 
     // Closing the scope afterwards also must NOT restore 10.
     log.lock().unwrap().clear();
-    update_and_sync(&mut tree, &build(false, false, false), env, &mut services);
+    update_and_sync(&mut ui, &build(false, false, false), env);
     assert!(log.lock().unwrap().direct_keys().is_empty());
 }
 
@@ -1728,15 +1725,15 @@ fn pop_restore_target_unwinds_dead_outer_scope_past_empty_inner_return_path() {
         root
     };
 
-    let (mut tree, mut services, env) = mount_and_layout(&build(false, false, false));
+    let (mut ui, env) = mount_and_layout(&build(false, false, false));
     // 1. Focus trigger (10).
-    let _ = input::input(&mut tree, &primary_press(10.0, 10.0), env, &mut services);
+    let _ = ui.input(&primary_press(10.0, 10.0), env);
     // 2. Open Dialog with Step1 (21) -> restore_stack = [{20, [1, 10]}].
-    update_and_sync(&mut tree, &build(true, true, false), env, &mut services);
+    update_and_sync(&mut ui, &build(true, true, false), env);
     // 3. Remove Step1 -> logical == None, Dialog (20) preserved on restore_stack.
-    update_and_sync(&mut tree, &build(true, false, false), env, &mut services);
+    update_and_sync(&mut ui, &build(true, false, false), env);
     // 4. Open Select (30) while logical == None -> restore_stack = [{20, [1, 10]}, {30, []}].
-    update_and_sync(&mut tree, &build(true, false, true), env, &mut services);
+    update_and_sync(&mut ui, &build(true, false, true), env);
     assert_eq!(
         log.lock().unwrap().direct_keys().last(),
         Some(&(31, FocusReason::Programmatic))
@@ -1744,7 +1741,7 @@ fn pop_restore_target_unwinds_dead_outer_scope_past_empty_inner_return_path() {
 
     // 5. Close BOTH Dialog and Select in the SAME frame -> must unwind Select([]) AND Dialog([1, 10]) -> restore 10!
     log.lock().unwrap().clear();
-    update_and_sync(&mut tree, &build(false, false, false), env, &mut services);
+    update_and_sync(&mut ui, &build(false, false, false), env);
     assert_eq!(
         log.lock().unwrap().direct_keys(),
         vec![(10, FocusReason::Programmatic)]
@@ -1792,12 +1789,16 @@ fn pop_restore_target_unwinds_dead_outer_scope_past_empty_inner_return_path() {
         }
         root
     };
-    update_and_sync(&mut tree, &build_empty_select(true, true, false, false), env, &mut services);
-    update_and_sync(&mut tree, &build_empty_select(true, false, false, false), env, &mut services);
-    update_and_sync(&mut tree, &build_empty_select(true, false, true, true), env, &mut services);
-    update_and_sync(&mut tree, &build_empty_select(true, false, true, false), env, &mut services);
+    update_and_sync(&mut ui, &build_empty_select(true, true, false, false), env);
+    update_and_sync(&mut ui, &build_empty_select(true, false, false, false), env);
+    update_and_sync(&mut ui, &build_empty_select(true, false, true, true), env);
+    update_and_sync(&mut ui, &build_empty_select(true, false, true, false), env);
     log.lock().unwrap().clear();
-    update_and_sync(&mut tree, &build_empty_select(false, false, false, false), env, &mut services);
+    update_and_sync(
+        &mut ui,
+        &build_empty_select(false, false, false, false),
+        env,
+    );
     assert_eq!(
         log.lock().unwrap().direct_keys(),
         vec![(10, FocusReason::Programmatic)]
@@ -1863,12 +1864,12 @@ fn same_frame_close_of_nested_inline_middle_and_inner_restores_inside_live_outer
             .with_child(panel)
     };
 
-    let (mut tree, mut services, env) = mount_and_layout(&build(false, false, false));
+    let (mut ui, env) = mount_and_layout(&build(false, false, false));
     // Focus outside_trigger (10) -> open Outer (focuses BtnA=21) -> open Middle (focuses BtnB=31) -> open Inner (focuses BtnC=41).
-    let _ = input::input(&mut tree, &primary_press(10.0, 10.0), env, &mut services);
-    update_and_sync(&mut tree, &build(true, false, false), env, &mut services);
-    update_and_sync(&mut tree, &build(true, true, false), env, &mut services);
-    update_and_sync(&mut tree, &build(true, true, true), env, &mut services);
+    let _ = ui.input(&primary_press(10.0, 10.0), env);
+    update_and_sync(&mut ui, &build(true, false, false), env);
+    update_and_sync(&mut ui, &build(true, true, false), env);
+    update_and_sync(&mut ui, &build(true, true, true), env);
     assert_eq!(
         log.lock().unwrap().direct_keys().last(),
         Some(&(41, FocusReason::Programmatic))
@@ -1877,7 +1878,7 @@ fn same_frame_close_of_nested_inline_middle_and_inner_restores_inside_live_outer
     // Close BOTH Middle (30) and Inner (40) in the same frame while Outer (20) stays live:
     // must unwind both dead scopes and restore BtnA (21) inside Outer (NOT escape to Panel=2!).
     log.lock().unwrap().clear();
-    update_and_sync(&mut tree, &build(true, false, false), env, &mut services);
+    update_and_sync(&mut ui, &build(true, false, false), env);
     assert_eq!(
         log.lock().unwrap().direct_keys(),
         vec![(21, FocusReason::Programmatic)]
@@ -1885,7 +1886,7 @@ fn same_frame_close_of_nested_inline_middle_and_inner_restores_inside_live_outer
 
     // Outer (20) must still be on restore_stack: closing Outer now restores outside_trigger (10)!
     log.lock().unwrap().clear();
-    update_and_sync(&mut tree, &build(false, false, false), env, &mut services);
+    update_and_sync(&mut ui, &build(false, false, false), env);
     assert_eq!(
         log.lock().unwrap().direct_keys(),
         vec![(10, FocusReason::Programmatic)]

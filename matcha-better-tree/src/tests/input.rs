@@ -262,15 +262,14 @@ fn tree() -> InputView {
     InputView::node(1, &log, vec![branch, sibling])
 }
 
-fn ready(view: &InputView) -> Tree {
-    let mut tree = Tree::new();
-    let mut services = Services::new();
+fn ready(view: &InputView) -> StandaloneUi {
+    let mut ui = StandaloneUi::new();
     let env = FrameEnv::default();
-    tree.update(view, env, &mut services);
-    let root = tree.root().unwrap();
-    measure_test(&mut tree, root, Constraints::default(), env, &mut services);
-    layout::layout(&mut tree, bounds(), env, &mut services);
-    tree
+    ui.update(view, env);
+    let root = ui.tree.root().unwrap();
+    measure_test(&mut ui, root, Constraints::default(), env);
+    ui.layout(bounds(), env);
+    ui
 }
 
 fn find(tree: &Tree, key: u64) -> NodeId {
@@ -311,13 +310,8 @@ fn order(view: &InputView) -> Vec<(u64, bool)> {
 #[test]
 fn preview_descends_and_normal_input_bubbles_on_one_path() {
     let view = tree();
-    let mut tree = ready(&view);
-    let result = input::input(
-        &mut tree,
-        &mouse_event(5.0, 5.0),
-        FrameEnv::default(),
-        &mut Services::new(),
-    );
+    let mut ui = ready(&view);
+    let result = ui.input(&mouse_event(5.0, 5.0), FrameEnv::default());
     assert_eq!(result, InputEffect::default());
     assert_eq!(
         order(&view),
@@ -330,7 +324,7 @@ fn preview_descends_and_normal_input_bubbles_on_one_path() {
             (1, false)
         ]
     );
-    assert_invalidated(&tree, &[]);
+    assert_invalidated(&ui.tree, &[]);
 }
 
 #[test]
@@ -341,18 +335,13 @@ fn preview_stop_prevents_target_delivery_but_invalidates_ancestors() {
         propagation: Propagation::Stop,
         ..InputEffect::default()
     };
-    let mut tree = ready(&view);
+    let mut ui = ready(&view);
     assert_eq!(
-        input::input(
-            &mut tree,
-            &mouse_event(5.0, 5.0),
-            FrameEnv::default(),
-            &mut Services::new()
-        ),
+        ui.input(&mouse_event(5.0, 5.0), FrameEnv::default()),
         view.children[0].preview
     );
     assert_eq!(order(&view), vec![(1, true), (2, true)]);
-    assert_invalidated(&tree, &[1, 2]);
+    assert_invalidated(&ui.tree, &[1, 2]);
 }
 
 #[test]
@@ -363,32 +352,19 @@ fn target_stop_does_not_stop_cache_invalidation_to_root() {
         propagation: Propagation::Stop,
         ..InputEffect::default()
     };
-    let mut tree = ready(&view);
-    let mut services = Services::new();
-    let result = input::input(
-        &mut tree,
-        &mouse_event(5.0, 5.0),
-        FrameEnv::default(),
-        &mut services,
-    );
+    let mut ui = ready(&view);
+    let result = ui.input(&mouse_event(5.0, 5.0), FrameEnv::default());
     assert_eq!(result, view.children[0].children[0].input);
     assert_eq!(
         order(&view),
         vec![(1, true), (2, true), (3, true), (3, false)]
     );
-    assert_invalidated(&tree, &[1, 2, 3]);
+    assert_invalidated(&ui.tree, &[1, 2, 3]);
     // The actual mutated size must be observed under the same constraints.
-    let parent = find(&tree, 2);
-    let leaf = child_at(&tree, parent, 0);
+    let parent = find(&ui.tree, 2);
+    let leaf = child_at(&ui.tree, parent, 0);
     assert_eq!(
-        measure_test(
-            &mut tree,
-            leaf,
-            Constraints::default(),
-            FrameEnv::default(),
-            &mut services
-        )
-        .x,
+        measure_test(&mut ui, leaf, Constraints::default(), FrameEnv::default()).x,
         11.0
     );
 }
@@ -398,13 +374,8 @@ fn changes_in_preview_survive_a_later_unchanged_stop() {
     let mut view = tree();
     view.preview.dirty = Dirty::LAYOUT;
     view.children[0].children[0].input.propagation = Propagation::Stop;
-    let mut tree = ready(&view);
-    let result = input::input(
-        &mut tree,
-        &mouse_event(5.0, 5.0),
-        FrameEnv::default(),
-        &mut Services::new(),
-    );
+    let mut ui = ready(&view);
+    let result = ui.input(&mouse_event(5.0, 5.0), FrameEnv::default());
     assert_eq!(
         result,
         InputEffect {
@@ -413,44 +384,34 @@ fn changes_in_preview_survive_a_later_unchanged_stop() {
             ..InputEffect::default()
         }
     );
-    assert_invalidated(&tree, &[1]);
+    assert_invalidated(&ui.tree, &[1]);
 }
 
 #[test]
 fn unchanged_stop_preserves_all_caches() {
     let mut view = tree();
     view.children[0].input.propagation = Propagation::Stop;
-    let mut tree = ready(&view);
+    let mut ui = ready(&view);
     assert_eq!(
-        input::input(
-            &mut tree,
-            &mouse_event(5.0, 5.0),
-            FrameEnv::default(),
-            &mut Services::new()
-        ),
+        ui.input(&mouse_event(5.0, 5.0), FrameEnv::default()),
         view.children[0].input
     );
     assert_eq!(
         order(&view),
         vec![(1, true), (2, true), (3, true), (3, false), (2, false)]
     );
-    assert_invalidated(&tree, &[]);
+    assert_invalidated(&ui.tree, &[]);
 }
 
 #[test]
 fn changed_continue_reaches_root_and_preserves_unvisited_sibling() {
     let mut view = tree();
     view.children[0].children[0].input.dirty = Dirty::LAYOUT;
-    let mut tree = ready(&view);
-    let result = input::input(
-        &mut tree,
-        &mouse_event(5.0, 5.0),
-        FrameEnv::default(),
-        &mut Services::new(),
-    );
+    let mut ui = ready(&view);
+    let result = ui.input(&mouse_event(5.0, 5.0), FrameEnv::default());
     assert_eq!(result, view.children[0].children[0].input);
     assert_eq!(order(&view).last(), Some(&(1, false)));
-    assert_invalidated(&tree, &[1, 2, 3]);
+    assert_invalidated(&ui.tree, &[1, 2, 3]);
 }
 
 #[test]
@@ -459,13 +420,8 @@ fn overflowing_child_is_targeted_and_each_phase_gets_local_coordinates() {
     view.children.pop();
     view.children[0].placement.affine = translation(100.0, 0.0, 0.0);
     view.children[0].children[0].placement.affine = translation(20.0, 0.0, 0.0);
-    let mut tree = ready(&view);
-    let _ = input::input(
-        &mut tree,
-        &mouse_event(125.0, 5.0),
-        FrameEnv::default(),
-        &mut Services::new(),
-    );
+    let mut ui = ready(&view);
+    let _ = ui.input(&mouse_event(125.0, 5.0), FrameEnv::default());
     assert_eq!(
         order(&view),
         vec![
@@ -505,11 +461,10 @@ fn ray_reaches_a_flat_child_through_an_edge_on_parent_at_depth() {
     let mut parent = InputView::node(2, &log, vec![child]).with_policy(HitPolicy::PASSTHROUGH);
     parent.placement.affine = translation(10.0, 0.0, 8.0) * turn;
     let mut view = InputView::node(1, &log, vec![parent]).with_policy(HitPolicy::PASSTHROUGH);
-    let mut tree = ready(&view);
-    let mut services = Services::new();
+    let mut ui = ready(&view);
     let env = FrameEnv::default();
     let event = mouse_event(13.0, 5.0);
-    let _ = input::input(&mut tree, &event, env, &mut services);
+    let _ = ui.input(&event, env);
     let positions: Vec<_> = log
         .lock()
         .unwrap()
@@ -521,16 +476,16 @@ fn ray_reaches_a_flat_child_through_an_edge_on_parent_at_depth() {
         positions,
         [(3, Some([3.0, 5.0])), (2, None), (1, Some([13.0, 5.0]))]
     );
-    assert_eq!(services.cursor_icon(), CursorIcon::Text);
+    assert_eq!(ui.cursor_icon(), CursorIcon::Text);
 
     // Move the same child behind the origin. A line would still intersect it, a ray does not.
     view.children[0].placement.affine = translation(10.0, 0.0, -8.0) * turn;
-    tree.update(&view, env, &mut services);
-    layout::layout(&mut tree, bounds(), env, &mut services);
+    ui.update(&view, env);
+    ui.layout(bounds(), env);
     log.lock().unwrap().clear();
-    let _ = input::input(&mut tree, &event, env, &mut services);
+    let _ = ui.input(&event, env);
     assert!(log.lock().unwrap().is_empty());
-    assert_eq!(services.cursor_icon(), CursorIcon::Default);
+    assert_eq!(ui.cursor_icon(), CursorIcon::Default);
 }
 
 #[test]
@@ -584,26 +539,25 @@ fn a_widget_can_hit_a_custom_3d_surface_and_keep_its_local_ray_during_capture() 
         child: face.clone(),
         child_position: position(translation(20.0, 0.0, 5.0) * quarter_turn_about_y()),
     };
-    let mut tree = Tree::new();
-    let mut services = Services::new();
+    let mut ui = StandaloneUi::new();
     let env = FrameEnv::default();
-    tree.update(&view, env, &mut services);
-    layout::layout(&mut tree, bounds(), env, &mut services);
-    let root = tree.root().unwrap();
-    let face_id = child_at(&tree, root, 0);
+    ui.update(&view, env);
+    ui.layout(bounds(), env);
+    let root = ui.tree.root().unwrap();
+    let face_id = child_at(&ui.tree, root, 0);
     for (x, hits_face) in [(24.0, true), (100.0, false)] {
         let position = [x, 2.0];
-        with_ctx(env, &mut services, |ctx| {
+        with_ctx(env, &mut ui.services, |ctx| {
             let mut geometry = ChildGeometry::default();
-            let direct = Child::new(&mut tree, face_id, &mut geometry)
+            let direct = Child::new(&mut ui.tree, face_id, &mut geometry)
                 .hit_test(MouseRay::from_screen(position), ctx);
             assert_eq!(direct, Some(hits_face));
             assert_eq!(
-                input::hit_test_for_test(&tree, root, position, ctx),
+                input::hit_test_for_test(&ui.tree, root, position, ctx),
                 hits_face.then_some(face_id)
             );
         });
-        let _ = input::input(&mut tree, &mouse_event(x, 2.0), env, &mut services);
+        let _ = ui.input(&mouse_event(x, 2.0), env);
     }
     let rays = face.0.lock().unwrap();
     assert_eq!(rays.len(), 2);
@@ -624,11 +578,10 @@ fn overlapping_siblings_follow_declaration_order_even_after_slot_preserving_reor
             InputView::node(3, &log, vec![]),
         ],
     );
-    let mut tree = ready(&view);
-    let mut services = Services::new();
+    let mut ui = ready(&view);
     let env = FrameEnv::default();
-    let original_front = find(&tree, 3);
-    let _ = input::input(&mut tree, &mouse_event(5.0, 5.0), env, &mut services);
+    let original_front = find(&ui.tree, 3);
+    let _ = ui.input(&mouse_event(5.0, 5.0), env);
     // Continue bubbles to the parent, not through to the sibling behind it.
     assert_eq!(
         order(&view),
@@ -636,10 +589,10 @@ fn overlapping_siblings_follow_declaration_order_even_after_slot_preserving_reor
     );
     view.log.lock().unwrap().clear();
     view.children.swap(0, 1);
-    tree.update(&view, env, &mut services);
-    layout::layout(&mut tree, bounds(), env, &mut services);
-    assert_eq!(find(&tree, 3), original_front);
-    let _ = input::input(&mut tree, &mouse_event(5.0, 5.0), env, &mut services);
+    ui.update(&view, env);
+    ui.layout(bounds(), env);
+    assert_eq!(find(&ui.tree, 3), original_front);
+    let _ = ui.input(&mouse_event(5.0, 5.0), env);
     assert_eq!(
         order(&view),
         vec![(1, true), (2, true), (2, false), (1, false)]
@@ -675,52 +628,50 @@ fn z_index_orders_whole_subtrees_for_paint_and_hit_without_affecting_layout() {
         None,
         vec![first, node(4, None, vec![]), node(5, Some(-1), vec![])],
     );
-    let mut tree = ready(&view);
-    let original = find(&tree, 2);
+    let mut ui = ready(&view);
+    let original = find(&ui.tree, 2);
     let env = FrameEnv::default();
-    let mut services = Services::new();
 
-    let assert_scene_and_hit =
-        |tree: &mut Tree, services: &mut Services, painted: &[u64], target| {
-            let scene = render::render(tree, env, services).unwrap();
-            let keys: Vec<_> = scene.phases[0]
-                .objects
-                .iter()
-                .map(|object| (object.opacity * 8.0) as u64)
-                .collect();
-            assert_eq!(keys, painted);
-            log.lock().unwrap().clear();
-            let _ = input::input(tree, &mouse_event(5.0, 5.0), env, services);
-            let deliveries = log.lock().unwrap();
-            assert_eq!(
-                deliveries.iter().find(|call| !call.preview).unwrap().key,
-                target
-            );
-        };
+    let assert_scene_and_hit = |ui: &mut StandaloneUi, painted: &[u64], target| {
+        let scene = ui.render(env).unwrap();
+        let keys: Vec<_> = scene.phases[0]
+            .objects
+            .iter()
+            .map(|object| (object.opacity * 8.0) as u64)
+            .collect();
+        assert_eq!(keys, painted);
+        log.lock().unwrap().clear();
+        let _ = ui.input(&mouse_event(5.0, 5.0), env);
+        let deliveries = log.lock().unwrap();
+        assert_eq!(
+            deliveries.iter().find(|call| !call.preview).unwrap().key,
+            target
+        );
+    };
 
     // Negative children stay above the parent; even a very high grandchild stays in its subtree.
-    assert_scene_and_hit(&mut tree, &mut services, &[1, 2, 3, 5, 4], 4);
+    assert_scene_and_hit(&mut ui, &[1, 2, 3, 5, 4], 4);
     view.children[0].z_index = Some(9);
-    tree.update(&view, env, &mut services);
-    assert_invalidated(&tree, &[]);
-    assert_eq!(find(&tree, 2), original);
-    assert_scene_and_hit(&mut tree, &mut services, &[1, 5, 4, 2, 3], 3);
+    ui.update(&view, env);
+    assert_invalidated(&ui.tree, &[]);
+    assert_eq!(find(&ui.tree, 2), original);
+    assert_scene_and_hit(&mut ui, &[1, 5, 4, 2, 3], 3);
 
     // The retained link keeps its z-index while exiting, but no longer accepts input.
     let mut first = view.children.remove(0);
-    tree.update(&view, env, &mut services);
-    assert_scene_and_hit(&mut tree, &mut services, &[1, 5, 4, 2, 3], 4);
+    ui.update(&view, env);
+    assert_scene_and_hit(&mut ui, &[1, 5, 4, 2, 3], 4);
     first.z_index = None;
     view.children.insert(0, first);
-    tree.update(&view, env, &mut services);
-    assert_eq!(find(&tree, 2), original);
-    assert_scene_and_hit(&mut tree, &mut services, &[1, 5, 2, 3, 4], 4);
+    ui.update(&view, env);
+    assert_eq!(find(&ui.tree, 2), original);
+    assert_scene_and_hit(&mut ui, &[1, 5, 2, 3, 4], 4);
 
     view.children.remove(0);
-    tree.update(&view, env, &mut services);
-    let _ = poll::poll(&mut tree, env, &mut services);
-    layout::layout(&mut tree, bounds(), env, &mut services);
-    assert_scene_and_hit(&mut tree, &mut services, &[1, 5, 4], 4);
+    ui.update(&view, env);
+    let _ = ui.poll(env);
+    ui.layout(bounds(), env);
+    assert_scene_and_hit(&mut ui, &[1, 5, 4], 4);
 }
 
 #[test]
@@ -735,13 +686,8 @@ fn singular_and_non_hitting_front_widgets_allow_searching_behind_them() {
             front.hit_self = false;
         }
         let view = InputView::node(1, &log, vec![back, front]);
-        let mut tree = ready(&view);
-        let _ = input::input(
-            &mut tree,
-            &mouse_event(5.0, 5.0),
-            FrameEnv::default(),
-            &mut Services::new(),
-        );
+        let mut ui = ready(&view);
+        let _ = ui.input(&mouse_event(5.0, 5.0), FrameEnv::default());
         assert_eq!(
             order(&view),
             vec![(1, true), (2, true), (2, false), (1, false)]
@@ -752,24 +698,14 @@ fn singular_and_non_hitting_front_widgets_allow_searching_behind_them() {
 #[test]
 fn empty_unplaced_and_missed_trees_produce_no_callbacks() {
     let view = tree();
-    let mut tree = Tree::new();
-    let mut services = Services::new();
+    let mut ui = StandaloneUi::new();
     let env = FrameEnv::default();
     let event = mouse_event(500.0, 500.0);
-    assert_eq!(
-        input::input(&mut tree, &event, env, &mut services),
-        InputEffect::default()
-    );
-    tree.update(&view, env, &mut services);
-    assert_eq!(
-        input::input(&mut tree, &event, env, &mut services),
-        InputEffect::default()
-    );
-    layout::layout(&mut tree, bounds(), env, &mut services);
-    assert_eq!(
-        input::input(&mut tree, &event, env, &mut services),
-        InputEffect::default()
-    );
+    assert_eq!(ui.input(&event, env), InputEffect::default());
+    ui.update(&view, env);
+    assert_eq!(ui.input(&event, env), InputEffect::default());
+    ui.layout(bounds(), env);
+    assert_eq!(ui.input(&event, env), InputEffect::default());
     assert!(view.log.lock().unwrap().is_empty());
 }
 
@@ -782,23 +718,29 @@ fn preview_and_bubble_union_flags_without_cross_invalidating_drawing() {
         propagation: Propagation::Stop,
         ..InputEffect::default()
     };
-    let mut tree = ready(&view);
-    let mut services = Services::new();
+    let mut ui = ready(&view);
     let env = FrameEnv::default();
-    render::render(&mut tree, env, &mut services).unwrap();
+    ui.render(env).unwrap();
     assert_eq!(
-        input::input(&mut tree, &mouse_event(5.0, 5.0), env, &mut services),
+        ui.input(&mouse_event(5.0, 5.0), env),
         InputEffect {
             dirty: Dirty::LAYOUT | Dirty::RENDER,
             propagation: Propagation::Stop,
             ..InputEffect::default()
         }
     );
-    assert_invalidated(&tree, &[1, 2, 3]);
-    assert!(!tree.node_ref(find(&tree, 1)).unwrap().caches().has_render());
+    assert_invalidated(&ui.tree, &[1, 2, 3]);
+    assert!(
+        !ui.tree
+            .node_ref(find(&ui.tree, 1))
+            .unwrap()
+            .caches()
+            .has_render()
+    );
     for key in [2, 3, 4] {
         assert!(
-            tree.node_ref(find(&tree, key))
+            ui.tree
+                .node_ref(find(&ui.tree, key))
                 .unwrap()
                 .caches()
                 .has_render()
@@ -843,8 +785,7 @@ fn hit_policy_controls_clipping_and_self_hits_independently() {
         let overflow = InputView::node(5, &log, vec![]).with_offset(15.0, 0.0);
         let front = InputView::node(3, &log, vec![inside, overflow]).with_policy(policy);
         let view = InputView::node(1, &log, vec![back, front]).with_policy(HitPolicy::PASSTHROUGH);
-        let mut tree = ready(&view);
-        let mut services = Services::new();
+        let mut ui = ready(&view);
         let env = FrameEnv::default();
 
         for ((x, y, target), front_checks) in [
@@ -859,10 +800,10 @@ fn hit_policy_controls_clipping_and_self_hits_independently() {
             let front = &view.children[1];
             // A parent's shape query tests the front widget itself, even under PASSTHROUGH
             // or when its overflowing child would receive the pointer.
-            let front_id = find(&tree, front.key);
-            with_ctx(env, &mut services, |ctx| {
+            let front_id = find(&ui.tree, front.key);
+            with_ctx(env, &mut ui.services, |ctx| {
                 let mut geometry = ChildGeometry::default();
-                let direct = MeasureChild::new(&mut tree, front_id, &mut geometry)
+                let direct = MeasureChild::new(&mut ui.tree, front_id, &mut geometry)
                     .hit_test(MouseRay::from_screen([x, y]), ctx);
                 assert_eq!(direct, Some(x <= 10.0));
             });
@@ -870,7 +811,7 @@ fn hit_policy_controls_clipping_and_self_hits_independently() {
             for node in [back, front, &front.children[0], &front.children[1]] {
                 node.reset_hit_test_count();
             }
-            let _ = input::input(&mut tree, &mouse_event(x, y), env, &mut services);
+            let _ = ui.input(&mouse_event(x, y), env);
             let deliveries = if target == 4 || target == 5 {
                 vec![
                     (1, true),
@@ -932,7 +873,8 @@ fn widget_default_input_is_passthrough_and_continues_without_requesting_work() {
         dirty: Dirty::empty(),
     };
     assert_eq!(widget.hit_policy(), HitPolicy::PASSTHROUGH);
-    with_ctx(FrameEnv::default(), &mut Services::new(), |ctx| {
+    let mut ui = StandaloneUi::new();
+    with_ctx(FrameEnv::default(), &mut ui.services, |ctx| {
         assert_eq!(widget.preview_input(bounds(), &event, ctx), no_work);
         assert_eq!(widget.input(bounds(), &event, ctx), no_work);
     });
@@ -968,19 +910,18 @@ fn cursor_resolves_leaf_to_root_with_local_coordinates_and_defaults_on_none_or_m
         InputView::node(1, &log, vec![parent, plain]).with_policy(HitPolicy::PASSTHROUGH);
     root.cursor_points = Arc::clone(&cursor_points);
 
-    let mut tree = ready(&root);
-    let mut services = Services::new();
+    let mut ui = ready(&root);
     let env = FrameEnv::default();
 
     // Leaf returning Some(Text) takes precedence over parent's Pointer, receiving local point.
-    let _ = input::input(&mut tree, &mouse_event(13.0, 25.0), env, &mut services);
-    assert_eq!(services.cursor_icon(), CursorIcon::Text);
+    let _ = ui.input(&mouse_event(13.0, 25.0), env);
+    assert_eq!(ui.cursor_icon(), CursorIcon::Text);
     assert_eq!(*cursor_points.lock().unwrap(), vec![(3, [2.0, 3.0])]);
 
     // Leaf returning None falls back to parent's Pointer (with parent-local point).
     cursor_points.lock().unwrap().clear();
-    let _ = input::input(&mut tree, &mouse_event(17.0, 22.0), env, &mut services);
-    assert_eq!(services.cursor_icon(), CursorIcon::Pointer);
+    let _ = ui.input(&mouse_event(17.0, 22.0), env);
+    assert_eq!(ui.cursor_icon(), CursorIcon::Pointer);
     assert_eq!(
         *cursor_points.lock().unwrap(),
         vec![(4, [2.0, 2.0]), (2, [7.0, 2.0])]
@@ -988,14 +929,14 @@ fn cursor_resolves_leaf_to_root_with_local_coordinates_and_defaults_on_none_or_m
 
     // Path where every widget returns None falls back to CursorIcon::Default.
     cursor_points.lock().unwrap().clear();
-    let _ = input::input(&mut tree, &mouse_event(42.0, 2.0), env, &mut services);
-    assert_eq!(services.cursor_icon(), CursorIcon::Default);
+    let _ = ui.input(&mouse_event(42.0, 2.0), env);
+    assert_eq!(ui.cursor_icon(), CursorIcon::Default);
 
     // Missing all widgets resets cursor back to Default.
-    let _ = input::input(&mut tree, &mouse_event(13.0, 25.0), env, &mut services);
-    assert_eq!(services.cursor_icon(), CursorIcon::Text);
-    let _ = input::input(&mut tree, &mouse_event(500.0, 500.0), env, &mut services);
-    assert_eq!(services.cursor_icon(), CursorIcon::Default);
+    let _ = ui.input(&mouse_event(13.0, 25.0), env);
+    assert_eq!(ui.cursor_icon(), CursorIcon::Text);
+    let _ = ui.input(&mouse_event(500.0, 500.0), env);
+    assert_eq!(ui.cursor_icon(), CursorIcon::Default);
 }
 
 fn mouse_scroll_event(x: f32, y: f32, delta: [f32; 2]) -> DeviceEvent {
@@ -1039,13 +980,12 @@ fn hover_presence_transitions_and_notify_invalidations() {
         .with_policy(HitPolicy::PASSTHROUGH)
         .with_notifications(&notes);
 
-    let mut tree = ready(&root);
-    let mut services = Services::new();
+    let mut ui = ready(&root);
     let env = FrameEnv::default();
-    render::render(&mut tree, env, &mut services).unwrap();
+    ui.render(env).unwrap();
 
     // None -> Direct on parent (empty area of parent).
-    let _ = input::input(&mut tree, &mouse_event(15.0, 5.0), env, &mut services);
+    let _ = ui.input(&mouse_event(15.0, 5.0), env);
     assert_eq!(
         *notes.lock().unwrap(),
         vec![
@@ -1056,7 +996,7 @@ fn hover_presence_transitions_and_notify_invalidations() {
 
     // Direct -> Descendant on parent when moving onto child_a; root stays Descendant silently.
     notes.lock().unwrap().clear();
-    let _ = input::input(&mut tree, &mouse_event(2.0, 2.0), env, &mut services);
+    let _ = ui.input(&mouse_event(2.0, 2.0), env);
     assert_eq!(
         *notes.lock().unwrap(),
         vec![
@@ -1068,9 +1008,15 @@ fn hover_presence_transitions_and_notify_invalidations() {
     // Sibling switch child_a -> child_b shares common ancestors (1, 2) without spurious None.
     // child_b's notify returns RENDER and invalidates its render cache.
     notes.lock().unwrap().clear();
-    let res = input::input(&mut tree, &mouse_event(7.0, 2.0), env, &mut services);
+    let res = ui.input(&mouse_event(7.0, 2.0), env);
     assert_eq!(res.dirty, Dirty::RENDER);
-    assert!(!tree.node_ref(find(&tree, 4)).unwrap().caches().has_render());
+    assert!(
+        !ui.tree
+            .node_ref(find(&ui.tree, 4))
+            .unwrap()
+            .caches()
+            .has_render()
+    );
     assert_eq!(
         *notes.lock().unwrap(),
         vec![
@@ -1081,7 +1027,7 @@ fn hover_presence_transitions_and_notify_invalidations() {
 
     // Moving off all widgets clears Descendant -> None and Direct -> None.
     notes.lock().unwrap().clear();
-    let _ = input::input(&mut tree, &mouse_event(500.0, 500.0), env, &mut services);
+    let _ = ui.input(&mouse_event(500.0, 500.0), env);
     assert_eq!(
         *notes.lock().unwrap(),
         vec![
@@ -1106,13 +1052,11 @@ fn active_presence_transitions_track_press_and_release_outside_bounds() {
         .with_policy(HitPolicy::PASSTHROUGH)
         .with_notifications(&notes);
 
-    let mut tree = ready(&root);
-    let mut services = Services::new();
+    let mut ui = ready(&root);
     let env = FrameEnv::default();
 
     // Press primary on leaf sets active path [1, 2, 3].
-    let _ = input::input(
-        &mut tree,
+    let _ = ui.input(
         &mouse_click_event(
             5.0,
             5.0,
@@ -1120,7 +1064,6 @@ fn active_presence_transitions_track_press_and_release_outside_bounds() {
             ElementState::Pressed(1),
         ),
         env,
-        &mut services,
     );
     let active_events: Vec<_> = notes
         .lock()
@@ -1140,8 +1083,7 @@ fn active_presence_transitions_track_press_and_release_outside_bounds() {
 
     // Pressing secondary while primary is held keeps active_path intact; releasing secondary alone keeps it.
     notes.lock().unwrap().clear();
-    let _ = input::input(
-        &mut tree,
+    let _ = ui.input(
         &mouse_click_event(
             50.0,
             50.0,
@@ -1149,10 +1091,8 @@ fn active_presence_transitions_track_press_and_release_outside_bounds() {
             ElementState::Pressed(1),
         ),
         env,
-        &mut services,
     );
-    let _ = input::input(
-        &mut tree,
+    let _ = ui.input(
         &mouse_click_event(
             50.0,
             50.0,
@@ -1160,7 +1100,6 @@ fn active_presence_transitions_track_press_and_release_outside_bounds() {
             ElementState::Released(1),
         ),
         env,
-        &mut services,
     );
     assert!(
         !notes
@@ -1172,8 +1111,7 @@ fn active_presence_transitions_track_press_and_release_outside_bounds() {
 
     // Releasing primary outside the pressed widget clears active_path for all ancestors and leaf.
     notes.lock().unwrap().clear();
-    let _ = input::input(
-        &mut tree,
+    let _ = ui.input(
         &mouse_click_event(
             50.0,
             50.0,
@@ -1181,7 +1119,6 @@ fn active_presence_transitions_track_press_and_release_outside_bounds() {
             ElementState::Released(1),
         ),
         env,
-        &mut services,
     );
     let active_events: Vec<_> = notes
         .lock()
@@ -1239,13 +1176,11 @@ fn exclusive_capture_routes_outside_and_across_left_suppresses_hover_keeps_curso
         .with_policy(HitPolicy::PASSTHROUGH)
         .with_notifications(&notes);
 
-    let mut tree = ready(&root);
-    let mut services = Services::new();
+    let mut ui = ready(&root);
     let env = FrameEnv::default();
 
     // Press slider -> acquires Exclusive capture.
-    let _ = input::input(
-        &mut tree,
+    let _ = ui.input(
         &mouse_click_event(
             5.0,
             5.0,
@@ -1253,33 +1188,27 @@ fn exclusive_capture_routes_outside_and_across_left_suppresses_hover_keeps_curso
             ElementState::Pressed(1),
         ),
         env,
-        &mut services,
     );
-    assert_eq!(services.cursor_icon(), CursorIcon::Grabbing);
+    assert_eq!(ui.cursor_icon(), CursorIcon::Grabbing);
 
     // Move over `other` (25, 5): routed ONLY directly to slider, `other` gets NO hover or input, cursor stays Grabbing.
     root.log.lock().unwrap().clear();
     notes.lock().unwrap().clear();
-    let _ = input::input(&mut tree, &mouse_event(25.0, 5.0), env, &mut services);
+    let _ = ui.input(&mouse_event(25.0, 5.0), env);
     assert_eq!(order(&root), vec![(2, false)]);
     assert!(notes.lock().unwrap().is_empty());
-    assert_eq!(services.cursor_icon(), CursorIcon::Grabbing);
+    assert_eq!(ui.cursor_icon(), CursorIcon::Grabbing);
 
     // MouseInput::Left does NOT drop Exclusive capture or clear slider's hover/cursor.
     root.log.lock().unwrap().clear();
     notes.lock().unwrap().clear();
-    let _ = input::input(&mut tree, &mouse_left_event(25.0, 5.0), env, &mut services);
+    let _ = ui.input(&mouse_left_event(25.0, 5.0), env);
     assert!(notes.lock().unwrap().is_empty());
-    assert_eq!(services.cursor_icon(), CursorIcon::Grabbing);
+    assert_eq!(ui.cursor_icon(), CursorIcon::Grabbing);
 
     // Scroll over `other` bypasses Exclusive capture via normal hit-test and does NOT drop the lease.
     root.log.lock().unwrap().clear();
-    let _ = input::input(
-        &mut tree,
-        &mouse_scroll_event(25.0, 5.0, [0.0, -10.0]),
-        env,
-        &mut services,
-    );
+    let _ = ui.input(&mouse_scroll_event(25.0, 5.0, [0.0, -10.0]), env);
     assert_eq!(
         order(&root),
         vec![(1, true), (3, true), (3, false), (1, false)]
@@ -1287,15 +1216,14 @@ fn exclusive_capture_routes_outside_and_across_left_suppresses_hover_keeps_curso
 
     // Off-window move still reaches slider (lease survived Left and Scroll).
     root.log.lock().unwrap().clear();
-    let _ = input::input(&mut tree, &mouse_event(-50.0, 5.0), env, &mut services);
+    let _ = ui.input(&mouse_event(-50.0, 5.0), env);
     assert_eq!(order(&root), vec![(2, false)]);
 
     // Release outside bounds reaches slider; slider returns PointerCapture::None -> lease released,
     // hover immediately clears, and cursor immediately resets to Default before any next Moved.
     root.log.lock().unwrap().clear();
     notes.lock().unwrap().clear();
-    let _ = input::input(
-        &mut tree,
+    let _ = ui.input(
         &mouse_click_event(
             -50.0,
             5.0,
@@ -1303,7 +1231,6 @@ fn exclusive_capture_routes_outside_and_across_left_suppresses_hover_keeps_curso
             ElementState::Released(1),
         ),
         env,
-        &mut services,
     );
     assert_eq!(order(&root), vec![(2, false)]);
     assert!(
@@ -1312,12 +1239,11 @@ fn exclusive_capture_routes_outside_and_across_left_suppresses_hover_keeps_curso
             .unwrap()
             .contains(&(2, WidgetEvent::HoverChanged(Presence::None)))
     );
-    assert_eq!(services.cursor_icon(), CursorIcon::Default);
+    assert_eq!(ui.cursor_icon(), CursorIcon::Default);
 
     // Re-acquire Exclusive capture on slider, then release directly over `other` (25, 5):
     // hover and cursor switch immediately to `other` on the Released event itself.
-    let _ = input::input(
-        &mut tree,
+    let _ = ui.input(
         &mouse_click_event(
             5.0,
             5.0,
@@ -1325,13 +1251,11 @@ fn exclusive_capture_routes_outside_and_across_left_suppresses_hover_keeps_curso
             ElementState::Pressed(1),
         ),
         env,
-        &mut services,
     );
-    assert_eq!(services.cursor_icon(), CursorIcon::Grabbing);
+    assert_eq!(ui.cursor_icon(), CursorIcon::Grabbing);
     root.log.lock().unwrap().clear();
     notes.lock().unwrap().clear();
-    let _ = input::input(
-        &mut tree,
+    let _ = ui.input(
         &mouse_click_event(
             25.0,
             5.0,
@@ -1339,24 +1263,23 @@ fn exclusive_capture_routes_outside_and_across_left_suppresses_hover_keeps_curso
             ElementState::Released(1),
         ),
         env,
-        &mut services,
     );
     assert_eq!(order(&root), vec![(2, false)]);
     let release_notes = notes.lock().unwrap().clone();
     assert!(release_notes.contains(&(2, WidgetEvent::HoverChanged(Presence::None))));
     assert!(release_notes.contains(&(3, WidgetEvent::HoverChanged(Presence::Direct))));
-    assert_eq!(services.cursor_icon(), CursorIcon::Text);
+    assert_eq!(ui.cursor_icon(), CursorIcon::Text);
 
     // Subsequent move over `other` runs normal hit-test with no redundant hover transition.
     root.log.lock().unwrap().clear();
     notes.lock().unwrap().clear();
-    let _ = input::input(&mut tree, &mouse_event(25.0, 5.0), env, &mut services);
+    let _ = ui.input(&mouse_event(25.0, 5.0), env);
     assert_eq!(
         order(&root),
         vec![(1, true), (3, true), (3, false), (1, false)]
     );
     assert!(notes.lock().unwrap().is_empty());
-    assert_eq!(services.cursor_icon(), CursorIcon::Text);
+    assert_eq!(ui.cursor_icon(), CursorIcon::Text);
 }
 
 #[test]
@@ -1390,8 +1313,7 @@ fn captured_release_under_fractional_dpi_matches_normal_hit_test_local_coordinat
         .with_offset(-1.6, 0.0);
     let root = InputView::node(1, &log, vec![parent]).with_policy(HitPolicy::PASSTHROUGH);
 
-    let mut tree = ready(&root);
-    let mut services = Services::new();
+    let mut ui = ready(&root);
     let env = FrameEnv::default();
 
     // Physical X = 1.0 at 1.25 DPI => logical X = 0.8 = -1.6 + 2.4 => local X = 0.0 on leaf.
@@ -1404,7 +1326,7 @@ fn captured_release_under_fractional_dpi_matches_normal_hit_test_local_coordinat
         ),
         1.25,
     );
-    let _ = input::input(&mut tree, &press, env, &mut services);
+    let _ = ui.input(&press, env);
     let press_pos = log
         .lock()
         .unwrap()
@@ -1424,7 +1346,7 @@ fn captured_release_under_fractional_dpi_matches_normal_hit_test_local_coordinat
         ),
         1.25,
     );
-    let _ = input::input(&mut tree, &release, env, &mut services);
+    let _ = ui.input(&release, env);
     let release_pos = log
         .lock()
         .unwrap()
@@ -1472,17 +1394,16 @@ fn exclusive_capture_steals_from_shared_with_capture_lost_and_deepest_wins() {
         .with_policy(HitPolicy::PASSTHROUGH)
         .with_notifications(&notes);
 
-    let mut tree = ready(&root);
-    let mut services = Services::new();
+    let mut ui = ready(&root);
     let env = FrameEnv::default();
 
     // Acquire Shared capture on key 2.
-    let _ = input::input(&mut tree, &mouse_event(5.0, 5.0), env, &mut services);
+    let _ = ui.input(&mouse_event(5.0, 5.0), env);
 
     // Now move onto key 4 (child of key 3); both 4 and 3 return Exclusive (with Continue).
     // Deepest (4) wins, and key 2 receives CaptureLost.
     notes.lock().unwrap().clear();
-    let _ = input::input(&mut tree, &mouse_event(25.0, 5.0), env, &mut services);
+    let _ = ui.input(&mouse_event(25.0, 5.0), env);
     assert!(
         notes
             .lock()
@@ -1492,7 +1413,7 @@ fn exclusive_capture_steals_from_shared_with_capture_lost_and_deepest_wins() {
 
     // Subsequent event goes exclusively to key 4 (deepest winner).
     root.log.lock().unwrap().clear();
-    let _ = input::input(&mut tree, &mouse_event(5.0, 5.0), env, &mut services);
+    let _ = ui.input(&mouse_event(5.0, 5.0), env);
     assert_eq!(order(&root), vec![(4, false)]);
 }
 
@@ -1507,13 +1428,12 @@ fn preview_capture_applies_only_when_normal_input_did_not_run() {
         leaf.preview.capture = PointerCapture::Exclusive;
         leaf.preview.propagation = preview;
         let root = InputView::node(1, &log, vec![leaf]).with_policy(HitPolicy::PASSTHROUGH);
-        let mut tree = ready(&root);
-        let mut services = Services::new();
+        let mut ui = ready(&root);
         let env = FrameEnv::default();
 
-        let _ = input::input(&mut tree, &mouse_event(5.0, 5.0), env, &mut services);
+        let _ = ui.input(&mouse_event(5.0, 5.0), env);
         root.log.lock().unwrap().clear();
-        let _ = input::input(&mut tree, &mouse_event(50.0, 50.0), env, &mut services);
+        let _ = ui.input(&mouse_event(50.0, 50.0), env);
         assert_eq!(
             order(&root),
             expected_outside,
@@ -1560,18 +1480,17 @@ fn shared_capture_deduplicates_normal_delivery_allows_hover_orders_multiple_and_
         .with_policy(HitPolicy::PASSTHROUGH)
         .with_notifications(&notes);
 
-    let mut tree = ready(&root);
-    let mut services = Services::new();
+    let mut ui = ready(&root);
     let env = FrameEnv::default();
 
     // Acquire Shared capture on cap_a (z=1) and cap_b (z=5).
-    let _ = input::input(&mut tree, &mouse_event(5.0, 5.0), env, &mut services);
-    let _ = input::input(&mut tree, &mouse_event(25.0, 5.0), env, &mut services);
+    let _ = ui.input(&mouse_event(5.0, 5.0), env);
+    let _ = ui.input(&mouse_event(25.0, 5.0), env);
 
     // Move over cap_a itself (5, 5): cap_a receives normal path ONCE (zero duplicate input calls!),
     // while undelivered cap_b receives direct input().
     root.log.lock().unwrap().clear();
-    let _ = input::input(&mut tree, &mouse_event(5.0, 5.0), env, &mut services);
+    let _ = ui.input(&mouse_event(5.0, 5.0), env);
     let input_calls_a = root
         .log
         .lock()
@@ -1593,7 +1512,7 @@ fn shared_capture_deduplicates_normal_delivery_allows_hover_orders_multiple_and_
     // even though cap_b returns Stop (Stop is a no-op in direct delivery).
     root.log.lock().unwrap().clear();
     notes.lock().unwrap().clear();
-    let _ = input::input(&mut tree, &mouse_event(45.0, 5.0), env, &mut services);
+    let _ = ui.input(&mouse_event(45.0, 5.0), env);
     assert_eq!(
         order(&root),
         vec![
@@ -1611,34 +1530,29 @@ fn shared_capture_deduplicates_normal_delivery_allows_hover_orders_multiple_and_
             .unwrap()
             .contains(&(4, WidgetEvent::HoverChanged(Presence::Direct)))
     );
-    assert_eq!(services.cursor_icon(), CursorIcon::Pointer);
+    assert_eq!(ui.cursor_icon(), CursorIcon::Pointer);
 
     // Move over empty area (100, 100): cursor falls back to frontmost Shared capture (cap_b, z=5 -> Grab).
-    let _ = input::input(&mut tree, &mouse_event(100.0, 100.0), env, &mut services);
-    assert_eq!(services.cursor_icon(), CursorIcon::Grab);
+    let _ = ui.input(&mouse_event(100.0, 100.0), env);
+    assert_eq!(ui.cursor_icon(), CursorIcon::Grab);
 
     // Scroll over drop_target does NOT drop Shared leases.
     root.log.lock().unwrap().clear();
-    let _ = input::input(
-        &mut tree,
-        &mouse_scroll_event(45.0, 5.0, [0.0, 12.0]),
-        env,
-        &mut services,
-    );
+    let _ = ui.input(&mouse_scroll_event(45.0, 5.0, [0.0, 12.0]), env);
     assert_eq!(
         order(&root),
         vec![(1, true), (4, true), (4, false), (1, false)]
     );
     root.log.lock().unwrap().clear();
-    let _ = input::input(&mut tree, &mouse_event(100.0, 100.0), env, &mut services);
+    let _ = ui.input(&mouse_event(100.0, 100.0), env);
     assert_eq!(order(&root), vec![(3, false), (2, false)]);
 
     // The front shared holder still owns its lease, but its local cursor cannot be queried.
     root.children[1].placement.affine = Matrix4::new_scaling(0.0);
-    tree.update(&root, env, &mut services);
-    layout::layout(&mut tree, bounds(), env, &mut services);
-    let _ = input::sync_input_state(&mut tree, env, &mut services);
-    assert_eq!(services.cursor_icon(), CursorIcon::Move);
+    ui.update(&root, env);
+    ui.layout(bounds(), env);
+    let _ = ui.sync_input_state(env);
+    assert_eq!(ui.cursor_icon(), CursorIcon::Move);
 }
 
 #[test]
@@ -1660,23 +1574,22 @@ fn capture_lifecycle_handles_exiting_removal_type_replacement_and_focus_loss() {
         .with_policy(HitPolicy::PASSTHROUGH)
         .with_notifications(&notes);
 
-    let mut tree = ready(&view);
-    let mut services = Services::new();
+    let mut ui = ready(&view);
     let env = FrameEnv::default();
 
     // Acquire Exclusive capture on key 2.
-    let _ = input::input(&mut tree, &mouse_event(5.0, 5.0), env, &mut services);
-    assert_eq!(services.cursor_icon(), CursorIcon::Grabbing);
+    let _ = ui.input(&mouse_event(5.0, 5.0), env);
+    assert_eq!(ui.cursor_icon(), CursorIcon::Grabbing);
 
     // Omit key 2 -> becomes Exiting; sync_input_state fires CaptureLost + HoverChanged(None) and resets cursor.
     view.children.clear();
-    tree.update(&view, env, &mut services);
+    ui.update(&view, env);
     notes.lock().unwrap().clear();
-    let _ = input::sync_input_state(&mut tree, env, &mut services);
+    let _ = ui.sync_input_state(env);
     let events = notes.lock().unwrap().clone();
     assert!(events.contains(&(2, WidgetEvent::CaptureLost)));
     assert!(events.contains(&(2, WidgetEvent::HoverChanged(Presence::None))));
-    assert_eq!(services.cursor_icon(), CursorIcon::Default);
+    assert_eq!(ui.cursor_icon(), CursorIcon::Default);
 
     // Test silent drop on type replacement (old NodeId invalidated via generation bump).
     struct AltView(Arc<Mutex<Vec<WidgetEvent>>>);
@@ -1710,34 +1623,27 @@ fn capture_lifecycle_handles_exiting_removal_type_replacement_and_focus_loss() {
         }
     }
 
-    let mut services = Services::new();
-    let mut replace_tree = Tree::new();
+    let mut replace_ui = StandaloneUi::new();
     let cap_root = InputView::node(99, &log, vec![])
         .with_notifications(&notes)
         .with_on_input(|_| InputEffect {
             capture: PointerCapture::Exclusive,
             ..InputEffect::default()
         });
-    replace_tree.update(&cap_root, env, &mut services);
-    layout::layout(&mut replace_tree, bounds(), env, &mut services);
-    let _ = input::input(
-        &mut replace_tree,
-        &mouse_event(5.0, 5.0),
-        env,
-        &mut services,
-    );
+    replace_ui.update(&cap_root, env);
+    replace_ui.layout(bounds(), env);
+    let _ = replace_ui.input(&mouse_event(5.0, 5.0), env);
 
     // Replace root type at the same key (same arena slot, generation + 1).
     let alt_notes = Arc::default();
-    replace_tree.update(&AltView(Arc::clone(&alt_notes)), env, &mut services);
-    layout::layout(&mut replace_tree, bounds(), env, &mut services);
-    let _ = input::sync_input_state(&mut replace_tree, env, &mut services);
+    replace_ui.update(&AltView(Arc::clone(&alt_notes)), env);
+    replace_ui.layout(bounds(), env);
+    let _ = replace_ui.sync_input_state(env);
     // Replacement widget must NEVER receive CaptureLost or HoverChanged(None) meant for the old widget.
     assert!(alt_notes.lock().unwrap().is_empty());
 
-    // Test WindowEvent::Focus(false) via standalone window_focus_lost:
+    // Test WindowEvent::Focus(false) via standalone window_focus(false, env):
     // forcibly releases captures, clears active/hover, and resets cursor to Default.
-    let mut services = Services::new();
     let focus_notes = Arc::default();
     let focus_widget = InputView::node(10, &log, vec![])
         .with_notifications(&focus_notes)
@@ -1746,9 +1652,8 @@ fn capture_lifecycle_handles_exiting_removal_type_replacement_and_focus_loss() {
             capture: PointerCapture::Exclusive,
             ..InputEffect::default()
         });
-    let mut focus_tree = ready(&focus_widget);
-    let _ = input::input(
-        &mut focus_tree,
+    let mut focus_ui = ready(&focus_widget);
+    let _ = focus_ui.input(
         &mouse_click_event(
             5.0,
             5.0,
@@ -1756,17 +1661,16 @@ fn capture_lifecycle_handles_exiting_removal_type_replacement_and_focus_loss() {
             ElementState::Pressed(1),
         ),
         env,
-        &mut services,
     );
-    assert_eq!(services.cursor_icon(), CursorIcon::Grabbing);
+    assert_eq!(focus_ui.cursor_icon(), CursorIcon::Grabbing);
 
     focus_notes.lock().unwrap().clear();
-    let _ = input::window_focus_lost(&mut focus_tree, env, &mut services);
+    let _ = focus_ui.window_focus(false, env);
     let lost_events = focus_notes.lock().unwrap().clone();
     assert!(lost_events.contains(&(10, WidgetEvent::CaptureLost)));
     assert!(lost_events.contains(&(10, WidgetEvent::ActiveChanged(Presence::None))));
     assert!(lost_events.contains(&(10, WidgetEvent::HoverChanged(Presence::None))));
-    assert_eq!(services.cursor_icon(), CursorIcon::Default);
+    assert_eq!(focus_ui.cursor_icon(), CursorIcon::Default);
 }
 
 #[test]
@@ -1782,20 +1686,19 @@ fn sync_input_state_updates_hover_and_cursor_when_widget_moves_under_stationary_
         .with_policy(HitPolicy::PASSTHROUGH)
         .with_notifications(&notes);
 
-    let mut tree = ready(&root);
-    let mut services = Services::new();
+    let mut ui = ready(&root);
     let env = FrameEnv::default();
 
     // Pointer rests at (5, 5) over empty space.
-    let _ = input::input(&mut tree, &mouse_event(5.0, 5.0), env, &mut services);
+    let _ = ui.input(&mouse_event(5.0, 5.0), env);
     assert!(notes.lock().unwrap().is_empty());
-    assert_eq!(services.cursor_icon(), CursorIcon::Default);
+    assert_eq!(ui.cursor_icon(), CursorIcon::Default);
 
     // Widget moves under the stationary pointer -> sync_input_state hovers it and sets Pointer cursor.
     root.children[0].placement.affine = translation(0.0, 0.0, 0.0);
-    tree.update(&root, env, &mut services);
-    layout::layout(&mut tree, bounds(), env, &mut services);
-    let _ = input::sync_input_state(&mut tree, env, &mut services);
+    ui.update(&root, env);
+    ui.layout(bounds(), env);
+    let _ = ui.sync_input_state(env);
     assert_eq!(
         *notes.lock().unwrap(),
         vec![
@@ -1803,14 +1706,14 @@ fn sync_input_state_updates_hover_and_cursor_when_widget_moves_under_stationary_
             (2, WidgetEvent::HoverChanged(Presence::Direct)),
         ]
     );
-    assert_eq!(services.cursor_icon(), CursorIcon::Pointer);
+    assert_eq!(ui.cursor_icon(), CursorIcon::Pointer);
 
     // Widget moves away -> sync_input_state clears hover and resets cursor to Default.
     notes.lock().unwrap().clear();
     root.children[0].placement.affine = translation(50.0, 0.0, 0.0);
-    tree.update(&root, env, &mut services);
-    layout::layout(&mut tree, bounds(), env, &mut services);
-    let _ = input::sync_input_state(&mut tree, env, &mut services);
+    ui.update(&root, env);
+    ui.layout(bounds(), env);
+    let _ = ui.sync_input_state(env);
     assert_eq!(
         *notes.lock().unwrap(),
         vec![
@@ -1818,7 +1721,7 @@ fn sync_input_state_updates_hover_and_cursor_when_widget_moves_under_stationary_
             (1, WidgetEvent::HoverChanged(Presence::None)),
         ]
     );
-    assert_eq!(services.cursor_icon(), CursorIcon::Default);
+    assert_eq!(ui.cursor_icon(), CursorIcon::Default);
 }
 
 #[test]
@@ -1842,31 +1745,30 @@ fn left_during_exclusive_capture_then_exit_clears_ancestor_hover_without_spuriou
         .with_policy(HitPolicy::PASSTHROUGH)
         .with_notifications(&notes);
 
-    let mut tree = ready(&root);
-    let mut services = Services::new();
+    let mut ui = ready(&root);
     let env = FrameEnv::default();
 
     // Hover and acquire Exclusive capture on child (3).
-    let _ = input::input(&mut tree, &mouse_event(5.0, 5.0), env, &mut services);
-    assert_eq!(services.cursor_icon(), CursorIcon::Grabbing);
+    let _ = ui.input(&mouse_event(5.0, 5.0), env);
+    assert_eq!(ui.cursor_icon(), CursorIcon::Grabbing);
 
     // Pointer leaves window while child holds Exclusive capture.
-    let _ = input::input(&mut tree, &mouse_left_event(5.0, 5.0), env, &mut services);
-    assert_eq!(services.cursor_icon(), CursorIcon::Grabbing);
+    let _ = ui.input(&mouse_left_event(5.0, 5.0), env);
+    assert_eq!(ui.cursor_icon(), CursorIcon::Grabbing);
 
     // Child becomes Exiting; sync_input_state releases capture and clears hover across all ancestors
     // (parent must go Descendant -> None, NEVER spurious Direct while pointer is outside).
     root.children[0].children.clear();
-    tree.update(&root, env, &mut services);
+    ui.update(&root, env);
     notes.lock().unwrap().clear();
-    let _ = input::sync_input_state(&mut tree, env, &mut services);
+    let _ = ui.sync_input_state(env);
     let events = notes.lock().unwrap().clone();
     assert!(events.contains(&(3, WidgetEvent::CaptureLost)));
     assert!(events.contains(&(3, WidgetEvent::HoverChanged(Presence::None))));
     assert!(events.contains(&(2, WidgetEvent::HoverChanged(Presence::None))));
     assert!(events.contains(&(1, WidgetEvent::HoverChanged(Presence::None))));
     assert!(!events.contains(&(2, WidgetEvent::HoverChanged(Presence::Direct))));
-    assert_eq!(services.cursor_icon(), CursorIcon::Default);
+    assert_eq!(ui.cursor_icon(), CursorIcon::Default);
 }
 
 #[test]
@@ -1927,13 +1829,11 @@ fn pointer_primary_press_auto_focuses_deepest_focusable_and_clears_on_miss() {
         .with_policy(HitPolicy::PASSTHROUGH)
         .with_notifications(&notes);
 
-    let mut tree = ready(&root);
-    let mut services = Services::new();
+    let mut ui = ready(&root);
     let env = FrameEnv::default();
 
     // Primary press on non_focus_child (4) walks up to focus_parent (2).
-    let _ = input::input(
-        &mut tree,
+    let _ = ui.input(
         &mouse_click_event(
             2.0,
             2.0,
@@ -1941,7 +1841,6 @@ fn pointer_primary_press_auto_focuses_deepest_focusable_and_clears_on_miss() {
             ElementState::Pressed(1),
         ),
         env,
-        &mut services,
     );
     assert_eq!(
         focus_changes(&notes),
@@ -1953,8 +1852,7 @@ fn pointer_primary_press_auto_focuses_deepest_focusable_and_clears_on_miss() {
 
     // Primary press on focus_child (5) moves focus Direct -> Descendant on parent (2) and None -> Direct on child (5).
     notes.lock().unwrap().clear();
-    let _ = input::input(
-        &mut tree,
+    let _ = ui.input(
         &mouse_click_event(
             7.0,
             2.0,
@@ -1962,7 +1860,6 @@ fn pointer_primary_press_auto_focuses_deepest_focusable_and_clears_on_miss() {
             ElementState::Pressed(1),
         ),
         env,
-        &mut services,
     );
     assert_eq!(
         focus_changes(&notes),
@@ -1974,8 +1871,7 @@ fn pointer_primary_press_auto_focuses_deepest_focusable_and_clears_on_miss() {
 
     // Secondary press on plain_sibling does NOT clear focus.
     notes.lock().unwrap().clear();
-    let _ = input::input(
-        &mut tree,
+    let _ = ui.input(
         &mouse_click_event(
             25.0,
             5.0,
@@ -1983,7 +1879,6 @@ fn pointer_primary_press_auto_focuses_deepest_focusable_and_clears_on_miss() {
             ElementState::Pressed(1),
         ),
         env,
-        &mut services,
     );
     assert!(
         !notes
@@ -1995,8 +1890,7 @@ fn pointer_primary_press_auto_focuses_deepest_focusable_and_clears_on_miss() {
 
     // Primary press on non-focusable plain_sibling clears focus (clear_on_miss).
     notes.lock().unwrap().clear();
-    let _ = input::input(
-        &mut tree,
+    let _ = ui.input(
         &mouse_click_event(
             25.0,
             5.0,
@@ -2004,7 +1898,6 @@ fn pointer_primary_press_auto_focuses_deepest_focusable_and_clears_on_miss() {
             ElementState::Pressed(1),
         ),
         env,
-        &mut services,
     );
     assert_eq!(
         focus_changes(&notes),
@@ -2102,24 +1995,21 @@ fn context_focus_requests_work_in_input_poll_update_and_are_noop_in_layout_rende
         phase: PhaseCall::LayoutRequest,
         notes: Arc::clone(&notes),
     };
-    let mut tree = Tree::new();
-    let mut services = Services::new();
+    let mut ui = StandaloneUi::new();
     let env = FrameEnv::default();
 
     // Calling request_focus on initial mount (View::build) takes effect on sync_input_state.
     let build_notes = Arc::default();
-    let mut build_tree = Tree::new();
-    let mut build_services = Services::new();
-    build_tree.update(
+    let mut build_ui = StandaloneUi::new();
+    build_ui.update(
         &ReqView {
             key: 7,
             phase: PhaseCall::BuildRequest,
             notes: Arc::clone(&build_notes),
         },
         env,
-        &mut build_services,
     );
-    let _ = input::sync_input_state(&mut build_tree, env, &mut build_services);
+    let _ = build_ui.sync_input_state(env);
     assert_eq!(
         *build_notes.lock().unwrap(),
         vec![(
@@ -2132,24 +2022,24 @@ fn context_focus_requests_work_in_input_poll_update_and_are_noop_in_layout_rende
     );
 
     // Calling request_focus in measure/layout/render must be a no-op.
-    tree.update(&view, env, &mut services);
-    let root = tree.root().unwrap();
-    measure_test(&mut tree, root, Constraints::default(), env, &mut services);
-    layout::layout(&mut tree, bounds(), env, &mut services);
-    let _ = input::sync_input_state(&mut tree, env, &mut services);
+    ui.update(&view, env);
+    let root = ui.tree.root().unwrap();
+    measure_test(&mut ui, root, Constraints::default(), env);
+    ui.layout(bounds(), env);
+    let _ = ui.sync_input_state(env);
     assert!(notes.lock().unwrap().is_empty());
 
     view.phase = PhaseCall::RenderRequest;
-    tree.update(&view, env, &mut services);
-    layout::layout(&mut tree, bounds(), env, &mut services);
-    render::render(&mut tree, env, &mut services).unwrap();
-    let _ = input::sync_input_state(&mut tree, env, &mut services);
+    ui.update(&view, env);
+    ui.layout(bounds(), env);
+    ui.render(env).unwrap();
+    let _ = ui.sync_input_state(env);
     assert!(notes.lock().unwrap().is_empty());
 
     // Calling request_focus in update takes effect on sync_input_state with Programmatic reason.
     view.phase = PhaseCall::UpdateRequest;
-    tree.update(&view, env, &mut services);
-    let _ = input::sync_input_state(&mut tree, env, &mut services);
+    ui.update(&view, env);
+    let _ = ui.sync_input_state(env);
     assert_eq!(
         *notes.lock().unwrap(),
         vec![(
@@ -2164,8 +2054,8 @@ fn context_focus_requests_work_in_input_poll_update_and_are_noop_in_layout_rende
     // Calling release_focus in update releases focus.
     notes.lock().unwrap().clear();
     view.phase = PhaseCall::UpdateRelease;
-    tree.update(&view, env, &mut services);
-    let _ = input::sync_input_state(&mut tree, env, &mut services);
+    ui.update(&view, env);
+    let _ = ui.sync_input_state(env);
     assert_eq!(
         *notes.lock().unwrap(),
         vec![(
@@ -2180,9 +2070,9 @@ fn context_focus_requests_work_in_input_poll_update_and_are_noop_in_layout_rende
     // Calling request_focus in poll takes effect on sync_input_state.
     notes.lock().unwrap().clear();
     view.phase = PhaseCall::PollRequest;
-    tree.update(&view, env, &mut services);
-    let _ = poll::poll(&mut tree, env, &mut services);
-    let _ = input::sync_input_state(&mut tree, env, &mut services);
+    ui.update(&view, env);
+    let _ = ui.poll(env);
+    let _ = ui.sync_input_state(env);
     assert_eq!(
         *notes.lock().unwrap(),
         vec![(
@@ -2204,10 +2094,8 @@ fn context_focus_requests_work_in_input_poll_update_and_are_noop_in_layout_rende
             ctx.release_focus();
             InputEffect::default()
         });
-    let mut click_tree = ready(&auto_blur);
-    let mut click_services = Services::new();
-    let _ = input::input(
-        &mut click_tree,
+    let mut click_ui = ready(&auto_blur);
+    let _ = click_ui.input(
         &mouse_click_event(
             5.0,
             5.0,
@@ -2215,7 +2103,6 @@ fn context_focus_requests_work_in_input_poll_update_and_are_noop_in_layout_rende
             ElementState::Pressed(1),
         ),
         env,
-        &mut click_services,
     );
     assert_eq!(
         focus_changes(&click_notes),
@@ -2300,19 +2187,16 @@ fn reentrant_focus_requests_in_notify_drain_cleanly_and_respect_cycle_bound() {
     // 1. Self-oscillating notify() (`Direct -> release_focus`, `None -> request_focus`) terminates
     // at MAX_FOCUS_STEPS (8 drain iterations after the initial pointer press) without looping.
     let osc_notes = Arc::default();
-    let mut osc_tree = Tree::new();
-    let mut osc_services = Services::new();
-    osc_tree.update(
+    let mut osc_ui = StandaloneUi::new();
+    osc_ui.update(
         &ReentrantView {
             mode: Mode::Oscillate,
             notes: Arc::clone(&osc_notes),
         },
         env,
-        &mut osc_services,
     );
-    layout::layout(&mut osc_tree, bounds(), env, &mut osc_services);
-    let _ = input::input(
-        &mut osc_tree,
+    osc_ui.layout(bounds(), env);
+    let _ = osc_ui.input(
         &mouse_click_event(
             5.0,
             5.0,
@@ -2320,7 +2204,6 @@ fn reentrant_focus_requests_in_notify_drain_cleanly_and_respect_cycle_bound() {
             ElementState::Pressed(1),
         ),
         env,
-        &mut osc_services,
     );
     assert_eq!(
         *osc_notes.lock().unwrap(),
@@ -2337,22 +2220,19 @@ fn reentrant_focus_requests_in_notify_drain_cleanly_and_respect_cycle_bound() {
         ]
     );
 
-    // 2. Re-entrant release_focus() inside FocusChanged(None) during window_focus_lost drains cleanly
-    // and clears retained logical focus so window_focus_gained does not restore it.
+    // 2. Re-entrant release_focus() inside FocusChanged(None) during focus loss drains cleanly
+    // and clears retained logical focus so regaining focus does not restore it.
     let lost_notes = Arc::default();
-    let mut lost_tree = Tree::new();
-    let mut lost_services = Services::new();
-    lost_tree.update(
+    let mut lost_ui = StandaloneUi::new();
+    lost_ui.update(
         &ReentrantView {
             mode: Mode::ReleaseOnWindowLost,
             notes: Arc::clone(&lost_notes),
         },
         env,
-        &mut lost_services,
     );
-    layout::layout(&mut lost_tree, bounds(), env, &mut lost_services);
-    let _ = input::input(
-        &mut lost_tree,
+    lost_ui.layout(bounds(), env);
+    let _ = lost_ui.input(
         &mouse_click_event(
             5.0,
             5.0,
@@ -2360,16 +2240,15 @@ fn reentrant_focus_requests_in_notify_drain_cleanly_and_respect_cycle_bound() {
             ElementState::Pressed(1),
         ),
         env,
-        &mut lost_services,
     );
     assert_eq!(*lost_notes.lock().unwrap(), vec![Presence::Direct]);
 
     lost_notes.lock().unwrap().clear();
-    let _ = input::window_focus_lost(&mut lost_tree, env, &mut lost_services);
+    let _ = lost_ui.window_focus(false, env);
     assert_eq!(*lost_notes.lock().unwrap(), vec![Presence::None]);
 
     lost_notes.lock().unwrap().clear();
-    let _ = input::window_focus_gained(&mut lost_tree, env, &mut lost_services);
+    let _ = lost_ui.window_focus(true, env);
     assert!(lost_notes.lock().unwrap().is_empty());
 }
 
@@ -2389,13 +2268,11 @@ fn focus_falls_back_to_parent_on_exit_removal_or_replacement_and_survives_ancest
         .with_policy(HitPolicy::PASSTHROUGH)
         .with_notifications(&notes);
 
-    let mut tree = ready(&root);
-    let mut services = Services::new();
+    let mut ui = ready(&root);
     let env = FrameEnv::default();
 
     // Focus leaf (3).
-    let _ = input::input(
-        &mut tree,
+    let _ = ui.input(
         &mouse_click_event(
             5.0,
             5.0,
@@ -2403,14 +2280,13 @@ fn focus_falls_back_to_parent_on_exit_removal_or_replacement_and_survives_ancest
             ElementState::Pressed(1),
         ),
         env,
-        &mut services,
     );
 
     // Omit leaf -> leaf becomes Exiting; sync_input_state falls back to focusable parent (2).
     root.children[0].children.clear();
-    tree.update(&root, env, &mut services);
+    ui.update(&root, env);
     notes.lock().unwrap().clear();
-    let _ = input::sync_input_state(&mut tree, env, &mut services);
+    let _ = ui.sync_input_state(env);
     assert_eq!(
         focus_changes(&notes),
         vec![
@@ -2470,19 +2346,16 @@ fn focus_falls_back_to_parent_on_exit_removal_or_replacement_and_survives_ancest
     let surviving_leaf = InputView::node(30, &log, vec![])
         .with_focus_policy(FocusPolicy::TabStop)
         .with_notifications(&anc_notes);
-    let mut anc_tree = Tree::new();
-    let mut anc_services = Services::new();
-    anc_tree.update(
+    let mut anc_ui = StandaloneUi::new();
+    anc_ui.update(
         &Wrapper::<10> {
             child: surviving_leaf.clone(),
             notes: Arc::clone(&anc_notes),
         },
         env,
-        &mut anc_services,
     );
-    layout::layout(&mut anc_tree, bounds(), env, &mut anc_services);
-    let _ = input::input(
-        &mut anc_tree,
+    anc_ui.layout(bounds(), env);
+    let _ = anc_ui.input(
         &mouse_click_event(
             5.0,
             5.0,
@@ -2490,21 +2363,19 @@ fn focus_falls_back_to_parent_on_exit_removal_or_replacement_and_survives_ancest
             ElementState::Pressed(1),
         ),
         env,
-        &mut anc_services,
     );
 
     // Replace the root type while preserving the keyed leaf and its focus.
     anc_notes.lock().unwrap().clear();
-    anc_tree.update(
+    anc_ui.update(
         &Wrapper::<20> {
             child: surviving_leaf,
             notes: Arc::clone(&anc_notes),
         },
         env,
-        &mut anc_services,
     );
-    layout::layout(&mut anc_tree, bounds(), env, &mut anc_services);
-    let _ = input::sync_input_state(&mut anc_tree, env, &mut anc_services);
+    anc_ui.layout(bounds(), env);
+    let _ = anc_ui.sync_input_state(env);
     // Leaf (30) stays Direct without interruption; new ancestor WrapperB (20) receives Descendant.
     assert_eq!(
         focus_changes(&anc_notes),
@@ -2526,13 +2397,11 @@ fn window_focus_lost_and_gained_retains_and_restores_logical_focus_with_fallback
         .with_policy(HitPolicy::PASSTHROUGH)
         .with_notifications(&notes);
 
-    let mut tree = ready(&root);
-    let mut services = Services::new();
+    let mut ui = ready(&root);
     let env = FrameEnv::default();
 
     // Focus leaf via Pointer.
-    let _ = input::input(
-        &mut tree,
+    let _ = ui.input(
         &mouse_click_event(
             5.0,
             5.0,
@@ -2540,12 +2409,11 @@ fn window_focus_lost_and_gained_retains_and_restores_logical_focus_with_fallback
             ElementState::Pressed(1),
         ),
         env,
-        &mut services,
     );
 
     // Window loses focus -> active focus_path notifies None (reason: Programmatic).
     notes.lock().unwrap().clear();
-    let _ = input::window_focus_lost(&mut tree, env, &mut services);
+    let _ = ui.window_focus(false, env);
     assert_eq!(
         focus_changes(&notes),
         vec![
@@ -2557,7 +2425,7 @@ fn window_focus_lost_and_gained_retains_and_restores_logical_focus_with_fallback
 
     // Window regains focus -> restores leaf with preserved FocusReason::Pointer!
     notes.lock().unwrap().clear();
-    let _ = input::window_focus_gained(&mut tree, env, &mut services);
+    let _ = ui.window_focus(true, env);
     assert_eq!(
         focus_changes(&notes),
         vec![
@@ -2568,12 +2436,12 @@ fn window_focus_lost_and_gained_retains_and_restores_logical_focus_with_fallback
     );
 
     // Lose focus again, remove leaf while unfocused, then regain focus -> falls back to parent (2).
-    let _ = input::window_focus_lost(&mut tree, env, &mut services);
+    let _ = ui.window_focus(false, env);
     root.children[0].children.clear();
-    tree.update(&root, env, &mut services);
-    let _ = poll::poll(&mut tree, env, &mut services);
+    ui.update(&root, env);
+    let _ = ui.poll(env);
     notes.lock().unwrap().clear();
-    let _ = input::window_focus_gained(&mut tree, env, &mut services);
+    let _ = ui.window_focus(true, env);
     assert_eq!(
         focus_changes(&notes),
         vec![
@@ -2617,41 +2485,91 @@ fn ime_device_event(ime: ImeEvent) -> DeviceEvent {
 }
 
 #[test]
+fn standalone_input_is_isolated_and_clear_resets_the_window_without_losing_resources() {
+    use matcha_window::headless_interface::HeadlessEventLoop;
+    use matcha_window::window::{Window, WindowConfig};
+
+    let env = FrameEnv::default();
+    let field = InputView::node(1, &Arc::default(), vec![])
+        .with_focus_policy(FocusPolicy::TabStop)
+        .with_cursor(CursorIcon::Text)
+        .with_ime(ImeConfig {
+            position: [1.0, 2.0],
+            size: [3.0, 4.0],
+        });
+    let mut a = ready(&field);
+    let mut b = ready(&field);
+    let resource = a.resources_mut().insert_resource(42_u32);
+    let click = mouse_click_event(
+        5.0,
+        5.0,
+        PhysicalMouseButton::Left,
+        ElementState::Pressed(1),
+    );
+    let _ = a.input(&click, env);
+    let _ = b.sync_input_state(env);
+    assert!(a.is_ime_allowed());
+    assert_eq!(a.cursor_icon(), CursorIcon::Text);
+    assert!(!b.is_ime_allowed());
+    assert_eq!(b.cursor_icon(), CursorIcon::Default);
+    assert!(b.services.input.focused_node().is_none());
+    assert!(b.resources().resource::<u32>().is_none());
+
+    let window = Window::new(&WindowConfig::default(), &HeadlessEventLoop::new()).unwrap();
+    a.sync_to_window(&window);
+    assert!(a.services.platform.pushed_ime_allowed());
+    a.clear();
+    assert!(!a.is_ime_allowed());
+    assert_eq!(a.cursor_icon(), CursorIcon::Default);
+    assert!(a.services.input.focused_node().is_none());
+    assert!(Arc::ptr_eq(
+        &resource,
+        &a.resources().resource::<u32>().unwrap()
+    ));
+    a.sync_to_window(&window);
+    assert!(!a.services.platform.pushed_ime_allowed());
+    assert_eq!(
+        a.services.platform.pushed_cursor_icon(),
+        CursorIcon::Default
+    );
+
+    a.update(&field, env);
+    a.layout(bounds(), env);
+    let _ = a.sync_input_state(env);
+    assert_eq!(a.cursor_icon(), CursorIcon::Default);
+    assert!(!a.is_ime_allowed());
+}
+
+#[test]
 fn keyboard_and_modifiers_dispatch_along_focus_path_and_fallback_to_root_when_unfocused() {
     let log = Arc::default();
     let leaf = InputView::node(3, &log, vec![]).with_focus_policy(FocusPolicy::TabStop);
     let parent = InputView::node(2, &log, vec![leaf]).with_policy(HitPolicy::PASSTHROUGH);
     let root = InputView::node(1, &log, vec![parent]).with_policy(HitPolicy::PASSTHROUGH);
 
-    let mut tree = ready(&root);
-    let mut services = Services::new();
+    let mut ui = ready(&root);
     let env = FrameEnv::default();
 
     // Nothing focused yet -> KeyDown, KeyUp, and ModifiersChanged dispatch to [root].
-    let _ = input::input(
-        &mut tree,
+    let _ = ui.input(
         &key_event(
             Key::Character("a".into()),
             ElementState::Pressed(0),
             Modifiers::empty(),
         ),
         env,
-        &mut services,
     );
     assert_eq!(order(&root), vec![(1, true), (1, false)]);
 
     root.log.lock().unwrap().clear();
-    let _ = input::input(
-        &mut tree,
+    let _ = ui.input(
         &DeviceEvent::stateless(DeviceEventData::ModifiersChanged(Modifiers::SHIFT)),
         env,
-        &mut services,
     );
     assert_eq!(order(&root), vec![(1, true), (1, false)]);
 
     // Click leaf (3) to focus it -> keyboard & modifiers dispatch root -> parent -> leaf -> parent -> root.
-    let _ = input::input(
-        &mut tree,
+    let _ = ui.input(
         &mouse_click_event(
             5.0,
             5.0,
@@ -2659,18 +2577,15 @@ fn keyboard_and_modifiers_dispatch_along_focus_path_and_fallback_to_root_when_un
             ElementState::Pressed(1),
         ),
         env,
-        &mut services,
     );
     root.log.lock().unwrap().clear();
-    let _ = input::input(
-        &mut tree,
+    let _ = ui.input(
         &key_event(
             Key::Character("b".into()),
             ElementState::Pressed(0),
             Modifiers::empty(),
         ),
         env,
-        &mut services,
     );
     assert_eq!(
         order(&root),
@@ -2685,15 +2600,13 @@ fn keyboard_and_modifiers_dispatch_along_focus_path_and_fallback_to_root_when_un
     );
 
     root.log.lock().unwrap().clear();
-    let _ = input::input(
-        &mut tree,
+    let _ = ui.input(
         &key_event(
             Key::Character("b".into()),
             ElementState::Released(0),
             Modifiers::empty(),
         ),
         env,
-        &mut services,
     );
     assert_eq!(
         order(&root),
@@ -2708,11 +2621,9 @@ fn keyboard_and_modifiers_dispatch_along_focus_path_and_fallback_to_root_when_un
     );
 
     root.log.lock().unwrap().clear();
-    let _ = input::input(
-        &mut tree,
+    let _ = ui.input(
         &DeviceEvent::stateless(DeviceEventData::ModifiersChanged(Modifiers::CONTROL)),
         env,
-        &mut services,
     );
     assert_eq!(
         order(&root),
@@ -2773,8 +2684,7 @@ fn tab_navigation_is_widget_first_cycles_in_declaration_order_skips_focusable_on
         .with_policy(HitPolicy::PASSTHROUGH)
         .with_notifications(&notes);
 
-    let mut tree = ready(&root);
-    let mut services = Services::new();
+    let mut ui = ready(&root);
     let env = FrameEnv::default();
 
     let take_direct_focus =
@@ -2796,11 +2706,9 @@ fn tab_navigation_is_widget_first_cycles_in_declaration_order_skips_focusable_on
 
     // Ctrl+Tab, Alt+Tab, and Meta+Tab must NOT trigger Tab focus traversal.
     for mods in [Modifiers::CONTROL, Modifiers::ALT, Modifiers::META] {
-        let _ = input::input(
-            &mut tree,
+        let _ = ui.input(
             &key_event(Key::Named(NamedKey::Tab), ElementState::Pressed(0), mods),
             env,
-            &mut services,
         );
         assert!(
             take_direct_focus(&notes).is_empty(),
@@ -2809,67 +2717,57 @@ fn tab_navigation_is_widget_first_cycles_in_declaration_order_skips_focusable_on
     }
 
     // Empty focus + Shift+Tab focuses the LAST tab stop (key 5).
-    let _ = input::input(
-        &mut tree,
+    let _ = ui.input(
         &key_event(
             Key::Named(NamedKey::Tab),
             ElementState::Pressed(0),
             Modifiers::SHIFT,
         ),
         env,
-        &mut services,
     );
     assert_eq!(take_direct_focus(&notes), vec![(5, FocusReason::Keyboard)]);
 
     // Forward Tab from last (5) wraps around to first (2), skipping nothing.
-    let _ = input::input(
-        &mut tree,
+    let _ = ui.input(
         &key_event(
             Key::Named(NamedKey::Tab),
             ElementState::Pressed(0),
             Modifiers::empty(),
         ),
         env,
-        &mut services,
     );
     assert_eq!(take_direct_focus(&notes), vec![(2, FocusReason::Keyboard)]);
 
     // Forward Tab from key 2 skips key 3 (FOCUSABLE only) and lands on key 4.
-    let _ = input::input(
-        &mut tree,
+    let _ = ui.input(
         &key_event(
             Key::Named(NamedKey::Tab),
             ElementState::Pressed(0),
             Modifiers::empty(),
         ),
         env,
-        &mut services,
     );
     assert_eq!(take_direct_focus(&notes), vec![(4, FocusReason::Keyboard)]);
 
     // Plain Tab on key 4 is consumed (InputPropagation::Stop -> literal '\t'), so focus stays on key 4!
-    let _ = input::input(
-        &mut tree,
+    let _ = ui.input(
         &key_event(
             Key::Named(NamedKey::Tab),
             ElementState::Pressed(0),
             Modifiers::empty(),
         ),
         env,
-        &mut services,
     );
     assert!(take_direct_focus(&notes).is_empty());
 
     // Shift+Tab on key 4 returns Continue, moving backward to key 2 (skipping key 3).
-    let _ = input::input(
-        &mut tree,
+    let _ = ui.input(
         &key_event(
             Key::Named(NamedKey::Tab),
             ElementState::Pressed(0),
             Modifiers::SHIFT,
         ),
         env,
-        &mut services,
     );
     assert_eq!(take_direct_focus(&notes), vec![(2, FocusReason::Keyboard)]);
 }
@@ -2892,25 +2790,21 @@ fn ime_routes_directly_without_bubbling_and_composition_suppresses_keydown_and_t
         .with_policy(HitPolicy::PASSTHROUGH)
         .with_notifications(&notes);
 
-    let mut tree = ready(&root);
-    let mut services = Services::new();
+    let mut ui = ready(&root);
     let env = FrameEnv::default();
 
     // IME when unfocused is ignored.
-    let _ = input::input(
-        &mut tree,
+    let _ = ui.input(
         &ime_device_event(ImeEvent::Preedit {
             text: "a".into(),
             cursor: Some((0, 1)),
         }),
         env,
-        &mut services,
     );
     assert!(order(&root).is_empty());
 
     // Focus field_a (2).
-    let _ = input::input(
-        &mut tree,
+    let _ = ui.input(
         &mouse_click_event(
             5.0,
             5.0,
@@ -2918,69 +2812,58 @@ fn ime_routes_directly_without_bubbling_and_composition_suppresses_keydown_and_t
             ElementState::Pressed(1),
         ),
         env,
-        &mut services,
     );
 
     // Non-empty Preedit delivers directly to field_a's input() ONLY (no preview, no root bubble)
     // and sets is_composing = true.
     root.log.lock().unwrap().clear();
-    let _ = input::input(
-        &mut tree,
+    let _ = ui.input(
         &ime_device_event(ImeEvent::Preedit {
             text: "にほん".into(),
             cursor: Some((0, 9)),
         }),
         env,
-        &mut services,
     );
     assert_eq!(order(&root), vec![(2, false)]);
 
     // While composing: KeyDown (Pressed & LongPressed, including Tab) is suppressed and does NOT move focus.
     root.log.lock().unwrap().clear();
     notes.lock().unwrap().clear();
-    let _ = input::input(
-        &mut tree,
+    let _ = ui.input(
         &key_event(
             Key::Named(NamedKey::Enter),
             ElementState::Pressed(0),
             Modifiers::empty(),
         ),
         env,
-        &mut services,
     );
-    let _ = input::input(
-        &mut tree,
+    let _ = ui.input(
         &key_event(
             Key::Named(NamedKey::Enter),
             ElementState::LongPressed(1),
             Modifiers::empty(),
         ),
         env,
-        &mut services,
     );
-    let _ = input::input(
-        &mut tree,
+    let _ = ui.input(
         &key_event(
             Key::Named(NamedKey::Tab),
             ElementState::Pressed(0),
             Modifiers::empty(),
         ),
         env,
-        &mut services,
     );
     assert!(order(&root).is_empty());
     assert!(notes.lock().unwrap().is_empty());
 
     // While composing: KeyUp and ModifiersChanged ARE still delivered.
-    let _ = input::input(
-        &mut tree,
+    let _ = ui.input(
         &key_event(
             Key::Named(NamedKey::Enter),
             ElementState::Released(0),
             Modifiers::empty(),
         ),
         env,
-        &mut services,
     );
     assert_eq!(
         order(&root),
@@ -2988,11 +2871,9 @@ fn ime_routes_directly_without_bubbling_and_composition_suppresses_keydown_and_t
     );
 
     root.log.lock().unwrap().clear();
-    let _ = input::input(
-        &mut tree,
+    let _ = ui.input(
         &DeviceEvent::stateless(DeviceEventData::ModifiersChanged(Modifiers::SHIFT)),
         env,
-        &mut services,
     );
     assert_eq!(
         order(&root),
@@ -3001,26 +2882,22 @@ fn ime_routes_directly_without_bubbling_and_composition_suppresses_keydown_and_t
 
     // Commit ends composition -> KeyDown resumes immediately!
     root.log.lock().unwrap().clear();
-    let _ = input::input(
-        &mut tree,
+    let _ = ui.input(
         &ime_device_event(ImeEvent::Commit {
             text: "日本".into(),
         }),
         env,
-        &mut services,
     );
     assert_eq!(order(&root), vec![(2, false)]);
 
     root.log.lock().unwrap().clear();
-    let _ = input::input(
-        &mut tree,
+    let _ = ui.input(
         &key_event(
             Key::Character("x".into()),
             ElementState::Pressed(0),
             Modifiers::empty(),
         ),
         env,
-        &mut services,
     );
     assert_eq!(
         order(&root),
@@ -3028,34 +2905,28 @@ fn ime_routes_directly_without_bubbling_and_composition_suppresses_keydown_and_t
     );
 
     // Start composing again, then cancel via empty Preedit -> KeyDown resumes.
-    let _ = input::input(
-        &mut tree,
+    let _ = ui.input(
         &ime_device_event(ImeEvent::Preedit {
             text: "a".into(),
             cursor: None,
         }),
         env,
-        &mut services,
     );
-    let _ = input::input(
-        &mut tree,
+    let _ = ui.input(
         &ime_device_event(ImeEvent::Preedit {
             text: String::new(),
             cursor: None,
         }),
         env,
-        &mut services,
     );
     root.log.lock().unwrap().clear();
-    let _ = input::input(
-        &mut tree,
+    let _ = ui.input(
         &key_event(
             Key::Character("y".into()),
             ElementState::Pressed(0),
             Modifiers::empty(),
         ),
         env,
-        &mut services,
     );
     assert_eq!(
         order(&root),
@@ -3064,17 +2935,14 @@ fn ime_routes_directly_without_bubbling_and_composition_suppresses_keydown_and_t
 
     // Start composing on field_a, then click field_b (focus change resets is_composing = false)
     // -> KeyDown immediately reaches field_b.
-    let _ = input::input(
-        &mut tree,
+    let _ = ui.input(
         &ime_device_event(ImeEvent::Preedit {
             text: "z".into(),
             cursor: None,
         }),
         env,
-        &mut services,
     );
-    let _ = input::input(
-        &mut tree,
+    let _ = ui.input(
         &mouse_click_event(
             25.0,
             5.0,
@@ -3082,18 +2950,15 @@ fn ime_routes_directly_without_bubbling_and_composition_suppresses_keydown_and_t
             ElementState::Pressed(1),
         ),
         env,
-        &mut services,
     );
     root.log.lock().unwrap().clear();
-    let _ = input::input(
-        &mut tree,
+    let _ = ui.input(
         &key_event(
             Key::Character("k".into()),
             ElementState::Pressed(0),
             Modifiers::empty(),
         ),
         env,
-        &mut services,
     );
     assert_eq!(
         order(&root),
@@ -3143,29 +3008,26 @@ fn declarative_ime_follows_focused_widget_window_focus_and_transforms_local_area
     let root = InputView::node(1, &log, vec![scaled_parent, ime_other, non_ime])
         .with_policy(HitPolicy::PASSTHROUGH);
 
-    let mut tree = ready(&root);
-    let mut services = Services::new();
+    let mut ui = ready(&root);
     let env = FrameEnv::default();
 
     // Unfocused initially -> IME disabled.
-    let _ = input::sync_input_state(&mut tree, env, &mut services);
-    assert!(!services.is_ime_allowed());
-    assert_eq!(services.ime_cursor_area(), None);
+    let _ = ui.sync_input_state(env);
+    assert!(!ui.is_ime_allowed());
+    assert_eq!(ui.ime_cursor_area(), None);
 
     // Tab focuses first TAB_STOP (ime_field, key 3) -> IME enabled with transformed logical AABB.
-    let _ = input::input(
-        &mut tree,
+    let _ = ui.input(
         &key_event(
             Key::Named(NamedKey::Tab),
             ElementState::Pressed(0),
             Modifiers::empty(),
         ),
         env,
-        &mut services,
     );
-    assert!(services.is_ime_allowed());
+    assert!(ui.is_ime_allowed());
     assert_eq!(
-        services.ime_cursor_area(),
+        ui.ime_cursor_area(),
         Some(ImeConfig {
             position: [118.0, 86.0],
             size: [20.0, 18.0],
@@ -3173,7 +3035,7 @@ fn declarative_ime_follows_focused_widget_window_focus_and_transforms_local_area
     );
     // Verify DPI physical scaling in PlatformState (2x DPI => physical [236, 172], [40, 36]).
     assert_eq!(
-        services.platform_mut().take_ime_cursor_area_push(true, 2.0),
+        ui.services.platform.take_ime_cursor_area_push(true, 2.0),
         Some(ImeConfig {
             position: [236.0, 172.0],
             size: [40.0, 36.0],
@@ -3181,14 +3043,14 @@ fn declarative_ime_follows_focused_widget_window_focus_and_transforms_local_area
     );
 
     // Window focus loss disables IME and clears cursor area; regain restores both!
-    let _ = input::window_focus_lost(&mut tree, env, &mut services);
-    assert!(!services.is_ime_allowed());
-    assert_eq!(services.ime_cursor_area(), None);
+    let _ = ui.window_focus(false, env);
+    assert!(!ui.is_ime_allowed());
+    assert_eq!(ui.ime_cursor_area(), None);
 
-    let _ = input::window_focus_gained(&mut tree, env, &mut services);
-    assert!(services.is_ime_allowed());
+    let _ = ui.window_focus(true, env);
+    assert!(ui.is_ime_allowed());
     assert_eq!(
-        services.ime_cursor_area(),
+        ui.ime_cursor_area(),
         Some(ImeConfig {
             position: [118.0, 86.0],
             size: [20.0, 18.0],
@@ -3196,19 +3058,17 @@ fn declarative_ime_follows_focused_widget_window_focus_and_transforms_local_area
     );
 
     // Tab to ime_other (key 4) -> IME stays enabled with updated cursor_area.
-    let _ = input::input(
-        &mut tree,
+    let _ = ui.input(
         &key_event(
             Key::Named(NamedKey::Tab),
             ElementState::Pressed(0),
             Modifiers::empty(),
         ),
         env,
-        &mut services,
     );
-    assert!(services.is_ime_allowed());
+    assert!(ui.is_ime_allowed());
     assert_eq!(
-        services.ime_cursor_area(),
+        ui.ime_cursor_area(),
         Some(ImeConfig {
             position: [1.0, 2.0],
             size: [8.0, 9.0],
@@ -3216,16 +3076,14 @@ fn declarative_ime_follows_focused_widget_window_focus_and_transforms_local_area
     );
 
     // Tab to non_ime (key 5) -> IME disabled.
-    let _ = input::input(
-        &mut tree,
+    let _ = ui.input(
         &key_event(
             Key::Named(NamedKey::Tab),
             ElementState::Pressed(0),
             Modifiers::empty(),
         ),
         env,
-        &mut services,
     );
-    assert!(!services.is_ime_allowed());
-    assert_eq!(services.ime_cursor_area(), None);
+    assert!(!ui.is_ime_allowed());
+    assert_eq!(ui.ime_cursor_area(), None);
 }

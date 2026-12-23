@@ -145,25 +145,24 @@ fn full_poll_visits_cached_widgets_in_postorder_without_invalidating_them() {
     let order = Arc::default();
     let mut view = tree_view(&order);
     view.children[0].z_index = 1;
-    let mut tree = Tree::new();
-    let mut services = Services::new();
+    let mut ui = StandaloneUi::new();
     let time = Instant::now();
     let env = FrameEnv::default().with_frame_time(time);
-    tree.update(&view, env, &mut services);
-    let root = tree.root().unwrap();
-    measure_test(&mut tree, root, Constraints::default(), env, &mut services);
-    layout::layout(&mut tree, bounds(), env, &mut services);
-    render::render(&mut tree, env, &mut services).unwrap();
+    ui.update(&view, env);
+    let root = ui.tree.root().unwrap();
+    measure_test(&mut ui, root, Constraints::default(), env);
+    ui.layout(bounds(), env);
+    ui.render(env).unwrap();
 
-    let result = poll::poll(&mut tree, env, &mut services);
+    let result = ui.poll(env);
     assert_eq!(result, PollSummary::default());
     assert_eq!(*order.lock().unwrap(), ["leaf", "sibling", "parent"]);
-    let first = child_at(&tree, root, 0);
-    let first_placement = tree.node_ref(first).unwrap().placement().unwrap();
+    let first = child_at(&ui.tree, root, 0);
+    let first_placement = ui.tree.node_ref(first).unwrap().placement().unwrap();
     assert_eq!(first_placement.affine()[(0, 3)], 0.0);
-    measure_test(&mut tree, root, Constraints::default(), env, &mut services);
-    layout::layout(&mut tree, bounds(), env, &mut services);
-    render::render(&mut tree, env, &mut services).unwrap();
+    measure_test(&mut ui, root, Constraints::default(), env);
+    ui.layout(bounds(), env);
+    ui.render(env).unwrap();
     for view in [&view, &view.children[0], &view.children[1]] {
         let state = view.state.lock().unwrap();
         assert_eq!((state.measures, state.layouts, state.renders), (1, 1, 1));
@@ -176,23 +175,19 @@ fn full_poll_visits_cached_widgets_in_postorder_without_invalidating_them() {
 fn poll_invalidates_only_local_drawing_and_applies_layout_before_the_same_frame() {
     let order = Arc::default();
     let view = tree_view(&order);
-    let mut tree = Tree::new();
-    let mut services = Services::new();
+    let mut ui = StandaloneUi::new();
     let env = FrameEnv::default();
-    tree.update(&view, env, &mut services);
-    let root = tree.root().unwrap();
-    let leaf = child_at(&tree, root, 0);
-    measure_test(&mut tree, root, Constraints::default(), env, &mut services);
-    layout::layout(&mut tree, bounds(), env, &mut services);
-    render::render(&mut tree, env, &mut services).unwrap();
+    ui.update(&view, env);
+    let root = ui.tree.root().unwrap();
+    let leaf = child_at(&ui.tree, root, 0);
+    measure_test(&mut ui, root, Constraints::default(), env);
+    ui.layout(bounds(), env);
+    ui.render(env).unwrap();
 
     view.children[0].state.lock().unwrap().response.dirty = Dirty::RENDER;
-    assert_eq!(
-        poll::poll(&mut tree, env, &mut services).dirty,
-        Dirty::RENDER
-    );
-    layout::layout(&mut tree, bounds(), env, &mut services);
-    render::render(&mut tree, env, &mut services).unwrap();
+    assert_eq!(ui.poll(env).dirty, Dirty::RENDER);
+    ui.layout(bounds(), env);
+    ui.render(env).unwrap();
     assert_eq!(view.state.lock().unwrap().renders, 1);
     assert_eq!(view.children[0].state.lock().unwrap().renders, 2);
     assert_eq!(view.children[1].state.lock().unwrap().renders, 1);
@@ -203,20 +198,23 @@ fn poll_invalidates_only_local_drawing_and_applies_layout_before_the_same_frame(
         state.width = 25.0;
         state.response.dirty = Dirty::LAYOUT;
     }
+    assert_eq!(ui.poll(env).dirty, Dirty::LAYOUT);
+    assert!(!ui.tree.node_ref(root).unwrap().caches().has_measure());
+    assert!(ui.tree.node_ref(leaf).unwrap().caches().has_render());
     assert_eq!(
-        poll::poll(&mut tree, env, &mut services).dirty,
-        Dirty::LAYOUT
-    );
-    assert!(!tree.node_ref(root).unwrap().caches().has_measure());
-    assert!(tree.node_ref(leaf).unwrap().caches().has_render());
-    assert_eq!(
-        measure_test(&mut tree, root, Constraints::default(), env, &mut services).x,
+        measure_test(&mut ui, root, Constraints::default(), env).x,
         45.0
     );
-    layout::layout(&mut tree, bounds(), env, &mut services);
-    render::render(&mut tree, env, &mut services).unwrap();
+    ui.layout(bounds(), env);
+    ui.render(env).unwrap();
     assert_eq!(
-        tree.node_ref(leaf).unwrap().placement().unwrap().bounds().x,
+        ui.tree
+            .node_ref(leaf)
+            .unwrap()
+            .placement()
+            .unwrap()
+            .bounds()
+            .x,
         25.0
     );
     assert_eq!(view.state.lock().unwrap().layouts, 2);
@@ -233,26 +231,16 @@ fn poll_aggregates_requests_and_each_pass_replaces_the_previous_deadline() {
     let late = now + Duration::from_secs(2);
     view.children[0].state.lock().unwrap().response.next_poll = NextPoll::WaitUntil(late);
     view.children[1].state.lock().unwrap().response.next_poll = NextPoll::WaitUntil(early);
-    let mut tree = Tree::new();
-    let mut services = Services::new();
+    let mut ui = StandaloneUi::new();
     let env = FrameEnv::default().with_frame_time(now);
-    tree.update(&view, env, &mut services);
-    assert_eq!(
-        poll::poll(&mut tree, env, &mut services).next_poll,
-        NextPoll::WaitUntil(early)
-    );
+    ui.update(&view, env);
+    assert_eq!(ui.poll(env).next_poll, NextPoll::WaitUntil(early));
     view.state.lock().unwrap().response.next_poll = NextPoll::Poll;
-    assert_eq!(
-        poll::poll(&mut tree, env, &mut services).next_poll,
-        NextPoll::Poll
-    );
+    assert_eq!(ui.poll(env).next_poll, NextPoll::Poll);
     for view in [&view, &view.children[0], &view.children[1]] {
         view.state.lock().unwrap().response.next_poll = NextPoll::Wait;
     }
-    assert_eq!(
-        poll::poll(&mut tree, env, &mut services).next_poll,
-        NextPoll::Wait
-    );
+    assert_eq!(ui.poll(env).next_poll, NextPoll::Wait);
     for request in [NextPoll::Wait, NextPoll::Poll, NextPoll::WaitUntil(early)] {
         assert_eq!(NextPoll::Wait.merge(request), request);
         assert_eq!(request.merge(NextPoll::Wait), request);
@@ -293,20 +281,16 @@ fn native_poll_uses_window_scope_and_skips_nested_windows() {
     let outer_id = windows::native_id(&ui, outer);
     let inner_id = windows::native_id(&ui, inner);
 
-    {
-        let mut services = Services::new();
-        let tree = ui.tree_mut();
-        measure_test(tree, outside, Constraints::default(), env, &mut services);
-        layout::layout(tree, bounds(), env, &mut services);
-    }
+    with_outer_ui(ui.tree_mut(), |outer| {
+        measure_test(outer, outside, Constraints::default(), env);
+        outer.layout(bounds(), env);
+    });
     ui.measure_window_node(outer_id, outer_content, Constraints::default(), now);
     ui.layout_window(outer_id, now);
     ui.layout_window(inner_id, now);
-    {
-        let mut services = Services::new();
-        let tree = ui.tree_mut();
-        assert_eq!(poll::poll(tree, env, &mut services), PollSummary::default());
-    }
+    with_outer_ui(ui.tree_mut(), |outer| {
+        assert_eq!(outer.poll(env), PollSummary::default());
+    });
     assert_eq!(ui.poll_window(outer_id, now), Some(PollSummary::default()));
     assert!(order.lock().unwrap().is_empty());
 
@@ -323,9 +307,9 @@ fn native_poll_uses_window_scope_and_skips_nested_windows() {
     }
     ui.clear();
     assert_eq!(ui.poll_window(inner_id, now), None);
-    let mut services = Services::new();
-    let tree = ui.tree_mut();
-    assert_eq!(poll::poll(tree, env, &mut services), PollSummary::default());
+    with_outer_ui(ui.tree_mut(), |outer| {
+        assert_eq!(outer.poll(env), PollSummary::default());
+    });
 }
 
 #[test]
@@ -402,13 +386,12 @@ fn parent_draw_follows_the_child_width_resolved_during_layout() {
         drawn_widths: Arc::default(),
     };
     let env = FrameEnv::default();
-    let mut services = Services::new();
-    let mut tree = Tree::new();
-    tree.update(&parent, env, &mut services);
+    let mut ui = StandaloneUi::new();
+    ui.update(&parent, env);
     let mut frame = || {
-        let summary = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, bounds(), env, &mut services);
-        render::render(&mut tree, env, &mut services).unwrap();
+        let summary = ui.poll(env);
+        ui.layout(bounds(), env);
+        ui.render(env).unwrap();
         summary.dirty
     };
 

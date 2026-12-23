@@ -19,7 +19,7 @@ use crate::widget::Dirty;
 /// Owns a UI tree of retained widget nodes.
 /// Widget callbacks that panic can leave reconciliation incomplete; discard the tree
 /// after catching such a panic, as callbacks are not a transactional boundary.
-pub struct Tree {
+pub(crate) struct Tree {
     nodes: Arena<UiNode>,
     root: Option<NodeId>,
 }

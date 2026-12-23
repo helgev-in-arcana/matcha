@@ -7,7 +7,7 @@ use crate::context::Context;
 use crate::env::{EnvMask, FrameEnv, ReadRecorder};
 use crate::metrics::{Bounds, Constraints, Measured, Position};
 use crate::provide::{InheritedScope, ProvidedValue};
-use crate::services::{PlatformState, Services, SharedServices};
+use crate::services::{PlatformState, SharedServices};
 use crate::tree::Tree;
 use crate::tree::node::UiNode;
 use crate::widget::MouseRay;
@@ -94,15 +94,6 @@ impl ChildGeometry {
         self.dependencies.merge_recorder(&reads);
         Some(hit)
     }
-}
-
-/// Assign root-local bounds and lay out a standalone tree.
-pub fn layout(tree: &mut Tree, bounds: Bounds, env: FrameEnv, services: &mut Services) {
-    let Some(root) = tree.root() else {
-        return;
-    };
-    let (platform, shared) = services.parts();
-    layout_subtree(tree, root, bounds, env, platform, shared);
 }
 
 struct PortalLayout {

@@ -112,28 +112,20 @@ impl Widget for NodeWidget {
     }
 }
 
-fn refresh(tree: &mut Tree, view: &NodeView) {
-    tree.update(
+fn refresh(ui: &mut StandaloneUi, view: &NodeView) {
+    ui.update(
         &ContainerView {
             child: view.clone(),
             child_position: position(Matrix4::identity()),
         },
         FrameEnv::default(),
-        &mut Services::new(),
     );
 }
 
-fn warm(tree: &mut Tree, child: NodeId) -> Bounds {
-    let mut services = Services::new();
+fn warm(ui: &mut StandaloneUi, child: NodeId) -> Bounds {
     let env = FrameEnv::default();
-    let measured = measure_test(tree, child, Constraints::default(), env, &mut services);
-    layout_node_test(
-        tree,
-        child,
-        position(Matrix4::identity()),
-        env,
-        &mut services,
-    );
+    let measured = measure_test(ui, child, Constraints::default(), env);
+    layout_node_test(ui, child, position(Matrix4::identity()), env);
     measured
 }
 
@@ -146,13 +138,13 @@ fn assert_cached(tree: &Tree, id: NodeId, expected: bool) {
 #[test]
 fn unchanged_update_reuses_caches_but_still_updates_descendants() {
     let view = NodeView::new(0, 0.0, vec![NodeView::new(1, 10.0, vec![])]);
-    let (mut tree, _, child) = setup(view.clone());
+    let (mut ui, _, child) = setup(view.clone());
     for node in [&view, &view.children[0]] {
         assert_eq!(node.calls.lock().unwrap().child_declarations, 1);
     }
-    warm(&mut tree, child);
-    refresh(&mut tree, &view);
-    assert_eq!(warm(&mut tree, child).x, 10.0);
+    warm(&mut ui, child);
+    refresh(&mut ui, &view);
+    assert_eq!(warm(&mut ui, child).x, 10.0);
     for view in [&view, &view.children[0]] {
         let calls = view.calls.lock().unwrap();
         assert_eq!(calls.updates, 1);
@@ -172,24 +164,24 @@ fn leaf_change_invalidates_all_ancestors_but_preserves_sibling_and_placement() {
             NodeView::new(3, 5.0, vec![]),
         ],
     );
-    let (mut tree, root, top) = setup(view.clone());
-    assert_eq!(warm(&mut tree, top).x, 15.0);
-    let branch = child_at(&tree, top, 0);
-    let leaf = child_at(&tree, branch, 0);
-    let sibling = child_at(&tree, top, 1);
-    let placement = tree.node_ref(leaf).unwrap().placement().unwrap();
-    warm(&mut tree, root);
+    let (mut ui, root, top) = setup(view.clone());
+    assert_eq!(warm(&mut ui, top).x, 15.0);
+    let branch = child_at(&ui.tree, top, 0);
+    let leaf = child_at(&ui.tree, branch, 0);
+    let sibling = child_at(&ui.tree, top, 1);
+    let placement = ui.tree.node_ref(leaf).unwrap().placement().unwrap();
+    warm(&mut ui, root);
     view.children[0].children[0].width = 20.0;
-    refresh(&mut tree, &view);
+    refresh(&mut ui, &view);
     for id in [root, top, branch, leaf] {
-        assert_cached(&tree, id, false);
+        assert_cached(&ui.tree, id, false);
     }
-    assert_cached(&tree, sibling, true);
-    let retained = tree.node_ref(leaf).unwrap().placement().unwrap();
+    assert_cached(&ui.tree, sibling, true);
+    let retained = ui.tree.node_ref(leaf).unwrap().placement().unwrap();
     assert_eq!(retained.bounds(), placement.bounds());
     assert_eq!(retained.affine(), placement.affine());
     assert_eq!(retained.affine_inverse(), placement.affine_inverse());
-    assert_eq!(warm(&mut tree, top).x, 25.0);
+    assert_eq!(warm(&mut ui, top).x, 25.0);
     let sibling_calls = view.children[1].calls.lock().unwrap();
     assert_eq!(sibling_calls.updates, 1); // A changed first child must not skip later children.
     assert_eq!(sibling_calls.measures, 1);
@@ -228,13 +220,11 @@ fn node_invalidation_keeps_drawing_local_and_stops_layout_at_the_window() {
     let native = windows::native_id(&ui, window);
 
     // The outer pass measures and places the Window. The native pass visits its content.
-    {
-        let mut services = Services::new();
-        let tree = ui.tree_mut();
-        measure_test(tree, outside, Constraints::default(), env, &mut services);
-        layout::layout(tree, bounds(), env, &mut services);
-        render::render(tree, env, &mut services).unwrap();
-    }
+    with_outer_ui(ui.tree_mut(), |outer| {
+        measure_test(outer, outside, Constraints::default(), env);
+        outer.layout(bounds(), env);
+        outer.render(env).unwrap();
+    });
     ui.measure_window_node(native, parent, Constraints::default(), now);
     ui.layout_window(native, now);
     ui.render_window(native, now).unwrap().unwrap();
@@ -263,25 +253,19 @@ fn node_invalidation_keeps_drawing_local_and_stops_layout_at_the_window() {
 #[test]
 fn parent_change_retains_descendant_caches_until_bounds_change() {
     let mut view = NodeView::new(0, 0.0, vec![NodeView::new(1, 10.0, vec![])]);
-    let (mut tree, _, parent) = setup(view.clone());
-    warm(&mut tree, parent);
-    let leaf = child_at(&tree, parent, 0);
+    let (mut ui, _, parent) = setup(view.clone());
+    warm(&mut ui, parent);
+    let leaf = child_at(&ui.tree, parent, 0);
     view.width = 2.0;
-    refresh(&mut tree, &view);
-    assert_cached(&tree, parent, false);
-    assert_cached(&tree, leaf, true);
-    assert_eq!(warm(&mut tree, parent).x, 12.0);
+    refresh(&mut ui, &view);
+    assert_cached(&ui.tree, parent, false);
+    assert_cached(&ui.tree, leaf, true);
+    assert_eq!(warm(&mut ui, parent).x, 12.0);
     assert_eq!(view.calls.lock().unwrap().layouts, 2);
     assert_eq!(view.children[0].calls.lock().unwrap().layouts, 1);
     let mut larger = position(Matrix4::identity());
     larger.bounds.x = 20.0;
-    layout_node_test(
-        &mut tree,
-        parent,
-        larger,
-        FrameEnv::default(),
-        &mut Services::new(),
-    );
+    layout_node_test(&mut ui, parent, larger, FrameEnv::default());
     assert_eq!(view.children[0].calls.lock().unwrap().layouts, 2);
     assert_eq!(view.children[0].calls.lock().unwrap().measures, 1);
 }
@@ -289,41 +273,32 @@ fn parent_change_retains_descendant_caches_until_bounds_change() {
 #[test]
 fn adding_and_removing_children_invalidates_unchanged_parent() {
     let mut view = NodeView::new(0, 0.0, vec![NodeView::new(1, 10.0, vec![])]);
-    let (mut tree, _, parent) = setup(view.clone());
-    warm(&mut tree, parent);
+    let (mut ui, _, parent) = setup(view.clone());
+    warm(&mut ui, parent);
     view.children.push(NodeView::new(2, 5.0, vec![]));
-    refresh(&mut tree, &view);
-    assert_cached(&tree, parent, false);
-    assert_eq!(warm(&mut tree, parent).x, 15.0);
-    let removed = child_at(&tree, parent, 1);
-    assert!(tree.node_ref(removed).unwrap().placement().is_some());
+    refresh(&mut ui, &view);
+    assert_cached(&ui.tree, parent, false);
+    assert_eq!(warm(&mut ui, parent).x, 15.0);
+    let removed = child_at(&ui.tree, parent, 1);
+    assert!(ui.tree.node_ref(removed).unwrap().placement().is_some());
     // Reconciliation keeps the omitted child until its default poll completes the exit.
-    let mut services = Services::new();
     let env = FrameEnv::default();
     view.children.pop();
-    refresh(&mut tree, &view);
+    refresh(&mut ui, &view);
     assert_eq!(
-        tree.node_ref(removed).unwrap().phase(),
+        ui.tree.node_ref(removed).unwrap().phase(),
         WidgetPhase::Exiting
     );
-    assert_cached(&tree, parent, true);
-    assert!(
-        poll::poll(&mut tree, env, &mut services)
-            .dirty
-            .contains(Dirty::LAYOUT)
-    );
-    assert_cached(&tree, parent, false);
-    assert!(tree.node_ref(removed).is_none());
-    assert_eq!(warm(&mut tree, parent).x, 10.0);
+    assert_cached(&ui.tree, parent, true);
+    assert!(ui.poll(env).dirty.contains(Dirty::LAYOUT));
+    assert_cached(&ui.tree, parent, false);
+    assert!(ui.tree.node_ref(removed).is_none());
+    assert_eq!(warm(&mut ui, parent).x, 10.0);
     view.children.clear();
-    refresh(&mut tree, &view);
-    assert!(
-        poll::poll(&mut tree, env, &mut services)
-            .dirty
-            .contains(Dirty::LAYOUT)
-    );
-    assert_cached(&tree, parent, false);
-    assert_eq!(warm(&mut tree, parent).x, 0.0);
+    refresh(&mut ui, &view);
+    assert!(ui.poll(env).dirty.contains(Dirty::LAYOUT));
+    assert_cached(&ui.tree, parent, false);
+    assert_eq!(warm(&mut ui, parent).x, 0.0);
 }
 
 #[test]
@@ -336,19 +311,21 @@ fn reordering_keyed_children_repositions_them_without_relaying_out_children() {
             NodeView::new(2, 5.0, vec![]),
         ],
     );
-    let (mut tree, _, parent) = setup(view.clone());
-    warm(&mut tree, parent);
-    let previous = tree
+    let (mut ui, _, parent) = setup(view.clone());
+    warm(&mut ui, parent);
+    let previous = ui
+        .tree
         .node_ref(parent)
         .unwrap()
         .body()
         .child_ids()
         .collect::<Vec<_>>();
     view.children.swap(0, 1);
-    refresh(&mut tree, &view);
-    assert_cached(&tree, parent, false);
+    refresh(&mut ui, &view);
+    assert_cached(&ui.tree, parent, false);
     assert_eq!(
-        tree.node_ref(parent)
+        ui.tree
+            .node_ref(parent)
             .unwrap()
             .body()
             .child_ids()
@@ -356,11 +333,12 @@ fn reordering_keyed_children_repositions_them_without_relaying_out_children() {
         [previous[1], previous[0]]
     );
     for id in &previous {
-        assert_cached(&tree, *id, true);
+        assert_cached(&ui.tree, *id, true);
     }
-    warm(&mut tree, parent);
+    warm(&mut ui, parent);
     assert_eq!(
-        tree.node_ref(previous[0])
+        ui.tree
+            .node_ref(previous[0])
             .unwrap()
             .placement()
             .unwrap()
@@ -418,25 +396,25 @@ impl Widget for AlternateWidget {
 #[test]
 fn same_key_type_rebuild_reports_layout_change_and_bumps_generation_at_reused_slot() {
     let mut view = NodeView::new(0, 0.0, vec![NodeView::new(1, 10.0, vec![])]);
-    let (mut tree, root, parent) = setup(view.clone());
-    let child = child_at(&tree, parent, 0);
-    assert_eq!(warm(&mut tree, root).x, 10.0);
+    let (mut ui, root, parent) = setup(view.clone());
+    let child = child_at(&ui.tree, parent, 0);
+    assert_eq!(warm(&mut ui, root).x, 10.0);
     view.children.clear();
     view.alternate_child = Some(AlternateView {
         key: 1,
         width: 20.0,
     });
-    refresh(&mut tree, &view);
-    let rebuilt = child_at(&tree, parent, 0);
+    refresh(&mut ui, &view);
+    let rebuilt = child_at(&ui.tree, parent, 0);
     assert_ne!(rebuilt, child);
-    assert!(tree.node_ref(child).is_none());
+    assert!(ui.tree.node_ref(child).is_none());
     assert_eq!(rebuilt.index(), child.index());
     assert_eq!(rebuilt.generation(), child.generation() + 1);
-    assert_eq!(tree.node_ref(rebuilt).unwrap().parent(), Some(parent));
+    assert_eq!(ui.tree.node_ref(rebuilt).unwrap().parent(), Some(parent));
     for id in [root, parent, rebuilt] {
-        assert_cached(&tree, id, false);
+        assert_cached(&ui.tree, id, false);
     }
-    assert_eq!(warm(&mut tree, root).x, 20.0);
+    assert_eq!(warm(&mut ui, root).x, 20.0);
 }
 
 struct DynHost(Vec<Box<dyn AnyView>>);
@@ -495,10 +473,9 @@ fn dyn_view_preserves_identity_and_replaces_on_type_change_at_same_key() {
         calls: Arc::clone(calls),
     };
 
-    let mut tree = Tree::new();
-    let mut services = Services::new();
+    let mut ui = StandaloneUi::new();
     let env = FrameEnv::default();
-    tree.update(
+    ui.update(
         &DynHost(vec![
             Box::new(node(1, 10.0, &calls_a)),
             Box::new(AlternateView {
@@ -508,19 +485,18 @@ fn dyn_view_preserves_identity_and_replaces_on_type_change_at_same_key() {
             Box::new(node(3, 15.0, &calls_b)),
         ]),
         env,
-        &mut services,
     );
-    let root = tree.root().unwrap();
-    let id_1 = child_at(&tree, root, 0);
-    let id_2 = child_at(&tree, root, 1);
-    let id_3 = child_at(&tree, root, 2);
+    let root = ui.tree.root().unwrap();
+    let id_1 = child_at(&ui.tree, root, 0);
+    let id_2 = child_at(&ui.tree, root, 1);
+    let id_3 = child_at(&ui.tree, root, 2);
     assert_eq!(
-        measure_test(&mut tree, root, Constraints::default(), env, &mut services).x,
+        measure_test(&mut ui, root, Constraints::default(), env).x,
         50.0
     );
 
     // Reorder heterogeneous keyed AnyView children without rebuilding nodes.
-    tree.update(
+    ui.update(
         &DynHost(vec![
             Box::new(node(3, 15.0, &calls_b)),
             Box::new(AlternateView {
@@ -530,38 +506,36 @@ fn dyn_view_preserves_identity_and_replaces_on_type_change_at_same_key() {
             Box::new(node(1, 10.0, &calls_a)),
         ]),
         env,
-        &mut services,
     );
-    assert_eq!(child_at(&tree, root, 0), id_3);
-    assert_eq!(child_at(&tree, root, 1), id_2);
-    assert_eq!(child_at(&tree, root, 2), id_1);
+    assert_eq!(child_at(&ui.tree, root, 0), id_3);
+    assert_eq!(child_at(&ui.tree, root, 1), id_2);
+    assert_eq!(child_at(&ui.tree, root, 2), id_1);
     assert_eq!(calls_a.lock().unwrap().builds, 1);
     assert_eq!(calls_b.lock().unwrap().builds, 1);
     assert_eq!(
-        measure_test(&mut tree, root, Constraints::default(), env, &mut services).x,
+        measure_test(&mut ui, root, Constraints::default(), env).x,
         55.0
     );
 
     // Replacing key 2 with a different concrete View type rebuilds in the same arena slot
     // with an incremented generation so stale NodeIds become invalid.
     let calls_replaced = Arc::new(Mutex::new(Calls::default()));
-    tree.update(
+    ui.update(
         &DynHost(vec![
             Box::new(node(3, 15.0, &calls_b)),
             Box::new(node(2, 40.0, &calls_replaced)),
             Box::new(node(1, 10.0, &calls_a)),
         ]),
         env,
-        &mut services,
     );
-    let new_id_2 = child_at(&tree, root, 1);
+    let new_id_2 = child_at(&ui.tree, root, 1);
     assert_ne!(new_id_2, id_2);
-    assert!(tree.node_ref(id_2).is_none());
+    assert!(ui.tree.node_ref(id_2).is_none());
     assert_eq!(new_id_2.index(), id_2.index());
     assert_eq!(new_id_2.generation(), id_2.generation() + 1);
     assert_eq!(calls_replaced.lock().unwrap().builds, 1);
     assert_eq!(
-        measure_test(&mut tree, root, Constraints::default(), env, &mut services).x,
+        measure_test(&mut ui, root, Constraints::default(), env).x,
         65.0
     );
 }
@@ -570,38 +544,32 @@ fn dyn_view_preserves_identity_and_replaces_on_type_change_at_same_key() {
 fn root_type_replacement_bumps_generation_and_reparents_surviving_children() {
     let child_view = NodeView::new(10, 15.0, vec![]);
     let child_calls = Arc::clone(&child_view.calls);
-    let mut tree = Tree::new();
-    let mut services = Services::new();
+    let mut ui = StandaloneUi::new();
     let env = FrameEnv::default();
 
-    tree.update(
-        &NodeView::new(1, 5.0, vec![child_view.clone()]),
-        env,
-        &mut services,
-    );
-    let old_root = tree.root().unwrap();
-    let surviving_child = child_at(&tree, old_root, 0);
+    ui.update(&NodeView::new(1, 5.0, vec![child_view.clone()]), env);
+    let old_root = ui.tree.root().unwrap();
+    let surviving_child = child_at(&ui.tree, old_root, 0);
     assert_eq!(
-        tree.node_ref(surviving_child).unwrap().parent(),
+        ui.tree.node_ref(surviving_child).unwrap().parent(),
         Some(old_root)
     );
 
-    tree.update(
+    ui.update(
         &ContainerView {
             child: child_view,
             child_position: position(Matrix4::identity()),
         },
         env,
-        &mut services,
     );
-    let new_root = tree.root().unwrap();
+    let new_root = ui.tree.root().unwrap();
     assert_ne!(new_root, old_root);
-    assert!(tree.node_ref(old_root).is_none());
+    assert!(ui.tree.node_ref(old_root).is_none());
     assert_eq!(new_root.index(), old_root.index());
     assert_eq!(new_root.generation(), old_root.generation() + 1);
-    assert_eq!(child_at(&tree, new_root, 0), surviving_child);
+    assert_eq!(child_at(&ui.tree, new_root, 0), surviving_child);
     assert_eq!(
-        tree.node_ref(surviving_child).unwrap().parent(),
+        ui.tree.node_ref(surviving_child).unwrap().parent(),
         Some(new_root)
     );
     assert_eq!(child_calls.lock().unwrap().builds, 1);
@@ -610,25 +578,23 @@ fn root_type_replacement_bumps_generation_and_reparents_surviving_children() {
 
 #[test]
 fn retiring_sibling_stays_anchored_before_type_replaced_successor() {
-    let mut tree = Tree::new();
-    let mut services = Services::new();
+    let mut ui = StandaloneUi::new();
     let env = FrameEnv::default();
-    tree.update(
+    ui.update(
         &DynHost(vec![
             Box::new(NodeView::new(1, 10.0, vec![])),
             Box::new(NodeView::new(2, 10.0, vec![])),
             Box::new(NodeView::new(3, 10.0, vec![])),
         ]),
         env,
-        &mut services,
     );
-    let root = tree.root().unwrap();
-    let retiring_id = child_at(&tree, root, 0);
-    let old_anchor = child_at(&tree, root, 1);
-    let tail_id = child_at(&tree, root, 2);
+    let root = ui.tree.root().unwrap();
+    let retiring_id = child_at(&ui.tree, root, 0);
+    let old_anchor = child_at(&ui.tree, root, 1);
+    let tail_id = child_at(&ui.tree, root, 2);
 
     // Omit key 1 (starts retiring) while simultaneously type-replacing key 2.
-    tree.update(
+    ui.update(
         &DynHost(vec![
             Box::new(AlternateView {
                 key: 2,
@@ -637,14 +603,13 @@ fn retiring_sibling_stays_anchored_before_type_replaced_successor() {
             Box::new(NodeView::new(3, 10.0, vec![])),
         ]),
         env,
-        &mut services,
     );
-    let children: Vec<_> = tree.node_ref(root).unwrap().body().child_ids().collect();
+    let children: Vec<_> = ui.tree.node_ref(root).unwrap().body().child_ids().collect();
     assert_eq!(children.len(), 3);
     assert_eq!(children[0], retiring_id);
-    assert!(tree.node_ref(retiring_id).unwrap().is_exiting());
+    assert!(ui.tree.node_ref(retiring_id).unwrap().is_exiting());
     assert_ne!(children[1], old_anchor);
-    assert!(tree.node_ref(old_anchor).is_none());
+    assert!(ui.tree.node_ref(old_anchor).is_none());
     assert_eq!(children[1].index(), old_anchor.index());
     assert_eq!(children[1].generation(), old_anchor.generation() + 1);
     assert_eq!(children[2], tail_id);
@@ -652,8 +617,7 @@ fn retiring_sibling_stays_anchored_before_type_replaced_successor() {
 
 #[test]
 fn unkeyed_siblings_follow_type_order_and_cannot_revive_a_retiring_instance() {
-    let mut tree = Tree::new();
-    let mut services = Services::new();
+    let mut ui = StandaloneUi::new();
     let a = Arc::default();
     let b = Arc::default();
     let probe = |trace: &Arc<_>| Box::new(ProbeView(Arc::clone(trace)));
@@ -663,17 +627,17 @@ fn unkeyed_siblings_follow_type_order_and_cannot_revive_a_retiring_instance() {
             child_position: position(Matrix4::identity()),
         })
     };
-    let mut declare = |tree: &mut Tree, children| {
-        tree.update(&DynHost(children), FrameEnv::default(), &mut services);
+    let declare = |ui: &mut StandaloneUi, children| {
+        ui.update(&DynHost(children), FrameEnv::default());
     };
 
-    declare(&mut tree, vec![probe(&a), container(), probe(&b)]);
-    let root = tree.root().unwrap();
-    let first = child_at(&tree, root, 0);
-    let container_id = child_at(&tree, root, 1);
-    let second = child_at(&tree, root, 2);
+    declare(&mut ui, vec![probe(&a), container(), probe(&b)]);
+    let root = ui.tree.root().unwrap();
+    let first = child_at(&ui.tree, root, 0);
+    let container_id = child_at(&ui.tree, root, 1);
+    let second = child_at(&ui.tree, root, 2);
 
-    declare(&mut tree, vec![container(), probe(&b), probe(&a)]);
+    declare(&mut ui, vec![container(), probe(&b), probe(&a)]);
     let children = |tree: &Tree| {
         tree.node_ref(root)
             .unwrap()
@@ -681,12 +645,12 @@ fn unkeyed_siblings_follow_type_order_and_cannot_revive_a_retiring_instance() {
             .child_ids()
             .collect::<Vec<_>>()
     };
-    assert_eq!(children(&tree), [container_id, first, second]);
+    assert_eq!(children(&ui.tree), [container_id, first, second]);
 
-    declare(&mut tree, vec![container(), probe(&b)]);
-    declare(&mut tree, vec![container(), probe(&b), probe(&a)]);
-    let fresh = child_at(&tree, root, 2);
+    declare(&mut ui, vec![container(), probe(&b)]);
+    declare(&mut ui, vec![container(), probe(&b), probe(&a)]);
+    let fresh = child_at(&ui.tree, root, 2);
     assert_ne!(fresh, second);
-    assert_eq!(children(&tree), [container_id, first, fresh, second]);
-    assert!(tree.node_ref(second).unwrap().is_exiting());
+    assert_eq!(children(&ui.tree), [container_id, first, fresh, second]);
+    assert!(ui.tree.node_ref(second).unwrap().is_exiting());
 }

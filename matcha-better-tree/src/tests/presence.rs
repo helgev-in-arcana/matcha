@@ -172,8 +172,7 @@ impl Widget for ItemWidget {
 fn pending_subtree_enters_before_parent_poll_and_only_then_participates() {
     let now = Instant::now();
     let env = FrameEnv::default().with_frame_time(now);
-    let mut services = Services::new();
-    let mut tree = Tree::new();
+    let mut ui = StandaloneUi::new();
     let mut root = Item::new(0);
     let mut child = Item::new(1);
     child.enter_at = Some(now + DELAY);
@@ -181,16 +180,13 @@ fn pending_subtree_enters_before_parent_poll_and_only_then_participates() {
     let leaf = grandchild.trace.clone();
     child.children.push((0, grandchild));
     root.children.push((20, child));
-    tree.update(&root, env, &mut services);
+    ui.update(&root, env);
     for elapsed in [Duration::ZERO, DELAY / 2] {
         let early = env.with_frame_time(now + elapsed);
-        assert_eq!(
-            poll::poll(&mut tree, early, &mut services).next_poll,
-            NextPoll::WaitUntil(now + DELAY)
-        );
-        layout::layout(&mut tree, bounds(), early, &mut services);
-        render::render(&mut tree, early, &mut services).unwrap();
-        let _ = input::input(&mut tree, &mouse_event(25., 5.), early, &mut services);
+        assert_eq!(ui.poll(early).next_poll, NextPoll::WaitUntil(now + DELAY));
+        ui.layout(bounds(), early);
+        ui.render(early).unwrap();
+        let _ = ui.input(&mouse_event(25., 5.), early);
     }
     let leaf_trace = leaf.lock().unwrap();
     assert_eq!(
@@ -206,16 +202,16 @@ fn pending_subtree_enters_before_parent_poll_and_only_then_participates() {
     assert_eq!(root.trace.lock().unwrap().layouts, [vec![]]);
 
     let due = env.with_frame_time(now + DELAY);
-    let result = poll::poll(&mut tree, due, &mut services);
+    let result = ui.poll(due);
     assert!(result.dirty.contains(Dirty::LAYOUT));
     assert_eq!(result.next_poll, NextPoll::Wait);
     assert_eq!(
         root.trace.lock().unwrap().polls.last(),
         Some(&(WidgetPhase::Active, true))
     );
-    layout::layout(&mut tree, bounds(), due, &mut services);
-    render::render(&mut tree, due, &mut services).unwrap();
-    let _ = input::input(&mut tree, &mouse_event(25., 5.), due, &mut services);
+    ui.layout(bounds(), due);
+    ui.render(due).unwrap();
+    let _ = ui.input(&mouse_event(25., 5.), due);
     let leaf_trace = leaf.lock().unwrap();
     assert_eq!(
         (leaf_trace.measures, leaf_trace.renders, leaf_trace.inputs),
@@ -223,10 +219,7 @@ fn pending_subtree_enters_before_parent_poll_and_only_then_participates() {
     );
     drop(leaf_trace);
     assert_eq!(root.trace.lock().unwrap().layouts, [vec![], vec![20]]);
-    assert_eq!(
-        poll::poll(&mut tree, due, &mut services),
-        PollSummary::default()
-    );
+    assert_eq!(ui.poll(due), PollSummary::default());
     assert_eq!(
         root.trace.lock().unwrap().polls.last(),
         Some(&(WidgetPhase::Active, false))
@@ -237,7 +230,6 @@ fn pending_subtree_enters_before_parent_poll_and_only_then_participates() {
 fn retirement_keeps_slot_and_order_blocks_subtree_input_and_discards_subtree_wake() {
     let now = Instant::now();
     let env = FrameEnv::default().with_frame_time(now);
-    let mut services = Services::new();
     let mut root = Item::new(0);
     let mut b = Item::new(2);
     b.retain = true;
@@ -248,33 +240,27 @@ fn retirement_keeps_slot_and_order_blocks_subtree_input_and_discards_subtree_wak
     b.children.push((0, grandchild));
     root.children
         .extend([(0, Item::new(1)), (20, b), (40, Item::new(3))]);
-    let mut tree = Tree::new();
-    tree.update(&root, env, &mut services);
-    let _ = poll::poll(&mut tree, env, &mut services);
-    layout::layout(&mut tree, bounds(), env, &mut services);
-    let _ = input::input(&mut tree, &mouse_event(25., 5.), env, &mut services);
+    let mut ui = StandaloneUi::new();
+    ui.update(&root, env);
+    let _ = ui.poll(env);
+    ui.layout(bounds(), env);
+    let _ = ui.input(&mouse_event(25., 5.), env);
     assert_eq!(leaf.lock().unwrap().inputs, 1);
 
     root.children.remove(1);
-    tree.update(&root, env, &mut services);
-    assert_eq!(
-        poll::poll(&mut tree, env, &mut services).next_poll,
-        NextPoll::WaitUntil(now + DELAY)
-    );
+    ui.update(&root, env);
+    assert_eq!(ui.poll(env).next_poll, NextPoll::WaitUntil(now + DELAY));
     let early = env.with_frame_time(now + DELAY / 2);
-    tree.update(&root, early, &mut services);
-    assert_eq!(
-        poll::poll(&mut tree, early, &mut services).next_poll,
-        NextPoll::WaitUntil(now + DELAY)
-    );
+    ui.update(&root, early);
+    assert_eq!(ui.poll(early).next_poll, NextPoll::WaitUntil(now + DELAY));
     assert_eq!(
         root.trace.lock().unwrap().polls.last(),
         Some(&(WidgetPhase::Active, false))
     );
     let resized = Bounds { x: 80., ..bounds() };
-    layout::layout(&mut tree, resized, early, &mut services);
-    render::render(&mut tree, early, &mut services).unwrap();
-    let _ = input::input(&mut tree, &mouse_event(25., 5.), early, &mut services);
+    ui.layout(resized, early);
+    ui.render(early).unwrap();
+    let _ = ui.input(&mouse_event(25., 5.), early);
     assert_eq!(
         root.trace.lock().unwrap().layouts.last(),
         Some(&vec![0, 20, 40])
@@ -283,7 +269,7 @@ fn retirement_keeps_slot_and_order_blocks_subtree_input_and_discards_subtree_wak
     assert_eq!(leaf.lock().unwrap().inputs, 1);
 
     let due = env.with_frame_time(now + DELAY);
-    let result = poll::poll(&mut tree, due, &mut services);
+    let result = ui.poll(due);
     assert_eq!(
         result.next_poll,
         NextPoll::Wait,
@@ -296,7 +282,7 @@ fn retirement_keeps_slot_and_order_blocks_subtree_input_and_discards_subtree_wak
         root.trace.lock().unwrap().polls.last(),
         Some(&(WidgetPhase::Active, true))
     );
-    layout::layout(&mut tree, resized, due, &mut services);
+    ui.layout(resized, due);
     assert_eq!(
         root.trace.lock().unwrap().layouts.last(),
         Some(&vec![0, 40])
@@ -307,29 +293,22 @@ fn retirement_keeps_slot_and_order_blocks_subtree_input_and_discards_subtree_wak
 fn redeclaring_same_key_revives_original_widget_and_cancels_its_old_deadline() {
     let now = Instant::now();
     let env = FrameEnv::default().with_frame_time(now);
-    let mut services = Services::new();
-    let mut tree = Tree::new();
+    let mut ui = StandaloneUi::new();
     let mut root = Item::new(0);
     let mut child = Item::new(1);
     child.retain = true;
     let item = child.trace.clone();
     root.children.push((1, child));
-    tree.update(&root, env, &mut services);
+    ui.update(&root, env);
     let (_, child) = root.children.pop().unwrap();
-    tree.update(&root, env, &mut services);
-    assert_eq!(
-        poll::poll(&mut tree, env, &mut services).next_poll,
-        NextPoll::WaitUntil(now + DELAY)
-    );
+    ui.update(&root, env);
+    assert_eq!(ui.poll(env).next_poll, NextPoll::WaitUntil(now + DELAY));
     root.children.push((20, child));
-    tree.update(&root, env, &mut services);
+    ui.update(&root, env);
     let past_exit = env.with_frame_time(now + DELAY * 2);
-    assert_eq!(
-        poll::poll(&mut tree, past_exit, &mut services).next_poll,
-        NextPoll::Wait
-    );
-    layout::layout(&mut tree, bounds(), past_exit, &mut services);
-    let _ = input::input(&mut tree, &mouse_event(25., 5.), past_exit, &mut services);
+    assert_eq!(ui.poll(past_exit).next_poll, NextPoll::Wait);
+    ui.layout(bounds(), past_exit);
+    let _ = ui.input(&mouse_event(25., 5.), past_exit);
     let item = item.lock().unwrap();
     assert_eq!((item.builds, item.drops, item.inputs), (1, 0, 1));
     assert_eq!(item.polls.last().unwrap().0, WidgetPhase::Active);
@@ -338,19 +317,18 @@ fn redeclaring_same_key_revives_original_widget_and_cancels_its_old_deadline() {
 
 #[test]
 fn redeclaration_before_first_exit_poll_keeps_the_keyed_instance() {
-    let mut services = Services::new();
     let env = FrameEnv::default();
-    let mut tree = Tree::new();
+    let mut ui = StandaloneUi::new();
     let mut root = Item::new(0);
     let item = Item::new(1);
     let trace = item.trace.clone();
     root.children.push((10, item));
-    tree.update(&root, env, &mut services);
+    ui.update(&root, env);
     let (_, item) = root.children.pop().unwrap();
-    tree.update(&root, env, &mut services);
+    ui.update(&root, env);
     root.children.push((20, item));
-    tree.update(&root, env, &mut services);
-    let _ = poll::poll(&mut tree, env, &mut services);
+    ui.update(&root, env);
+    let _ = ui.poll(env);
     let trace = trace.lock().unwrap();
     assert_eq!((trace.builds, trace.drops), (1, 0));
     assert_eq!(trace.polls, [(WidgetPhase::Active, false)]);
@@ -360,37 +338,30 @@ fn redeclaration_before_first_exit_poll_keeps_the_keyed_instance() {
 fn revival_then_second_omission_before_poll_restarts_the_exit_deadline() {
     let now = Instant::now();
     let env = FrameEnv::default().with_frame_time(now);
-    let mut services = Services::new();
-    let mut tree = Tree::new();
+    let mut ui = StandaloneUi::new();
     let mut root = Item::new(0);
     let mut item = Item::new(1);
     item.retain = true;
     let trace = item.trace.clone();
     root.children.push((10, item));
-    tree.update(&root, env, &mut services);
+    ui.update(&root, env);
     let (_, item) = root.children.pop().unwrap();
-    tree.update(&root, env, &mut services);
-    assert_eq!(
-        poll::poll(&mut tree, env, &mut services).next_poll,
-        NextPoll::WaitUntil(now + DELAY)
-    );
+    ui.update(&root, env);
+    assert_eq!(ui.poll(env).next_poll, NextPoll::WaitUntil(now + DELAY));
 
     root.children.push((10, item));
-    tree.update(&root, env, &mut services);
+    ui.update(&root, env);
     root.children.clear();
-    tree.update(&root, env, &mut services);
+    ui.update(&root, env);
     let second = env.with_frame_time(now + DELAY);
     assert_eq!(
-        poll::poll(&mut tree, second, &mut services).next_poll,
+        ui.poll(second).next_poll,
         NextPoll::WaitUntil(now + DELAY * 2)
     );
     assert_eq!(trace.lock().unwrap().drops, 0);
 
     let due = env.with_frame_time(now + DELAY * 2);
-    assert_eq!(
-        poll::poll(&mut tree, due, &mut services).next_poll,
-        NextPoll::Wait
-    );
+    assert_eq!(ui.poll(due).next_poll, NextPoll::Wait);
     assert_eq!(trace.lock().unwrap().drops, 1);
 }
 
@@ -398,25 +369,18 @@ fn revival_then_second_omission_before_poll_restarts_the_exit_deadline() {
 fn cancelling_pending_child_neither_requests_exit_nor_changes_active_children() {
     let now = Instant::now();
     let env = FrameEnv::default().with_frame_time(now);
-    let mut services = Services::new();
-    let mut tree = Tree::new();
+    let mut ui = StandaloneUi::new();
     let mut root = Item::new(0);
     let mut child = Item::new(1);
     child.enter_at = Some(now + DELAY);
     child.retain = true;
     let item = child.trace.clone();
     root.children.push((0, child));
-    tree.update(&root, env, &mut services);
-    assert_eq!(
-        poll::poll(&mut tree, env, &mut services).next_poll,
-        NextPoll::WaitUntil(now + DELAY)
-    );
+    ui.update(&root, env);
+    assert_eq!(ui.poll(env).next_poll, NextPoll::WaitUntil(now + DELAY));
     root.children.clear();
-    tree.update(&root, env, &mut services);
-    assert_eq!(
-        poll::poll(&mut tree, env, &mut services),
-        PollSummary::default()
-    );
+    ui.update(&root, env);
+    assert_eq!(ui.poll(env), PollSummary::default());
     assert_eq!(
         root.trace.lock().unwrap().polls.last(),
         Some(&(WidgetPhase::Active, false))
@@ -430,8 +394,7 @@ fn cancelling_pending_child_neither_requests_exit_nor_changes_active_children() 
 fn finishing_parent_discards_its_retained_descendants_and_their_wake() {
     let now = Instant::now();
     let env = FrameEnv::default().with_frame_time(now);
-    let mut services = Services::new();
-    let mut tree = Tree::new();
+    let mut ui = StandaloneUi::new();
     let mut root = Item::new(0);
     let mut parent = Item::new(1);
     let mut child = Item::new(2);
@@ -439,21 +402,15 @@ fn finishing_parent_discards_its_retained_descendants_and_their_wake() {
     let trace = child.trace.clone();
     parent.children.push((0, child));
     root.children.push((0, parent));
-    tree.update(&root, env, &mut services);
+    ui.update(&root, env);
 
     root.children[0].1.children.clear();
-    tree.update(&root, env, &mut services);
-    assert_eq!(
-        poll::poll(&mut tree, env, &mut services).next_poll,
-        NextPoll::WaitUntil(now + DELAY)
-    );
+    ui.update(&root, env);
+    assert_eq!(ui.poll(env).next_poll, NextPoll::WaitUntil(now + DELAY));
     root.children.clear();
-    tree.update(&root, env, &mut services);
+    ui.update(&root, env);
     assert_eq!(trace.lock().unwrap().drops, 0);
-    assert_eq!(
-        poll::poll(&mut tree, env, &mut services).next_poll,
-        NextPoll::Wait
-    );
+    assert_eq!(ui.poll(env).next_poll, NextPoll::Wait);
     let trace = trace.lock().unwrap();
     assert_eq!(trace.drops, 1);
     assert_eq!(trace.polls, [(WidgetPhase::Exiting, false); 2]);
@@ -461,21 +418,20 @@ fn finishing_parent_discards_its_retained_descendants_and_their_wake() {
 
 #[test]
 fn reordering_siblings_keeps_the_retiring_link_before_its_old_successor() {
-    let mut services = Services::new();
     let env = FrameEnv::default();
-    let mut tree = Tree::new();
+    let mut ui = StandaloneUi::new();
     let mut root = Item::new(0);
     let mut middle = Item::new(2);
     middle.retain = true;
     root.children = vec![(10, Item::new(1)), (20, middle), (30, Item::new(3))];
-    tree.update(&root, env, &mut services);
-    let _ = poll::poll(&mut tree, env, &mut services);
+    ui.update(&root, env);
+    let _ = ui.poll(env);
 
     root.children.remove(1);
     root.children.swap(0, 1);
-    tree.update(&root, env, &mut services);
-    let _ = poll::poll(&mut tree, env, &mut services);
-    layout::layout(&mut tree, bounds(), env, &mut services);
+    ui.update(&root, env);
+    let _ = ui.poll(env);
+    ui.layout(bounds(), env);
     {
         let trace = root.trace.lock().unwrap();
         assert_eq!(trace.polls.last(), Some(&(WidgetPhase::Active, true)));
@@ -484,9 +440,9 @@ fn reordering_siblings_keeps_the_retiring_link_before_its_old_successor() {
 
     // Changing just the surviving sibling's properties requires layout, not a membership notice.
     root.children[0].0 = 31;
-    tree.update(&root, env, &mut services);
-    let _ = poll::poll(&mut tree, env, &mut services);
-    layout::layout(&mut tree, bounds(), env, &mut services);
+    ui.update(&root, env);
+    let _ = ui.poll(env);
+    ui.layout(bounds(), env);
     let trace = root.trace.lock().unwrap();
     assert_eq!(trace.polls.last(), Some(&(WidgetPhase::Active, false)));
     assert_eq!(trace.layouts.last(), Some(&vec![20, 31, 10]));
@@ -527,8 +483,7 @@ fn replacing_window_with_declaration_host_does_not_leave_reused_content_waiting_
 fn finishing_adjacent_exits_does_not_skip_the_next_sibling() {
     let now = Instant::now();
     let env = FrameEnv::default().with_frame_time(now);
-    let mut services = Services::new();
-    let mut tree = Tree::new();
+    let mut ui = StandaloneUi::new();
     let mut root = Item::new(0);
     for key in 1..=3 {
         let mut child = Item::new(key);
@@ -536,24 +491,18 @@ fn finishing_adjacent_exits_does_not_skip_the_next_sibling() {
         root.children.push((key as u16, child));
     }
     let traces: Vec<_> = root.children.iter().map(|(_, i)| i.trace.clone()).collect();
-    tree.update(&root, env, &mut services);
+    ui.update(&root, env);
     root.children.drain(..2);
-    tree.update(&root, env, &mut services);
-    assert_eq!(
-        poll::poll(&mut tree, env, &mut services).next_poll,
-        NextPoll::WaitUntil(now + DELAY)
-    );
+    ui.update(&root, env);
+    assert_eq!(ui.poll(env).next_poll, NextPoll::WaitUntil(now + DELAY));
 
     let due = env.with_frame_time(now + DELAY);
-    assert_eq!(
-        poll::poll(&mut tree, due, &mut services).next_poll,
-        NextPoll::Wait
-    );
+    assert_eq!(ui.poll(due).next_poll, NextPoll::Wait);
     for trace in &traces[..2] {
         let trace = trace.lock().unwrap();
         assert_eq!((trace.drops, trace.polls.len()), (1, 2));
     }
     assert_eq!(traces[2].lock().unwrap().polls.len(), 2);
-    layout::layout(&mut tree, bounds(), due, &mut services);
+    ui.layout(bounds(), due);
     assert_eq!(root.trace.lock().unwrap().layouts.last(), Some(&vec![3]));
 }

@@ -622,10 +622,8 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
-    use matcha_better_tree::pass::{input, layout, poll, render};
-    use matcha_better_tree::services::Services;
-    use matcha_better_tree::tree::Tree;
     use matcha_better_tree::widget::DeviceEvent;
     use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
     use matcha_window::event::device_event::{
@@ -649,14 +647,13 @@ mod tests {
     }
 
     fn press_release(
-        tree: &mut Tree,
+        ui: &mut StandaloneUi,
         state: &mut DeviceEventState,
         pos: [f32; 2],
         env: FrameEnv,
-        services: &mut Services,
     ) {
         let moved = move_event(state, pos);
-        let _ = input::input(tree, &moved, env, services);
+        let _ = ui.input(&moved, env);
         let pressed = state
             .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
                 event: Some(MouseInput::ButtonInput {
@@ -668,7 +665,7 @@ mod tests {
                 dragging_from_middle: None,
             }))
             .expect("pressed event");
-        let _ = input::input(tree, &pressed, env, services);
+        let _ = ui.input(&pressed, env);
         let released = state
             .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
                 event: Some(MouseInput::ButtonInput {
@@ -680,7 +677,7 @@ mod tests {
                 dragging_from_middle: None,
             }))
             .expect("released event");
-        let _ = input::input(tree, &released, env, services);
+        let _ = ui.input(&released, env);
     }
 
     #[test]
@@ -698,45 +695,43 @@ mod tests {
         assert_eq!(View::label(&tooltip), Some("save-tip"));
 
         let root = Align::center(tooltip);
-        let mut services = Services::new();
-        let mut tree = Tree::new();
+        let mut ui = StandaloneUi::new();
         let mut event_state = DeviceEventState::default();
 
-        tree.update(&root, env, &mut services);
-        let poll0 = poll::poll(&mut tree, env, &mut services);
+        ui.update(&root, env);
+        let poll0 = ui.poll(env);
         assert_eq!(poll0.next_poll, NextPoll::Wait);
-        layout::layout(&mut tree, viewport, env, &mut services);
-        let scene_hidden = render::render(&mut tree, env, &mut services).expect("render hidden");
+        ui.layout(viewport, env);
+        let scene_hidden = ui.render(env).expect("render hidden");
         assert!(scene_hidden.phases[0].objects.is_empty());
 
         // Trigger is centered at (160..240, 135..165). Hover over its center (200, 150).
         let moved_in = move_event(&mut event_state, [200.0, 150.0]);
-        let _ = input::input(&mut tree, &moved_in, env, &mut services);
-        let poll1 = poll::poll(&mut tree, env, &mut services);
+        let _ = ui.input(&moved_in, env);
+        let poll1 = ui.poll(env);
         assert_eq!(poll1.next_poll, NextPoll::Wait, "shown tooltip must not spin");
-        layout::layout(&mut tree, viewport, env, &mut services);
-        let scene_shown = render::render(&mut tree, env, &mut services).expect("render shown");
+        ui.layout(viewport, env);
+        let scene_shown = ui.render(env).expect("render shown");
         assert!(
             !scene_shown.phases[0].objects.is_empty(),
             "tooltip bubble should render when hovered with zero delay"
         );
 
         // Rebuilding the View preserves hover/shown state.
-        tree.update(&root, env, &mut services);
-        let poll_rebuild = poll::poll(&mut tree, env, &mut services);
+        ui.update(&root, env);
+        let poll_rebuild = ui.poll(env);
         assert_eq!(poll_rebuild.next_poll, NextPoll::Wait);
-        layout::layout(&mut tree, viewport, env, &mut services);
-        let scene_after_rebuild =
-            render::render(&mut tree, env, &mut services).expect("render after rebuild");
+        ui.layout(viewport, env);
+        let scene_after_rebuild = ui.render(env).expect("render after rebuild");
         assert!(!scene_after_rebuild.phases[0].objects.is_empty());
 
         // Move pointer away -> hides tooltip and returns to NextPoll::Wait.
         let moved_out = move_event(&mut event_state, [10.0, 10.0]);
-        let _ = input::input(&mut tree, &moved_out, env, &mut services);
-        let poll2 = poll::poll(&mut tree, env, &mut services);
+        let _ = ui.input(&moved_out, env);
+        let poll2 = ui.poll(env);
         assert_eq!(poll2.next_poll, NextPoll::Wait);
-        layout::layout(&mut tree, viewport, env, &mut services);
-        let scene_left = render::render(&mut tree, env, &mut services).expect("render left");
+        ui.layout(viewport, env);
+        let scene_left = ui.render(env).expect("render left");
         assert!(
             scene_left.phases[0].objects.is_empty(),
             "tooltip bubble should hide on hover leave"
@@ -753,56 +748,46 @@ mod tests {
         let root = Align::center(
             Tooltip::new(SizedBox::fixed(80.0, 30.0, Empty::new()), "Delayed tip").delay(delay),
         );
-        let mut services = Services::new();
-        let mut tree = Tree::new();
+        let mut ui = StandaloneUi::new();
         let mut event_state = DeviceEventState::default();
 
-        tree.update(&root, base_env, &mut services);
-        assert_eq!(
-            poll::poll(&mut tree, base_env, &mut services).next_poll,
-            NextPoll::Wait
-        );
-        layout::layout(&mut tree, viewport, base_env, &mut services);
+        ui.update(&root, base_env);
+        assert_eq!(ui.poll(base_env).next_poll, NextPoll::Wait);
+        ui.layout(viewport, base_env);
 
         // Hover at t0 -> stays hidden, returns NextPoll::WaitUntil(t0 + 300ms).
         let moved_in = move_event(&mut event_state, [200.0, 150.0]);
-        let _ = input::input(&mut tree, &moved_in, base_env, &mut services);
-        let p_t0 = poll::poll(&mut tree, base_env, &mut services).next_poll;
+        let _ = ui.input(&moved_in, base_env);
+        let p_t0 = ui.poll(base_env).next_poll;
         assert!(
             matches!(p_t0, NextPoll::WaitUntil(deadline) if deadline == t0 + delay),
             "expected WaitUntil(t0 + 300ms), got {p_t0:?}"
         );
-        layout::layout(&mut tree, viewport, base_env, &mut services);
+        ui.layout(viewport, base_env);
         assert!(
-            render::render(&mut tree, base_env, &mut services)
-                .expect("render t0")
-                .phases[0]
+            ui.render(base_env).expect("render t0").phases[0]
                 .objects
                 .is_empty()
         );
 
         // At t0 + 150ms -> still hidden, still WaitUntil.
         let env_mid = base_env.with_frame_time(t0 + Duration::from_millis(150));
-        let p_mid = poll::poll(&mut tree, env_mid, &mut services).next_poll;
+        let p_mid = ui.poll(env_mid).next_poll;
         assert!(matches!(p_mid, NextPoll::WaitUntil(_)));
-        layout::layout(&mut tree, viewport, env_mid, &mut services);
+        ui.layout(viewport, env_mid);
         assert!(
-            render::render(&mut tree, env_mid, &mut services)
-                .expect("render mid")
-                .phases[0]
+            ui.render(env_mid).expect("render mid").phases[0]
                 .objects
                 .is_empty()
         );
 
         // At t0 + 300ms -> shows and returns NextPoll::Wait (no idle spinning).
         let env_due = base_env.with_frame_time(t0 + delay);
-        let p_due = poll::poll(&mut tree, env_due, &mut services).next_poll;
+        let p_due = ui.poll(env_due).next_poll;
         assert_eq!(p_due, NextPoll::Wait);
-        layout::layout(&mut tree, viewport, env_due, &mut services);
+        ui.layout(viewport, env_due);
         assert!(
-            !render::render(&mut tree, env_due, &mut services)
-                .expect("render due")
-                .phases[0]
+            !ui.render(env_due).expect("render due").phases[0]
                 .objects
                 .is_empty()
         );
@@ -817,22 +802,18 @@ mod tests {
                 .delay(Duration::ZERO)
                 .disabled(true),
         );
-        let mut services = Services::new();
-        let mut tree = Tree::new();
+        let mut ui = StandaloneUi::new();
         let mut event_state = DeviceEventState::default();
 
-        tree.update(&root, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, viewport, env, &mut services);
+        ui.update(&root, env);
+        let _ = ui.poll(env);
+        ui.layout(viewport, env);
 
         let moved_in = move_event(&mut event_state, [200.0, 150.0]);
-        let _ = input::input(&mut tree, &moved_in, env, &mut services);
-        assert_eq!(
-            poll::poll(&mut tree, env, &mut services).next_poll,
-            NextPoll::Wait
-        );
-        layout::layout(&mut tree, viewport, env, &mut services);
-        let scene = render::render(&mut tree, env, &mut services).expect("render disabled");
+        let _ = ui.input(&moved_in, env);
+        assert_eq!(ui.poll(env).next_poll, NextPoll::Wait);
+        ui.layout(viewport, env);
+        let scene = ui.render(env).expect("render disabled");
         assert!(scene.phases[0].objects.is_empty());
     }
 
@@ -865,20 +846,19 @@ mod tests {
                 None,
             );
 
-        let mut services = Services::new();
-        let mut tree = Tree::new();
+        let mut ui = StandaloneUi::new();
         let mut event_state = DeviceEventState::default();
 
-        tree.update(&root, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, viewport, env, &mut services);
+        ui.update(&root, env);
+        let _ = ui.poll(env);
+        ui.layout(viewport, env);
 
         // Hover trigger at (20, 15) so tooltip renders over y=36..62 overlapping the button.
         let moved = move_event(&mut event_state, [20.0, 15.0]);
-        let _ = input::input(&mut tree, &moved, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, viewport, env, &mut services);
-        let scene = render::render(&mut tree, env, &mut services).expect("render shown");
+        let _ = ui.input(&moved, env);
+        let _ = ui.poll(env);
+        ui.layout(viewport, env);
+        let scene = ui.render(env).expect("render shown");
         assert!(
             scene
                 .phases[0]
@@ -890,7 +870,7 @@ mod tests {
 
         // Clicking at (30, 44) passes through the tooltip overlay (still laid out until next poll)
         // and activates the button underneath.
-        press_release(&mut tree, &mut event_state, [30.0, 44.0], env, &mut services);
+        press_release(&mut ui, &mut event_state, [30.0, 44.0], env);
         assert_eq!(clicks.load(Ordering::Relaxed), 1);
     }
 
@@ -921,19 +901,18 @@ mod tests {
             )),
         ));
 
-        let mut services = Services::new();
-        let mut tree = Tree::new();
+        let mut ui = StandaloneUi::new();
         let mut event_state = DeviceEventState::default();
 
-        tree.update(&clipped, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, viewport, env, &mut services);
+        ui.update(&clipped, env);
+        let _ = ui.poll(env);
+        ui.layout(viewport, env);
 
         let moved = move_event(&mut event_state, [200.0, 150.0]);
-        let _ = input::input(&mut tree, &moved, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, viewport, env, &mut services);
-        let scene = render::render(&mut tree, env, &mut services).expect("render clipped");
+        let _ = ui.input(&moved, env);
+        let _ = ui.poll(env);
+        ui.layout(viewport, env);
+        let scene = ui.render(env).expect("render clipped");
 
         // Trigger is at y in [138, 162]. Tooltip placed above should have y < 138 and no clip mask.
         let overlay_obj = scene.phases[0]
@@ -971,7 +950,6 @@ mod tests {
 
         let viewport = Bounds::xy(400.0, 300.0);
         let env = FrameEnv::default().with_viewport_size([viewport.x, viewport.y]);
-        let mut services = Services::new();
         let dark = ControlPalette::dark();
         let light = ControlPalette::light();
         let probe = ControlPalette {
@@ -991,35 +969,33 @@ mod tests {
             )
         };
 
-        let mut tree = Tree::new();
+        let mut ui = StandaloneUi::new();
         let mut event_state = DeviceEventState::default();
-        tree.update(&make(dark), env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, viewport, env, &mut services);
+        ui.update(&make(dark), env);
+        let _ = ui.poll(env);
+        ui.layout(viewport, env);
 
         // Hover trigger -> tooltip overlay opens under Dark palette.
         let moved_in = move_event(&mut event_state, [200.0, 150.0]);
-        let _ = input::input(&mut tree, &moved_in, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, viewport, env, &mut services);
-        let dark_tex = scene_textures(&render::render(&mut tree, env, &mut services).expect("dark"));
+        let _ = ui.input(&moved_in, env);
+        let _ = ui.poll(env);
+        ui.layout(viewport, env);
+        let dark_tex = scene_textures(&ui.render(env).expect("dark"));
         assert!(dark_tex.len() >= 3);
 
         // Switch Provide Dark -> Light while tooltip overlay is STILL open across Overlay boundary!
-        tree.update(&make(light), env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, viewport, env, &mut services);
-        let light_tex =
-            scene_textures(&render::render(&mut tree, env, &mut services).expect("light"));
+        ui.update(&make(light), env);
+        let _ = ui.poll(env);
+        ui.layout(viewport, env);
+        let light_tex = scene_textures(&ui.render(env).expect("light"));
         assert_eq!(light_tex.len(), dark_tex.len());
         assert_ne!(light_tex, dark_tex);
 
         // Transparent surface + border probe confirms bubble inherits provided palette colors.
-        tree.update(&make(probe), env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, viewport, env, &mut services);
-        let probe_tex =
-            scene_textures(&render::render(&mut tree, env, &mut services).expect("probe"));
+        ui.update(&make(probe), env);
+        let _ = ui.poll(env);
+        ui.layout(viewport, env);
+        let probe_tex = scene_textures(&ui.render(env).expect("probe"));
         assert_eq!(probe_tex.len() + 2, dark_tex.len());
 
         // Explicit .palette(&dark) inside Provide(probe) keeps dark bubble & ignores outer switch.
@@ -1033,25 +1009,22 @@ mod tests {
                 ),
             )
         };
-        let mut exp_services = Services::new();
-        let mut exp_tree = Tree::new();
+        let mut exp_ui = StandaloneUi::new();
         let mut exp_state = DeviceEventState::default();
-        exp_tree.update(&make_explicit(probe), env, &mut exp_services);
-        let _ = poll::poll(&mut exp_tree, env, &mut exp_services);
-        layout::layout(&mut exp_tree, viewport, env, &mut exp_services);
+        exp_ui.update(&make_explicit(probe), env);
+        let _ = exp_ui.poll(env);
+        exp_ui.layout(viewport, env);
         let moved_exp = move_event(&mut exp_state, [200.0, 150.0]);
-        let _ = input::input(&mut exp_tree, &moved_exp, env, &mut exp_services);
-        let _ = poll::poll(&mut exp_tree, env, &mut exp_services);
-        layout::layout(&mut exp_tree, viewport, env, &mut exp_services);
-        let tex1 =
-            scene_textures(&render::render(&mut exp_tree, env, &mut exp_services).expect("exp 1"));
+        let _ = exp_ui.input(&moved_exp, env);
+        let _ = exp_ui.poll(env);
+        exp_ui.layout(viewport, env);
+        let tex1 = scene_textures(&exp_ui.render(env).expect("exp 1"));
         assert_eq!(tex1.len(), dark_tex.len());
 
-        exp_tree.update(&make_explicit(light), env, &mut exp_services);
-        let _ = poll::poll(&mut exp_tree, env, &mut exp_services);
-        layout::layout(&mut exp_tree, viewport, env, &mut exp_services);
-        let tex2 =
-            scene_textures(&render::render(&mut exp_tree, env, &mut exp_services).expect("exp 2"));
+        exp_ui.update(&make_explicit(light), env);
+        let _ = exp_ui.poll(env);
+        exp_ui.layout(viewport, env);
+        let tex2 = scene_textures(&exp_ui.render(env).expect("exp 2"));
         assert_eq!(tex1, tex2);
     }
 }

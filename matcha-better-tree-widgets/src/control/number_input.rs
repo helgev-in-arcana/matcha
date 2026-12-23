@@ -1616,10 +1616,8 @@ mod tests {
     use super::*;
     use std::path::Path;
 
+    use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
-    use matcha_better_tree::pass::{input, layout, poll, render};
-    use matcha_better_tree::services::Services;
-    use matcha_better_tree::tree::Tree;
     use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
     use matcha_window::event::device_event::{
         Code, DeviceEventState, KeyboardState, Location, Modifiers,
@@ -1627,8 +1625,8 @@ mod tests {
 
     use crate::model::{GenericFamily, TextEngine};
 
-    fn test_services() -> Services {
-        let mut services = Services::new();
+    fn test_ui() -> StandaloneUi {
+        let mut ui = StandaloneUi::new();
         let font_path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../matcha-web/src/assets/NotoSansJP-VF.ttf");
         let engine = if let Ok(bytes) = std::fs::read(&font_path) {
@@ -1640,27 +1638,25 @@ mod tests {
         } else {
             TextEngine::new()
         };
-        services.insert_resource(engine);
-        services
+        ui.resources_mut().insert_resource(engine);
+        ui
     }
 
-    fn setup_tree<V: View>(view: &V, bounds: Bounds) -> (Tree, Services, FrameEnv) {
+    fn setup_ui<V: View>(view: &V, bounds: Bounds) -> (StandaloneUi, FrameEnv) {
         let env = FrameEnv::default();
-        let mut services = test_services();
-        let mut tree = Tree::new();
-        tree.update(view, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, bounds, env, &mut services);
-        let _ = input::sync_input_state(&mut tree, env, &mut services);
-        (tree, services, env)
+        let mut ui = test_ui();
+        ui.update(view, env);
+        let _ = ui.poll(env);
+        ui.layout(bounds, env);
+        let _ = ui.sync_input_state(env);
+        (ui, env)
     }
 
     fn move_mouse(
         device: &mut DeviceEventState,
-        tree: &mut Tree,
+        ui: &mut StandaloneUi,
         pos: [f32; 2],
         env: FrameEnv,
-        services: &mut Services,
     ) {
         let ev = device
             .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
@@ -1670,15 +1666,10 @@ mod tests {
                 event: Some(MouseInput::Moved { position: pos }),
             }))
             .expect("move");
-        let _ = input::input(tree, &ev, env, services);
+        let _ = ui.input(&ev, env);
     }
 
-    fn press_mouse(
-        device: &mut DeviceEventState,
-        tree: &mut Tree,
-        env: FrameEnv,
-        services: &mut Services,
-    ) {
+    fn press_mouse(device: &mut DeviceEventState, ui: &mut StandaloneUi, env: FrameEnv) {
         let ev = device
             .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
                 dragging_from_primary: None,
@@ -1690,15 +1681,10 @@ mod tests {
                 }),
             }))
             .expect("press");
-        let _ = input::input(tree, &ev, env, services);
+        let _ = ui.input(&ev, env);
     }
 
-    fn release_mouse(
-        device: &mut DeviceEventState,
-        tree: &mut Tree,
-        env: FrameEnv,
-        services: &mut Services,
-    ) {
+    fn release_mouse(device: &mut DeviceEventState, ui: &mut StandaloneUi, env: FrameEnv) {
         let ev = device
             .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
                 dragging_from_primary: None,
@@ -1710,29 +1696,27 @@ mod tests {
                 }),
             }))
             .expect("release");
-        let _ = input::input(tree, &ev, env, services);
+        let _ = ui.input(&ev, env);
     }
 
     fn click_at(
         device: &mut DeviceEventState,
-        tree: &mut Tree,
+        ui: &mut StandaloneUi,
         pos: [f32; 2],
         env: FrameEnv,
-        services: &mut Services,
     ) {
-        move_mouse(device, tree, pos, env, services);
-        press_mouse(device, tree, env, services);
-        release_mouse(device, tree, env, services);
+        move_mouse(device, ui, pos, env);
+        press_mouse(device, ui, env);
+        release_mouse(device, ui, env);
     }
 
     fn press_key(
         device: &mut DeviceEventState,
-        tree: &mut Tree,
+        ui: &mut StandaloneUi,
         code: Code,
         logical_key: Key,
         text: Option<&str>,
         env: FrameEnv,
-        services: &mut Services,
     ) -> InputEffect {
         let ev = device
             .process(DeviceEvent::stateless(DeviceEventData::Keyboard(KeyInput {
@@ -1745,7 +1729,7 @@ mod tests {
                 snapshot: KeyboardState::default(),
             })))
             .expect("key");
-        input::input(tree, &ev, env, services)
+        ui.input(&ev, env)
     }
 
     #[test]
@@ -1791,30 +1775,30 @@ mod tests {
             .on_change(move |v| changes_c.lock().expect("changes").push(v))
             .on_commit(move |v| commits_c.lock().expect("commits").push(v));
 
-        let (mut tree, mut services, env) = setup_tree(&view, Bounds::xy(200.0, 32.0));
+        let (mut ui, env) = setup_ui(&view, Bounds::xy(200.0, 32.0));
         let mut device = DeviceEventState::default();
 
         // Hover over increment (+) sets Pointer cursor; clicking increments 10 -> 12.
-        move_mouse(&mut device, &mut tree, [186.0, 16.0], env, &mut services);
-        assert_eq!(services.cursor_icon(), CursorIcon::Pointer);
-        click_at(&mut device, &mut tree, [186.0, 16.0], env, &mut services);
+        move_mouse(&mut device, &mut ui, [186.0, 16.0], env);
+        assert_eq!(ui.cursor_icon(), CursorIcon::Pointer);
+        click_at(&mut device, &mut ui, [186.0, 16.0], env);
         assert_eq!(*changes.lock().expect("changes"), vec![12.0]);
         assert_eq!(*commits.lock().expect("commits"), vec![12.0]);
 
         // Click decrement (−) -> 12 -> 10.
-        click_at(&mut device, &mut tree, [158.0, 16.0], env, &mut services);
+        click_at(&mut device, &mut ui, [158.0, 16.0], env);
         assert_eq!(*changes.lock().expect("changes"), vec![12.0, 10.0]);
         assert_eq!(*commits.lock().expect("commits"), vec![12.0, 10.0]);
 
         // Hover over scrub handle sets ResizeHorizontal cursor; dragging +12px = +3 steps (+6) -> 16.
-        move_mouse(&mut device, &mut tree, [9.0, 16.0], env, &mut services);
-        assert_eq!(services.cursor_icon(), CursorIcon::ResizeHorizontal);
-        press_mouse(&mut device, &mut tree, env, &mut services);
-        assert_eq!(services.cursor_icon(), CursorIcon::Grabbing);
-        move_mouse(&mut device, &mut tree, [21.0, 16.0], env, &mut services);
+        move_mouse(&mut device, &mut ui, [9.0, 16.0], env);
+        assert_eq!(ui.cursor_icon(), CursorIcon::ResizeHorizontal);
+        press_mouse(&mut device, &mut ui, env);
+        assert_eq!(ui.cursor_icon(), CursorIcon::Grabbing);
+        move_mouse(&mut device, &mut ui, [21.0, 16.0], env);
         assert_eq!(*changes.lock().expect("changes"), vec![12.0, 10.0, 16.0]);
         assert_eq!(*commits.lock().expect("commits"), vec![12.0, 10.0]);
-        release_mouse(&mut device, &mut tree, env, &mut services);
+        release_mouse(&mut device, &mut ui, env);
         assert_eq!(*commits.lock().expect("commits"), vec![12.0, 10.0, 16.0]);
     }
 
@@ -1831,32 +1815,30 @@ mod tests {
             .on_change(move |v| changes_c.lock().expect("changes").push(v))
             .on_commit(move |v| commits_c.lock().expect("commits").push(v));
 
-        let (mut tree, mut services, env) = setup_tree(&view, Bounds::xy(200.0, 32.0));
+        let (mut ui, env) = setup_ui(&view, Bounds::xy(200.0, 32.0));
         let mut device = DeviceEventState::default();
 
         // Tab focuses the embedded TextInput.
         let _ = press_key(
             &mut device,
-            &mut tree,
+            &mut ui,
             Code::Tab,
             Key::Named(NamedKey::Tab),
             None,
             env,
-            &mut services,
         );
 
         // ArrowUp increments 5.0 -> 7.5 and commits immediately.
         let up_eff = press_key(
             &mut device,
-            &mut tree,
+            &mut ui,
             Code::ArrowUp,
             Key::Named(NamedKey::ArrowUp),
             None,
             env,
-            &mut services,
         );
         assert_eq!(up_eff.propagation, Propagation::Stop);
-        let _ = poll::poll(&mut tree, env, &mut services);
+        let _ = ui.poll(env);
         assert_eq!(*changes.lock().expect("changes"), vec![7.5]);
         assert_eq!(*commits.lock().expect("commits"), vec![7.5]);
 
@@ -1867,22 +1849,20 @@ mod tests {
         )));
         let _ = press_key(
             &mut device,
-            &mut tree,
+            &mut ui,
             Code::ArrowUp,
             Key::Named(NamedKey::ArrowUp),
             None,
             env,
-            &mut services,
         );
         assert_eq!(*changes.lock().expect("changes"), vec![7.5]);
         let alt_shortcut_eff = press_key(
             &mut device,
-            &mut tree,
+            &mut ui,
             Code::Digit1,
             Key::Character("1".into()),
             None,
             env,
-            &mut services,
         );
         assert_eq!(alt_shortcut_eff.propagation, Propagation::Continue);
         let _ = device.process(DeviceEvent::stateless(DeviceEventData::ModifiersChanged(
@@ -1900,24 +1880,22 @@ mod tests {
         )));
         let _ = press_key(
             &mut device,
-            &mut tree,
+            &mut ui,
             Code::KeyA,
             Key::Character("a".into()),
             None,
             env,
-            &mut services,
         );
         let _ = device.process(DeviceEvent::stateless(DeviceEventData::ModifiersChanged(
             Modifiers::empty(),
         )));
         let _ = press_key(
             &mut device,
-            &mut tree,
+            &mut ui,
             Code::Minus,
             Key::Character("-".into()),
             Some("-"),
             env,
-            &mut services,
         );
         // Intermediate "-" should NOT emit on_change yet!
         assert_eq!(*changes.lock().expect("changes"), vec![7.5]);
@@ -1930,22 +1908,20 @@ mod tests {
         ] {
             let _ = press_key(
                 &mut device,
-                &mut tree,
+                &mut ui,
                 code,
                 Key::Character(ch.into()),
                 Some(ch),
                 env,
-                &mut services,
             );
         }
         let _ = press_key(
             &mut device,
-            &mut tree,
+            &mut ui,
             Code::Enter,
             Key::Named(NamedKey::Enter),
             None,
             env,
-            &mut services,
         );
         assert_eq!(*changes.lock().expect("changes"), vec![7.5, -12.5]);
         assert_eq!(*commits.lock().expect("commits"), vec![7.5, -12.5]);
@@ -1956,33 +1932,30 @@ mod tests {
         )));
         let _ = press_key(
             &mut device,
-            &mut tree,
+            &mut ui,
             Code::KeyA,
             Key::Character("a".into()),
             None,
             env,
-            &mut services,
         );
         let _ = device.process(DeviceEvent::stateless(DeviceEventData::ModifiersChanged(
             Modifiers::empty(),
         )));
         let _ = press_key(
             &mut device,
-            &mut tree,
+            &mut ui,
             Code::KeyX,
             Key::Character("x".into()),
             Some("x"),
             env,
-            &mut services,
         );
         let _ = press_key(
             &mut device,
-            &mut tree,
+            &mut ui,
             Code::Enter,
             Key::Named(NamedKey::Enter),
             None,
             env,
-            &mut services,
         );
         assert_eq!(*changes.lock().expect("changes"), vec![7.5, -12.5]);
         assert_eq!(*commits.lock().expect("commits"), vec![7.5, -12.5]);
@@ -2000,18 +1973,17 @@ mod tests {
             .on_change(move |v| changes_c.lock().expect("changes").push(v))
             .on_commit(move |v| commits_c.lock().expect("commits").push(v));
 
-        let (mut tree, mut services, env) = setup_tree(&view, Bounds::xy(200.0, 32.0));
+        let (mut ui, env) = setup_ui(&view, Bounds::xy(200.0, 32.0));
         let mut device = DeviceEventState::default();
 
         // Focus via Tab, select all, type "250" (exceeds max=100), then click outside to blur.
         let _ = press_key(
             &mut device,
-            &mut tree,
+            &mut ui,
             Code::Tab,
             Key::Named(NamedKey::Tab),
             None,
             env,
-            &mut services,
         );
 
         #[cfg(target_os = "macos")]
@@ -2024,12 +1996,11 @@ mod tests {
         )));
         let _ = press_key(
             &mut device,
-            &mut tree,
+            &mut ui,
             Code::KeyA,
             Key::Character("a".into()),
             None,
             env,
-            &mut services,
         );
         let _ = device.process(DeviceEvent::stateless(DeviceEventData::ModifiersChanged(
             Modifiers::empty(),
@@ -2037,17 +2008,16 @@ mod tests {
         for (code, ch) in [(Code::Digit2, "2"), (Code::Digit5, "5"), (Code::Digit0, "0")] {
             let _ = press_key(
                 &mut device,
-                &mut tree,
+                &mut ui,
                 code,
                 Key::Character(ch.into()),
                 Some(ch),
                 env,
-                &mut services,
             );
         }
 
         // Click outside the control to trigger focus loss -> parses 250, clamps to 100, commits.
-        click_at(&mut device, &mut tree, [500.0, 500.0], env, &mut services);
+        click_at(&mut device, &mut ui, [500.0, 500.0], env);
         assert_eq!(*changes.lock().expect("changes"), vec![100.0]);
         assert_eq!(*commits.lock().expect("commits"), vec![100.0]);
     }
@@ -2057,14 +2027,14 @@ mod tests {
         let valid = NumberInput::new(10.0);
         let invalid = NumberInput::new(10.0).invalid(true);
 
-        let (mut tree, mut services, env) = setup_tree(&valid, Bounds::xy(200.0, 32.0));
-        let valid_scene = render::render(&mut tree, env, &mut services).expect("render");
+        let (mut ui, env) = setup_ui(&valid, Bounds::xy(200.0, 32.0));
+        let valid_scene = ui.render(env).expect("render");
         let valid_border = valid_scene.phases[0].objects[1].texture;
 
-        tree.update(&invalid, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, Bounds::xy(200.0, 32.0), env, &mut services);
-        let invalid_scene = render::render(&mut tree, env, &mut services).expect("render");
+        ui.update(&invalid, env);
+        let _ = ui.poll(env);
+        ui.layout(Bounds::xy(200.0, 32.0), env);
+        let invalid_scene = ui.render(env).expect("render");
         assert_ne!(
             invalid_scene.phases[0].objects[1].texture, valid_border,
             "invalid(true) should paint error_border_color"
@@ -2076,22 +2046,16 @@ mod tests {
         let ro = NumberInput::new(10.0)
             .read_only(true)
             .on_change(move |v| changes_c.lock().expect("changes").push(v));
-        let (mut tree_ro, mut services_ro, env_ro) = setup_tree(&ro, Bounds::xy(200.0, 32.0));
+        let (mut ui_ro, env_ro) = setup_ui(&ro, Bounds::xy(200.0, 32.0));
         let mut device = DeviceEventState::default();
-        click_at(
-            &mut device,
-            &mut tree_ro,
-            [186.0, 16.0],
-            env_ro,
-            &mut services_ro,
-        );
+        click_at(&mut device, &mut ui_ro, [186.0, 16.0], env_ro);
         assert!(changes.lock().expect("changes").is_empty());
 
         // Disabled suppresses cursor override and ignores clicks.
         let dis = NumberInput::new(10.0).disabled(true);
-        let (mut tree_d, mut services_d, env_d) = setup_tree(&dis, Bounds::xy(200.0, 32.0));
-        move_mouse(&mut device, &mut tree_d, [186.0, 16.0], env_d, &mut services_d);
-        assert_eq!(services_d.cursor_icon(), CursorIcon::Default);
+        let (mut ui_d, env_d) = setup_ui(&dis, Bounds::xy(200.0, 32.0));
+        move_mouse(&mut device, &mut ui_d, [186.0, 16.0], env_d);
+        assert_eq!(ui_d.cursor_icon(), CursorIcon::Default);
     }
 
     #[test]
@@ -2102,9 +2066,11 @@ mod tests {
         let light = ControlPalette::light();
 
         let make_inherited = || NumberInput::new(42.0).range(0.0..=100.0);
-        let (mut tree, mut services, env) =
-            setup_tree(&Provide::new(dark, make_inherited()), Bounds::xy(200.0, 32.0));
-        let dark_scene = render::render(&mut tree, env, &mut services).expect("render dark");
+        let (mut ui, env) = setup_ui(
+            &Provide::new(dark, make_inherited()),
+            Bounds::xy(200.0, 32.0),
+        );
+        let dark_scene = ui.render(env).expect("render dark");
         let dark_textures: Vec<_> = dark_scene.phases[0]
             .objects
             .iter()
@@ -2113,9 +2079,9 @@ mod tests {
         assert!(dark_textures.len() >= 4);
 
         // Toggle Dark -> Light: box fill, border, dividers/icons, and inner TextInput all update.
-        tree.update(&Provide::new(light, make_inherited()), env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        let light_scene = render::render(&mut tree, env, &mut services).expect("render light");
+        ui.update(&Provide::new(light, make_inherited()), env);
+        let _ = ui.poll(env);
+        let light_scene = ui.render(env).expect("render light");
         let light_textures: Vec<_> = light_scene.phases[0]
             .objects
             .iter()
@@ -2132,20 +2098,18 @@ mod tests {
         // Explicit `.style(...)` overrides ancestor `Provide<ControlPalette>`.
         let explicit_style = NumberInputStyle::from_palette(&dark);
         let make_explicit = || NumberInput::new(42.0).style(explicit_style.clone());
-        let (mut ov_tree, mut ov_services, ov_env) =
-            setup_tree(&Provide::new(light, make_explicit()), Bounds::xy(200.0, 32.0));
-        let ov_under_light: Vec<_> = render::render(&mut ov_tree, ov_env, &mut ov_services)
-            .expect("ov1")
-            .phases[0]
+        let (mut ov_ui, ov_env) = setup_ui(
+            &Provide::new(light, make_explicit()),
+            Bounds::xy(200.0, 32.0),
+        );
+        let ov_under_light: Vec<_> = ov_ui.render(ov_env).expect("ov1").phases[0]
             .objects
             .iter()
             .map(|o| o.texture)
             .collect();
-        ov_tree.update(&Provide::new(dark, make_explicit()), ov_env, &mut ov_services);
-        let _ = poll::poll(&mut ov_tree, ov_env, &mut ov_services);
-        let ov_under_dark: Vec<_> = render::render(&mut ov_tree, ov_env, &mut ov_services)
-            .expect("ov2")
-            .phases[0]
+        ov_ui.update(&Provide::new(dark, make_explicit()), ov_env);
+        let _ = ov_ui.poll(ov_env);
+        let ov_under_dark: Vec<_> = ov_ui.render(ov_env).expect("ov2").phases[0]
             .objects
             .iter()
             .map(|o| o.texture)

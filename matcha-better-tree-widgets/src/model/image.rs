@@ -567,11 +567,9 @@ impl Widget for ImageWidget {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
     use matcha_better_tree::metrics::Position;
-    use matcha_better_tree::pass::{layout, poll, render};
-    use matcha_better_tree::services::Services;
-    use matcha_better_tree::tree::Tree;
     use matcha_better_tree::tree::reconcile::DeclContext;
     use std::error::Error as _;
     use std::io::Cursor;
@@ -699,13 +697,12 @@ mod tests {
 
         // Verify Cover emits an object with a clip mask in render pass.
         let env = FrameEnv::default();
-        let mut services = Services::new();
-        let mut tree = Tree::new();
+        let mut ui = StandaloneUi::new();
         let view = Image::new(cover.data().clone()).fit(ContentFit::Cover);
-        tree.update(&view, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, bounds, env, &mut services);
-        let scene = render::render(&mut tree, env, &mut services).expect("render cover");
+        ui.update(&view, env);
+        let _ = ui.poll(env);
+        ui.layout(bounds, env);
+        let scene = ui.render(env).expect("render cover");
         assert_eq!(scene.phases[0].objects.len(), 1);
         assert!(scene.phases[0].objects[0].mask.is_some());
         assert_eq!(scene.pixel_masks.len(), 1);
@@ -715,23 +712,22 @@ mod tests {
     fn image_visual_skips_zero_bounds_and_zero_opacity() {
         let data = ImageData::from_premultiplied_rgba8(4, 4, vec![255; 4 * 4 * 4]).expect("img");
         let env = FrameEnv::default();
-        let mut services = Services::new();
-        let mut tree = Tree::new();
+        let mut ui = StandaloneUi::new();
 
         let zero_opacity = Image::new(data.clone()).opacity(0.0);
-        tree.update(&zero_opacity, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, Bounds::xy(40.0, 40.0), env, &mut services);
-        let scene = render::render(&mut tree, env, &mut services).expect("render");
+        ui.update(&zero_opacity, env);
+        let _ = ui.poll(env);
+        ui.layout(Bounds::xy(40.0, 40.0), env);
+        let scene = ui.render(env).expect("render");
         assert!(scene.phases[0].objects.is_empty());
 
         let nan_opacity = ImageVisual::new(data.clone()).opacity(f32::NAN);
         assert_eq!(nan_opacity.opacity_value(), 0.0);
 
         let visible = Image::new(data).opacity(0.5);
-        tree.update(&visible, env, &mut services);
-        layout::layout(&mut tree, Bounds::xy(0.0, 40.0), env, &mut services);
-        let scene = render::render(&mut tree, env, &mut services).expect("render");
+        ui.update(&visible, env);
+        ui.layout(Bounds::xy(0.0, 40.0), env);
+        let scene = ui.render(env).expect("render");
         assert!(scene.phases[0].objects.is_empty());
     }
 
@@ -813,8 +809,7 @@ mod tests {
             ImageData::from_premultiplied_rgba8(200, 100, vec![255; 200 * 100 * 4]).expect("img");
         let recorded = Arc::new(Mutex::new(Vec::new()));
         let env = FrameEnv::default();
-        let mut services = Services::new();
-        let mut tree = Tree::new();
+        let mut ui = StandaloneUi::new();
 
         let cases = [
             // Finite width, unbounded height -> scales down preserving 2:1 aspect ratio.
@@ -856,9 +851,9 @@ mod tests {
                 recorded: Arc::clone(&recorded),
                 child: Image::new(data.clone()).fit(fit),
             };
-            tree.update(&host, env, &mut services);
-            let _ = poll::poll(&mut tree, env, &mut services);
-            layout::layout(&mut tree, Bounds::xy(100.0, 100.0), env, &mut services);
+            ui.update(&host, env);
+            let _ = ui.poll(env);
+            ui.layout(Bounds::xy(100.0, 100.0), env);
             let m = recorded.lock().expect("lock")[0];
             assert_eq!(m.min, Bounds::xy(0.0, 0.0));
             assert_eq!(m.preferred, expected_pref);
@@ -950,8 +945,7 @@ mod tests {
 
         let layouts = Arc::new(Mutex::new(0));
         let env = FrameEnv::default();
-        let mut services = Services::new();
-        let mut tree = Tree::new();
+        let mut ui = StandaloneUi::new();
         let bounds = Bounds::xy(100.0, 50.0);
 
         let wrap = |child: Image| LayoutSpy {
@@ -959,10 +953,10 @@ mod tests {
             child,
         };
 
-        tree.update(&wrap(v.clone()), env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, bounds, env, &mut services);
-        let scene0 = render::render(&mut tree, env, &mut services).expect("render 0");
+        ui.update(&wrap(v.clone()), env);
+        let _ = ui.poll(env);
+        ui.layout(bounds, env);
+        let scene0 = ui.render(env).expect("render 0");
         assert_eq!(*layouts.lock().expect("lock"), 1);
         let tex0 = scene0.phases[0].objects[0].texture;
         assert_eq!(
@@ -976,21 +970,16 @@ mod tests {
         );
 
         // Unchanged -> no layout invalidation and managed TextureId stays stable.
-        tree.update(&wrap(v), env, &mut services);
-        layout::layout(&mut tree, bounds, env, &mut services);
-        let scene_unchanged =
-            render::render(&mut tree, env, &mut services).expect("render unchanged");
+        ui.update(&wrap(v), env);
+        ui.layout(bounds, env);
+        let scene_unchanged = ui.render(env).expect("render unchanged");
         assert_eq!(*layouts.lock().expect("lock"), 1);
         assert_eq!(scene_unchanged.phases[0].objects[0].texture, tex0);
 
         // Same-size ImageData swap -> Dirty::RENDER only (no layout re-run, managed TextureId changes).
-        tree.update(
-            &wrap(Image::new(d1_same_size.clone()).key(5)),
-            env,
-            &mut services,
-        );
-        layout::layout(&mut tree, bounds, env, &mut services);
-        let scene1 = render::render(&mut tree, env, &mut services).expect("render 1");
+        ui.update(&wrap(Image::new(d1_same_size.clone()).key(5)), env);
+        ui.layout(bounds, env);
+        let scene1 = ui.render(env).expect("render 1");
         assert_eq!(*layouts.lock().expect("lock"), 1);
         let tex1 = scene1.phases[0].objects[0].texture;
         assert_ne!(tex1, tex0);
@@ -1005,7 +994,7 @@ mod tests {
         );
 
         // Alignment and opacity changes -> Dirty::RENDER only.
-        tree.update(
+        ui.update(
             &wrap(
                 Image::new(d1_same_size.clone())
                     .alignment(Alignment::TOP_LEFT)
@@ -1013,15 +1002,14 @@ mod tests {
                     .key(5),
             ),
             env,
-            &mut services,
         );
-        layout::layout(&mut tree, bounds, env, &mut services);
-        let scene2 = render::render(&mut tree, env, &mut services).expect("render 2");
+        ui.layout(bounds, env);
+        let scene2 = ui.render(env).expect("render 2");
         assert_eq!(*layouts.lock().expect("lock"), 1);
         assert_eq!(scene2.phases[0].objects[0].opacity, 0.5);
 
         // Fit change -> Dirty::LAYOUT | Dirty::RENDER.
-        tree.update(
+        ui.update(
             &wrap(
                 Image::new(d1_same_size)
                     .fit(ContentFit::Cover)
@@ -1030,13 +1018,12 @@ mod tests {
                     .key(5),
             ),
             env,
-            &mut services,
         );
-        layout::layout(&mut tree, bounds, env, &mut services);
+        ui.layout(bounds, env);
         assert_eq!(*layouts.lock().expect("lock"), 2);
 
         // Size change -> Dirty::LAYOUT | Dirty::RENDER, updated TextureId & [20, 10] descriptor.
-        tree.update(
+        ui.update(
             &wrap(
                 Image::new(d2_diff_size)
                     .fit(ContentFit::Cover)
@@ -1045,10 +1032,9 @@ mod tests {
                     .key(5),
             ),
             env,
-            &mut services,
         );
-        layout::layout(&mut tree, bounds, env, &mut services);
-        let scene3 = render::render(&mut tree, env, &mut services).expect("render 3");
+        ui.layout(bounds, env);
+        let scene3 = ui.render(env).expect("render 3");
         assert_eq!(*layouts.lock().expect("lock"), 3);
         let tex3 = scene3.phases[0].objects[0].texture;
         assert_ne!(tex3, tex1);

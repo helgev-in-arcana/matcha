@@ -6,15 +6,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use gpu_utils::gpu::{Gpu, GpuDescriptor};
+use matcha_better_tree::StandaloneUi;
 use matcha_better_tree::app::App;
 use matcha_better_tree::app::model::ModelContext;
 use matcha_better_tree::component::{Component, ComponentPod, EventSender};
 use matcha_better_tree::context::Context;
 use matcha_better_tree::env::FrameEnv;
 use matcha_better_tree::metrics::Bounds;
-use matcha_better_tree::pass::{input, layout, poll, render};
-use matcha_better_tree::services::Services;
-use matcha_better_tree::tree::Tree;
 use matcha_better_tree::widget::{
     CursorIcon, DeviceEvent, Dirty, FocusPolicy, FocusReason, HitPolicy, InputEffect, Mask,
     MouseRay, Presence, Propagation, View,
@@ -32,24 +30,17 @@ use matcha_window::headless_interface::{HeadlessEventLoop, HeadlessEventLoopProx
 use plain_renderer::{PlacementMode, PlainRenderer, PlainTarget};
 use render_interface::TextureRegion;
 
-fn setup_tree<V: View>(view: &V, bounds: Bounds) -> (Tree, Services, FrameEnv) {
+fn setup_ui<V: View>(view: &V, bounds: Bounds) -> (StandaloneUi, FrameEnv) {
     let env = FrameEnv::default();
-    let mut services = Services::new();
-    let mut tree = Tree::new();
-    tree.update(view, env, &mut services);
-    let _ = poll::poll(&mut tree, env, &mut services);
-    layout::layout(&mut tree, bounds, env, &mut services);
-    let _ = input::sync_input_state(&mut tree, env, &mut services);
-    (tree, services, env)
+    let mut ui = StandaloneUi::new();
+    ui.update(view, env);
+    let _ = ui.poll(env);
+    ui.layout(bounds, env);
+    let _ = ui.sync_input_state(env);
+    (ui, env)
 }
 
-fn move_mouse(
-    device: &mut DeviceEventState,
-    tree: &mut Tree,
-    pos: [f32; 2],
-    env: FrameEnv,
-    services: &mut Services,
-) {
+fn move_mouse(device: &mut DeviceEventState, ui: &mut StandaloneUi, pos: [f32; 2], env: FrameEnv) {
     let ev = device
         .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
             dragging_from_primary: None,
@@ -58,15 +49,14 @@ fn move_mouse(
             event: Some(MouseInput::Moved { position: pos }),
         }))
         .expect("mouse move event");
-    let _ = input::input(tree, &ev, env, services);
+    let _ = ui.input(&ev, env);
 }
 
 fn press_mouse(
     device: &mut DeviceEventState,
-    tree: &mut Tree,
+    ui: &mut StandaloneUi,
     button: PhysicalMouseButton,
     env: FrameEnv,
-    services: &mut Services,
 ) {
     let ev = device
         .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
@@ -79,15 +69,14 @@ fn press_mouse(
             }),
         }))
         .expect("mouse press event");
-    let _ = input::input(tree, &ev, env, services);
+    let _ = ui.input(&ev, env);
 }
 
 fn release_mouse(
     device: &mut DeviceEventState,
-    tree: &mut Tree,
+    ui: &mut StandaloneUi,
     button: PhysicalMouseButton,
     env: FrameEnv,
-    services: &mut Services,
 ) {
     let ev = device
         .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
@@ -100,18 +89,17 @@ fn release_mouse(
             }),
         }))
         .expect("mouse release event");
-    let _ = input::input(tree, &ev, env, services);
+    let _ = ui.input(&ev, env);
 }
 
 fn dispatch_wheel(
     device: &mut DeviceEventState,
-    tree: &mut Tree,
+    ui: &mut StandaloneUi,
     pos: [f32; 2],
     delta: ScrollDelta,
     env: FrameEnv,
-    services: &mut Services,
 ) -> matcha_better_tree::widget::InputEffect {
-    move_mouse(device, tree, pos, env, services);
+    move_mouse(device, ui, pos, env);
     let ev = device
         .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
             dragging_from_primary: None,
@@ -120,7 +108,7 @@ fn dispatch_wheel(
             event: Some(MouseInput::ScrollRaw { delta }),
         }))
         .expect("wheel event");
-    input::input(tree, &ev, env, services)
+    ui.input(&ev, env)
 }
 
 struct KeySpec {
@@ -133,10 +121,9 @@ struct KeySpec {
 
 fn dispatch_key(
     device: &mut DeviceEventState,
-    tree: &mut Tree,
+    ui: &mut StandaloneUi,
     spec: KeySpec,
     env: FrameEnv,
-    services: &mut Services,
 ) -> matcha_better_tree::widget::InputEffect {
     let _ = device.process(DeviceEvent::stateless(DeviceEventData::ModifiersChanged(
         spec.modifiers,
@@ -152,7 +139,7 @@ fn dispatch_key(
             snapshot: KeyboardState::new(),
         })))
         .expect("keyboard event");
-    input::input(tree, &ev, env, services)
+    ui.input(&ev, env)
 }
 
 fn create_noop_device_and_queue() -> (wgpu::Device, wgpu::Queue) {
@@ -236,8 +223,8 @@ fn prelude_postfix_chaining_surface_clip_and_single_sized_box() {
         .child(single_click.sized_px(40.0, 20.0))
         .child(button);
 
-    let (mut tree, mut services, env) = setup_tree(&root, Bounds::xy(200.0, 120.0));
-    let scene = render::render(&mut tree, env, &mut services).expect("render succeeds");
+    let (mut ui, env) = setup_ui(&root, Bounds::xy(200.0, 120.0));
+    let scene = ui.render(env).expect("render succeeds");
     assert!(!scene.phases[0].objects.is_empty());
     assert!(
         scene.pixel_masks.len() >= 2,
@@ -246,41 +233,17 @@ fn prelude_postfix_chaining_surface_clip_and_single_sized_box() {
 
     let mut device = DeviceEventState::default();
     // Click inside the top `single_click` widget (40x20 at top-left of column).
-    move_mouse(&mut device, &mut tree, [15.0, 10.0], env, &mut services);
-    press_mouse(
-        &mut device,
-        &mut tree,
-        PhysicalMouseButton::Left,
-        env,
-        &mut services,
-    );
-    release_mouse(
-        &mut device,
-        &mut tree,
-        PhysicalMouseButton::Left,
-        env,
-        &mut services,
-    );
+    move_mouse(&mut device, &mut ui, [15.0, 10.0], env);
+    press_mouse(&mut device, &mut ui, PhysicalMouseButton::Left, env);
+    release_mouse(&mut device, &mut ui, PhysicalMouseButton::Left, env);
     assert_eq!(clicks.lock().expect("clicks lock").len(), 1);
 
     // Hover and click inside the centered 100x40 button inside the remaining 200x100 slot:
     // x in [50, 150], y in [20 + 30, 20 + 70] = [50, 90].
-    move_mouse(&mut device, &mut tree, [100.0, 70.0], env, &mut services);
-    assert_eq!(services.cursor_icon(), CursorIcon::Grab);
-    press_mouse(
-        &mut device,
-        &mut tree,
-        PhysicalMouseButton::Left,
-        env,
-        &mut services,
-    );
-    release_mouse(
-        &mut device,
-        &mut tree,
-        PhysicalMouseButton::Left,
-        env,
-        &mut services,
-    );
+    move_mouse(&mut device, &mut ui, [100.0, 70.0], env);
+    assert_eq!(ui.cursor_icon(), CursorIcon::Grab);
+    press_mouse(&mut device, &mut ui, PhysicalMouseButton::Left, env);
+    release_mouse(&mut device, &mut ui, PhysicalMouseButton::Left, env);
     assert_eq!(*button_clicks.lock().expect("clicks lock"), 1);
     assert!(
         button_hovers
@@ -351,25 +314,13 @@ fn timeline_clip_stack_drag_click_and_inner_mute_button() {
     };
 
     let root_bounds = Bounds::xy(400.0, 100.0);
-    let (mut tree, mut services, env) = setup_tree(&make_timeline(20.0), root_bounds);
+    let (mut ui, env) = setup_ui(&make_timeline(20.0), root_bounds);
     let mut device = DeviceEventState::default();
 
     // (a) Clicking inner mute button (world rect [20 + 130, 10 + 12] .. [174, 46]) fires ONLY mute.
-    move_mouse(&mut device, &mut tree, [160.0, 30.0], env, &mut services);
-    press_mouse(
-        &mut device,
-        &mut tree,
-        PhysicalMouseButton::Left,
-        env,
-        &mut services,
-    );
-    release_mouse(
-        &mut device,
-        &mut tree,
-        PhysicalMouseButton::Left,
-        env,
-        &mut services,
-    );
+    move_mouse(&mut device, &mut ui, [160.0, 30.0], env);
+    press_mouse(&mut device, &mut ui, PhysicalMouseButton::Left, env);
+    release_mouse(&mut device, &mut ui, PhysicalMouseButton::Left, env);
     {
         let g = log.lock().expect("log lock");
         assert_eq!(g.mute_clicks, 1);
@@ -381,23 +332,11 @@ fn timeline_clip_stack_drag_click_and_inner_mute_button() {
     }
 
     // (b) <4px movement click on clip body (world [50, 30]) fires ONLY clip select and zero drag.
-    move_mouse(&mut device, &mut tree, [50.0, 30.0], env, &mut services);
-    assert_eq!(services.cursor_icon(), CursorIcon::Grab);
-    press_mouse(
-        &mut device,
-        &mut tree,
-        PhysicalMouseButton::Left,
-        env,
-        &mut services,
-    );
-    move_mouse(&mut device, &mut tree, [52.5, 31.0], env, &mut services);
-    release_mouse(
-        &mut device,
-        &mut tree,
-        PhysicalMouseButton::Left,
-        env,
-        &mut services,
-    );
+    move_mouse(&mut device, &mut ui, [50.0, 30.0], env);
+    assert_eq!(ui.cursor_icon(), CursorIcon::Grab);
+    press_mouse(&mut device, &mut ui, PhysicalMouseButton::Left, env);
+    move_mouse(&mut device, &mut ui, [52.5, 31.0], env);
+    release_mouse(&mut device, &mut ui, PhysicalMouseButton::Left, env);
     {
         let g = log.lock().expect("log lock");
         assert_eq!(g.mute_clicks, 1);
@@ -410,47 +349,35 @@ fn timeline_clip_stack_drag_click_and_inner_mute_button() {
 
     // (c) >=4px drag upgrades Pending -> Exclusive, cancels outer ClickArea via CaptureLost,
     // and delivers oscillation-free deltas while the clip translates on every move!
-    move_mouse(&mut device, &mut tree, [60.0, 30.0], env, &mut services);
-    press_mouse(
-        &mut device,
-        &mut tree,
-        PhysicalMouseButton::Left,
-        env,
-        &mut services,
-    );
+    move_mouse(&mut device, &mut ui, [60.0, 30.0], env);
+    press_mouse(&mut device, &mut ui, PhysicalMouseButton::Left, env);
     // Below threshold (+2px): still Pending.
-    move_mouse(&mut device, &mut tree, [62.0, 30.0], env, &mut services);
+    move_mouse(&mut device, &mut ui, [62.0, 30.0], env);
     assert!(log.lock().expect("log lock").drag_starts.is_empty());
 
     // Cross threshold (+10px from 60 -> 70): upgrades to Exclusive, fires start + first move.
-    move_mouse(&mut device, &mut tree, [70.0, 30.0], env, &mut services);
-    assert_eq!(services.cursor_icon(), CursorIcon::Grabbing);
+    move_mouse(&mut device, &mut ui, [70.0, 30.0], env);
+    assert_eq!(ui.cursor_icon(), CursorIcon::Grabbing);
     let x_after_1 = *clip_x.lock().expect("clip_x lock");
     assert!((x_after_1 - 30.0).abs() < 1e-3, "clip moved to {x_after_1}");
 
     // Apply clip translation in layout, then continue dragging (+15px -> 85).
-    tree.update(&make_timeline(x_after_1), env, &mut services);
-    layout::layout(&mut tree, root_bounds, env, &mut services);
-    move_mouse(&mut device, &mut tree, [85.0, 30.0], env, &mut services);
+    ui.update(&make_timeline(x_after_1), env);
+    ui.layout(root_bounds, env);
+    move_mouse(&mut device, &mut ui, [85.0, 30.0], env);
     let x_after_2 = *clip_x.lock().expect("clip_x lock");
     assert!((x_after_2 - 45.0).abs() < 1e-3, "clip moved to {x_after_2}");
 
     // Apply second clip translation, then drag +5px -> 90, translate again, and release.
-    tree.update(&make_timeline(x_after_2), env, &mut services);
-    layout::layout(&mut tree, root_bounds, env, &mut services);
-    move_mouse(&mut device, &mut tree, [90.0, 30.0], env, &mut services);
+    ui.update(&make_timeline(x_after_2), env);
+    ui.layout(root_bounds, env);
+    move_mouse(&mut device, &mut ui, [90.0, 30.0], env);
     let x_after_3 = *clip_x.lock().expect("clip_x lock");
     assert!((x_after_3 - 50.0).abs() < 1e-3, "clip moved to {x_after_3}");
 
-    tree.update(&make_timeline(x_after_3), env, &mut services);
-    layout::layout(&mut tree, root_bounds, env, &mut services);
-    release_mouse(
-        &mut device,
-        &mut tree,
-        PhysicalMouseButton::Left,
-        env,
-        &mut services,
-    );
+    ui.update(&make_timeline(x_after_3), env);
+    ui.layout(root_bounds, env);
+    release_mouse(&mut device, &mut ui, PhysicalMouseButton::Left, env);
 
     let g = log.lock().expect("log lock");
     assert_eq!(g.mute_clicks, 1);
@@ -511,57 +438,21 @@ fn click_and_drag_edge_cases_non_target_button_disabled_and_capture_lost() {
     };
 
     let bounds = Bounds::xy(100.0, 60.0);
-    let (mut tree, mut services, env) = setup_tree(&make_btn(false), bounds);
+    let (mut ui, env) = setup_ui(&make_btn(false), bounds);
     let mut device = DeviceEventState::default();
 
-    move_mouse(&mut device, &mut tree, [40.0, 30.0], env, &mut services);
-    press_mouse(
-        &mut device,
-        &mut tree,
-        PhysicalMouseButton::Left,
-        env,
-        &mut services,
-    );
+    move_mouse(&mut device, &mut ui, [40.0, 30.0], env);
+    press_mouse(&mut device, &mut ui, PhysicalMouseButton::Left, env);
     // Secondary (non-target) press & release while Primary is held must NOT drop Primary lease.
-    press_mouse(
-        &mut device,
-        &mut tree,
-        PhysicalMouseButton::Right,
-        env,
-        &mut services,
-    );
-    release_mouse(
-        &mut device,
-        &mut tree,
-        PhysicalMouseButton::Right,
-        env,
-        &mut services,
-    );
-    release_mouse(
-        &mut device,
-        &mut tree,
-        PhysicalMouseButton::Left,
-        env,
-        &mut services,
-    );
+    press_mouse(&mut device, &mut ui, PhysicalMouseButton::Right, env);
+    release_mouse(&mut device, &mut ui, PhysicalMouseButton::Right, env);
+    release_mouse(&mut device, &mut ui, PhysicalMouseButton::Left, env);
     assert_eq!(*click_count.lock().expect("click lock"), 1);
 
     // disabled: false -> true mid-press must cancel without firing on_click.
-    press_mouse(
-        &mut device,
-        &mut tree,
-        PhysicalMouseButton::Left,
-        env,
-        &mut services,
-    );
-    tree.update(&make_btn(true), env, &mut services);
-    release_mouse(
-        &mut device,
-        &mut tree,
-        PhysicalMouseButton::Left,
-        env,
-        &mut services,
-    );
+    press_mouse(&mut device, &mut ui, PhysicalMouseButton::Left, env);
+    ui.update(&make_btn(true), env);
+    release_mouse(&mut device, &mut ui, PhysicalMouseButton::Left, env);
     assert_eq!(*click_count.lock().expect("click lock"), 1);
 
     // 2. DragArea: CaptureLost cancels active Dragging and fires on_drag_cancel (never on_drag_end).
@@ -577,39 +468,25 @@ fn click_and_drag_edge_cases_non_target_button_disabled_and_capture_lost() {
         .on_drag_cancel(move |ev| cancels_cb.lock().expect("cancels lock").push(ev))
         .on_drag_end(move |ev| ends_cb.lock().expect("ends lock").push(ev));
 
-    let (mut drag_tree, mut drag_services, drag_env) = setup_tree(&drag_view, bounds);
+    let (mut drag_ui, drag_env) = setup_ui(&drag_view, bounds);
     let mut drag_dev = DeviceEventState::default();
 
-    move_mouse(
-        &mut drag_dev,
-        &mut drag_tree,
-        [10.0, 10.0],
-        drag_env,
-        &mut drag_services,
-    );
+    move_mouse(&mut drag_dev, &mut drag_ui, [10.0, 10.0], drag_env);
     press_mouse(
         &mut drag_dev,
-        &mut drag_tree,
+        &mut drag_ui,
         PhysicalMouseButton::Left,
         drag_env,
-        &mut drag_services,
     );
-    move_mouse(
-        &mut drag_dev,
-        &mut drag_tree,
-        [30.0, 20.0],
-        drag_env,
-        &mut drag_services,
-    );
+    move_mouse(&mut drag_dev, &mut drag_ui, [30.0, 20.0], drag_env);
     // Window focus loss triggers CaptureLost on the active drag holder.
-    let _ = input::window_focus_lost(&mut drag_tree, drag_env, &mut drag_services);
-    let _ = input::window_focus_gained(&mut drag_tree, drag_env, &mut drag_services);
+    let _ = drag_ui.window_focus(false, drag_env);
+    let _ = drag_ui.window_focus(true, drag_env);
     release_mouse(
         &mut drag_dev,
-        &mut drag_tree,
+        &mut drag_ui,
         PhysicalMouseButton::Left,
         drag_env,
-        &mut drag_services,
     );
 
     let cancel_list = cancels.lock().expect("cancels lock");
@@ -663,7 +540,7 @@ fn nested_scroll_views_shared_state_reentrant_callback_and_plain_renderer() {
     };
 
     let viewport = Bounds::xy(120.0, 120.0);
-    let (mut tree, mut services, env) = setup_tree(&make_nested(), viewport);
+    let (mut ui, env) = setup_ui(&make_nested(), viewport);
     let mut device = DeviceEventState::default();
 
     // Inner max_offset = 200 - 100 = 100; outer max_offset = 360 - 120 = 240.
@@ -679,26 +556,24 @@ fn nested_scroll_views_shared_state_reentrant_callback_and_plain_renderer() {
     // Scroll down by 40px over inner viewport -> inner consumes it, outer stays at 0.
     let eff1 = dispatch_wheel(
         &mut device,
-        &mut tree,
+        &mut ui,
         [40.0, 40.0],
         ScrollDelta::PixelDelta([0.0, -40.0]),
         env,
-        &mut services,
     );
     assert_eq!(eff1.propagation, Propagation::Stop);
     assert_eq!(inner_state.offset(), ScrollOffset::new(0.0, 40.0));
     assert_eq!(outer_state.offset(), ScrollOffset::ZERO);
-    layout::layout(&mut tree, viewport, env, &mut services);
+    ui.layout(viewport, env);
 
     // Enable reentrant `set_offset(100.0)` inside `on_scroll` on the next scroll event!
     *reentrant_snap_to_bottom.lock().expect("snap lock") = true;
     let eff2 = dispatch_wheel(
         &mut device,
-        &mut tree,
+        &mut ui,
         [40.0, 40.0],
         ScrollDelta::PixelDelta([0.0, -10.0]),
         env,
-        &mut services,
     );
     assert_eq!(eff2.propagation, Propagation::Stop);
     // Callback observed 50.0, then reentrantly snapped inner_state to 100.0 without deadlocking!
@@ -708,16 +583,15 @@ fn nested_scroll_views_shared_state_reentrant_callback_and_plain_renderer() {
     );
     assert_eq!(inner_state.offset(), ScrollOffset::new(0.0, 100.0));
     *reentrant_snap_to_bottom.lock().expect("snap lock") = false;
-    layout::layout(&mut tree, viewport, env, &mut services);
+    ui.layout(viewport, env);
 
     // Inner is now at bottom edge (100.0): scrolling down further propagates to outer!
     let eff3 = dispatch_wheel(
         &mut device,
-        &mut tree,
+        &mut ui,
         [40.0, 40.0],
         ScrollDelta::PixelDelta([0.0, -35.0]),
         env,
-        &mut services,
     );
     assert_eq!(eff3.propagation, Propagation::Stop);
     assert_eq!(inner_state.offset(), ScrollOffset::new(0.0, 100.0));
@@ -725,15 +599,15 @@ fn nested_scroll_views_shared_state_reentrant_callback_and_plain_renderer() {
 
     // External ScrollState update via `poll` marks Dirty::LAYOUT without needing `tree.update`.
     outer_state.scroll_by(0.0, 25.0);
-    let poll_summary = poll::poll(&mut tree, env, &mut services);
+    let poll_summary = ui.poll(env);
     assert!(poll_summary.dirty.contains(Dirty::LAYOUT));
-    layout::layout(&mut tree, viewport, env, &mut services);
+    ui.layout(viewport, env);
     assert_eq!(outer_state.offset(), ScrollOffset::new(0.0, 60.0));
 
     // External ScrollState update before `tree.update` is also picked up cleanly.
     inner_state.set_offset(ScrollOffset::new(0.0, 20.0));
-    tree.update(&make_nested(), env, &mut services);
-    layout::layout(&mut tree, viewport, env, &mut services);
+    ui.update(&make_nested(), env);
+    ui.layout(viewport, env);
     assert_eq!(inner_state.offset(), ScrollOffset::new(0.0, 20.0));
 
     // 2. Controlled (Always) vs Uncontrolled (Init) verification.
@@ -744,16 +618,14 @@ fn nested_scroll_views_shared_state_reentrant_callback_and_plain_renderer() {
         .scroll_vertical()
         .offset(ScrollOffset::new(0.0, 25.0))
         .on_scroll(move |m| proposed_cb.lock().expect("proposed lock").push(m.offset));
-    let (mut ctrl_tree, mut ctrl_services, ctrl_env) =
-        setup_tree(&controlled, Bounds::xy(80.0, 100.0));
+    let (mut ctrl_ui, ctrl_env) = setup_ui(&controlled, Bounds::xy(80.0, 100.0));
     let mut ctrl_dev = DeviceEventState::default();
     let ctrl_eff = dispatch_wheel(
         &mut ctrl_dev,
-        &mut ctrl_tree,
+        &mut ctrl_ui,
         [20.0, 20.0],
         ScrollDelta::PixelDelta([0.0, -30.0]),
         ctrl_env,
-        &mut ctrl_services,
     );
     assert_eq!(ctrl_eff.propagation, Propagation::Stop);
     assert_eq!(ctrl_eff.dirty, Dirty::empty());
@@ -771,27 +643,24 @@ fn nested_scroll_views_shared_state_reentrant_callback_and_plain_renderer() {
             .initial_offset(ScrollOffset::new(0.0, 10.0))
             .on_scroll(move |m| il.lock().expect("init lock").push(m.offset))
     };
-    let (mut init_tree, mut init_services, init_env) =
-        setup_tree(&make_uncontrolled(), Bounds::xy(80.0, 100.0));
+    let (mut init_ui, init_env) = setup_ui(&make_uncontrolled(), Bounds::xy(80.0, 100.0));
     let mut init_dev = DeviceEventState::default();
     let _ = dispatch_wheel(
         &mut init_dev,
-        &mut init_tree,
+        &mut init_ui,
         [20.0, 20.0],
         ScrollDelta::PixelDelta([0.0, -20.0]),
         init_env,
-        &mut init_services,
     );
     // Rebuilding view with same `initial_offset(10.0)` preserves scrolled offset (30.0).
-    init_tree.update(&make_uncontrolled(), init_env, &mut init_services);
-    layout::layout(&mut init_tree, Bounds::xy(80.0, 100.0), init_env, &mut init_services);
+    init_ui.update(&make_uncontrolled(), init_env);
+    init_ui.layout(Bounds::xy(80.0, 100.0), init_env);
     let _ = dispatch_wheel(
         &mut init_dev,
-        &mut init_tree,
+        &mut init_ui,
         [20.0, 20.0],
         ScrollDelta::PixelDelta([0.0, -15.0]),
         init_env,
-        &mut init_services,
     );
     assert_eq!(
         *init_log.lock().expect("init lock"),
@@ -799,7 +668,7 @@ fn nested_scroll_views_shared_state_reentrant_callback_and_plain_renderer() {
     );
 
     // 3. End-to-end PlainRenderer::render on normal nested ScrollViews AND zero-area ScrollView.
-    let normal_scene = render::render(&mut tree, env, &mut services).expect("normal scroll render");
+    let normal_scene = ui.render(env).expect("normal scroll render");
     assert!(
         normal_scene.pixel_masks.len() >= 2,
         "expected nested ScrollView clip masks, got {}",
@@ -810,10 +679,8 @@ fn nested_scroll_views_shared_state_reentrant_callback_and_plain_renderer() {
     let zero_area_view = Graphic::new(ShapeStyle::rect().fill(Color::WHITE))
         .sized_px(80.0, 200.0)
         .scroll_vertical();
-    let (mut zero_tree, mut zero_services, zero_env) =
-        setup_tree(&zero_area_view, Bounds::xy(0.0, 0.0));
-    let zero_scene = render::render(&mut zero_tree, zero_env, &mut zero_services)
-        .expect("zero-area scroll render");
+    let (mut zero_ui, zero_env) = setup_ui(&zero_area_view, Bounds::xy(0.0, 0.0));
+    let zero_scene = zero_ui.render(zero_env).expect("zero-area scroll render");
     assert_eq!(
         zero_scene.pixel_masks.len(),
         1,
@@ -908,13 +775,13 @@ fn key_area_preview_shortcut_tab_traversal_and_click_area_keyboard_activation() 
             }
         });
 
-    let (mut tree, mut services, env) = setup_tree(&root, Bounds::xy(200.0, 60.0));
+    let (mut ui, env) = setup_ui(&root, Bounds::xy(200.0, 60.0));
     let mut device = DeviceEventState::default();
 
     // 1. Ctrl+K is intercepted by root KeyArea preview handler.
     let eff = dispatch_key(
         &mut device,
-        &mut tree,
+        &mut ui,
         KeySpec {
             code: Code::KeyK,
             logical_key: Key::Character("k".into()),
@@ -923,7 +790,6 @@ fn key_area_preview_shortcut_tab_traversal_and_click_area_keyboard_activation() 
             modifiers: Modifiers::CONTROL,
         },
         env,
-        &mut services,
     );
     assert_eq!(eff.propagation, Propagation::Stop);
     assert_eq!(*shortcuts.lock().expect("shortcuts lock"), 1);
@@ -931,7 +797,7 @@ fn key_area_preview_shortcut_tab_traversal_and_click_area_keyboard_activation() 
     // 2. Tab continues through KeyArea and moves focus to btn_a with Keyboard reason.
     let _ = dispatch_key(
         &mut device,
-        &mut tree,
+        &mut ui,
         KeySpec {
             code: Code::Tab,
             logical_key: Key::Named(NamedKey::Tab),
@@ -940,11 +806,10 @@ fn key_area_preview_shortcut_tab_traversal_and_click_area_keyboard_activation() 
             modifiers: Modifiers::empty(),
         },
         env,
-        &mut services,
     );
     let _ = dispatch_key(
         &mut device,
-        &mut tree,
+        &mut ui,
         KeySpec {
             code: Code::Tab,
             logical_key: Key::Named(NamedKey::Tab),
@@ -953,7 +818,6 @@ fn key_area_preview_shortcut_tab_traversal_and_click_area_keyboard_activation() 
             modifiers: Modifiers::empty(),
         },
         env,
-        &mut services,
     );
     assert_eq!(
         *btn_a_focus.lock().expect("a focus"),
@@ -964,7 +828,7 @@ fn key_area_preview_shortcut_tab_traversal_and_click_area_keyboard_activation() 
     // 3. Ctrl+K still intercepts even when focus is on descendant btn_a!
     let eff_desc = dispatch_key(
         &mut device,
-        &mut tree,
+        &mut ui,
         KeySpec {
             code: Code::KeyK,
             logical_key: Key::Character("k".into()),
@@ -973,7 +837,6 @@ fn key_area_preview_shortcut_tab_traversal_and_click_area_keyboard_activation() 
             modifiers: Modifiers::CONTROL,
         },
         env,
-        &mut services,
     );
     assert_eq!(eff_desc.propagation, Propagation::Stop);
     assert_eq!(*shortcuts.lock().expect("shortcuts lock"), 2);
@@ -981,7 +844,7 @@ fn key_area_preview_shortcut_tab_traversal_and_click_area_keyboard_activation() 
     // 4. Enter activates btn_a once; repeated Enter is suppressed.
     let _ = dispatch_key(
         &mut device,
-        &mut tree,
+        &mut ui,
         KeySpec {
             code: Code::Enter,
             logical_key: Key::Named(NamedKey::Enter),
@@ -990,11 +853,10 @@ fn key_area_preview_shortcut_tab_traversal_and_click_area_keyboard_activation() 
             modifiers: Modifiers::empty(),
         },
         env,
-        &mut services,
     );
     let _ = dispatch_key(
         &mut device,
-        &mut tree,
+        &mut ui,
         KeySpec {
             code: Code::Enter,
             logical_key: Key::Named(NamedKey::Enter),
@@ -1003,11 +865,10 @@ fn key_area_preview_shortcut_tab_traversal_and_click_area_keyboard_activation() 
             modifiers: Modifiers::empty(),
         },
         env,
-        &mut services,
     );
     let _ = dispatch_key(
         &mut device,
-        &mut tree,
+        &mut ui,
         KeySpec {
             code: Code::Enter,
             logical_key: Key::Named(NamedKey::Enter),
@@ -1016,7 +877,6 @@ fn key_area_preview_shortcut_tab_traversal_and_click_area_keyboard_activation() 
             modifiers: Modifiers::empty(),
         },
         env,
-        &mut services,
     );
     assert_eq!(btn_a_clicks.lock().expect("a clicks").len(), 1);
     assert_eq!(btn_a_clicks.lock().expect("a clicks")[0].position, None);
@@ -1024,7 +884,7 @@ fn key_area_preview_shortcut_tab_traversal_and_click_area_keyboard_activation() 
     // 5. Space press + repeat + release activates btn_a on release.
     let _ = dispatch_key(
         &mut device,
-        &mut tree,
+        &mut ui,
         KeySpec {
             code: Code::Space,
             logical_key: Key::Character(" ".into()),
@@ -1033,11 +893,10 @@ fn key_area_preview_shortcut_tab_traversal_and_click_area_keyboard_activation() 
             modifiers: Modifiers::empty(),
         },
         env,
-        &mut services,
     );
     let repeat_eff = dispatch_key(
         &mut device,
-        &mut tree,
+        &mut ui,
         KeySpec {
             code: Code::Space,
             logical_key: Key::Character(" ".into()),
@@ -1046,13 +905,12 @@ fn key_area_preview_shortcut_tab_traversal_and_click_area_keyboard_activation() 
             modifiers: Modifiers::empty(),
         },
         env,
-        &mut services,
     );
     assert_eq!(repeat_eff.propagation, Propagation::Stop);
     assert_eq!(btn_a_clicks.lock().expect("a clicks").len(), 1);
     let _ = dispatch_key(
         &mut device,
-        &mut tree,
+        &mut ui,
         KeySpec {
             code: Code::Space,
             logical_key: Key::Character(" ".into()),
@@ -1061,14 +919,13 @@ fn key_area_preview_shortcut_tab_traversal_and_click_area_keyboard_activation() 
             modifiers: Modifiers::empty(),
         },
         env,
-        &mut services,
     );
     assert_eq!(btn_a_clicks.lock().expect("a clicks").len(), 2);
 
     // 6. Space press on btn_a, then Tab moves focus to btn_b, then Space release cancels btn_a!
     let _ = dispatch_key(
         &mut device,
-        &mut tree,
+        &mut ui,
         KeySpec {
             code: Code::Space,
             logical_key: Key::Character(" ".into()),
@@ -1077,11 +934,10 @@ fn key_area_preview_shortcut_tab_traversal_and_click_area_keyboard_activation() 
             modifiers: Modifiers::empty(),
         },
         env,
-        &mut services,
     );
     let _ = dispatch_key(
         &mut device,
-        &mut tree,
+        &mut ui,
         KeySpec {
             code: Code::Tab,
             logical_key: Key::Named(NamedKey::Tab),
@@ -1090,11 +946,10 @@ fn key_area_preview_shortcut_tab_traversal_and_click_area_keyboard_activation() 
             modifiers: Modifiers::empty(),
         },
         env,
-        &mut services,
     );
     let _ = dispatch_key(
         &mut device,
-        &mut tree,
+        &mut ui,
         KeySpec {
             code: Code::Tab,
             logical_key: Key::Named(NamedKey::Tab),
@@ -1103,11 +958,10 @@ fn key_area_preview_shortcut_tab_traversal_and_click_area_keyboard_activation() 
             modifiers: Modifiers::empty(),
         },
         env,
-        &mut services,
     );
     let _ = dispatch_key(
         &mut device,
-        &mut tree,
+        &mut ui,
         KeySpec {
             code: Code::Space,
             logical_key: Key::Character(" ".into()),
@@ -1116,7 +970,6 @@ fn key_area_preview_shortcut_tab_traversal_and_click_area_keyboard_activation() 
             modifiers: Modifiers::empty(),
         },
         env,
-        &mut services,
     );
     assert_eq!(
         btn_a_clicks.lock().expect("a clicks").len(),
@@ -1132,7 +985,7 @@ fn key_area_preview_shortcut_tab_traversal_and_click_area_keyboard_activation() 
     // 7. Enter now activates btn_b.
     let _ = dispatch_key(
         &mut device,
-        &mut tree,
+        &mut ui,
         KeySpec {
             code: Code::Enter,
             logical_key: Key::Named(NamedKey::Enter),
@@ -1141,7 +994,6 @@ fn key_area_preview_shortcut_tab_traversal_and_click_area_keyboard_activation() 
             modifiers: Modifiers::empty(),
         },
         env,
-        &mut services,
     );
     assert_eq!(btn_b_clicks.lock().expect("b clicks").len(), 1);
 }
@@ -1265,10 +1117,9 @@ fn event_sender_ext_wired_into_click_and_hover_inside_component_pod() {
 
 fn move_mouse_eff(
     device: &mut DeviceEventState,
-    tree: &mut Tree,
+    ui: &mut StandaloneUi,
     pos: [f32; 2],
     env: FrameEnv,
-    services: &mut Services,
 ) -> InputEffect {
     let ev = device
         .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
@@ -1278,15 +1129,14 @@ fn move_mouse_eff(
             event: Some(MouseInput::Moved { position: pos }),
         }))
         .expect("mouse move event");
-    input::input(tree, &ev, env, services)
+    ui.input(&ev, env)
 }
 
 fn press_mouse_eff(
     device: &mut DeviceEventState,
-    tree: &mut Tree,
+    ui: &mut StandaloneUi,
     button: PhysicalMouseButton,
     env: FrameEnv,
-    services: &mut Services,
 ) -> InputEffect {
     let ev = device
         .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
@@ -1299,15 +1149,14 @@ fn press_mouse_eff(
             }),
         }))
         .expect("mouse press event");
-    input::input(tree, &ev, env, services)
+    ui.input(&ev, env)
 }
 
 fn release_mouse_eff(
     device: &mut DeviceEventState,
-    tree: &mut Tree,
+    ui: &mut StandaloneUi,
     button: PhysicalMouseButton,
     env: FrameEnv,
-    services: &mut Services,
 ) -> InputEffect {
     let ev = device
         .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
@@ -1320,7 +1169,7 @@ fn release_mouse_eff(
             }),
         }))
         .expect("mouse release event");
-    input::input(tree, &ev, env, services)
+    ui.input(&ev, env)
 }
 
 /// Custom [`Visual`] delegating geometry/painting to a [`ShapeStyle`] while recording
@@ -1426,24 +1275,24 @@ fn prelude_visual_and_clip_chaining_with_hit_shape_override() {
         .on_click(move |_| *dc.lock().expect("dc lock") += 1);
 
     let bounds = Bounds::xy(100.0, 100.0);
-    let (mut tree, mut services, env) = setup_tree(&rounded_default, bounds);
-    let scene = render::render(&mut tree, env, &mut services).expect("rounded render");
+    let (mut ui, env) = setup_ui(&rounded_default, bounds);
+    let scene = ui.render(env).expect("rounded render");
     assert_eq!(scene.phases[0].objects.len(), 1);
     assert_eq!(scene.pixel_masks.len(), 1);
 
     let mut device = DeviceEventState::default();
-    move_mouse(&mut device, &mut tree, [2.0, 2.0], env, &mut services);
-    press_mouse(&mut device, &mut tree, PhysicalMouseButton::Left, env, &mut services);
-    release_mouse(&mut device, &mut tree, PhysicalMouseButton::Left, env, &mut services);
+    move_mouse(&mut device, &mut ui, [2.0, 2.0], env);
+    press_mouse(&mut device, &mut ui, PhysicalMouseButton::Left, env);
+    release_mouse(&mut device, &mut ui, PhysicalMouseButton::Left, env);
     assert_eq!(
         *default_clicks.lock().expect("dc lock"),
         0,
         "corner outside rounded(20.0) visual must fail hit_test"
     );
 
-    move_mouse(&mut device, &mut tree, [50.0, 50.0], env, &mut services);
-    press_mouse(&mut device, &mut tree, PhysicalMouseButton::Left, env, &mut services);
-    release_mouse(&mut device, &mut tree, PhysicalMouseButton::Left, env, &mut services);
+    move_mouse(&mut device, &mut ui, [50.0, 50.0], env);
+    press_mouse(&mut device, &mut ui, PhysicalMouseButton::Left, env);
+    release_mouse(&mut device, &mut ui, PhysicalMouseButton::Left, env);
     assert_eq!(*default_clicks.lock().expect("dc lock"), 1);
 
     // 3. Explicit `with_hit_shape` overrides BOTH hit_test and clip mask over `.visual(...)`:
@@ -1454,14 +1303,14 @@ fn prelude_visual_and_clip_chaining_with_hit_shape_override() {
         .visual(|_: ClickState| ShapeStyle::rounded(20.0).fill(Color::WHITE))
         .clip(true)
         .on_click(move |_| *roc.lock().expect("roc lock") += 1);
-    let (mut tree2, mut services2, env2) = setup_tree(&rect_override, bounds);
-    let scene2 = render::render(&mut tree2, env2, &mut services2).expect("override render");
+    let (mut ui2, env2) = setup_ui(&rect_override, bounds);
+    let scene2 = ui2.render(env2).expect("override render");
     assert_eq!(scene2.pixel_masks.len(), 1);
 
     let mut device2 = DeviceEventState::default();
-    move_mouse(&mut device2, &mut tree2, [2.0, 2.0], env2, &mut services2);
-    press_mouse(&mut device2, &mut tree2, PhysicalMouseButton::Left, env2, &mut services2);
-    release_mouse(&mut device2, &mut tree2, PhysicalMouseButton::Left, env2, &mut services2);
+    move_mouse(&mut device2, &mut ui2, [2.0, 2.0], env2);
+    press_mouse(&mut device2, &mut ui2, PhysicalMouseButton::Left, env2);
+    release_mouse(&mut device2, &mut ui2, PhysicalMouseButton::Left, env2);
     assert_eq!(
         *rect_override_clicks.lock().expect("roc lock"),
         1,
@@ -1480,19 +1329,19 @@ fn prelude_visual_and_clip_chaining_with_hit_shape_override() {
     )
     .visual(|_: ClickState| ShapeStyle::rect().fill(Color::WHITE))
     .clip(true);
-    let (mut tree3, mut services3, env3) = setup_tree(&circle_override, bounds);
+    let (mut ui3, env3) = setup_ui(&circle_override, bounds);
     let mut device3 = DeviceEventState::default();
-    move_mouse(&mut device3, &mut tree3, [2.0, 2.0], env3, &mut services3);
-    press_mouse(&mut device3, &mut tree3, PhysicalMouseButton::Left, env3, &mut services3);
-    release_mouse(&mut device3, &mut tree3, PhysicalMouseButton::Left, env3, &mut services3);
+    move_mouse(&mut device3, &mut ui3, [2.0, 2.0], env3);
+    press_mouse(&mut device3, &mut ui3, PhysicalMouseButton::Left, env3);
+    release_mouse(&mut device3, &mut ui3, PhysicalMouseButton::Left, env3);
     assert_eq!(
         *child_clicks.lock().expect("cc lock"),
         0,
         "explicit circle hit_shape with clip(true) must clip corner hits to child"
     );
-    move_mouse(&mut device3, &mut tree3, [50.0, 50.0], env3, &mut services3);
-    press_mouse(&mut device3, &mut tree3, PhysicalMouseButton::Left, env3, &mut services3);
-    release_mouse(&mut device3, &mut tree3, PhysicalMouseButton::Left, env3, &mut services3);
+    move_mouse(&mut device3, &mut ui3, [50.0, 50.0], env3);
+    press_mouse(&mut device3, &mut ui3, PhysicalMouseButton::Left, env3);
+    release_mouse(&mut device3, &mut ui3, PhysicalMouseButton::Left, env3);
     assert_eq!(*child_clicks.lock().expect("cc lock"), 1);
 }
 
@@ -1522,22 +1371,22 @@ fn click_area_visual_state_transitions_and_zero_component_rebuild() {
     };
 
     let bounds = Bounds::xy(200.0, 100.0);
-    let (mut tree, mut services, env) = setup_tree(&make_pair(false, 1), bounds);
-    let _ = render::render(&mut tree, env, &mut services).expect("initial render");
+    let (mut ui, env) = setup_ui(&make_pair(false, 1), bounds);
+    let _ = ui.render(env).expect("initial render");
     assert_eq!(*paints.lock().expect("paints"), vec![(ClickState::default(), 1)]);
 
     // Brand-new closure producing an `==` Visual returns Dirty::empty() (no redundant redraw).
-    tree.update(&make_pair(false, 1), env, &mut services);
-    let _ = render::render(&mut tree, env, &mut services).expect("equal update render");
+    ui.update(&make_pair(false, 1), env);
+    let _ = ui.render(env).expect("equal update render");
     assert_eq!(paints.lock().expect("paints").len(), 1);
 
     let mut device = DeviceEventState::default();
 
     // 1. Hover enter -> Dirty::RENDER; hover leave -> Dirty::RENDER (no tree.update needed!).
-    let enter_eff = move_mouse_eff(&mut device, &mut tree, [40.0, 30.0], env, &mut services);
+    let enter_eff = move_mouse_eff(&mut device, &mut ui, [40.0, 30.0], env);
     assert!(enter_eff.dirty.contains(Dirty::RENDER));
     assert!(!enter_eff.dirty.contains(Dirty::LAYOUT));
-    let _ = render::render(&mut tree, env, &mut services).expect("hover enter render");
+    let _ = ui.render(env).expect("hover enter render");
     assert_eq!(
         paints.lock().expect("paints").last().copied(),
         Some((
@@ -1549,10 +1398,10 @@ fn click_area_visual_state_transitions_and_zero_component_rebuild() {
         ))
     );
 
-    let leave_eff = move_mouse_eff(&mut device, &mut tree, [180.0, 90.0], env, &mut services);
+    let leave_eff = move_mouse_eff(&mut device, &mut ui, [180.0, 90.0], env);
     assert!(leave_eff.dirty.contains(Dirty::RENDER));
     assert!(!leave_eff.dirty.contains(Dirty::LAYOUT));
-    let _ = render::render(&mut tree, env, &mut services).expect("hover leave render");
+    let _ = ui.render(env).expect("hover leave render");
     assert_eq!(
         paints.lock().expect("paints").last().copied(),
         Some((ClickState::default(), 1))
@@ -1560,52 +1409,49 @@ fn click_area_visual_state_transitions_and_zero_component_rebuild() {
 
     // 2. Press inside -> pressed = true; drag outside -> pressed = false (Dirty::RENDER);
     //    drag back inside -> pressed = true (Dirty::RENDER); release -> pressed = false.
-    let _ = move_mouse_eff(&mut device, &mut tree, [40.0, 30.0], env, &mut services);
-    let press_eff = press_mouse_eff(
-        &mut device,
-        &mut tree,
-        PhysicalMouseButton::Left,
-        env,
-        &mut services,
-    );
+    let _ = move_mouse_eff(&mut device, &mut ui, [40.0, 30.0], env);
+    let press_eff = press_mouse_eff(&mut device, &mut ui, PhysicalMouseButton::Left, env);
     assert!(press_eff.dirty.contains(Dirty::RENDER));
-    let _ = render::render(&mut tree, env, &mut services).expect("press render");
+    let _ = ui.render(env).expect("press render");
     let st_pressed = paints.lock().expect("paints").last().copied().expect("state").0;
     assert!(st_pressed.pressed);
     assert!(st_pressed.hovered);
     assert!(st_pressed.focused);
     assert!(!st_pressed.focus_visible);
 
-    let drag_out_eff = move_mouse_eff(&mut device, &mut tree, [190.0, 90.0], env, &mut services);
+    let drag_out_eff = move_mouse_eff(&mut device, &mut ui, [190.0, 90.0], env);
     assert!(drag_out_eff.dirty.contains(Dirty::RENDER));
-    let _ = render::render(&mut tree, env, &mut services).expect("drag out render");
+    let _ = ui.render(env).expect("drag out render");
     assert!(!paints.lock().expect("paints").last().copied().expect("state").0.pressed);
 
-    let drag_in_eff = move_mouse_eff(&mut device, &mut tree, [35.0, 25.0], env, &mut services);
+    let drag_in_eff = move_mouse_eff(&mut device, &mut ui, [35.0, 25.0], env);
     assert!(drag_in_eff.dirty.contains(Dirty::RENDER));
-    let _ = render::render(&mut tree, env, &mut services).expect("drag in render");
-    assert!(paints.lock().expect("paints").last().copied().expect("state").0.pressed);
-
-    let rel_eff = release_mouse_eff(
-        &mut device,
-        &mut tree,
-        PhysicalMouseButton::Left,
-        env,
-        &mut services,
+    let _ = ui.render(env).expect("drag in render");
+    assert!(
+        paints
+            .lock()
+            .expect("paints")
+            .last()
+            .copied()
+            .expect("state")
+            .0
+            .pressed
     );
+
+    let rel_eff = release_mouse_eff(&mut device, &mut ui, PhysicalMouseButton::Left, env);
     assert!(rel_eff.dirty.contains(Dirty::RENDER));
-    let _ = render::render(&mut tree, env, &mut services).expect("release render");
+    let _ = ui.render(env).expect("release render");
     assert!(!paints.lock().expect("paints").last().copied().expect("state").0.pressed);
 
     // 3. Space press while focused -> pressed = true; focus loss (Tab to btn_b) -> pressed = false.
-    let _ = move_mouse_eff(&mut device, &mut tree, [195.0, 95.0], env, &mut services);
-    let _ = press_mouse_eff(&mut device, &mut tree, PhysicalMouseButton::Left, env, &mut services);
-    let _ = release_mouse_eff(&mut device, &mut tree, PhysicalMouseButton::Left, env, &mut services);
-    let _ = render::render(&mut tree, env, &mut services).expect("blur render");
+    let _ = move_mouse_eff(&mut device, &mut ui, [195.0, 95.0], env);
+    let _ = press_mouse_eff(&mut device, &mut ui, PhysicalMouseButton::Left, env);
+    let _ = release_mouse_eff(&mut device, &mut ui, PhysicalMouseButton::Left, env);
+    let _ = ui.render(env).expect("blur render");
 
     let tab_to_a = dispatch_key(
         &mut device,
-        &mut tree,
+        &mut ui,
         KeySpec {
             code: Code::Tab,
             logical_key: Key::Named(NamedKey::Tab),
@@ -1614,12 +1460,11 @@ fn click_area_visual_state_transitions_and_zero_component_rebuild() {
             modifiers: Modifiers::empty(),
         },
         env,
-        &mut services,
     );
     assert!(tab_to_a.dirty.contains(Dirty::RENDER));
     let _ = dispatch_key(
         &mut device,
-        &mut tree,
+        &mut ui,
         KeySpec {
             code: Code::Tab,
             logical_key: Key::Named(NamedKey::Tab),
@@ -1628,9 +1473,8 @@ fn click_area_visual_state_transitions_and_zero_component_rebuild() {
             modifiers: Modifiers::empty(),
         },
         env,
-        &mut services,
     );
-    let _ = render::render(&mut tree, env, &mut services).expect("tab focus render");
+    let _ = ui.render(env).expect("tab focus render");
     assert_eq!(
         paints.lock().expect("paints").last().copied(),
         Some((
@@ -1645,7 +1489,7 @@ fn click_area_visual_state_transitions_and_zero_component_rebuild() {
 
     let space_down = dispatch_key(
         &mut device,
-        &mut tree,
+        &mut ui,
         KeySpec {
             code: Code::Space,
             logical_key: Key::Character(" ".into()),
@@ -1654,10 +1498,9 @@ fn click_area_visual_state_transitions_and_zero_component_rebuild() {
             modifiers: Modifiers::empty(),
         },
         env,
-        &mut services,
     );
     assert!(space_down.dirty.contains(Dirty::RENDER));
-    let _ = render::render(&mut tree, env, &mut services).expect("space down render");
+    let _ = ui.render(env).expect("space down render");
     assert_eq!(
         paints.lock().expect("paints").last().copied(),
         Some((
@@ -1674,7 +1517,7 @@ fn click_area_visual_state_transitions_and_zero_component_rebuild() {
     // Tab moves focus to btn_b while Space is still held -> btn_a loses focus and clears pressed!
     let tab_to_b = dispatch_key(
         &mut device,
-        &mut tree,
+        &mut ui,
         KeySpec {
             code: Code::Tab,
             logical_key: Key::Named(NamedKey::Tab),
@@ -1683,20 +1526,19 @@ fn click_area_visual_state_transitions_and_zero_component_rebuild() {
             modifiers: Modifiers::empty(),
         },
         env,
-        &mut services,
     );
     assert!(tab_to_b.dirty.contains(Dirty::RENDER));
-    let _ = render::render(&mut tree, env, &mut services).expect("focus loss render");
+    let _ = ui.render(env).expect("focus loss render");
     assert_eq!(
         paints.lock().expect("paints").last().copied(),
         Some((ClickState::default(), 1))
     );
 
     // 4. Hover + press btn_a, then set disabled(true) -> forces all other ClickState flags to false.
-    let _ = move_mouse_eff(&mut device, &mut tree, [40.0, 30.0], env, &mut services);
-    let _ = press_mouse_eff(&mut device, &mut tree, PhysicalMouseButton::Left, env, &mut services);
-    tree.update(&make_pair(true, 1), env, &mut services);
-    let _ = render::render(&mut tree, env, &mut services).expect("disabled render");
+    let _ = move_mouse_eff(&mut device, &mut ui, [40.0, 30.0], env);
+    let _ = press_mouse_eff(&mut device, &mut ui, PhysicalMouseButton::Left, env);
+    ui.update(&make_pair(true, 1), env);
+    let _ = ui.render(env).expect("disabled render");
     assert_eq!(
         paints.lock().expect("paints").last().copied(),
         Some((
@@ -1834,8 +1676,8 @@ fn click_area_wrapping_drag_area_capture_upgrade_updates_both_visuals() {
     };
 
     let bounds = Bounds::xy(120.0, 80.0);
-    let (mut tree, mut services, env) = setup_tree(&make_view(false), bounds);
-    let _ = render::render(&mut tree, env, &mut services).expect("initial render");
+    let (mut ui, env) = setup_ui(&make_view(false), bounds);
+    let _ = ui.render(env).expect("initial render");
     assert_eq!(
         click_paints.lock().expect("cp").last().copied(),
         Some((ClickState::default(), 1))
@@ -1848,14 +1690,14 @@ fn click_area_wrapping_drag_area_capture_upgrade_updates_both_visuals() {
     let mut device = DeviceEventState::default();
 
     // 1. Hover inside -> both hovered.
-    let _ = move_mouse_eff(&mut device, &mut tree, [40.0, 40.0], env, &mut services);
-    let _ = render::render(&mut tree, env, &mut services).expect("hover render");
+    let _ = move_mouse_eff(&mut device, &mut ui, [40.0, 40.0], env);
+    let _ = ui.render(env).expect("hover render");
     assert!(click_paints.lock().expect("cp").last().expect("c").0.hovered);
     assert!(drag_paints.lock().expect("dp").last().expect("d").0.hovered);
 
     // 2. Press inside -> DragArea becomes pending, outer ClickArea becomes pressed!
-    let _ = press_mouse_eff(&mut device, &mut tree, PhysicalMouseButton::Left, env, &mut services);
-    let _ = render::render(&mut tree, env, &mut services).expect("press render");
+    let _ = press_mouse_eff(&mut device, &mut ui, PhysicalMouseButton::Left, env);
+    let _ = ui.render(env).expect("press render");
     assert!(
         click_paints.lock().expect("cp").last().expect("c").0.pressed,
         "ClickArea must show pressed while DragArea is pending"
@@ -1866,9 +1708,9 @@ fn click_area_wrapping_drag_area_capture_upgrade_updates_both_visuals() {
 
     // 3. Move past threshold (6px -> +15px): DragArea upgrades to Exclusive ->
     //    CaptureLost clears ClickArea's pressed visual AND upgrades DragArea pending -> dragging!
-    let upgrade_eff = move_mouse_eff(&mut device, &mut tree, [55.0, 40.0], env, &mut services);
+    let upgrade_eff = move_mouse_eff(&mut device, &mut ui, [55.0, 40.0], env);
     assert!(upgrade_eff.dirty.contains(Dirty::RENDER));
-    let _ = render::render(&mut tree, env, &mut services).expect("upgrade render");
+    let _ = ui.render(env).expect("upgrade render");
     assert!(
         !click_paints.lock().expect("cp").last().expect("c").0.pressed,
         "CaptureLost must clear outer ClickArea's pressed visual"
@@ -1878,8 +1720,8 @@ fn click_area_wrapping_drag_area_capture_upgrade_updates_both_visuals() {
     assert!(ds_dragging.dragging);
 
     // 4. Disable DragArea mid-drag -> forces all other DragState flags to false.
-    tree.update(&make_view(true), env, &mut services);
-    let _ = render::render(&mut tree, env, &mut services).expect("disabled drag render");
+    ui.update(&make_view(true), env);
+    let _ = ui.render(env).expect("disabled drag render");
     assert_eq!(
         drag_paints.lock().expect("dp").last().copied(),
         Some((
@@ -1894,7 +1736,7 @@ fn click_area_wrapping_drag_area_capture_upgrade_updates_both_visuals() {
     );
 
     // Release must not fire on_click on outer ClickArea.
-    let _ = release_mouse_eff(&mut device, &mut tree, PhysicalMouseButton::Left, env, &mut services);
+    let _ = release_mouse_eff(&mut device, &mut ui, PhysicalMouseButton::Left, env);
     assert_eq!(*clicks.lock().expect("clicks lock"), 0);
 }
 
@@ -1922,21 +1764,21 @@ fn hover_and_key_area_visual_focus_visible_hit_policy_and_clip() {
     .on_focus_change(move |fc| pf.lock().expect("pf").push(fc));
 
     let bounds = Bounds::xy(100.0, 100.0);
-    let (mut ptree, mut pservices, penv) = setup_tree(&passthrough_key, bounds);
-    let pscene = render::render(&mut ptree, penv, &mut pservices).expect("passthrough render");
+    let (mut pui, penv) = setup_ui(&passthrough_key, bounds);
+    let pscene = pui.render(penv).expect("passthrough render");
     assert_eq!(pscene.pixel_masks.len(), 1);
     let mut pdev = DeviceEventState::default();
 
     // Corner (2, 2) outside circle is clipped away from child ClickArea.
-    move_mouse(&mut pdev, &mut ptree, [2.0, 2.0], penv, &mut pservices);
-    press_mouse(&mut pdev, &mut ptree, PhysicalMouseButton::Left, penv, &mut pservices);
-    release_mouse(&mut pdev, &mut ptree, PhysicalMouseButton::Left, penv, &mut pservices);
+    move_mouse(&mut pdev, &mut pui, [2.0, 2.0], penv);
+    press_mouse(&mut pdev, &mut pui, PhysicalMouseButton::Left, penv);
+    release_mouse(&mut pdev, &mut pui, PhysicalMouseButton::Left, penv);
     assert_eq!(*inner_clicks.lock().expect("ic"), 0);
 
     // Center (50, 50) reaches child ClickArea.
-    move_mouse(&mut pdev, &mut ptree, [50.0, 50.0], penv, &mut pservices);
-    press_mouse(&mut pdev, &mut ptree, PhysicalMouseButton::Left, penv, &mut pservices);
-    release_mouse(&mut pdev, &mut ptree, PhysicalMouseButton::Left, penv, &mut pservices);
+    move_mouse(&mut pdev, &mut pui, [50.0, 50.0], penv);
+    press_mouse(&mut pdev, &mut pui, PhysicalMouseButton::Left, penv);
+    release_mouse(&mut pdev, &mut pui, PhysicalMouseButton::Left, penv);
     assert_eq!(*inner_clicks.lock().expect("ic"), 1);
 
     // Passthrough KeyArea wrapping a non-hitting Empty leaf: clicking center does NOT directly
@@ -1949,11 +1791,11 @@ fn hover_and_key_area_visual_focus_visible_hit_policy_and_clip() {
         .visual(|_: KeyState| ShapeStyle::circle().fill(Color::WHITE))
         .clip(true)
         .on_focus_change(move |fc| df.lock().expect("df").push(fc));
-    let (mut petree, mut peservices, peenv) = setup_tree(&passthrough_empty, bounds);
+    let (mut peui, peenv) = setup_ui(&passthrough_empty, bounds);
     let mut pedev = DeviceEventState::default();
-    move_mouse(&mut pedev, &mut petree, [50.0, 50.0], peenv, &mut peservices);
-    press_mouse(&mut pedev, &mut petree, PhysicalMouseButton::Left, peenv, &mut peservices);
-    release_mouse(&mut pedev, &mut petree, PhysicalMouseButton::Left, peenv, &mut peservices);
+    move_mouse(&mut pedev, &mut peui, [50.0, 50.0], peenv);
+    press_mouse(&mut pedev, &mut peui, PhysicalMouseButton::Left, peenv);
+    release_mouse(&mut pedev, &mut peui, PhysicalMouseButton::Left, peenv);
     assert!(
         direct_focus.lock().expect("df").is_empty(),
         "PASSTHROUGH KeyArea with clip(true) must preserve hits_self() == false"
@@ -1988,8 +1830,8 @@ fn hover_and_key_area_visual_focus_visible_hit_policy_and_clip() {
             .sized_px(140.0, 140.0)
     };
 
-    let (mut ktree, mut kservices, kenv) = setup_tree(&make_opaque_key(false), Bounds::xy(140.0, 140.0));
-    let _ = render::render(&mut ktree, kenv, &mut kservices).expect("key initial render");
+    let (mut kui, kenv) = setup_ui(&make_opaque_key(false), Bounds::xy(140.0, 140.0));
+    let _ = kui.render(kenv).expect("key initial render");
     assert_eq!(
         key_paints.lock().expect("kp").last().copied(),
         Some((KeyState::default(), 1))
@@ -1997,17 +1839,11 @@ fn hover_and_key_area_visual_focus_visible_hit_policy_and_clip() {
 
     let mut kdev = DeviceEventState::default();
     // Pointer click inside -> focused=true, focus_visible=false (Pointer, NOT Keyboard).
-    move_mouse(&mut kdev, &mut ktree, [50.0, 50.0], kenv, &mut kservices);
-    let ptr_focus_eff = press_mouse_eff(
-        &mut kdev,
-        &mut ktree,
-        PhysicalMouseButton::Left,
-        kenv,
-        &mut kservices,
-    );
+    move_mouse(&mut kdev, &mut kui, [50.0, 50.0], kenv);
+    let ptr_focus_eff = press_mouse_eff(&mut kdev, &mut kui, PhysicalMouseButton::Left, kenv);
     assert!(ptr_focus_eff.dirty.contains(Dirty::RENDER));
-    release_mouse(&mut kdev, &mut ktree, PhysicalMouseButton::Left, kenv, &mut kservices);
-    let _ = render::render(&mut ktree, kenv, &mut kservices).expect("pointer focus render");
+    release_mouse(&mut kdev, &mut kui, PhysicalMouseButton::Left, kenv);
+    let _ = kui.render(kenv).expect("pointer focus render");
     assert_eq!(
         key_paints.lock().expect("kp").last().copied(),
         Some((
@@ -2021,14 +1857,14 @@ fn hover_and_key_area_visual_focus_visible_hit_policy_and_clip() {
     );
 
     // Click empty area outside widget (120, 120) to blur, then Tab to focus via Keyboard.
-    move_mouse(&mut kdev, &mut ktree, [120.0, 120.0], kenv, &mut kservices);
-    press_mouse(&mut kdev, &mut ktree, PhysicalMouseButton::Left, kenv, &mut kservices);
-    release_mouse(&mut kdev, &mut ktree, PhysicalMouseButton::Left, kenv, &mut kservices);
-    let _ = render::render(&mut ktree, kenv, &mut kservices).expect("blur key render");
+    move_mouse(&mut kdev, &mut kui, [120.0, 120.0], kenv);
+    press_mouse(&mut kdev, &mut kui, PhysicalMouseButton::Left, kenv);
+    release_mouse(&mut kdev, &mut kui, PhysicalMouseButton::Left, kenv);
+    let _ = kui.render(kenv).expect("blur key render");
 
     let tab_eff = dispatch_key(
         &mut kdev,
-        &mut ktree,
+        &mut kui,
         KeySpec {
             code: Code::Tab,
             logical_key: Key::Named(NamedKey::Tab),
@@ -2037,10 +1873,9 @@ fn hover_and_key_area_visual_focus_visible_hit_policy_and_clip() {
             modifiers: Modifiers::empty(),
         },
         kenv,
-        &mut kservices,
     );
     assert!(tab_eff.dirty.contains(Dirty::RENDER));
-    let _ = render::render(&mut ktree, kenv, &mut kservices).expect("kb focus render");
+    let _ = kui.render(kenv).expect("kb focus render");
     assert_eq!(
         key_paints.lock().expect("kp").last().copied(),
         Some((
@@ -2054,8 +1889,8 @@ fn hover_and_key_area_visual_focus_visible_hit_policy_and_clip() {
     );
 
     // Disable KeyArea -> clears focused and focus_visible, sets disabled = true.
-    ktree.update(&make_opaque_key(true), kenv, &mut kservices);
-    let _ = render::render(&mut ktree, kenv, &mut kservices).expect("disabled key render");
+    kui.update(&make_opaque_key(true), kenv);
+    let _ = kui.render(kenv).expect("disabled key render");
     assert_eq!(
         key_paints.lock().expect("kp").last().copied(),
         Some((
@@ -2083,21 +1918,21 @@ fn hover_and_key_area_visual_focus_visible_hit_policy_and_clip() {
             })
             .clip(true)
     };
-    let (mut htree, mut hservices, henv) = setup_tree(&make_hover(), Bounds::xy(80.0, 80.0));
-    let _ = render::render(&mut htree, henv, &mut hservices).expect("hover init render");
+    let (mut hui, henv) = setup_ui(&make_hover(), Bounds::xy(80.0, 80.0));
+    let _ = hui.render(henv).expect("hover init render");
     assert_eq!(hover_paints.lock().expect("hp").len(), 1);
-    htree.update(&make_hover(), henv, &mut hservices);
-    let _ = render::render(&mut htree, henv, &mut hservices).expect("hover cached render");
+    hui.update(&make_hover(), henv);
+    let _ = hui.render(henv).expect("hover cached render");
     assert_eq!(hover_paints.lock().expect("hp").len(), 1);
 
     let mut hdev = DeviceEventState::default();
     // Corner (2, 2) outside rounded(20.0) does not trigger hover.
-    let corner_eff = move_mouse_eff(&mut hdev, &mut htree, [2.0, 2.0], henv, &mut hservices);
+    let corner_eff = move_mouse_eff(&mut hdev, &mut hui, [2.0, 2.0], henv);
     assert!(!corner_eff.dirty.contains(Dirty::RENDER));
     // Center (40, 40) enters hover -> Dirty::RENDER.
-    let inside_eff = move_mouse_eff(&mut hdev, &mut htree, [40.0, 40.0], henv, &mut hservices);
+    let inside_eff = move_mouse_eff(&mut hdev, &mut hui, [40.0, 40.0], henv);
     assert!(inside_eff.dirty.contains(Dirty::RENDER));
-    let _ = render::render(&mut htree, henv, &mut hservices).expect("hover active render");
+    let _ = hui.render(henv).expect("hover active render");
     assert_eq!(
         hover_paints.lock().expect("hp").last().copied(),
         Some((HoverState { hovered: true }, 1))
@@ -2174,15 +2009,15 @@ fn stateful_interactive_visuals_and_zero_area_clip_plain_renderer() {
     };
 
     // 1. Active non-zero scene with interactive state transitions before rendering.
-    let (mut tree, mut services, env) = setup_tree(&build_scene_view(), Bounds::xy(128.0, 128.0));
+    let (mut ui, env) = setup_ui(&build_scene_view(), Bounds::xy(128.0, 128.0));
     let mut device = DeviceEventState::default();
     // Hover & press click_w at (20, 20), then drag drag_w at (20, 60) -> (40, 60), then Tab to key_w.
-    move_mouse(&mut device, &mut tree, [20.0, 60.0], env, &mut services);
-    press_mouse(&mut device, &mut tree, PhysicalMouseButton::Left, env, &mut services);
-    move_mouse(&mut device, &mut tree, [40.0, 60.0], env, &mut services);
+    move_mouse(&mut device, &mut ui, [20.0, 60.0], env);
+    press_mouse(&mut device, &mut ui, PhysicalMouseButton::Left, env);
+    move_mouse(&mut device, &mut ui, [40.0, 60.0], env);
     let _ = dispatch_key(
         &mut device,
-        &mut tree,
+        &mut ui,
         KeySpec {
             code: Code::Tab,
             logical_key: Key::Named(NamedKey::Tab),
@@ -2191,9 +2026,8 @@ fn stateful_interactive_visuals_and_zero_area_clip_plain_renderer() {
             modifiers: Modifiers::empty(),
         },
         env,
-        &mut services,
     );
-    let active_scene = render::render(&mut tree, env, &mut services).expect("active visual render");
+    let active_scene = ui.render(env).expect("active visual render");
     assert!(
         active_scene.pixel_masks.len() >= 4,
         "expected clip masks from all 4 interactive wrappers, got {}",
@@ -2227,8 +2061,8 @@ fn stateful_interactive_visuals_and_zero_area_clip_plain_renderer() {
                 .visual(|_: KeyState| ShapeStyle::rect().fill(Color::WHITE))
                 .clip(true),
         );
-    let (mut ztree, mut zservices, zenv) = setup_tree(&zero_view, Bounds::xy(0.0, 0.0));
-    let zero_scene = render::render(&mut ztree, zenv, &mut zservices).expect("zero-area render");
+    let (mut zui, zenv) = setup_ui(&zero_view, Bounds::xy(0.0, 0.0));
+    let zero_scene = zui.render(zenv).expect("zero-area render");
     assert_eq!(
         zero_scene.pixel_masks.len(),
         4,
@@ -2289,7 +2123,7 @@ fn scroll_view_inside_align_center_stays_clamped_to_window_and_scrolls() {
     );
 
     let viewport = Bounds::xy(100.0, 100.0);
-    let (mut tree, mut services, env) = setup_tree(&view, viewport);
+    let (mut ui, env) = setup_ui(&view, viewport);
     let metrics = state.metrics();
     assert_approx(metrics.viewport_size, [100.0, 100.0], "clamped viewport");
     assert_approx(metrics.content_size, [100.0, 500.0], "content size");
@@ -2298,11 +2132,10 @@ fn scroll_view_inside_align_center_stays_clamped_to_window_and_scrolls() {
     let mut device = DeviceEventState::default();
     let eff = dispatch_wheel(
         &mut device,
-        &mut tree,
+        &mut ui,
         [50.0, 50.0],
         ScrollDelta::PixelDelta([0.0, -80.0]),
         env,
-        &mut services,
     );
     assert_eq!(eff.propagation, Propagation::Stop);
     assert_eq!(state.offset(), ScrollOffset::new(0.0, 80.0));
@@ -2322,25 +2155,23 @@ fn unclipped_circular_click_and_drag_do_not_arm_on_corner_press_outside_circle()
     });
 
     let bounds = Bounds::xy(100.0, 100.0);
-    let (mut click_tree, mut click_services, click_env) = setup_tree(&click_view, bounds);
+    let (mut click_ui, click_env) = setup_ui(&click_view, bounds);
     let mut click_dev = DeviceEventState::default();
 
     // Corner [4, 4] is inside the rectangular child HoverArea but outside the inscribed circle.
-    move_mouse(&mut click_dev, &mut click_tree, [4.0, 4.0], click_env, &mut click_services);
+    move_mouse(&mut click_dev, &mut click_ui, [4.0, 4.0], click_env);
     press_mouse(
         &mut click_dev,
-        &mut click_tree,
+        &mut click_ui,
         PhysicalMouseButton::Left,
         click_env,
-        &mut click_services,
     );
-    move_mouse(&mut click_dev, &mut click_tree, [50.0, 50.0], click_env, &mut click_services);
+    move_mouse(&mut click_dev, &mut click_ui, [50.0, 50.0], click_env);
     release_mouse(
         &mut click_dev,
-        &mut click_tree,
+        &mut click_ui,
         PhysicalMouseButton::Left,
         click_env,
-        &mut click_services,
     );
     assert_eq!(
         click_count.load(Ordering::Relaxed),
@@ -2351,17 +2182,15 @@ fn unclipped_circular_click_and_drag_do_not_arm_on_corner_press_outside_circle()
     // Pressing and releasing inside the circle [50, 50] still clicks normally.
     press_mouse(
         &mut click_dev,
-        &mut click_tree,
+        &mut click_ui,
         PhysicalMouseButton::Left,
         click_env,
-        &mut click_services,
     );
     release_mouse(
         &mut click_dev,
-        &mut click_tree,
+        &mut click_ui,
         PhysicalMouseButton::Left,
         click_env,
-        &mut click_services,
     );
     assert_eq!(click_count.load(Ordering::Relaxed), 1);
 
@@ -2377,25 +2206,23 @@ fn unclipped_circular_click_and_drag_do_not_arm_on_corner_press_outside_circle()
         drag_cb.fetch_add(1, Ordering::Relaxed);
     });
 
-    let (mut drag_tree, mut drag_services, drag_env) = setup_tree(&drag_view, bounds);
+    let (mut drag_ui, drag_env) = setup_ui(&drag_view, bounds);
     let mut drag_dev = DeviceEventState::default();
 
     // Corner press + move across center must not arm or start a drag.
-    move_mouse(&mut drag_dev, &mut drag_tree, [4.0, 4.0], drag_env, &mut drag_services);
+    move_mouse(&mut drag_dev, &mut drag_ui, [4.0, 4.0], drag_env);
     press_mouse(
         &mut drag_dev,
-        &mut drag_tree,
+        &mut drag_ui,
         PhysicalMouseButton::Left,
         drag_env,
-        &mut drag_services,
     );
-    move_mouse(&mut drag_dev, &mut drag_tree, [50.0, 50.0], drag_env, &mut drag_services);
+    move_mouse(&mut drag_dev, &mut drag_ui, [50.0, 50.0], drag_env);
     release_mouse(
         &mut drag_dev,
-        &mut drag_tree,
+        &mut drag_ui,
         PhysicalMouseButton::Left,
         drag_env,
-        &mut drag_services,
     );
     assert_eq!(
         drag_starts.load(Ordering::Relaxed),
@@ -2406,18 +2233,16 @@ fn unclipped_circular_click_and_drag_do_not_arm_on_corner_press_outside_circle()
     // Pressing inside the circle [50, 50] and dragging starts normally.
     press_mouse(
         &mut drag_dev,
-        &mut drag_tree,
+        &mut drag_ui,
         PhysicalMouseButton::Left,
         drag_env,
-        &mut drag_services,
     );
-    move_mouse(&mut drag_dev, &mut drag_tree, [60.0, 50.0], drag_env, &mut drag_services);
+    move_mouse(&mut drag_dev, &mut drag_ui, [60.0, 50.0], drag_env);
     release_mouse(
         &mut drag_dev,
-        &mut drag_tree,
+        &mut drag_ui,
         PhysicalMouseButton::Left,
         drag_env,
-        &mut drag_services,
     );
     assert_eq!(drag_starts.load(Ordering::Relaxed), 1);
 }
@@ -2443,41 +2268,28 @@ fn active_drag_area_inside_scroll_view_allows_wheel_to_reach_ancestor() {
         .scroll_vertical()
         .state(scroll_state.clone());
 
-    let (mut tree, mut services, env) = setup_tree(&view, Bounds::xy(120.0, 100.0));
+    let (mut ui, env) = setup_ui(&view, Bounds::xy(120.0, 100.0));
     let mut device = DeviceEventState::default();
 
     // Start an active (Exclusive-captured) drag inside the ScrollView.
-    move_mouse(&mut device, &mut tree, [40.0, 40.0], env, &mut services);
-    press_mouse(
-        &mut device,
-        &mut tree,
-        PhysicalMouseButton::Left,
-        env,
-        &mut services,
-    );
-    move_mouse(&mut device, &mut tree, [50.0, 40.0], env, &mut services);
+    move_mouse(&mut device, &mut ui, [40.0, 40.0], env);
+    press_mouse(&mut device, &mut ui, PhysicalMouseButton::Left, env);
+    move_mouse(&mut device, &mut ui, [50.0, 40.0], env);
     assert_eq!(drag_starts.load(Ordering::Relaxed), 1);
 
     // Wheel while actively dragging must pass through DragArea to ancestor ScrollView.
     let eff = dispatch_wheel(
         &mut device,
-        &mut tree,
+        &mut ui,
         [50.0, 40.0],
         ScrollDelta::PixelDelta([0.0, -45.0]),
         env,
-        &mut services,
     );
     assert_eq!(eff.propagation, Propagation::Stop);
     assert_eq!(scroll_state.offset(), ScrollOffset::new(0.0, 45.0));
 
     // Releasing finishes the active drag cleanly.
-    release_mouse(
-        &mut device,
-        &mut tree,
-        PhysicalMouseButton::Left,
-        env,
-        &mut services,
-    );
+    release_mouse(&mut device, &mut ui, PhysicalMouseButton::Left, env);
     assert_eq!(drag_ends.load(Ordering::Relaxed), 1);
 }
 
@@ -2508,35 +2320,22 @@ fn zero_height_scroll_view_rejects_edge_pointer_hits() {
             None,
         );
 
-    let (mut tree, mut services, env) = setup_tree(&view, Bounds::xy(100.0, 100.0));
+    let (mut ui, env) = setup_ui(&view, Bounds::xy(100.0, 100.0));
     let mut device = DeviceEventState::default();
 
     // Pointer at the top edge [50, 0] must NOT hit the 0-height ScrollView.
     let wheel_eff = dispatch_wheel(
         &mut device,
-        &mut tree,
+        &mut ui,
         [50.0, 0.0],
         ScrollDelta::PixelDelta([0.0, -30.0]),
         env,
-        &mut services,
     );
     assert_eq!(wheel_eff.propagation, Propagation::Continue);
     assert_eq!(zero_state.offset(), ScrollOffset::ZERO);
 
     // Click at [50, 0] reaches the ClickArea behind the 0-height ScrollView.
-    press_mouse(
-        &mut device,
-        &mut tree,
-        PhysicalMouseButton::Left,
-        env,
-        &mut services,
-    );
-    release_mouse(
-        &mut device,
-        &mut tree,
-        PhysicalMouseButton::Left,
-        env,
-        &mut services,
-    );
+    press_mouse(&mut device, &mut ui, PhysicalMouseButton::Left, env);
+    release_mouse(&mut device, &mut ui, PhysicalMouseButton::Left, env);
     assert_eq!(behind_clicks.load(Ordering::Relaxed), 1);
 }

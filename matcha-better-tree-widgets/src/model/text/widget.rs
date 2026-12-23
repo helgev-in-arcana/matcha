@@ -850,17 +850,15 @@ mod tests {
     use std::marker::PhantomData;
     use std::path::Path;
 
+    use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
     use matcha_better_tree::metrics::Position;
-    use matcha_better_tree::pass::{layout, poll, render};
-    use matcha_better_tree::services::Services;
-    use matcha_better_tree::tree::Tree;
     use matcha_better_tree::tree::reconcile::DeclContext;
     use nalgebra::Matrix4;
 
     use super::super::engine::GenericFamily;
 
-    fn test_services() -> Services {
+    fn test_ui() -> StandaloneUi {
         let font_path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../matcha-web/src/assets/NotoSansJP-VF.ttf");
         let engine = if let Ok(bytes) = std::fs::read(&font_path) {
@@ -873,9 +871,9 @@ mod tests {
             TextEngine::new()
         };
 
-        let mut services = Services::new();
-        services.insert_resource(engine);
-        services
+        let mut ui = StandaloneUi::new();
+        ui.resources_mut().insert_resource(engine);
+        ui
     }
 
     struct MeasureDriver<V: View> {
@@ -960,11 +958,10 @@ mod tests {
             child: view,
         };
         let env = FrameEnv::default();
-        let mut services = test_services();
-        let mut tree = Tree::new();
-        tree.update(&driver, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, Bounds::xy(200.0, 200.0), env, &mut services);
+        let mut ui = test_ui();
+        ui.update(&driver, env);
+        let _ = ui.poll(env);
+        ui.layout(Bounds::xy(200.0, 200.0), env);
         let guard = recorded.lock().expect("recorded lock");
         *guard.last().expect("measure must be recorded")
     }
@@ -1033,31 +1030,30 @@ mod tests {
 
     #[test]
     fn text_widget_update_returns_expected_dirty_flags() {
-        let mut services = test_services();
+        let mut ui = test_ui();
         let env = FrameEnv::default();
-        let mut tree = Tree::new();
 
         let base = Text::new("Hello").font_size(16.0).color(Color::BLACK);
-        tree.update(&base, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, Bounds::xy(200.0, 50.0), env, &mut services);
-        let scene_1 = render::render(&mut tree, env, &mut services).expect("render 1");
+        ui.update(&base, env);
+        let _ = ui.poll(env);
+        ui.layout(Bounds::xy(200.0, 50.0), env);
+        let scene_1 = ui.render(env).expect("render 1");
         assert_eq!(scene_1.phases[0].objects.len(), 1);
         assert!(scene_1.pixel_masks.is_empty());
 
         // Opacity-only update keeps layout valid and renders with new opacity.
         let faded = base.clone().opacity(0.4);
-        tree.update(&faded, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        let scene_2 = render::render(&mut tree, env, &mut services).expect("render 2");
+        ui.update(&faded, env);
+        let _ = ui.poll(env);
+        let scene_2 = ui.render(env).expect("render 2");
         assert_eq!(scene_2.phases[0].objects.len(), 1);
         assert_eq!(scene_2.phases[0].objects[0].opacity, 0.4);
 
         // Color-only update re-renders cleanly without requiring a layout pass.
         let red = faded.color(Color::rgb(1.0, 0.0, 0.0));
-        tree.update(&red, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        let scene_3 = render::render(&mut tree, env, &mut services).expect("render 3");
+        ui.update(&red, env);
+        let _ = ui.poll(env);
+        let scene_3 = ui.render(env).expect("render 3");
         assert_eq!(scene_3.phases[0].objects.len(), 1);
         assert_ne!(
             scene_3.phases[0].objects[0].texture,
@@ -1078,12 +1074,11 @@ mod tests {
         ];
 
         for (view, bounds) in cases {
-            let mut services = test_services();
-            let mut tree = Tree::new();
-            tree.update(&view, env, &mut services);
-            let _ = poll::poll(&mut tree, env, &mut services);
-            layout::layout(&mut tree, bounds, env, &mut services);
-            let scene = render::render(&mut tree, env, &mut services).expect("render succeeds");
+            let mut ui = test_ui();
+            ui.update(&view, env);
+            let _ = ui.poll(env);
+            ui.layout(bounds, env);
+            let scene = ui.render(env).expect("render succeeds");
             let total_objects: usize = scene.phases.iter().map(|p| p.objects.len()).sum();
             assert_eq!(total_objects, 0);
             assert!(scene.pixel_masks.is_empty());
@@ -1093,8 +1088,7 @@ mod tests {
     #[test]
     fn rich_text_and_ellipsis_render_single_unclipped_paint() {
         let env = FrameEnv::default();
-        let mut services = test_services();
-        let mut tree = Tree::new();
+        let mut ui = test_ui();
 
         let view = Text::rich(vec![
             TextSpan::new("こんにちは").color(Color::rgb(0.9, 0.1, 0.1)),
@@ -1106,10 +1100,10 @@ mod tests {
         .max_lines(1)
         .ellipsis(true);
 
-        tree.update(&view, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, Bounds::xy(110.0, 40.0), env, &mut services);
-        let scene = render::render(&mut tree, env, &mut services).expect("render succeeds");
+        ui.update(&view, env);
+        let _ = ui.poll(env);
+        ui.layout(Bounds::xy(110.0, 40.0), env);
+        let scene = ui.render(env).expect("render succeeds");
         assert_eq!(scene.phases[0].objects.len(), 1);
         assert!(
             scene.pixel_masks.is_empty(),
@@ -1183,8 +1177,7 @@ mod tests {
             }
         }
 
-        let mut services = test_services();
-        let mut tree = Tree::new();
-        tree.update(&UpdateProbe, FrameEnv::default(), &mut services);
+        let mut ui = test_ui();
+        ui.update(&UpdateProbe, FrameEnv::default());
     }
 }

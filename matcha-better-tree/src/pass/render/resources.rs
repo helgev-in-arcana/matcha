@@ -8,9 +8,24 @@ use render_interface::{
 use super::RenderError;
 use crate::widget::draw::{Draw, Mask};
 
-// Reuse aliases inside one Draw (e.g. a color and mask sharing a mesh, or colors sharing a mask).
-// Equal template IDs must describe equal content; ResourcePool checks descriptor/output-layout consistency.
 pub(super) fn manage(mut draw: Draw) -> Result<Draw, RenderError> {
+    // A lone paint or mask has at most one source of each kind, so no IDs can alias.
+    match (draw.color.as_mut_slice(), &mut draw.mask) {
+        ([], None) => return Ok(draw),
+        ([], Some(mask)) => {
+            mask.mesh = mask.mesh.with_fresh_id();
+            mask.mask = mask.mask.with_fresh_id();
+            return Ok(draw);
+        }
+        ([paint], None) if paint.mask.is_none() => {
+            paint.mesh = paint.mesh.with_fresh_id();
+            paint.texture = paint.texture.with_fresh_id();
+            return Ok(draw);
+        }
+        _ => {}
+    }
+
+    // Validate repeated definitions and give aliases within this Draw the same new ID.
     let mut templates = ResourcePool::default();
     let mut meshes = HashMap::<MeshId, MeshSource>::new();
     let mut textures = HashMap::<TextureId, TextureSource>::new();
@@ -20,11 +35,11 @@ pub(super) fn manage(mut draw: Draw) -> Result<Draw, RenderError> {
         templates.share_texture(&color.texture)?;
         color.mesh = meshes
             .entry(color.mesh.id())
-            .or_insert_with(|| fresh_mesh(&color.mesh))
+            .or_insert_with(|| color.mesh.with_fresh_id())
             .clone();
         color.texture = textures
             .entry(color.texture.id())
-            .or_insert_with(|| fresh_texture(&color.texture))
+            .or_insert_with(|| color.texture.with_fresh_id())
             .clone();
         if let Some(mask) = &mut color.mask {
             remap_mask(mask, &mut templates, &mut meshes, &mut masks)?;
@@ -46,45 +61,44 @@ fn remap_mask(
     templates.share_mask(&mask.mask)?;
     mask.mesh = meshes
         .entry(mask.mesh.id())
-        .or_insert_with(|| fresh_mesh(&mask.mesh))
+        .or_insert_with(|| mask.mesh.with_fresh_id())
         .clone();
     mask.mask = masks
         .entry(mask.mask.id())
-        .or_insert_with(|| fresh_mask(&mask.mask))
+        .or_insert_with(|| mask.mask.with_fresh_id())
         .clone();
     Ok(())
-}
-
-fn fresh_mesh(source: &MeshSource) -> MeshSource {
-    let source = source.clone();
-    let layout = source.output_layout();
-    MeshSource::new(*source.descriptor(), move |ctx| source.prepare(ctx)).with_output_layout(layout)
-}
-
-pub(super) fn fresh_texture(source: &TextureSource) -> TextureSource {
-    let source = source.clone();
-    let layout = source.output_layout();
-    if source.is_per_object() {
-        TextureSource::per_object(*source.descriptor(), move |ctx| source.prepare_for_object(ctx))
-            .with_output_layout(layout)
-    } else {
-        TextureSource::new(*source.descriptor(), move |ctx| source.prepare(ctx))
-            .with_output_layout(layout)
-    }
-}
-
-fn fresh_mask(source: &MaskSource) -> MaskSource {
-    let source = source.clone();
-    let layout = source.output_layout();
-    MaskSource::new(*source.descriptor(), move |ctx| source.prepare(ctx)).with_output_layout(layout)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::widget::{Paint, Mask};
+    use crate::widget::{Mask, Paint};
     use nalgebra::Matrix4;
     use render_interface::{MeshDescriptor, PrepareOutputLayout, TextureDescriptor};
+
+    #[test]
+    fn mask_only_draw_assigns_fresh_ids_to_both_sources() {
+        let mesh = MeshSource::new(MeshDescriptor::triangles(3, 0), |_| Ok(()));
+        let mask = MaskSource::new(
+            TextureDescriptor::fixed([4, 4], wgpu::TextureFormat::R8Unorm),
+            |_| Ok(()),
+        );
+        let draw = Draw {
+            mask: Some(Mask {
+                mesh: mesh.clone(),
+                mask: mask.clone(),
+                transform: Matrix4::identity(),
+            }),
+            ..Draw::default()
+        };
+        let managed = manage(draw)
+            .expect("valid draw")
+            .mask
+            .expect("mask retained");
+        assert_ne!(managed.mesh.id(), mesh.id());
+        assert_ne!(managed.mask.id(), mask.id());
+    }
 
     #[test]
     fn assigned_ids_are_fresh_but_aliases_and_output_layout_survive() {

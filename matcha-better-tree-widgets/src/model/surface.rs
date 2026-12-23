@@ -502,10 +502,8 @@ impl<V: View + Sized> ModelExt for V {}
 mod tests {
     use super::*;
     use crate::model::color::Color;
+    use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
-    use matcha_better_tree::pass::{input, layout, poll, render};
-    use matcha_better_tree::services::Services;
-    use matcha_better_tree::tree::Tree;
     use matcha_better_tree::widget::{DeviceEvent, InputEffect, Paint, Propagation};
     use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
     use matcha_window::event::device_event::{
@@ -721,12 +719,7 @@ mod tests {
         }
     }
 
-    fn dispatch_click(
-        tree: &mut Tree,
-        position: [f32; 2],
-        env: FrameEnv,
-        services: &mut Services,
-    ) {
+    fn dispatch_click(ui: &mut StandaloneUi, position: [f32; 2], env: FrameEnv) {
         let mut device = DeviceEventState::default();
         let moved = device
             .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
@@ -736,7 +729,7 @@ mod tests {
                 event: Some(MouseInput::Moved { position }),
             }))
             .expect("move event");
-        let _ = input::input(tree, &moved, env, services);
+        let _ = ui.input(&moved, env);
 
         let pressed = device
             .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
@@ -749,7 +742,7 @@ mod tests {
                 }),
             }))
             .expect("press event");
-        let _ = input::input(tree, &pressed, env, services);
+        let _ = ui.input(&pressed, env);
 
         let released = device
             .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
@@ -762,7 +755,7 @@ mod tests {
                 }),
             }))
             .expect("release event");
-        let _ = input::input(tree, &released, env, services);
+        let _ = ui.input(&released, env);
     }
 
     #[test]
@@ -794,12 +787,11 @@ mod tests {
         };
 
         let env = FrameEnv::default();
-        let mut services = Services::new();
-        let mut tree = Tree::new();
-        tree.update(&driver, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, Bounds::new(80.0, 60.0, 5.0), env, &mut services);
-        let scene = render::render(&mut tree, env, &mut services).expect("render succeeds");
+        let mut ui = StandaloneUi::new();
+        ui.update(&driver, env);
+        let _ = ui.poll(env);
+        ui.layout(Bounds::new(80.0, 60.0, 5.0), env);
+        let scene = ui.render(env).expect("render succeeds");
 
         let guard = state.lock().expect("probe lock");
         assert_eq!(guard.measured_constraints, vec![constraints]);
@@ -820,30 +812,29 @@ mod tests {
             state: Arc::clone(&state),
         };
         let env = FrameEnv::default();
-        let mut services = Services::new();
-        let mut tree = Tree::new();
+        let mut ui = StandaloneUi::new();
 
         // Clipped circle surface: corner (2, 2) is outside inscribed circle, center (50, 50) inside.
         let clipped = Surface::new(leaf.clone(), ShapeStyle::circle().fill(Color::WHITE)).clip(true);
-        tree.update(&clipped, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, Bounds::xy(100.0, 100.0), env, &mut services);
-        let scene = render::render(&mut tree, env, &mut services).expect("render succeeds");
+        ui.update(&clipped, env);
+        let _ = ui.poll(env);
+        ui.layout(Bounds::xy(100.0, 100.0), env);
+        let scene = ui.render(env).expect("render succeeds");
         assert_eq!(scene.pixel_masks.len(), 1);
 
-        dispatch_click(&mut tree, [2.0, 2.0], env, &mut services);
+        dispatch_click(&mut ui, [2.0, 2.0], env);
         assert_eq!(state.lock().expect("lock").clicks, 0);
-        dispatch_click(&mut tree, [50.0, 50.0], env, &mut services);
+        dispatch_click(&mut ui, [50.0, 50.0], env);
         assert_eq!(state.lock().expect("lock").clicks, 1);
 
         // Opting out of clip_hit_test keeps the visual mask while delivering corner clicks.
         let visual_only = clipped.clip_hit_test(false);
-        tree.update(&visual_only, env, &mut services);
-        layout::layout(&mut tree, Bounds::xy(100.0, 100.0), env, &mut services);
-        let scene = render::render(&mut tree, env, &mut services).expect("render succeeds");
+        ui.update(&visual_only, env);
+        ui.layout(Bounds::xy(100.0, 100.0), env);
+        let scene = ui.render(env).expect("render succeeds");
         assert_eq!(scene.pixel_masks.len(), 1);
 
-        dispatch_click(&mut tree, [2.0, 2.0], env, &mut services);
+        dispatch_click(&mut ui, [2.0, 2.0], env);
         assert_eq!(state.lock().expect("lock").clicks, 2);
     }
 
@@ -858,8 +849,7 @@ mod tests {
         };
         let paints = Arc::new(AtomicUsize::new(0));
         let env = FrameEnv::default();
-        let mut services = Services::new();
-        let mut tree = Tree::new();
+        let mut ui = StandaloneUi::new();
 
         let v1 = Surface::new(
             leaf.clone(),
@@ -868,15 +858,15 @@ mod tests {
                 paints: Arc::clone(&paints),
             },
         );
-        tree.update(&v1, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, Bounds::xy(40.0, 40.0), env, &mut services);
-        let _ = render::render(&mut tree, env, &mut services).expect("render 1");
+        ui.update(&v1, env);
+        let _ = ui.poll(env);
+        ui.layout(Bounds::xy(40.0, 40.0), env);
+        let _ = ui.render(env).expect("render 1");
         assert_eq!(paints.load(Ordering::Relaxed), 1);
 
         // Unchanged visual/clip/clip_hit_test reuses cached draw.
-        tree.update(&v1, env, &mut services);
-        let _ = render::render(&mut tree, env, &mut services).expect("render 2");
+        ui.update(&v1, env);
+        let _ = ui.render(env).expect("render 2");
         assert_eq!(paints.load(Ordering::Relaxed), 1);
 
         // Changing tag invalidates render.
@@ -887,8 +877,8 @@ mod tests {
                 paints: Arc::clone(&paints),
             },
         );
-        tree.update(&v2, env, &mut services);
-        let _ = render::render(&mut tree, env, &mut services).expect("render 3");
+        ui.update(&v2, env);
+        let _ = ui.render(env).expect("render 3");
         assert_eq!(paints.load(Ordering::Relaxed), 2);
     }
 
@@ -902,33 +892,32 @@ mod tests {
             state: Arc::clone(&state),
         };
         let env = FrameEnv::default();
-        let mut services = Services::new();
-        let mut tree = Tree::new();
+        let mut ui = StandaloneUi::new();
 
         let rounded = Clip::rounded(leaf.clone(), 40.0).key(7).label("rounded-clip");
         assert_eq!(View::key(&rounded), Some(7));
         assert_eq!(View::label(&rounded), Some("rounded-clip"));
 
-        tree.update(&rounded, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, Bounds::xy(100.0, 100.0), env, &mut services);
-        let scene = render::render(&mut tree, env, &mut services).expect("render succeeds");
+        ui.update(&rounded, env);
+        let _ = ui.poll(env);
+        ui.layout(Bounds::xy(100.0, 100.0), env);
+        let scene = ui.render(env).expect("render succeeds");
         // Clip itself emits zero color objects; only the child's paint appears, masked.
         assert_eq!(scene.phases[0].objects.len(), 1);
         assert_eq!(scene.pixel_masks.len(), 1);
         assert!(scene.phases[0].objects[0].mask.is_some());
 
         // Corner (2, 2) is pruned by the rounded corner radius of 40.
-        dispatch_click(&mut tree, [2.0, 2.0], env, &mut services);
+        dispatch_click(&mut ui, [2.0, 2.0], env);
         assert_eq!(state.lock().expect("lock").clicks, 0);
-        dispatch_click(&mut tree, [50.0, 50.0], env, &mut services);
+        dispatch_click(&mut ui, [50.0, 50.0], env);
         assert_eq!(state.lock().expect("lock").clicks, 1);
 
         // ModelExt clip combinators and Clip::rect work cleanly without colliding with Surface::clip.
         let rect_clip = Clip::rect(leaf.clone()).clip_hit_test(false);
-        tree.update(&rect_clip, env, &mut services);
-        layout::layout(&mut tree, Bounds::xy(100.0, 100.0), env, &mut services);
-        let scene = render::render(&mut tree, env, &mut services).expect("render succeeds");
+        ui.update(&rect_clip, env);
+        ui.layout(Bounds::xy(100.0, 100.0), env);
+        let scene = ui.render(env).expect("render succeeds");
         assert_eq!(scene.pixel_masks.len(), 1);
 
         let via_clip_with = leaf.clone().clip_with(ShapeStyle::circle());
@@ -957,12 +946,11 @@ mod tests {
         };
 
         let env = FrameEnv::default();
-        let mut services = Services::new();
-        let mut tree = Tree::new();
-        tree.update(&driver, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, Bounds::xy(50.0, 30.0), env, &mut services);
-        let scene = render::render(&mut tree, env, &mut services).expect("render succeeds");
+        let mut ui = StandaloneUi::new();
+        ui.update(&driver, env);
+        let _ = ui.poll(env);
+        ui.layout(Bounds::xy(50.0, 30.0), env);
+        let scene = ui.render(env).expect("render succeeds");
 
         let expected_m = Measured::new(
             Bounds::xy(0.0, 0.0),
@@ -973,8 +961,8 @@ mod tests {
         assert_eq!(scene.phases[0].objects.len(), 1);
 
         // Zero bounds emits no objects.
-        layout::layout(&mut tree, Bounds::xy(0.0, 30.0), env, &mut services);
-        let empty_scene = render::render(&mut tree, env, &mut services).expect("render succeeds");
+        ui.layout(Bounds::xy(0.0, 30.0), env);
+        let empty_scene = ui.render(env).expect("render succeeds");
         assert!(empty_scene.phases[0].objects.is_empty());
     }
 

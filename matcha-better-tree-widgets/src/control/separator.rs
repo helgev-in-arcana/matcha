@@ -326,11 +326,9 @@ mod tests {
     use std::marker::PhantomData;
     use std::sync::{Arc, Mutex};
 
+    use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
     use matcha_better_tree::metrics::Position;
-    use matcha_better_tree::pass::{layout, poll, render};
-    use matcha_better_tree::services::Services;
-    use matcha_better_tree::tree::Tree;
     use matcha_better_tree::tree::reconcile::DeclContext;
 
     struct MeasureProbe<V: View> {
@@ -425,18 +423,17 @@ mod tests {
         };
 
         let env = FrameEnv::default();
-        let mut services = Services::new();
-        let mut tree = Tree::new();
-        tree.update(&probe, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, Bounds::xy(240.0, 14.0), env, &mut services);
+        let mut ui = StandaloneUi::new();
+        ui.update(&probe, env);
+        let _ = ui.poll(env);
+        ui.layout(Bounds::xy(240.0, 14.0), env);
 
         let m = observed.lock().expect("probe lock").expect("measured");
         assert_eq!(m.min, Bounds::xy(0.0, 14.0));
         assert_eq!(m.preferred, Bounds::xy(0.0, 14.0));
         assert_eq!(m.max, Bounds::new(Constraints::UNBOUNDED, 14.0, 0.0));
 
-        let scene = render::render(&mut tree, env, &mut services).expect("render");
+        let scene = ui.render(env).expect("render");
         assert_eq!(scene.phases[0].objects.len(), 1);
 
         // Vertical separator passively stretches height and fixes width = thickness + 2*margin.
@@ -449,10 +446,10 @@ mod tests {
                 .thickness(1.0)
                 .margin(4.0),
         };
-        let mut v_tree = Tree::new();
-        v_tree.update(&v_probe, env, &mut services);
-        let _ = poll::poll(&mut v_tree, env, &mut services);
-        layout::layout(&mut v_tree, Bounds::xy(9.0, 180.0), env, &mut services);
+        let mut v_ui = StandaloneUi::new();
+        v_ui.update(&v_probe, env);
+        let _ = v_ui.poll(env);
+        v_ui.layout(Bounds::xy(9.0, 180.0), env);
 
         let vm = v_observed.lock().expect("probe lock").expect("measured");
         assert_eq!(vm.min, Bounds::xy(9.0, 0.0));
@@ -487,11 +484,10 @@ mod tests {
             .child(Empty::new().sized_px(300.0, 800.0));
 
         let env = FrameEnv::default();
-        let mut services = Services::new();
-        let mut tree = Tree::new();
-        tree.update(&page, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, Bounds::xy(300.0, 1000.0), env, &mut services);
+        let mut ui = StandaloneUi::new();
+        ui.update(&page, env);
+        let _ = ui.poll(env);
+        ui.layout(Bounds::xy(300.0, 1000.0), env);
 
         let row_m = observed_row.lock().expect("probe lock").expect("measured");
         assert_eq!(row_m.preferred.y, 80.0);
@@ -500,21 +496,20 @@ mod tests {
     #[test]
     fn transparent_or_zero_thickness_separator_emits_no_paint() {
         let env = FrameEnv::default();
-        let mut services = Services::new();
-        let mut tree = Tree::new();
+        let mut ui = StandaloneUi::new();
 
         let view = Separator::horizontal().thickness(0.0);
-        tree.update(&view, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, Bounds::xy(100.0, 10.0), env, &mut services);
-        let scene = render::render(&mut tree, env, &mut services).expect("render");
+        ui.update(&view, env);
+        let _ = ui.poll(env);
+        ui.layout(Bounds::xy(100.0, 10.0), env);
+        let scene = ui.render(env).expect("render");
         assert!(scene.phases[0].objects.is_empty());
 
         let transparent = Separator::horizontal().color(Color::TRANSPARENT);
-        tree.update(&transparent, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, Bounds::xy(100.0, 10.0), env, &mut services);
-        let scene = render::render(&mut tree, env, &mut services).expect("render");
+        ui.update(&transparent, env);
+        let _ = ui.poll(env);
+        ui.layout(Bounds::xy(100.0, 10.0), env);
+        let scene = ui.render(env).expect("render");
         assert!(scene.phases[0].objects.is_empty());
     }
 
@@ -523,7 +518,6 @@ mod tests {
         use matcha_better_tree::provide::Provide;
 
         let env = FrameEnv::default();
-        let mut services = Services::new();
         let bounds = Bounds::xy(100.0, 10.0);
 
         let mut hidden_palette = ControlPalette::light();
@@ -531,68 +525,62 @@ mod tests {
 
         // Inherited separator with thickness/margin overrides switches live Dark -> Light.
         let sep = Separator::horizontal().thickness(2.0).margin(4.0);
-        let mut tree = Tree::new();
-        tree.update(&Provide::new(ControlPalette::dark(), sep.clone()), env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, bounds, env, &mut services);
-        let dark_scene = render::render(&mut tree, env, &mut services).expect("dark");
+        let mut ui = StandaloneUi::new();
+        ui.update(&Provide::new(ControlPalette::dark(), sep.clone()), env);
+        let _ = ui.poll(env);
+        ui.layout(bounds, env);
+        let dark_scene = ui.render(env).expect("dark");
         assert_eq!(dark_scene.phases[0].objects.len(), 1);
 
-        tree.update(&Provide::new(ControlPalette::light(), sep.clone()), env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        let light_scene = render::render(&mut tree, env, &mut services).expect("light");
+        ui.update(&Provide::new(ControlPalette::light(), sep.clone()), env);
+        let _ = ui.poll(env);
+        let light_scene = ui.render(env).expect("light");
         assert_ne!(
             dark_scene.phases[0].objects[0].texture,
             light_scene.phases[0].objects[0].texture
         );
 
-        tree.update(&Provide::new(hidden_palette, sep), env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        let hidden_scene = render::render(&mut tree, env, &mut services).expect("hidden");
+        ui.update(&Provide::new(hidden_palette, sep), env);
+        let _ = ui.poll(env);
+        let hidden_scene = ui.render(env).expect("hidden");
         assert!(hidden_scene.phases[0].objects.is_empty());
 
         // Subtree shadowing: inner Provide overrides outer Provide and prunes outer changes.
         let shadow_sep = Separator::horizontal();
-        let mut shadow_tree = Tree::new();
-        shadow_tree.update(
+        let mut shadow_ui = StandaloneUi::new();
+        shadow_ui.update(
             &Provide::new(
                 ControlPalette::dark(),
                 Provide::new(hidden_palette, shadow_sep.clone()),
             ),
             env,
-            &mut services,
         );
-        let _ = poll::poll(&mut shadow_tree, env, &mut services);
-        layout::layout(&mut shadow_tree, bounds, env, &mut services);
-        let shadow_1 = render::render(&mut shadow_tree, env, &mut services).expect("shadow 1");
+        let _ = shadow_ui.poll(env);
+        shadow_ui.layout(bounds, env);
+        let shadow_1 = shadow_ui.render(env).expect("shadow 1");
         assert!(shadow_1.phases[0].objects.is_empty());
 
-        shadow_tree.update(
+        shadow_ui.update(
             &Provide::new(
                 ControlPalette::light(),
                 Provide::new(hidden_palette, shadow_sep),
             ),
             env,
-            &mut services,
         );
-        let _ = poll::poll(&mut shadow_tree, env, &mut services);
-        let shadow_2 = render::render(&mut shadow_tree, env, &mut services).expect("shadow 2");
+        let _ = shadow_ui.poll(env);
+        let shadow_2 = shadow_ui.render(env).expect("shadow 2");
         assert!(shadow_2.phases[0].objects.is_empty());
 
         // Explicit .palette(&dark) ignores Provide switches.
         let explicit = Separator::horizontal().palette(&ControlPalette::dark());
-        let mut exp_tree = Tree::new();
-        exp_tree.update(
-            &Provide::new(ControlPalette::dark(), explicit.clone()),
-            env,
-            &mut services,
-        );
-        let _ = poll::poll(&mut exp_tree, env, &mut services);
-        layout::layout(&mut exp_tree, bounds, env, &mut services);
-        let exp_dark = render::render(&mut exp_tree, env, &mut services).expect("exp dark");
-        exp_tree.update(&Provide::new(hidden_palette, explicit), env, &mut services);
-        let _ = poll::poll(&mut exp_tree, env, &mut services);
-        let exp_light = render::render(&mut exp_tree, env, &mut services).expect("exp light");
+        let mut exp_ui = StandaloneUi::new();
+        exp_ui.update(&Provide::new(ControlPalette::dark(), explicit.clone()), env);
+        let _ = exp_ui.poll(env);
+        exp_ui.layout(bounds, env);
+        let exp_dark = exp_ui.render(env).expect("exp dark");
+        exp_ui.update(&Provide::new(hidden_palette, explicit), env);
+        let _ = exp_ui.poll(env);
+        let exp_light = exp_ui.render(env).expect("exp light");
         assert_eq!(exp_light.phases[0].objects.len(), 1);
         assert_eq!(
             exp_dark.phases[0].objects[0].texture,

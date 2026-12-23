@@ -31,7 +31,7 @@ impl<'a> BuildContext<'a> {
     }
 
     /// Start in `PendingEnter` until this widget's poll returns
-    /// [`Lifecycle::Enter`](crate::widget::Lifecycle::Enter).
+    /// [`PollEffect::Enter`](crate::widget::PollEffect::Enter).
     /// Applies inside a window or a standalone tree, where the host polls widgets.
     pub fn start_inactive(&mut self) {
         if let Some(phase) = self.initial_phase.as_deref_mut() {
@@ -63,7 +63,7 @@ pub(crate) enum PendingFocusRequest {
 ///
 /// In an [`App`](crate::app::App), cursor and IME state belong to the enclosing window.
 /// Widgets outside all windows read [`CursorIcon::Default`], disabled IME, and no IME cursor
-/// area. Standalone trees keep the state in the host's [`Services`](crate::services::Services).
+/// area. A [standalone UI](crate::StandaloneUi) keeps its own cursor and IME state.
 /// Cursor icons and IME settings are chosen declaratively via
 /// [`Widget::cursor`](crate::widget::Widget::cursor) and [`Widget::ime`](crate::widget::Widget::ime).
 pub struct Context<'a> {
@@ -418,7 +418,7 @@ mod tests {
 
     #[test]
     fn child_geometry_inputs_follow_widget_overrides_across_reborrows() {
-        let mut services = Services::new();
+        let mut services = Services::default();
         let time = Instant::now();
         let env = FrameEnv::default()
             .with_viewport_size([80.0, 60.0])
@@ -454,12 +454,12 @@ mod tests {
 
     #[test]
     fn scopes_borrow_services_and_preserve_resource_updates_after_returning() {
-        let mut services = Services::new();
-        let original = services.insert_resource(String::from("original"));
+        let mut services = Services::default();
+        let original = services.shared.insert_resource(String::from("original"));
         {
             let env = FrameEnv::default().with_viewport_size([80.0, 60.0]);
-            services.platform_mut().set_cursor_icon(CursorIcon::Text);
-            services.platform_mut().set_ime(Some(ImeConfig {
+            services.platform.set_cursor_icon(CursorIcon::Text);
+            services.platform.set_ime(Some(ImeConfig {
                 position: [0.0, 0.0],
                 size: [10.0, 10.0],
             }));
@@ -482,23 +482,26 @@ mod tests {
             assert_eq!(parent.cursor_icon(), CursorIcon::Text);
             assert!(parent.is_ime_allowed());
         }
-        assert_eq!(&*services.resource::<String>().unwrap(), "replacement");
+        assert_eq!(
+            &*services.shared.resource::<String>().unwrap(),
+            "replacement"
+        );
         assert_eq!(&*original, "original");
         assert_eq!(Arc::strong_count(&original), 1);
-        assert_eq!(&*services.resource::<Vec<u32>>().unwrap(), &[1, 2]);
+        assert_eq!(&*services.shared.resource::<Vec<u32>>().unwrap(), &[1, 2]);
     }
 
     #[test]
     fn platform_state_persists_across_contexts_and_flushes_pending_changes() {
         let event_loop = HeadlessEventLoop::new();
         let window = Window::new(&OsWindowConfig::default(), &event_loop).unwrap();
-        let mut services = Services::new();
+        let mut services = Services::default();
         let area = ImeConfig {
             position: [10.0, 20.0],
             size: [30.0, 40.0],
         };
         {
-            let platform = services.platform_mut();
+            let platform = &mut services.platform;
             platform.set_cursor_icon(CursorIcon::Text);
             platform.set_ime(Some(area));
             let (platform, shared) = services.parts();
@@ -508,11 +511,11 @@ mod tests {
             assert_eq!(ctx.ime_cursor_area(), Some(area));
         }
 
-        assert!(!services.platform().pushed_ime_allowed());
-        services.sync_to_window(&window);
-        assert_eq!(services.platform().pushed_cursor_icon(), CursorIcon::Text);
-        assert!(services.platform().pushed_ime_allowed());
-        assert_eq!(services.platform().pushed_ime_cursor_area(), Some(area));
+        assert!(!services.platform.pushed_ime_allowed());
+        services.platform.sync_to_window(&window);
+        assert_eq!(services.platform.pushed_cursor_icon(), CursorIcon::Text);
+        assert!(services.platform.pushed_ime_allowed());
+        assert_eq!(services.platform.pushed_ime_cursor_area(), Some(area));
         {
             let (platform, shared) = services.parts();
             let ctx = Context::new(FrameEnv::default(), Some(platform), shared);

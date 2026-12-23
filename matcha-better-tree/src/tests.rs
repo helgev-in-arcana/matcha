@@ -7,14 +7,15 @@ use matcha_window::event::device_event::{
 };
 use nalgebra::{Matrix4, Point3, Vector3, Vector4};
 
+use crate::StandaloneUi;
 use crate::arena::Id as NodeId;
 use crate::context::{BuildContext, Context};
 use crate::env::{EnvMask, FrameEnv};
 use crate::metrics::{Bounds, Constraints, Measured, Position};
+use crate::pass::input;
 use crate::pass::layout::ChildGeometry;
 use crate::pass::poll::PollSummary;
 use crate::pass::render::RenderError;
-use crate::pass::{input, layout, poll, render};
 use crate::services::Services;
 use crate::tree::Tree;
 use crate::tree::reconcile::DeclContext;
@@ -245,41 +246,43 @@ fn with_ctx<R>(env: FrameEnv, services: &mut Services, f: impl FnOnce(&mut Conte
 }
 
 fn measure_test(
-    tree: &mut Tree,
+    ui: &mut StandaloneUi,
     id: NodeId,
     constraints: Constraints,
     env: FrameEnv,
-    services: &mut Services,
 ) -> Bounds {
-    measure_full_test(tree, id, constraints, env, services).preferred
+    measure_full_test(ui, id, constraints, env).preferred
 }
 
 fn measure_full_test(
-    tree: &mut Tree,
+    ui: &mut StandaloneUi,
     id: NodeId,
     constraints: Constraints,
     env: FrameEnv,
-    services: &mut Services,
 ) -> Measured {
-    let inherited = crate::provide::InheritedScope::resolve_ancestors(tree, id);
-    with_ctx(env, services, |ctx| {
+    let inherited = crate::provide::InheritedScope::resolve_ancestors(&ui.tree, id);
+    with_ctx(env, &mut ui.services, |ctx| {
         let mut ctx = ctx.reborrow().with_inherited(inherited);
-        ChildGeometry::default().measure(tree, id, constraints, &mut ctx)
+        ChildGeometry::default().measure(&mut ui.tree, id, constraints, &mut ctx)
     })
 }
 
-fn layout_node_test(
-    tree: &mut Tree,
-    id: NodeId,
-    pos: Position,
-    env: FrameEnv,
-    services: &mut Services,
-) {
-    let inherited = crate::provide::InheritedScope::resolve_ancestors(tree, id);
-    with_ctx(env, services, |ctx| {
+fn layout_node_test(ui: &mut StandaloneUi, id: NodeId, pos: Position, env: FrameEnv) {
+    let inherited = crate::provide::InheritedScope::resolve_ancestors(&ui.tree, id);
+    with_ctx(env, &mut ui.services, |ctx| {
         let mut ctx = ctx.reborrow().with_inherited(inherited);
-        ChildGeometry::default().layout(tree, id, pos, &mut ctx);
+        ChildGeometry::default().layout(&mut ui.tree, id, pos, &mut ctx);
     });
+}
+
+// Exercise the passes outside any native window, keeping the window registry intact.
+fn with_outer_ui(tree: &mut Tree, run: impl FnOnce(&mut StandaloneUi)) {
+    let mut outer = StandaloneUi {
+        tree: std::mem::take(tree),
+        ..StandaloneUi::default()
+    };
+    run(&mut outer);
+    *tree = outer.tree;
 }
 
 macro_rules! child_access {
@@ -288,24 +291,23 @@ macro_rules! child_access {
     };
 }
 
-fn setup<V: View>(child: V) -> (Tree, NodeId, NodeId) {
-    let mut tree = Tree::new();
-    let mut services = Services::new();
-    tree.update(
+fn setup<V: View>(child: V) -> (StandaloneUi, NodeId, NodeId) {
+    let mut ui = StandaloneUi::new();
+    ui.update(
         &ContainerView {
             child,
             child_position: position(Matrix4::identity()),
         },
         FrameEnv::default(),
-        &mut services,
     );
-    let root = tree.root().unwrap();
+    let root = ui.tree.root().unwrap();
     // This fixture places the host only; each test controls when/how its child is laid out.
-    tree.node_ref_mut(root)
+    ui.tree
+        .node_ref_mut(root)
         .unwrap()
         .set_placement(position(Matrix4::identity()));
-    let child = child_at(&tree, root, 0);
-    (tree, root, child)
+    let child = child_at(&ui.tree, root, 0);
+    (ui, root, child)
 }
 
 fn mouse_click_event(
@@ -344,8 +346,7 @@ fn mouse_event(x: f32, y: f32) -> DeviceEvent {
 
 #[test]
 fn child_hit_test_maps_parent_rays_to_the_local_xy_plane() {
-    let (mut tree, _, child) = setup(ProbeView(Arc::default()));
-    let mut services = Services::new();
+    let (mut ui, _, child) = setup(ProbeView(Arc::default()));
     for affine in [
         Matrix4::identity(),
         translation(100.0, 20.0, 7.0),
@@ -355,8 +356,8 @@ fn child_hit_test_maps_parent_rays_to_the_local_xy_plane() {
             * quarter_turn()
             * Matrix4::new_nonuniform_scaling(&Vector3::new(2.0, 3.0, 4.0)),
     ] {
-        with_ctx(FrameEnv::default(), &mut services, |ctx| {
-            child_access!(&mut tree, child).layout(position(affine), ctx);
+        with_ctx(FrameEnv::default(), &mut ui.services, |ctx| {
+            child_access!(&mut ui.tree, child).layout(position(affine), ctx);
         });
         let oblique = Vector3::new(1.0, 0.0, 1.0);
         for (origin, direction, expected) in [
@@ -369,8 +370,8 @@ fn child_hit_test_maps_parent_rays_to_the_local_xy_plane() {
                 origin: affine.transform_point(&origin),
                 direction: affine.transform_vector(&direction),
             };
-            let hit = with_ctx(FrameEnv::default(), &mut services, |ctx| {
-                child_access!(&mut tree, child).hit_test(parent_ray, ctx)
+            let hit = with_ctx(FrameEnv::default(), &mut ui.services, |ctx| {
+                child_access!(&mut ui.tree, child).hit_test(parent_ray, ctx)
             });
             assert_eq!(hit, Some(expected), "{affine:?}, {parent_ray:?}");
         }
@@ -379,16 +380,15 @@ fn child_hit_test_maps_parent_rays_to_the_local_xy_plane() {
 
 #[test]
 fn translated_hit_test_includes_local_bounds_edges() {
-    let (mut tree, _, child) = setup(ProbeView(Arc::default()));
-    let mut services = Services::new();
+    let (mut ui, _, child) = setup(ProbeView(Arc::default()));
     // Exact inverses avoid rounding at the boundary; arbitrary affine transforms above use
     // interior/exterior points so they don't impose a floating-point tolerance policy.
-    with_ctx(FrameEnv::default(), &mut services, |ctx| {
-        child_access!(&mut tree, child).layout(position(translation(100.0, 20.0, 7.0)), ctx);
+    with_ctx(FrameEnv::default(), &mut ui.services, |ctx| {
+        child_access!(&mut ui.tree, child).layout(position(translation(100.0, 20.0, 7.0)), ctx);
     });
     for position in [[100.0, 20.0], [110.0, 30.0]] {
-        let hit = with_ctx(FrameEnv::default(), &mut services, |ctx| {
-            child_access!(&mut tree, child).hit_test(MouseRay::from_screen(position), ctx)
+        let hit = with_ctx(FrameEnv::default(), &mut ui.services, |ctx| {
+            child_access!(&mut ui.tree, child).hit_test(MouseRay::from_screen(position), ctx)
         });
         assert_eq!(hit, Some(true));
     }
@@ -397,51 +397,45 @@ fn translated_hit_test_includes_local_bounds_edges() {
 #[test]
 fn hit_test_uses_updated_affine_and_bounds() {
     let observations = Arc::default();
-    let (mut tree, _, child) = setup(ProbeView(Arc::clone(&observations)));
-    let mut services = Services::new();
+    let (mut ui, _, child) = setup(ProbeView(Arc::clone(&observations)));
     let ray = |x| MouseRay::from_screen([x, 5.0]);
-    with_ctx(FrameEnv::default(), &mut services, |ctx| {
-        child_access!(&mut tree, child).layout(position(translation(100.0, 0.0, 0.0)), ctx);
+    with_ctx(FrameEnv::default(), &mut ui.services, |ctx| {
+        child_access!(&mut ui.tree, child).layout(position(translation(100.0, 0.0, 0.0)), ctx);
         assert_eq!(
-            child_access!(&mut tree, child).hit_test(ray(105.0), ctx),
+            child_access!(&mut ui.tree, child).hit_test(ray(105.0), ctx),
             Some(true)
         );
     });
     let mut updated = position(translation(200.0, 0.0, 0.0));
-    with_ctx(FrameEnv::default(), &mut services, |ctx| {
-        child_access!(&mut tree, child).layout(updated, ctx);
+    with_ctx(FrameEnv::default(), &mut ui.services, |ctx| {
+        child_access!(&mut ui.tree, child).layout(updated, ctx);
     });
     assert_eq!(observations.lock().unwrap().layout_calls, 1);
-    let _ = input::input(
-        &mut tree,
-        &mouse_event(205.0, 5.0),
-        FrameEnv::default(),
-        &mut services,
-    );
+    let _ = ui.input(&mouse_event(205.0, 5.0), FrameEnv::default());
     assert_eq!(
         observations.lock().unwrap().events[0].mouse_position(),
         Some([5.0, 5.0])
     );
-    with_ctx(FrameEnv::default(), &mut services, |ctx| {
+    with_ctx(FrameEnv::default(), &mut ui.services, |ctx| {
         assert_eq!(
-            child_access!(&mut tree, child).hit_test(ray(105.0), ctx),
+            child_access!(&mut ui.tree, child).hit_test(ray(105.0), ctx),
             Some(false)
         );
         assert_eq!(
-            child_access!(&mut tree, child).hit_test(ray(205.0), ctx),
+            child_access!(&mut ui.tree, child).hit_test(ray(205.0), ctx),
             Some(true)
         );
         assert_eq!(
-            child_access!(&mut tree, child).hit_test(ray(215.0), ctx),
+            child_access!(&mut ui.tree, child).hit_test(ray(215.0), ctx),
             Some(false)
         );
     });
     updated.bounds.x = 20.0;
-    with_ctx(FrameEnv::default(), &mut services, |ctx| {
-        child_access!(&mut tree, child).layout(updated, ctx);
-        child_access!(&mut tree, child).layout(updated, ctx);
+    with_ctx(FrameEnv::default(), &mut ui.services, |ctx| {
+        child_access!(&mut ui.tree, child).layout(updated, ctx);
+        child_access!(&mut ui.tree, child).layout(updated, ctx);
         assert_eq!(
-            child_access!(&mut tree, child).hit_test(ray(215.0), ctx),
+            child_access!(&mut ui.tree, child).hit_test(ray(215.0), ctx),
             Some(true)
         );
     });
@@ -453,34 +447,29 @@ fn hit_test_uses_updated_affine_and_bounds() {
 #[test]
 fn invalidating_layout_preserves_placement_and_recomputes_same_bounds() {
     let observations = Arc::default();
-    let (mut tree, _, child) = setup(ProbeView(Arc::clone(&observations)));
-    let mut services = Services::new();
+    let (mut ui, _, child) = setup(ProbeView(Arc::clone(&observations)));
     let placed = position(translation(100.0, 0.0, 0.0));
-    with_ctx(FrameEnv::default(), &mut services, |ctx| {
-        child_access!(&mut tree, child).layout(placed, ctx);
+    with_ctx(FrameEnv::default(), &mut ui.services, |ctx| {
+        child_access!(&mut ui.tree, child).layout(placed, ctx);
     });
-    tree.node_ref_mut(child)
+    ui.tree
+        .node_ref_mut(child)
         .unwrap()
         .caches_mut()
         .invalidate(Dirty::LAYOUT);
 
-    let hit = with_ctx(FrameEnv::default(), &mut services, |ctx| {
-        child_access!(&mut tree, child).hit_test(MouseRay::from_screen([105.0, 5.0]), ctx)
+    let hit = with_ctx(FrameEnv::default(), &mut ui.services, |ctx| {
+        child_access!(&mut ui.tree, child).hit_test(MouseRay::from_screen([105.0, 5.0]), ctx)
     });
     assert_eq!(hit, Some(true));
-    let _ = input::input(
-        &mut tree,
-        &mouse_event(105.0, 5.0),
-        FrameEnv::default(),
-        &mut services,
-    );
+    let _ = ui.input(&mouse_event(105.0, 5.0), FrameEnv::default());
     assert_eq!(
         observations.lock().unwrap().events[0].mouse_position(),
         Some([5.0, 5.0])
     );
-    with_ctx(FrameEnv::default(), &mut services, |ctx| {
-        child_access!(&mut tree, child).layout(placed, ctx);
-        child_access!(&mut tree, child).layout(placed, ctx);
+    with_ctx(FrameEnv::default(), &mut ui.services, |ctx| {
+        child_access!(&mut ui.tree, child).layout(placed, ctx);
+        child_access!(&mut ui.tree, child).layout(placed, ctx);
     });
     assert_eq!(observations.lock().unwrap().layout_calls, 2);
 }
@@ -488,30 +477,24 @@ fn invalidating_layout_preserves_placement_and_recomputes_same_bounds() {
 #[test]
 fn moving_container_reuses_descendant_layout() {
     let observations = Arc::default();
-    let (mut tree, root, child) = setup(ContainerView {
+    let (mut ui, root, child) = setup(ContainerView {
         child: ProbeView(Arc::clone(&observations)),
         child_position: position(translation(10.0, 0.0, 0.0)),
     });
-    let mut services = Services::new();
-    with_ctx(FrameEnv::default(), &mut services, |ctx| {
-        child_access!(&mut tree, child).layout(position(translation(100.0, 0.0, 0.0)), ctx);
-        child_access!(&mut tree, child).layout(position(translation(200.0, 0.0, 0.0)), ctx);
+    with_ctx(FrameEnv::default(), &mut ui.services, |ctx| {
+        child_access!(&mut ui.tree, child).layout(position(translation(100.0, 0.0, 0.0)), ctx);
+        child_access!(&mut ui.tree, child).layout(position(translation(200.0, 0.0, 0.0)), ctx);
     });
     assert_eq!(observations.lock().unwrap().layout_calls, 1);
-    let hit_215 = with_ctx(FrameEnv::default(), &mut services, |ctx| {
-        input::hit_test_for_test(&tree, root, [215.0, 5.0], ctx).is_some()
+    let hit_215 = with_ctx(FrameEnv::default(), &mut ui.services, |ctx| {
+        input::hit_test_for_test(&ui.tree, root, [215.0, 5.0], ctx).is_some()
     });
     assert!(hit_215);
-    let hit_115 = with_ctx(FrameEnv::default(), &mut services, |ctx| {
-        input::hit_test_for_test(&tree, root, [115.0, 5.0], ctx).is_some()
+    let hit_115 = with_ctx(FrameEnv::default(), &mut ui.services, |ctx| {
+        input::hit_test_for_test(&ui.tree, root, [115.0, 5.0], ctx).is_some()
     });
     assert!(!hit_115);
-    let _ = input::input(
-        &mut tree,
-        &mouse_event(215.0, 5.0),
-        FrameEnv::default(),
-        &mut services,
-    );
+    let _ = ui.input(&mouse_event(215.0, 5.0), FrameEnv::default());
     assert_eq!(
         observations.lock().unwrap().events[0].mouse_position(),
         Some([5.0, 5.0])
@@ -520,15 +503,14 @@ fn moving_container_reuses_descendant_layout() {
 
 #[test]
 fn singular_hit_test_returns_none_and_recovers_after_layout() {
-    let (mut tree, _, child) = setup(ProbeView(Arc::default()));
-    let mut services = Services::new();
+    let (mut ui, _, child) = setup(ProbeView(Arc::default()));
     let ray = MouseRay::from_screen([5.0, 5.0]);
-    with_ctx(FrameEnv::default(), &mut services, |ctx| {
-        child_access!(&mut tree, child).layout(position(Matrix4::new_scaling(0.0)), ctx);
-        assert_eq!(child_access!(&mut tree, child).hit_test(ray, ctx), None);
-        child_access!(&mut tree, child).layout(position(Matrix4::identity()), ctx);
+    with_ctx(FrameEnv::default(), &mut ui.services, |ctx| {
+        child_access!(&mut ui.tree, child).layout(position(Matrix4::new_scaling(0.0)), ctx);
+        assert_eq!(child_access!(&mut ui.tree, child).hit_test(ray, ctx), None);
+        child_access!(&mut ui.tree, child).layout(position(Matrix4::identity()), ctx);
         assert_eq!(
-            child_access!(&mut tree, child).hit_test(ray, ctx),
+            child_access!(&mut ui.tree, child).hit_test(ray, ctx),
             Some(true)
         );
     });
@@ -536,8 +518,7 @@ fn singular_hit_test_returns_none_and_recovers_after_layout() {
 
 #[test]
 fn child_and_tree_hit_tests_reject_unusable_local_coordinates() {
-    let (mut tree, _, child) = setup(ProbeView(Arc::default()));
-    let mut services = Services::new();
+    let (mut ui, _, child) = setup(ProbeView(Arc::default()));
     for (affine, screen_position) in [
         (Matrix4::identity(), [f32::NAN, 1.0]),
         (Matrix4::identity(), [1.0, f32::INFINITY]),
@@ -545,12 +526,12 @@ fn child_and_tree_hit_tests_reject_unusable_local_coordinates() {
         (translation(-f32::MAX, 0.0, 0.0), [f32::MAX, 1.0]),
         (Matrix4::new_scaling(0.0), [1.0, 1.0]),
     ] {
-        with_ctx(FrameEnv::default(), &mut services, |ctx| {
-            child_access!(&mut tree, child).layout(position(affine), ctx);
+        with_ctx(FrameEnv::default(), &mut ui.services, |ctx| {
+            child_access!(&mut ui.tree, child).layout(position(affine), ctx);
             let ray = MouseRay::from_screen(screen_position);
-            assert_eq!(child_access!(&mut tree, child).hit_test(ray, ctx), None);
+            assert_eq!(child_access!(&mut ui.tree, child).hit_test(ray, ctx), None);
             assert_eq!(
-                input::hit_test_for_test(&tree, child, screen_position, ctx),
+                input::hit_test_for_test(&ui.tree, child, screen_position, ctx),
                 None
             );
         });
@@ -560,55 +541,49 @@ fn child_and_tree_hit_tests_reject_unusable_local_coordinates() {
 #[test]
 fn unplaced_and_removed_children_do_not_receive_input() {
     let observations = Arc::default();
-    let (mut tree, _, child) = setup(ProbeView(Arc::clone(&observations)));
-    let mut services = Services::new();
+    let (mut ui, _, child) = setup(ProbeView(Arc::clone(&observations)));
     let event = mouse_event(5.0, 5.0);
     let ray = MouseRay::from_screen([5.0, 5.0]);
     {
-        let hit = with_ctx(FrameEnv::default(), &mut services, |ctx| {
-            child_access!(&mut tree, child).hit_test(ray, ctx)
+        let hit = with_ctx(FrameEnv::default(), &mut ui.services, |ctx| {
+            child_access!(&mut ui.tree, child).hit_test(ray, ctx)
         });
         assert_eq!(hit, None);
-        let _ = input::input(&mut tree, &event, FrameEnv::default(), &mut services);
-        with_ctx(FrameEnv::default(), &mut services, |ctx| {
-            child_access!(&mut tree, child).layout(position(Matrix4::identity()), ctx);
+        let _ = ui.input(&event, FrameEnv::default());
+        with_ctx(FrameEnv::default(), &mut ui.services, |ctx| {
+            child_access!(&mut ui.tree, child).layout(position(Matrix4::identity()), ctx);
         });
     }
     // Once the old child is removed, subsequent input cannot reach its widget.
-    tree.update(
-        &ProbeView(Arc::default()),
-        FrameEnv::default(),
-        &mut services,
-    );
-    assert!(tree.node_ref(child).is_none());
-    let _ = input::input(&mut tree, &event, FrameEnv::default(), &mut services);
+    ui.update(&ProbeView(Arc::default()), FrameEnv::default());
+    assert!(ui.tree.node_ref(child).is_none());
+    let _ = ui.input(&event, FrameEnv::default());
     assert!(observations.lock().unwrap().events.is_empty());
 }
 
 #[test]
 fn nested_hit_test_applies_each_relative_transform_once() {
-    let (mut tree, root, child) = setup(ContainerView {
+    let (mut ui, root, child) = setup(ContainerView {
         child: ProbeView(Arc::default()),
         child_position: position(
             translation(10.0, 5.0, 0.0)
                 * Matrix4::new_nonuniform_scaling(&Vector3::new(2.0, 3.0, 1.0)),
         ),
     });
-    let mut services = Services::new();
-    with_ctx(FrameEnv::default(), &mut services, |ctx| {
-        child_access!(&mut tree, child).layout(
+    with_ctx(FrameEnv::default(), &mut ui.services, |ctx| {
+        child_access!(&mut ui.tree, child).layout(
             position(translation(100.0, 50.0, 0.0) * quarter_turn()),
             ctx,
         );
     });
     // Leaf-local (2, 3) -> container-local (14, 14) -> root-local (86, 64).
-    let hit_inside = with_ctx(FrameEnv::default(), &mut services, |ctx| {
-        input::hit_test_for_test(&tree, root, [86.0, 64.0], ctx).is_some()
+    let hit_inside = with_ctx(FrameEnv::default(), &mut ui.services, |ctx| {
+        input::hit_test_for_test(&ui.tree, root, [86.0, 64.0], ctx).is_some()
     });
     assert!(hit_inside);
     // Leaf-local (12, 3) is outside the leaf's bounds.
-    let hit_outside = with_ctx(FrameEnv::default(), &mut services, |ctx| {
-        input::hit_test_for_test(&tree, root, [86.0, 84.0], ctx).is_some()
+    let hit_outside = with_ctx(FrameEnv::default(), &mut ui.services, |ctx| {
+        input::hit_test_for_test(&ui.tree, root, [86.0, 84.0], ctx).is_some()
     });
     assert!(!hit_outside);
 }
@@ -616,22 +591,21 @@ fn nested_hit_test_applies_each_relative_transform_once() {
 #[test]
 fn nested_input_preserves_raw_event_and_delivers_local_mouse_position() {
     let observations = Arc::default();
-    let (mut tree, _, child) = setup(ContainerView {
+    let (mut ui, _, child) = setup(ContainerView {
         child: ProbeView(Arc::clone(&observations)),
         child_position: position(
             translation(10.0, 5.0, 0.0)
                 * Matrix4::new_nonuniform_scaling(&Vector3::new(2.0, 3.0, 1.0)),
         ),
     });
-    let mut services = Services::new();
-    with_ctx(FrameEnv::default(), &mut services, |ctx| {
-        child_access!(&mut tree, child).layout(
+    with_ctx(FrameEnv::default(), &mut ui.services, |ctx| {
+        child_access!(&mut ui.tree, child).layout(
             position(translation(100.0, 50.0, 0.0) * quarter_turn()),
             ctx,
         );
     });
     let event = mouse_event(86.0, 64.0);
-    let _ = input::input(&mut tree, &event, FrameEnv::default(), &mut services);
+    let _ = ui.input(&event, FrameEnv::default());
     let observations = observations.lock().unwrap();
     assert_eq!(observations.events.len(), 1);
     let received = &observations.events[0];
@@ -646,14 +620,13 @@ fn nested_input_preserves_raw_event_and_delivers_local_mouse_position() {
 #[test]
 fn unfocused_child_does_not_receive_modifier_events() {
     let observations = Arc::default();
-    let (mut tree, _, child) = setup(ProbeView(Arc::clone(&observations)));
-    let mut services = Services::new();
-    with_ctx(FrameEnv::default(), &mut services, |ctx| {
-        child_access!(&mut tree, child).layout(position(Matrix4::identity()), ctx);
+    let (mut ui, _, child) = setup(ProbeView(Arc::clone(&observations)));
+    with_ctx(FrameEnv::default(), &mut ui.services, |ctx| {
+        child_access!(&mut ui.tree, child).layout(position(Matrix4::identity()), ctx);
     });
     let event = DeviceEvent::stateless(DeviceEventData::ModifiersChanged(Modifiers::default()));
     assert_eq!(
-        input::input(&mut tree, &event, FrameEnv::default(), &mut services),
+        ui.input(&event, FrameEnv::default()),
         InputEffect::default()
     );
     let observations = observations.lock().unwrap();
@@ -701,33 +674,20 @@ impl<V: View> Widget for WindowListWidget<V> {
 
 #[test]
 fn empty_tree_passes_succeed_cleanly() {
-    let mut tree = Tree::new();
-    let mut services = Services::new();
+    let mut ui = StandaloneUi::new();
     let env = FrameEnv::default();
 
-    assert_eq!(
-        poll::poll(&mut tree, env, &mut services),
-        PollSummary::default()
-    );
-    layout::layout(&mut tree, bounds(), env, &mut services);
-    let scene = render::render(&mut tree, env, &mut services).unwrap();
+    assert_eq!(ui.poll(env), PollSummary::default());
+    ui.layout(bounds(), env);
+    let scene = ui.render(env).unwrap();
     assert!(scene.phases.is_empty());
     assert!(scene.pixel_masks.is_empty());
     assert_eq!(
-        input::input(&mut tree, &mouse_event(5.0, 5.0), env, &mut services),
+        ui.input(&mouse_event(5.0, 5.0), env),
         InputEffect::default()
     );
-    assert_eq!(
-        input::sync_input_state(&mut tree, env, &mut services),
-        Dirty::empty()
-    );
-    assert_eq!(
-        input::window_focus_lost(&mut tree, env, &mut services),
-        Dirty::empty()
-    );
-    assert_eq!(
-        input::window_focus_gained(&mut tree, env, &mut services),
-        Dirty::empty()
-    );
-    assert_eq!(tree.root(), None);
+    assert_eq!(ui.sync_input_state(env), Dirty::empty());
+    assert_eq!(ui.window_focus(false, env), Dirty::empty());
+    assert_eq!(ui.window_focus(true, env), Dirty::empty());
+    assert_eq!(ui.tree.root(), None);
 }

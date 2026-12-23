@@ -1,6 +1,6 @@
-//! Independent UI passes operating over a retained [`crate::tree::Tree`].
+//! Pass results for [StandaloneUi](crate::StandaloneUi) and the application host.
 
-pub mod input;
-pub mod layout;
+pub(crate) mod input;
+pub(crate) mod layout;
 pub mod poll;
 pub mod render;

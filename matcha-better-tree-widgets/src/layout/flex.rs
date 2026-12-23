@@ -688,12 +688,10 @@ impl Widget for FlexWidget {
 mod tests {
     use std::sync::{Arc, Mutex};
 
+    use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::context::{BuildContext, Context};
     use matcha_better_tree::env::FrameEnv;
     use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
-    use matcha_better_tree::pass::{layout, render};
-    use matcha_better_tree::services::Services;
-    use matcha_better_tree::tree::Tree;
     use matcha_better_tree::widget::{Children, Dirty, Draw, LayoutEffect, MeasureChildren, Paint, View, Widget};
     use nalgebra::Matrix4;
     use render_interface::{
@@ -917,12 +915,11 @@ mod tests {
     }
 
     fn run_layout_and_render(view: &impl View, bounds: Bounds) -> render_interface::Scene {
-        let mut tree = Tree::new();
-        let mut services = Services::new();
+        let mut ui = StandaloneUi::new();
         let env = FrameEnv::default().with_viewport_size([bounds.x, bounds.y]);
-        tree.update(view, env, &mut services);
-        layout::layout(&mut tree, bounds, env, &mut services);
-        render::render(&mut tree, env, &mut services).expect("render succeeds")
+        ui.update(view, env);
+        ui.layout(bounds, env);
+        ui.render(env).expect("render succeeds")
     }
 
     fn object_xy(scene: &render_interface::Scene, index: usize) -> (f32, f32, u64) {
@@ -1317,28 +1314,27 @@ mod tests {
     #[test]
     fn view_update_avoids_spurious_dirty_and_tracks_property_changes() {
         let (a, log_a) = BoxLeaf::fixed(1, 20.0, 20.0);
-        let mut tree = Tree::new();
-        let mut services = Services::new();
+        let mut ui = StandaloneUi::new();
         let env = FrameEnv::default().with_viewport_size([200.0, 100.0]);
 
         let v1 = row().gap(10.0).child(a.clone());
-        tree.update(&v1, env, &mut services);
-        layout::layout(&mut tree, Bounds::xy(200.0, 100.0), env, &mut services);
+        ui.update(&v1, env);
+        ui.layout(Bounds::xy(200.0, 100.0), env);
         assert_eq!(log_a.lock().expect("lock").measures.len(), 1);
-        let s1 = render::render(&mut tree, env, &mut services).expect("render");
+        let s1 = ui.render(env).expect("render");
         assert_eq!(object_xy(&s1, 0), (0.0, 0.0, 1));
 
         // Identical view -> Flex layout cache stays valid, child is not re-measured.
         let v2 = row().gap(10.0).child(a.clone());
-        tree.update(&v2, env, &mut services);
-        layout::layout(&mut tree, Bounds::xy(200.0, 100.0), env, &mut services);
+        ui.update(&v2, env);
+        ui.layout(Bounds::xy(200.0, 100.0), env);
         assert_eq!(log_a.lock().expect("lock").measures.len(), 1);
 
         // Changed main_align -> Dirty::LAYOUT -> Flex layout re-runs and repositions child.
         let v3 = row().gap(10.0).main_align(MainAlign::End).child(a.clone());
-        tree.update(&v3, env, &mut services);
-        layout::layout(&mut tree, Bounds::xy(200.0, 100.0), env, &mut services);
-        let s3 = render::render(&mut tree, env, &mut services).expect("render");
+        ui.update(&v3, env);
+        ui.layout(Bounds::xy(200.0, 100.0), env);
+        let s3 = ui.render(env).expect("render");
         assert_eq!(object_xy(&s3, 0), (180.0, 0.0, 1));
         assert_eq!(log_a.lock().expect("lock").layouts.len(), 1);
 
@@ -1348,8 +1344,8 @@ mod tests {
             .main_align(MainAlign::End)
             .cross_align(CrossAlign::Stretch)
             .child(a);
-        tree.update(&v4, env, &mut services);
-        layout::layout(&mut tree, Bounds::xy(200.0, 100.0), env, &mut services);
+        ui.update(&v4, env);
+        ui.layout(Bounds::xy(200.0, 100.0), env);
         assert_eq!(log_a.lock().expect("lock").layouts.len(), 2);
         assert_eq!(log_a.lock().expect("lock").layouts[1], Bounds::xy(20.0, 100.0));
     }

@@ -1213,11 +1213,9 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
 
+    use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
-    use matcha_better_tree::pass::{input, layout, poll, render};
     use matcha_better_tree::provide::Provide;
-    use matcha_better_tree::services::Services;
-    use matcha_better_tree::tree::Tree;
     use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
     use matcha_window::event::device_event::{
         Code, DeviceEventData, DeviceEventState, ElementState, Key, KeyInput, KeyboardState,
@@ -1346,23 +1344,21 @@ mod tests {
         }
     }
 
-    fn setup_tree<V: View>(view: &V, bounds: Bounds) -> (Tree, Services, FrameEnv) {
+    fn setup_ui<V: View>(view: &V, bounds: Bounds) -> (StandaloneUi, FrameEnv) {
         let env = FrameEnv::default();
-        let mut services = Services::new();
-        let mut tree = Tree::new();
-        tree.update(view, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, bounds, env, &mut services);
-        let _ = input::sync_input_state(&mut tree, env, &mut services);
-        (tree, services, env)
+        let mut ui = StandaloneUi::new();
+        ui.update(view, env);
+        let _ = ui.poll(env);
+        ui.layout(bounds, env);
+        let _ = ui.sync_input_state(env);
+        (ui, env)
     }
 
     fn click_at(
         device: &mut DeviceEventState,
-        tree: &mut Tree,
+        ui: &mut StandaloneUi,
         pos: [f32; 2],
         env: FrameEnv,
-        services: &mut Services,
     ) {
         for ev_data in [
             DeviceEventData::MouseInput {
@@ -1393,17 +1389,16 @@ mod tests {
             let ev = device
                 .process(DeviceEvent::stateless(ev_data))
                 .expect("mouse event");
-            let _ = input::input(tree, &ev, env, services);
+            let _ = ui.input(&ev, env);
         }
     }
 
     fn press_key(
         device: &mut DeviceEventState,
-        tree: &mut Tree,
+        ui: &mut StandaloneUi,
         code: Code,
         logical: Key,
         env: FrameEnv,
-        services: &mut Services,
     ) -> InputEffect {
         let ev = device
             .process(DeviceEvent::stateless(DeviceEventData::Keyboard(KeyInput {
@@ -1416,7 +1411,7 @@ mod tests {
                 snapshot: KeyboardState::default(),
             })))
             .expect("key event");
-        input::input(tree, &ev, env, services)
+        ui.input(&ev, env)
     }
 
     #[test]
@@ -1443,8 +1438,8 @@ mod tests {
         assert_eq!(View::label(&empty), Some("empty-tabs"));
         assert!(format!("{empty:?}").contains("Tabs"));
 
-        let (mut tree, mut services, env) = setup_tree(&empty, Bounds::xy(300.0, 200.0));
-        let scene = render::render(&mut tree, env, &mut services).expect("render empty");
+        let (mut ui, env) = setup_ui(&empty, Bounds::xy(300.0, 200.0));
+        let scene = ui.render(env).expect("render empty");
         assert!(scene.phases[0].objects.is_empty());
     }
 
@@ -1491,7 +1486,7 @@ mod tests {
                 .on_change(move |idx| emitted_c.lock().expect("lock").push(idx))
         };
 
-        let (mut tree, mut services, env) = setup_tree(&make(0), Bounds::xy(360.0, 200.0));
+        let (mut ui, env) = setup_ui(&make(0), Bounds::xy(360.0, 200.0));
         assert_eq!(builds_a.load(Ordering::SeqCst), 1);
         assert_eq!(builds_b.load(Ordering::SeqCst), 0);
         assert_eq!(builds_c.load(Ordering::SeqCst), 0);
@@ -1499,30 +1494,30 @@ mod tests {
         let mut device = DeviceEventState::default();
 
         // Clicking active tab 0 emits nothing.
-        click_at(&mut device, &mut tree, [30.0, 14.0], env, &mut services);
+        click_at(&mut device, &mut ui, [30.0, 14.0], env);
         assert!(emitted.lock().expect("lock").is_empty());
 
         // Clicking disabled middle tab emits nothing and cursor is Default.
-        click_at(&mut device, &mut tree, [100.0, 14.0], env, &mut services);
-        assert_eq!(services.cursor_icon(), CursorIcon::Default);
+        click_at(&mut device, &mut ui, [100.0, 14.0], env);
+        assert_eq!(ui.cursor_icon(), CursorIcon::Default);
         assert!(emitted.lock().expect("lock").is_empty());
 
         // Clicking enabled third tab emits index 2 and shows Pointer cursor.
-        click_at(&mut device, &mut tree, [170.0, 14.0], env, &mut services);
-        assert_eq!(services.cursor_icon(), CursorIcon::Pointer);
+        click_at(&mut device, &mut ui, [170.0, 14.0], env);
+        assert_eq!(ui.cursor_icon(), CursorIcon::Pointer);
         assert_eq!(*emitted.lock().expect("lock"), vec![2]);
 
         // Switching controlled selected to 2 mounts panel C cleanly (even though same View type).
-        tree.update(&make(2), env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, Bounds::xy(360.0, 200.0), env, &mut services);
+        ui.update(&make(2), env);
+        let _ = ui.poll(env);
+        ui.layout(Bounds::xy(360.0, 200.0), env);
         assert_eq!(builds_a.load(Ordering::SeqCst), 1);
         assert_eq!(builds_c.load(Ordering::SeqCst), 1);
 
         // Switching back to 0 remounts panel A (proving clean unmount/remount by tab index key).
-        tree.update(&make(0), env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, Bounds::xy(360.0, 200.0), env, &mut services);
+        ui.update(&make(0), env);
+        let _ = ui.poll(env);
+        ui.layout(Bounds::xy(360.0, 200.0), env);
         assert_eq!(builds_a.load(Ordering::SeqCst), 2);
     }
 
@@ -1540,20 +1535,19 @@ mod tests {
                 .on_change(move |idx| emitted_c.lock().expect("lock").push(idx))
         };
 
-        let (mut tree, mut services, env) = setup_tree(&make(0), Bounds::xy(400.0, 160.0));
+        let (mut ui, env) = setup_ui(&make(0), Bounds::xy(400.0, 160.0));
         let mut device = DeviceEventState::default();
 
         // Tab focuses the tab bar with FocusReason::Keyboard (rendering focus ring).
-        let scene_unfocused = render::render(&mut tree, env, &mut services).expect("render");
+        let scene_unfocused = ui.render(env).expect("render");
         let _ = press_key(
             &mut device,
-            &mut tree,
+            &mut ui,
             Code::Tab,
             Key::Named(NamedKey::Tab),
             env,
-            &mut services,
         );
-        let scene_focused = render::render(&mut tree, env, &mut services).expect("render");
+        let scene_focused = ui.render(env).expect("render");
         assert!(
             scene_focused.phases[0].objects.len() > scene_unfocused.phases[0].objects.len(),
             "keyboard focus should render a focus-visible ring on the active tab"
@@ -1562,58 +1556,53 @@ mod tests {
         // ArrowRight from 0 skips disabled 1 -> emits 2.
         let eff = press_key(
             &mut device,
-            &mut tree,
+            &mut ui,
             Code::ArrowRight,
             Key::Named(NamedKey::ArrowRight),
             env,
-            &mut services,
         );
         assert_eq!(eff.propagation, Propagation::Stop);
-        tree.update(&make(2), env, &mut services);
+        ui.update(&make(2), env);
 
         // End jumps to 3.
         let _ = press_key(
             &mut device,
-            &mut tree,
+            &mut ui,
             Code::End,
             Key::Named(NamedKey::End),
             env,
-            &mut services,
         );
-        tree.update(&make(3), env, &mut services);
+        ui.update(&make(3), env);
 
         // ArrowRight from 3 wraps to 0.
         let _ = press_key(
             &mut device,
-            &mut tree,
+            &mut ui,
             Code::ArrowRight,
             Key::Named(NamedKey::ArrowRight),
             env,
-            &mut services,
         );
-        tree.update(&make(0), env, &mut services);
+        ui.update(&make(0), env);
 
         // ArrowLeft from 0 wraps to 3.
         let _ = press_key(
             &mut device,
-            &mut tree,
+            &mut ui,
             Code::ArrowLeft,
             Key::Named(NamedKey::ArrowLeft),
             env,
-            &mut services,
         );
-        tree.update(&make(3), env, &mut services);
+        ui.update(&make(3), env);
 
         // Home jumps to 0.
         let _ = press_key(
             &mut device,
-            &mut tree,
+            &mut ui,
             Code::Home,
             Key::Named(NamedKey::Home),
             env,
-            &mut services,
         );
-        tree.update(&make(0), env, &mut services);
+        ui.update(&make(0), env);
 
         assert_eq!(*emitted.lock().expect("lock"), vec![2, 3, 0, 3, 0]);
 
@@ -1623,11 +1612,10 @@ mod tests {
         )));
         let alt_home = press_key(
             &mut device,
-            &mut tree,
+            &mut ui,
             Code::Home,
             Key::Named(NamedKey::Home),
             env,
-            &mut services,
         );
         assert_eq!(alt_home.propagation, Propagation::Continue);
 
@@ -1636,11 +1624,10 @@ mod tests {
         )));
         let ctrl_right = press_key(
             &mut device,
-            &mut tree,
+            &mut ui,
             Code::ArrowRight,
             Key::Named(NamedKey::ArrowRight),
             env,
-            &mut services,
         );
         assert_eq!(ctrl_right.propagation, Propagation::Continue);
         assert_eq!(emitted.lock().expect("lock").len(), 5);
@@ -1674,7 +1661,7 @@ mod tests {
             .child(probe)
             .child(Empty::new().sized_px(400.0, 500.0));
 
-        let (_tree, _services, _env) = setup_tree(&page, Bounds::xy(400.0, 1000.0));
+        let (_ui, _env) = setup_ui(&page, Bounds::xy(400.0, 1000.0));
         let m = observed.lock().expect("probe lock").expect("measured");
         // Natural height = tab bar (~34px) + panel (70px) + panel padding (24px) << 1000px.
         assert!(m.preferred.y > 94.0 && m.preferred.y < 200.0);
@@ -1692,7 +1679,6 @@ mod tests {
     fn tabs_inherits_provided_palette_switches_live_and_respects_explicit_override() {
         let bounds = Bounds::xy(360.0, 160.0);
         let env = FrameEnv::default();
-        let mut services = Services::new();
         let dark = ControlPalette::dark();
         let light = ControlPalette::light();
         let probe = ControlPalette {
@@ -1711,37 +1697,32 @@ mod tests {
             )
         };
 
-        let mut tree = Tree::new();
-        tree.update(&make_inherited(dark), env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, bounds, env, &mut services);
-        let dark_tex = scene_textures(&render::render(&mut tree, env, &mut services).expect("dark"));
+        let mut ui = StandaloneUi::new();
+        ui.update(&make_inherited(dark), env);
+        let _ = ui.poll(env);
+        ui.layout(bounds, env);
+        let dark_tex = scene_textures(&ui.render(env).expect("dark"));
         assert!(!dark_tex.is_empty());
 
         // Equal Provide preserves cached draw textures without spurious invalidation.
-        tree.update(&make_inherited(dark), env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, bounds, env, &mut services);
-        assert_eq!(
-            dark_tex,
-            scene_textures(&render::render(&mut tree, env, &mut services).expect("dark eq"))
-        );
+        ui.update(&make_inherited(dark), env);
+        let _ = ui.poll(env);
+        ui.layout(bounds, env);
+        assert_eq!(dark_tex, scene_textures(&ui.render(env).expect("dark eq")));
 
         // Live switch Dark -> Light invalidates and re-renders bar chrome and tab labels.
-        tree.update(&make_inherited(light), env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, bounds, env, &mut services);
-        let light_tex =
-            scene_textures(&render::render(&mut tree, env, &mut services).expect("light"));
+        ui.update(&make_inherited(light), env);
+        let _ = ui.poll(env);
+        ui.layout(bounds, env);
+        let light_tex = scene_textures(&ui.render(env).expect("light"));
         assert_eq!(light_tex.len(), dark_tex.len());
         assert_ne!(light_tex, dark_tex);
 
         // Transparent probe palette proves inherited palette colors are actually applied.
-        tree.update(&make_inherited(probe), env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, bounds, env, &mut services);
-        let probe_tex =
-            scene_textures(&render::render(&mut tree, env, &mut services).expect("probe"));
+        ui.update(&make_inherited(probe), env);
+        let _ = ui.poll(env);
+        ui.layout(bounds, env);
+        let probe_tex = scene_textures(&ui.render(env).expect("probe"));
         assert_eq!(probe_tex.len() + 3, dark_tex.len());
 
         // Explicit .palette(&dark) inside Provide(probe) keeps all dark chrome objects
@@ -1755,21 +1736,17 @@ mod tests {
                     .tab("Settings", crate::layout::Empty::new()),
             )
         };
-        let mut explicit_tree = Tree::new();
-        explicit_tree.update(&make_explicit(probe), env, &mut services);
-        let _ = poll::poll(&mut explicit_tree, env, &mut services);
-        layout::layout(&mut explicit_tree, bounds, env, &mut services);
-        let explicit_tex_1 = scene_textures(
-            &render::render(&mut explicit_tree, env, &mut services).expect("explicit probe"),
-        );
+        let mut explicit_ui = StandaloneUi::new();
+        explicit_ui.update(&make_explicit(probe), env);
+        let _ = explicit_ui.poll(env);
+        explicit_ui.layout(bounds, env);
+        let explicit_tex_1 = scene_textures(&explicit_ui.render(env).expect("explicit probe"));
         assert_eq!(explicit_tex_1.len(), dark_tex.len());
 
-        explicit_tree.update(&make_explicit(light), env, &mut services);
-        let _ = poll::poll(&mut explicit_tree, env, &mut services);
-        layout::layout(&mut explicit_tree, bounds, env, &mut services);
-        let explicit_tex_2 = scene_textures(
-            &render::render(&mut explicit_tree, env, &mut services).expect("explicit light"),
-        );
+        explicit_ui.update(&make_explicit(light), env);
+        let _ = explicit_ui.poll(env);
+        explicit_ui.layout(bounds, env);
+        let explicit_tex_2 = scene_textures(&explicit_ui.render(env).expect("explicit light"));
         assert_eq!(explicit_tex_1, explicit_tex_2);
     }
 }

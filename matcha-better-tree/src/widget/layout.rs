@@ -1,4 +1,4 @@
-//! Child handles for measurement and placement, and the [`LayoutResult`] return type.
+//! Child handles for measurement and placement, and the [`LayoutEffect`] return type.
 
 use crate::arena::Id as NodeId;
 use crate::context::Context;

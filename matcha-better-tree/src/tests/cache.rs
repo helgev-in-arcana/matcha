@@ -3,36 +3,29 @@ use super::*;
 #[test]
 fn layout_invalidation_recomputes_measurement_and_layout_but_keeps_drawing() {
     let observations = Arc::default();
-    let (mut tree, _, child) = setup(ViewportWidthView(Arc::clone(&observations)));
-    let mut services = Services::new();
+    let (mut ui, _, child) = setup(ViewportWidthView(Arc::clone(&observations)));
     let env = FrameEnv::default().with_viewport_size([10.0, 20.0]);
     assert_eq!(
-        measure_test(&mut tree, child, Constraints::default(), env, &mut services).x,
+        measure_test(&mut ui, child, Constraints::default(), env).x,
         10.0
     );
-    layout::layout(&mut tree, bounds(), env, &mut services);
-    render::render(&mut tree, env, &mut services).unwrap();
+    ui.layout(bounds(), env);
+    ui.render(env).unwrap();
 
-    tree.clear_caches(Dirty::LAYOUT);
+    ui.clear_caches(Dirty::LAYOUT);
     let env = env.with_viewport_size([20.0, 20.0]);
-    assert!(!tree.node_ref(child).unwrap().caches().has_measure());
-    assert!(matches!(
-        render::render(&mut tree, env, &mut services),
-        Err(RenderError::LayoutRequired)
-    ));
+    assert!(!ui.tree.node_ref(child).unwrap().caches().has_measure());
+    assert!(matches!(ui.render(env), Err(RenderError::LayoutRequired)));
     // Recomputing measurement must not make layout valid again.
     assert_eq!(
-        measure_test(&mut tree, child, Constraints::default(), env, &mut services).x,
+        measure_test(&mut ui, child, Constraints::default(), env).x,
         20.0
     );
-    assert!(matches!(
-        render::render(&mut tree, env, &mut services),
-        Err(RenderError::LayoutRequired)
-    ));
-    layout::layout(&mut tree, bounds(), env, &mut services);
-    render::render(&mut tree, env, &mut services).unwrap();
+    assert!(matches!(ui.render(env), Err(RenderError::LayoutRequired)));
+    ui.layout(bounds(), env);
+    ui.render(env).unwrap();
     assert_eq!(
-        measure_test(&mut tree, child, Constraints::default(), env, &mut services).x,
+        measure_test(&mut ui, child, Constraints::default(), env).x,
         20.0
     );
     let observed = observations.lock().unwrap();
@@ -44,43 +37,46 @@ fn layout_invalidation_recomputes_measurement_and_layout_but_keeps_drawing() {
 #[test]
 fn clearing_selected_caches_preserves_other_results_and_placement() {
     let observations = Arc::default();
-    let (mut tree, _, child) = setup(ProbeView(Arc::clone(&observations)));
-    let mut services = Services::new();
+    let (mut ui, _, child) = setup(ProbeView(Arc::clone(&observations)));
     let env = FrameEnv::default();
-    measure_test(&mut tree, child, Constraints::default(), env, &mut services);
-    layout::layout(&mut tree, bounds(), env, &mut services);
-    render::render(&mut tree, env, &mut services).unwrap();
-    let placement = tree.node_ref(child).unwrap().placement().unwrap();
+    measure_test(&mut ui, child, Constraints::default(), env);
+    ui.layout(bounds(), env);
+    ui.render(env).unwrap();
+    let placement = ui.tree.node_ref(child).unwrap().placement().unwrap();
 
-    tree.clear_caches(Dirty::RENDER);
+    ui.clear_caches(Dirty::RENDER);
     assert!(
-        tree.nodes()
+        ui.tree
+            .nodes()
             .iter()
             .all(|(_, node)| !node.caches().has_render())
     );
-    assert!(tree.node_ref(child).unwrap().caches().has_measure());
+    assert!(ui.tree.node_ref(child).unwrap().caches().has_measure());
     assert_eq!(
-        tree.node_ref(child).unwrap().placement().unwrap().affine(),
+        ui.tree
+            .node_ref(child)
+            .unwrap()
+            .placement()
+            .unwrap()
+            .affine(),
         placement.affine()
     );
-    layout::layout(&mut tree, bounds(), env, &mut services);
-    render::render(&mut tree, env, &mut services).unwrap();
+    ui.layout(bounds(), env);
+    ui.render(env).unwrap();
     assert_eq!(observations.lock().unwrap().layout_calls, 1);
     assert_eq!(observations.lock().unwrap().render_calls, 2);
 
-    tree.clear_caches(Dirty::LAYOUT);
+    ui.clear_caches(Dirty::LAYOUT);
     assert!(
-        tree.nodes()
+        ui.tree
+            .nodes()
             .iter()
             .all(|(_, node)| !node.caches().has_measure() && !node.caches().has_layout())
     );
-    assert!(tree.node_ref(child).unwrap().caches().has_render());
-    tree.clear_caches(Dirty::RENDER);
-    tree.clear_caches(Dirty::empty());
-    assert!(matches!(
-        render::render(&mut tree, env, &mut services),
-        Err(RenderError::LayoutRequired)
-    ));
+    assert!(ui.tree.node_ref(child).unwrap().caches().has_render());
+    ui.clear_caches(Dirty::RENDER);
+    ui.clear_caches(Dirty::empty());
+    assert!(matches!(ui.render(env), Err(RenderError::LayoutRequired)));
 }
 
 #[test]
@@ -123,11 +119,10 @@ fn measured_range_round_trips_through_measure_cache() {
     }
 
     let calls = Arc::default();
-    let (mut tree, _, child) = setup(RangeView(Arc::clone(&calls)));
-    let mut services = Services::new();
+    let (mut ui, _, child) = setup(RangeView(Arc::clone(&calls)));
     let env = FrameEnv::default();
-    let first = measure_full_test(&mut tree, child, Constraints::default(), env, &mut services);
-    let second = measure_full_test(&mut tree, child, Constraints::default(), env, &mut services);
+    let first = measure_full_test(&mut ui, child, Constraints::default(), env);
+    let second = measure_full_test(&mut ui, child, Constraints::default(), env);
     assert_eq!(first, second);
     assert_eq!(first.min, Bounds::new(12.0, 8.0, 1.0));
     assert_eq!(first.preferred, Bounds::new(40.0, 20.0, 2.0));

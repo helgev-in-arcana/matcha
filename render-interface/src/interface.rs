@@ -311,6 +311,15 @@ macro_rules! source {
             pub fn output_layout(&self) -> PrepareOutputLayout {
                 self.output_layout
             }
+            /// Copy this definition under a new content ID, sharing the preparation
+            /// callback. Use `clone` to keep the original ID.
+            #[must_use]
+            pub fn with_fresh_id(&self) -> Self {
+                Self {
+                    id: $id::new(),
+                    ..self.clone()
+                }
+            }
             pub fn id(&self) -> $id {
                 self.id
             }
@@ -433,6 +442,16 @@ impl TextureSource {
 
     pub fn output_layout(&self) -> PrepareOutputLayout {
         self.output_layout
+    }
+
+    /// Copy this definition under a new content ID, sharing the preparation
+    /// callback and preserving per-object behavior. Use `clone` to keep the original ID.
+    #[must_use]
+    pub fn with_fresh_id(&self) -> Self {
+        Self {
+            id: TextureId::new(),
+            ..self.clone()
+        }
     }
 
     pub fn id(&self) -> TextureId {
@@ -1549,6 +1568,38 @@ mod tests {
             desc
         );
         assert_eq!(pool.len(), 1);
+    }
+
+    #[test]
+    fn fresh_ids_share_generators_and_preserve_their_output_contracts() {
+        use std::sync::Arc;
+
+        use TextureGenerator::{PerObject, Shared};
+
+        let mesh = MeshSource::new(MeshDescriptor::triangles(3, 0), |_| Ok(()))
+            .with_output_layout(PrepareOutputLayout::AnyRegion);
+        let fresh = mesh.with_fresh_id();
+        assert_ne!(fresh.id(), mesh.id());
+        assert_eq!(fresh.descriptor(), mesh.descriptor());
+        assert_eq!(fresh.output_layout(), mesh.output_layout());
+        assert!(Arc::ptr_eq(&fresh.prepare, &mesh.prepare));
+
+        let desc = TextureDescriptor::fixed([4, 4], wgpu::TextureFormat::Rgba8Unorm);
+        for texture in [
+            TextureSource::new(desc, |_| Ok(())),
+            TextureSource::per_object(desc, |_| Ok(())),
+        ] {
+            let texture = texture.with_output_layout(PrepareOutputLayout::AnyRegion);
+            let fresh = texture.with_fresh_id();
+            assert_ne!(fresh.id(), texture.id());
+            assert_eq!(fresh.descriptor(), texture.descriptor());
+            assert_eq!(fresh.output_layout(), texture.output_layout());
+            match (&texture.generator, &fresh.generator) {
+                (Shared(a), Shared(b)) => assert!(Arc::ptr_eq(a, b)),
+                (PerObject(a), PerObject(b)) => assert!(Arc::ptr_eq(a, b)),
+                _ => panic!("generator kind changed"),
+            }
+        }
     }
 
     #[test]

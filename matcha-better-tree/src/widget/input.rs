@@ -155,12 +155,11 @@ impl FocusHandle {
     }
 }
 
-/// Opaque generational identifier for a retained widget node within its owning
-/// [`Tree`](crate::tree::Tree).
+/// Opaque generational identifier for a retained widget node within its owning UI.
 ///
 /// Obtained from [`Context::node_id`](crate::context::Context::node_id) or
 /// [`Context::focused_id`](crate::context::Context::focused_id). A `UiId` belongs strictly
-/// to the `Tree` instance that issued it and must not be passed to another `Tree`.
+/// to the UI that issued it. Do not pass it to another UI or reuse it after clearing the tree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct UiId(NodeId);
 
@@ -234,7 +233,7 @@ pub enum WidgetEvent {
     CaptureLost,
 }
 
-/// Per-event pointer capture lease returned in [`InputResult::capture`].
+/// Per-event pointer capture lease returned in [`InputEffect::capture`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PointerCapture {
     /// Do not hold pointer capture (releases any existing lease held by this widget).

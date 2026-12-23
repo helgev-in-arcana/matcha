@@ -316,10 +316,8 @@ mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
 
+    use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
-    use matcha_better_tree::pass::{layout, poll, render};
-    use matcha_better_tree::services::Services;
-    use matcha_better_tree::tree::Tree;
 
     #[derive(Clone)]
     struct FixedLeaf {
@@ -384,15 +382,14 @@ mod tests {
         assert_eq!(View::label(&card), Some("profile-card"));
 
         let env = FrameEnv::default();
-        let mut services = Services::new();
-        let mut tree = Tree::new();
-        tree.update(&card, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, Bounds::xy(140.0, 74.0), env, &mut services);
+        let mut ui = StandaloneUi::new();
+        ui.update(&card, env);
+        let _ = ui.poll(env);
+        ui.layout(Bounds::xy(140.0, 74.0), env);
 
         assert_eq!(*laid_out.lock().expect("lock"), vec![Bounds::xy(100.0, 50.0)]);
 
-        let scene = render::render(&mut tree, env, &mut services).expect("render");
+        let scene = ui.render(env).expect("render");
         // Fill + border = 2 paint objects.
         assert_eq!(scene.phases[0].objects.len(), 2);
     }
@@ -417,7 +414,6 @@ mod tests {
             laid_out: Arc::new(Mutex::new(Vec::new())),
         };
         let env = FrameEnv::default();
-        let mut services = Services::new();
         let bounds = Bounds::xy(120.0, 80.0);
 
         let mut borderless = ControlPalette::light();
@@ -427,63 +423,61 @@ mod tests {
         let card = Card::new(leaf.clone())
             .padding(EdgeInsets::all(12.0))
             .radius(6.0);
-        let mut tree = Tree::new();
-        tree.update(&Provide::new(ControlPalette::dark(), card.clone()), env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, bounds, env, &mut services);
-        let dark_scene = render::render(&mut tree, env, &mut services).expect("dark");
+        let mut ui = StandaloneUi::new();
+        ui.update(&Provide::new(ControlPalette::dark(), card.clone()), env);
+        let _ = ui.poll(env);
+        ui.layout(bounds, env);
+        let dark_scene = ui.render(env).expect("dark");
         assert_eq!(dark_scene.phases[0].objects.len(), 2);
 
         // Equal Provide preserves cached Draw.
-        tree.update(&Provide::new(ControlPalette::dark(), card.clone()), env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        let dark_same = render::render(&mut tree, env, &mut services).expect("dark same");
+        ui.update(&Provide::new(ControlPalette::dark(), card.clone()), env);
+        let _ = ui.poll(env);
+        let dark_same = ui.render(env).expect("dark same");
         assert_eq!(
             dark_scene.phases[0].objects[0].texture,
             dark_same.phases[0].objects[0].texture
         );
 
         // Distinct Provide selectively invalidates and re-renders.
-        tree.update(&Provide::new(ControlPalette::light(), card.clone()), env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        let light_scene = render::render(&mut tree, env, &mut services).expect("light");
+        ui.update(&Provide::new(ControlPalette::light(), card.clone()), env);
+        let _ = ui.poll(env);
+        let light_scene = ui.render(env).expect("light");
         assert_ne!(
             dark_scene.phases[0].objects[0].texture,
             light_scene.phases[0].objects[0].texture
         );
 
         // Transparent border in provided palette removes border paint object (proving actual color read).
-        tree.update(&Provide::new(borderless, card), env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        let borderless_scene = render::render(&mut tree, env, &mut services).expect("borderless");
+        ui.update(&Provide::new(borderless, card), env);
+        let _ = ui.poll(env);
+        let borderless_scene = ui.render(env).expect("borderless");
         assert_eq!(borderless_scene.phases[0].objects.len(), 1);
 
         // 2. Subtree shadowing: inner Provide shadows outer Provide (outer changes do not invalidate).
         let shadow_card = Card::new(leaf.clone());
-        let mut shadow_tree = Tree::new();
-        shadow_tree.update(
+        let mut shadow_ui = StandaloneUi::new();
+        shadow_ui.update(
             &Provide::new(
                 ControlPalette::dark(),
                 Provide::new(borderless, shadow_card.clone()),
             ),
             env,
-            &mut services,
         );
-        let _ = poll::poll(&mut shadow_tree, env, &mut services);
-        layout::layout(&mut shadow_tree, bounds, env, &mut services);
-        let shadow_1 = render::render(&mut shadow_tree, env, &mut services).expect("shadow 1");
+        let _ = shadow_ui.poll(env);
+        shadow_ui.layout(bounds, env);
+        let shadow_1 = shadow_ui.render(env).expect("shadow 1");
         assert_eq!(shadow_1.phases[0].objects.len(), 1);
 
-        shadow_tree.update(
+        shadow_ui.update(
             &Provide::new(
                 ControlPalette::light(),
                 Provide::new(borderless, shadow_card),
             ),
             env,
-            &mut services,
         );
-        let _ = poll::poll(&mut shadow_tree, env, &mut services);
-        let shadow_2 = render::render(&mut shadow_tree, env, &mut services).expect("shadow 2");
+        let _ = shadow_ui.poll(env);
+        let shadow_2 = shadow_ui.render(env).expect("shadow 2");
         assert_eq!(
             shadow_1.phases[0].objects[0].texture,
             shadow_2.phases[0].objects[0].texture
@@ -491,19 +485,15 @@ mod tests {
 
         // 3. Explicit .palette(&dark) ignores ancestor Provide switches (never calls ctx.inherited).
         let explicit = Card::new(leaf.clone()).palette(&ControlPalette::dark());
-        let mut exp_tree = Tree::new();
-        exp_tree.update(
-            &Provide::new(ControlPalette::dark(), explicit.clone()),
-            env,
-            &mut services,
-        );
-        let _ = poll::poll(&mut exp_tree, env, &mut services);
-        layout::layout(&mut exp_tree, bounds, env, &mut services);
-        let exp_dark = render::render(&mut exp_tree, env, &mut services).expect("exp dark");
+        let mut exp_ui = StandaloneUi::new();
+        exp_ui.update(&Provide::new(ControlPalette::dark(), explicit.clone()), env);
+        let _ = exp_ui.poll(env);
+        exp_ui.layout(bounds, env);
+        let exp_dark = exp_ui.render(env).expect("exp dark");
 
-        exp_tree.update(&Provide::new(borderless, explicit), env, &mut services);
-        let _ = poll::poll(&mut exp_tree, env, &mut services);
-        let exp_after = render::render(&mut exp_tree, env, &mut services).expect("exp after");
+        exp_ui.update(&Provide::new(borderless, explicit), env);
+        let _ = exp_ui.poll(env);
+        let exp_after = exp_ui.render(env).expect("exp after");
         assert_eq!(exp_after.phases[0].objects.len(), 2);
         assert_eq!(
             exp_dark.phases[0].objects[0].texture,
@@ -513,15 +503,15 @@ mod tests {
         // 4. Explicit .style(...) also ignores ancestor Provide.
         let custom_style = CardStyle::from_palette(&ControlPalette::dark());
         let styled = Card::new(leaf).style(custom_style);
-        let mut style_tree = Tree::new();
-        style_tree.update(&Provide::new(ControlPalette::dark(), styled.clone()), env, &mut services);
-        let _ = poll::poll(&mut style_tree, env, &mut services);
-        layout::layout(&mut style_tree, bounds, env, &mut services);
-        let styled_1 = render::render(&mut style_tree, env, &mut services).expect("styled 1");
+        let mut style_ui = StandaloneUi::new();
+        style_ui.update(&Provide::new(ControlPalette::dark(), styled.clone()), env);
+        let _ = style_ui.poll(env);
+        style_ui.layout(bounds, env);
+        let styled_1 = style_ui.render(env).expect("styled 1");
 
-        style_tree.update(&Provide::new(borderless, styled), env, &mut services);
-        let _ = poll::poll(&mut style_tree, env, &mut services);
-        let styled_2 = render::render(&mut style_tree, env, &mut services).expect("styled 2");
+        style_ui.update(&Provide::new(borderless, styled), env);
+        let _ = style_ui.poll(env);
+        let styled_2 = style_ui.render(env).expect("styled 2");
         assert_eq!(styled_2.phases[0].objects.len(), 2);
         assert_eq!(
             styled_1.phases[0].objects[0].texture,

@@ -1046,32 +1046,28 @@ mod tests {
     use super::*;
     use std::sync::Mutex;
 
+    use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
-    use matcha_better_tree::pass::{input, layout, poll, render};
-    use matcha_better_tree::services::Services;
-    use matcha_better_tree::tree::Tree;
     use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
     use matcha_window::event::device_event::{
         Code, DeviceEventState, KeyboardState, Location, Modifiers,
     };
 
-    fn setup_tree<V: View>(view: &V, bounds: Bounds) -> (Tree, Services, FrameEnv) {
+    fn setup_ui<V: View>(view: &V, bounds: Bounds) -> (StandaloneUi, FrameEnv) {
         let env = FrameEnv::default();
-        let mut services = Services::new();
-        let mut tree = Tree::new();
-        tree.update(view, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, bounds, env, &mut services);
-        let _ = input::sync_input_state(&mut tree, env, &mut services);
-        (tree, services, env)
+        let mut ui = StandaloneUi::new();
+        ui.update(view, env);
+        let _ = ui.poll(env);
+        ui.layout(bounds, env);
+        let _ = ui.sync_input_state(env);
+        (ui, env)
     }
 
     fn move_mouse(
         device: &mut DeviceEventState,
-        tree: &mut Tree,
+        ui: &mut StandaloneUi,
         pos: [f32; 2],
         env: FrameEnv,
-        services: &mut Services,
     ) {
         let ev = device
             .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
@@ -1081,15 +1077,10 @@ mod tests {
                 event: Some(MouseInput::Moved { position: pos }),
             }))
             .expect("move");
-        let _ = input::input(tree, &ev, env, services);
+        let _ = ui.input(&ev, env);
     }
 
-    fn press_mouse(
-        device: &mut DeviceEventState,
-        tree: &mut Tree,
-        env: FrameEnv,
-        services: &mut Services,
-    ) {
+    fn press_mouse(device: &mut DeviceEventState, ui: &mut StandaloneUi, env: FrameEnv) {
         let ev = device
             .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
                 dragging_from_primary: None,
@@ -1101,15 +1092,10 @@ mod tests {
                 }),
             }))
             .expect("press");
-        let _ = input::input(tree, &ev, env, services);
+        let _ = ui.input(&ev, env);
     }
 
-    fn release_mouse(
-        device: &mut DeviceEventState,
-        tree: &mut Tree,
-        env: FrameEnv,
-        services: &mut Services,
-    ) {
+    fn release_mouse(device: &mut DeviceEventState, ui: &mut StandaloneUi, env: FrameEnv) {
         let ev = device
             .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
                 dragging_from_primary: None,
@@ -1121,16 +1107,15 @@ mod tests {
                 }),
             }))
             .expect("release");
-        let _ = input::input(tree, &ev, env, services);
+        let _ = ui.input(&ev, env);
     }
 
     fn press_key(
         device: &mut DeviceEventState,
-        tree: &mut Tree,
+        ui: &mut StandaloneUi,
         code: Code,
         logical_key: Key,
         env: FrameEnv,
-        services: &mut Services,
     ) -> InputEffect {
         let ev = device
             .process(DeviceEvent::stateless(DeviceEventData::Keyboard(KeyInput {
@@ -1143,7 +1128,7 @@ mod tests {
                 snapshot: KeyboardState::default(),
             })))
             .expect("key");
-        input::input(tree, &ev, env, services)
+        ui.input(&ev, env)
     }
 
     #[test]
@@ -1185,31 +1170,31 @@ mod tests {
             .on_change(move |lo, hi| changes_c.lock().expect("changes").push((lo, hi)))
             .on_commit(move |lo, hi| commits_c.lock().expect("commits").push((lo, hi)));
 
-        let (mut tree, mut services, env) = setup_tree(&slider, Bounds::xy(218.0, 28.0));
+        let (mut ui, env) = setup_ui(&slider, Bounds::xy(218.0, 28.0));
         let mut device = DeviceEventState::default();
 
         // Click at x = 29.0 (value = 10.0) -> nearer to low (20.0 at x=49) than high (80.0 at x=169).
-        move_mouse(&mut device, &mut tree, [29.0, 14.0], env, &mut services);
-        assert_eq!(services.cursor_icon(), CursorIcon::Pointer);
-        press_mouse(&mut device, &mut tree, env, &mut services);
-        assert_eq!(services.cursor_icon(), CursorIcon::Grabbing);
+        move_mouse(&mut device, &mut ui, [29.0, 14.0], env);
+        assert_eq!(ui.cursor_icon(), CursorIcon::Pointer);
+        press_mouse(&mut device, &mut ui, env);
+        assert_eq!(ui.cursor_icon(), CursorIcon::Grabbing);
         assert_eq!(*changes.lock().expect("changes"), vec![(10.0, 80.0)]);
         assert!(commits.lock().expect("commits").is_empty());
 
         // Drag low past high - min_gap (70.0) -> clamps to 70.0.
-        move_mouse(&mut device, &mut tree, [189.0, 14.0], env, &mut services);
+        move_mouse(&mut device, &mut ui, [189.0, 14.0], env);
         assert_eq!(
             *changes.lock().expect("changes"),
             vec![(10.0, 80.0), (70.0, 80.0)]
         );
 
-        release_mouse(&mut device, &mut tree, env, &mut services);
+        release_mouse(&mut device, &mut ui, env);
         assert_eq!(*commits.lock().expect("commits"), vec![(70.0, 80.0)]);
 
         // Now press at x = 189.0 (value = 90.0) -> nearer to high (80.0) -> drags high to 90.0.
-        move_mouse(&mut device, &mut tree, [189.0, 14.0], env, &mut services);
-        press_mouse(&mut device, &mut tree, env, &mut services);
-        release_mouse(&mut device, &mut tree, env, &mut services);
+        move_mouse(&mut device, &mut ui, [189.0, 14.0], env);
+        press_mouse(&mut device, &mut ui, env);
+        release_mouse(&mut device, &mut ui, env);
         assert_eq!(
             *commits.lock().expect("commits"),
             vec![(70.0, 80.0), (20.0, 90.0)]
@@ -1224,18 +1209,18 @@ mod tests {
         // Coincident thumbs at 50.0 (x = 109.0 on width 218.0).
         let slider = RangeSlider::new(50.0, 50.0, 0.0..=100.0)
             .on_change(move |lo, hi| changes_c.lock().expect("changes").push((lo, hi)));
-        let (mut tree, mut services, env) = setup_tree(&slider, Bounds::xy(218.0, 28.0));
+        let (mut ui, env) = setup_ui(&slider, Bounds::xy(218.0, 28.0));
         let mut device = DeviceEventState::default();
 
         // Click right of midpoint (x = 129.0 -> value 60.0) moves High.
-        move_mouse(&mut device, &mut tree, [129.0, 14.0], env, &mut services);
-        press_mouse(&mut device, &mut tree, env, &mut services);
-        release_mouse(&mut device, &mut tree, env, &mut services);
+        move_mouse(&mut device, &mut ui, [129.0, 14.0], env);
+        press_mouse(&mut device, &mut ui, env);
+        release_mouse(&mut device, &mut ui, env);
 
         // Click left of midpoint (x = 89.0 -> value 40.0) moves Low.
-        move_mouse(&mut device, &mut tree, [89.0, 14.0], env, &mut services);
-        press_mouse(&mut device, &mut tree, env, &mut services);
-        release_mouse(&mut device, &mut tree, env, &mut services);
+        move_mouse(&mut device, &mut ui, [89.0, 14.0], env);
+        press_mouse(&mut device, &mut ui, env);
+        release_mouse(&mut device, &mut ui, env);
 
         let recorded = changes.lock().expect("changes").clone();
         assert_eq!(recorded.len(), 2);
@@ -1260,20 +1245,19 @@ mod tests {
                 .on_commit(move |l, h| commits_c.lock().expect("commits").push((l, h)))
         };
 
-        let (mut tree, mut services, env) = setup_tree(&make(20.0, 80.0), Bounds::xy(218.0, 28.0));
+        let (mut ui, env) = setup_ui(&make(20.0, 80.0), Bounds::xy(218.0, 28.0));
         let mut device = DeviceEventState::default();
 
         // Focus via Tab -> focus-visible ring renders.
-        let scene_unfocused = render::render(&mut tree, env, &mut services).expect("render");
+        let scene_unfocused = ui.render(env).expect("render");
         let _ = press_key(
             &mut device,
-            &mut tree,
+            &mut ui,
             Code::Tab,
             Key::Named(NamedKey::Tab),
             env,
-            &mut services,
         );
-        let scene_focused = render::render(&mut tree, env, &mut services).expect("render");
+        let scene_focused = ui.render(env).expect("render");
         assert!(
             scene_focused.phases[0].objects.len() > scene_unfocused.phases[0].objects.len(),
             "keyboard focus should render focus-visible ring around active thumb"
@@ -1282,43 +1266,39 @@ mod tests {
         // Default active thumb is Low: ArrowRight -> (25.0, 80.0).
         let _ = press_key(
             &mut device,
-            &mut tree,
+            &mut ui,
             Code::ArrowRight,
             Key::Named(NamedKey::ArrowRight),
             env,
-            &mut services,
         );
-        tree.update(&make(25.0, 80.0), env, &mut services);
+        ui.update(&make(25.0, 80.0), env);
 
         // Space toggles active thumb to High: ArrowLeft -> (25.0, 75.0).
         let space_eff = press_key(
             &mut device,
-            &mut tree,
+            &mut ui,
             Code::Space,
             Key::Character(" ".into()),
             env,
-            &mut services,
         );
         assert_eq!(space_eff.propagation, Propagation::Stop);
 
         let _ = press_key(
             &mut device,
-            &mut tree,
+            &mut ui,
             Code::ArrowLeft,
             Key::Named(NamedKey::ArrowLeft),
             env,
-            &mut services,
         );
-        tree.update(&make(25.0, 75.0), env, &mut services);
+        ui.update(&make(25.0, 75.0), env);
 
         // Home on High clamps to low + min_gap = 35.0.
         let _ = press_key(
             &mut device,
-            &mut tree,
+            &mut ui,
             Code::Home,
             Key::Named(NamedKey::Home),
             env,
-            &mut services,
         );
 
         // Alt+Home must pass through with Propagation::Continue.
@@ -1327,11 +1307,10 @@ mod tests {
         )));
         let alt_eff = press_key(
             &mut device,
-            &mut tree,
+            &mut ui,
             Code::Home,
             Key::Named(NamedKey::Home),
             env,
-            &mut services,
         );
         assert_eq!(alt_eff.propagation, Propagation::Continue);
 
@@ -1357,28 +1336,26 @@ mod tests {
             .disabled(true)
             .on_change(move |l, h| changes_c.lock().expect("changes").push((l, h)));
 
-        let (mut tree, mut services, env) = setup_tree(&slider, Bounds::xy(218.0, 28.0));
+        let (mut ui, env) = setup_ui(&slider, Bounds::xy(218.0, 28.0));
         let mut device = DeviceEventState::default();
 
-        move_mouse(&mut device, &mut tree, [60.0, 14.0], env, &mut services);
-        assert_eq!(services.cursor_icon(), CursorIcon::Default);
-        press_mouse(&mut device, &mut tree, env, &mut services);
-        release_mouse(&mut device, &mut tree, env, &mut services);
+        move_mouse(&mut device, &mut ui, [60.0, 14.0], env);
+        assert_eq!(ui.cursor_icon(), CursorIcon::Default);
+        press_mouse(&mut device, &mut ui, env);
+        release_mouse(&mut device, &mut ui, env);
         let _ = press_key(
             &mut device,
-            &mut tree,
+            &mut ui,
             Code::Tab,
             Key::Named(NamedKey::Tab),
             env,
-            &mut services,
         );
         let _ = press_key(
             &mut device,
-            &mut tree,
+            &mut ui,
             Code::ArrowRight,
             Key::Named(NamedKey::ArrowRight),
             env,
-            &mut services,
         );
         assert!(changes.lock().expect("changes").is_empty());
     }
@@ -1388,59 +1365,56 @@ mod tests {
         use matcha_better_tree::provide::Provide;
 
         let env = FrameEnv::default();
-        let mut services = Services::new();
         let bounds = Bounds::xy(218.0, 28.0);
 
         let mut trackless = ControlPalette::light();
         trackless.well = Color::TRANSPARENT;
 
         let slider = RangeSlider::new(20.0, 80.0, 0.0..=100.0);
-        let mut tree = Tree::new();
-        tree.update(&Provide::new(ControlPalette::dark(), slider.clone()), env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, bounds, env, &mut services);
-        let dark_scene = render::render(&mut tree, env, &mut services).expect("dark");
+        let mut ui = StandaloneUi::new();
+        ui.update(&Provide::new(ControlPalette::dark(), slider.clone()), env);
+        let _ = ui.poll(env);
+        ui.layout(bounds, env);
+        let dark_scene = ui.render(env).expect("dark");
         let dark_count = dark_scene.phases[0].objects.len();
 
-        tree.update(&Provide::new(ControlPalette::light(), slider.clone()), env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        let light_scene = render::render(&mut tree, env, &mut services).expect("light");
+        ui.update(&Provide::new(ControlPalette::light(), slider.clone()), env);
+        let _ = ui.poll(env);
+        let light_scene = ui.render(env).expect("light");
         assert_ne!(
             dark_scene.phases[0].objects[0].texture,
             light_scene.phases[0].objects[0].texture
         );
 
-        tree.update(&Provide::new(trackless, slider), env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        let trackless_scene = render::render(&mut tree, env, &mut services).expect("trackless");
+        ui.update(&Provide::new(trackless, slider), env);
+        let _ = ui.poll(env);
+        let trackless_scene = ui.render(env).expect("trackless");
         assert_eq!(trackless_scene.phases[0].objects.len(), dark_count - 1);
 
         // Subtree shadowing: inner Provide overrides outer Provide and prunes outer changes.
         let shadow_slider = RangeSlider::new(20.0, 80.0, 0.0..=100.0);
-        let mut shadow_tree = Tree::new();
-        shadow_tree.update(
+        let mut shadow_ui = StandaloneUi::new();
+        shadow_ui.update(
             &Provide::new(
                 ControlPalette::dark(),
                 Provide::new(trackless, shadow_slider.clone()),
             ),
             env,
-            &mut services,
         );
-        let _ = poll::poll(&mut shadow_tree, env, &mut services);
-        layout::layout(&mut shadow_tree, bounds, env, &mut services);
-        let shadow_1 = render::render(&mut shadow_tree, env, &mut services).expect("shadow 1");
+        let _ = shadow_ui.poll(env);
+        shadow_ui.layout(bounds, env);
+        let shadow_1 = shadow_ui.render(env).expect("shadow 1");
         assert_eq!(shadow_1.phases[0].objects.len(), dark_count - 1);
 
-        shadow_tree.update(
+        shadow_ui.update(
             &Provide::new(
                 ControlPalette::light(),
                 Provide::new(trackless, shadow_slider),
             ),
             env,
-            &mut services,
         );
-        let _ = poll::poll(&mut shadow_tree, env, &mut services);
-        let shadow_2 = render::render(&mut shadow_tree, env, &mut services).expect("shadow 2");
+        let _ = shadow_ui.poll(env);
+        let shadow_2 = shadow_ui.render(env).expect("shadow 2");
         assert_eq!(
             shadow_1.phases[0].objects[0].texture,
             shadow_2.phases[0].objects[0].texture
@@ -1448,18 +1422,14 @@ mod tests {
 
         // Explicit .palette(&dark) ignores ancestor Provide switches.
         let explicit = RangeSlider::new(20.0, 80.0, 0.0..=100.0).palette(&ControlPalette::dark());
-        let mut exp_tree = Tree::new();
-        exp_tree.update(
-            &Provide::new(ControlPalette::dark(), explicit.clone()),
-            env,
-            &mut services,
-        );
-        let _ = poll::poll(&mut exp_tree, env, &mut services);
-        layout::layout(&mut exp_tree, bounds, env, &mut services);
-        let exp_dark = render::render(&mut exp_tree, env, &mut services).expect("exp dark");
-        exp_tree.update(&Provide::new(trackless, explicit), env, &mut services);
-        let _ = poll::poll(&mut exp_tree, env, &mut services);
-        let exp_light = render::render(&mut exp_tree, env, &mut services).expect("exp light");
+        let mut exp_ui = StandaloneUi::new();
+        exp_ui.update(&Provide::new(ControlPalette::dark(), explicit.clone()), env);
+        let _ = exp_ui.poll(env);
+        exp_ui.layout(bounds, env);
+        let exp_dark = exp_ui.render(env).expect("exp dark");
+        exp_ui.update(&Provide::new(trackless, explicit), env);
+        let _ = exp_ui.poll(env);
+        let exp_light = exp_ui.render(env).expect("exp light");
         assert_eq!(exp_light.phases[0].objects.len(), dark_count);
         assert_eq!(
             exp_dark.phases[0].objects[0].texture,

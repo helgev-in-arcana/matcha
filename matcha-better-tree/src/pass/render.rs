@@ -9,9 +9,10 @@ use crate::env::FrameEnv;
 use crate::layer::DetachedLayer;
 use crate::metrics::Position;
 use crate::provide::InheritedScope;
-use crate::services::{PlatformState, Services, SharedServices};
+use crate::services::{PlatformState, SharedServices};
 use crate::tree::Tree;
-use crate::widget::draw::{Draw, Mask};
+use crate::tree::caches::CompactDraw;
+use crate::widget::draw::Mask;
 
 mod resources;
 
@@ -23,25 +24,6 @@ pub enum RenderError {
     Resource(#[from] render_interface::DuplicateResource),
     #[error("mask index capacity exceeded")]
     MaskIndexOverflow,
-}
-
-/// Build a complete Scene for PlainRenderer (or another render-interface implementation).
-/// Call layout after geometry updates. This method does not schedule layout or GPU work.
-/// Cached Draw definitions/IDs are reused; colors marked with `reads_backdrop` open a new
-/// Phase (when needed), while `TextureSource::per_object` keeps its managed ID (prepared
-/// transiently per `Object`) and shared snapshot readers receive a fresh `TextureId` per Scene.
-/// Rebuild the Scene when its external background or target mapping changes: replaying a
-/// previously returned Scene keeps its immutable IDs, including those of snapshot readers.
-pub fn render(
-    tree: &mut Tree,
-    env: FrameEnv,
-    services: &mut Services,
-) -> Result<Scene, RenderError> {
-    let Some(root) = tree.root() else {
-        return Ok(Scene::default());
-    };
-    let (platform, shared) = services.parts();
-    render_subtree(tree, root, env, platform, shared)
 }
 
 struct PortalRender {
@@ -228,11 +210,11 @@ fn render_node(
 
 fn append_draw(
     scene: &mut Scene,
-    draw: &Draw,
+    draw: &CompactDraw,
     world: Matrix4<f32>,
     parent_mask: Option<PixelMaskIndex>,
 ) -> Result<Option<PixelMaskIndex>, RenderError> {
-    let subtree_mask = extend_mask(scene, world, draw.mask.as_ref(), parent_mask)?;
+    let subtree_mask = extend_mask(scene, world, draw.mask.as_deref(), parent_mask)?;
     for color in &draw.color {
         if color.reads_backdrop
             && scene
@@ -242,11 +224,12 @@ fn append_draw(
         {
             scene.phases.push(Phase::default());
         }
-        let color_mask = extend_mask(scene, world, color.mask.as_ref(), subtree_mask)?;
+        let color_mask = extend_mask(scene, world, color.mask.as_deref(), subtree_mask)?;
         let mesh = scene.resources.share_mesh(&color.mesh)?;
         let texture = if color.reads_backdrop && !color.texture.is_per_object() {
-            let fresh = resources::fresh_texture(&color.texture);
-            scene.resources.share_texture(&fresh)?
+            scene
+                .resources
+                .insert_texture(color.texture.with_fresh_id())?
         } else {
             scene.resources.share_texture(&color.texture)?
         };

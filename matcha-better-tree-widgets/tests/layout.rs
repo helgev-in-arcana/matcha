@@ -3,12 +3,10 @@
 use std::f32::consts::FRAC_PI_2;
 use std::sync::{Arc, Mutex};
 
+use matcha_better_tree::StandaloneUi;
 use matcha_better_tree::context::{BuildContext, Context};
 use matcha_better_tree::env::FrameEnv;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
-use matcha_better_tree::pass::{layout, poll, render};
-use matcha_better_tree::services::Services;
-use matcha_better_tree::tree::Tree;
 use matcha_better_tree::tree::reconcile::DeclContext;
 use matcha_better_tree::widget::{
     Children, Dirty, Draw, LayoutEffect, MeasureChildren, Paint, View, Widget,
@@ -293,12 +291,11 @@ fn composed_dashboard_layout_world_transforms_and_z_ordering() {
         );
 
     let env = FrameEnv::default();
-    let mut services = Services::new();
-    let mut tree = Tree::new();
-    tree.update(&root, env, &mut services);
-    let _ = poll::poll(&mut tree, env, &mut services);
-    layout::layout(&mut tree, Bounds::new(400.0, 200.0, 10.0), env, &mut services);
-    let scene = render::render(&mut tree, env, &mut services).expect("render succeeds");
+    let mut ui = StandaloneUi::new();
+    ui.update(&root, env);
+    let _ = ui.poll(env);
+    ui.layout(Bounds::new(400.0, 200.0, 10.0), env);
+    let scene = ui.render(env).expect("render succeeds");
 
     let objects = &scene.phases[0].objects;
     // Empty spacer emits no Paint, so 5 leaves render in ascending z-index: #1 (-1), #2, #3, #4 (0), #5 (5).
@@ -390,12 +387,11 @@ fn non_clamping_measured_and_z_bounds_propagate_across_wrappers() {
     };
 
     let env = FrameEnv::default();
-    let mut services = Services::new();
-    let mut tree = Tree::new();
-    tree.update(&view, env, &mut services);
-    let _ = poll::poll(&mut tree, env, &mut services);
-    layout::layout(&mut tree, Bounds::new(300.0, 200.0, 14.0), env, &mut services);
-    let _ = render::render(&mut tree, env, &mut services).expect("render succeeds");
+    let mut ui = StandaloneUi::new();
+    ui.update(&view, env);
+    let _ = ui.poll(env);
+    ui.layout(Bounds::new(300.0, 200.0, 14.0), env);
+    let _ = ui.render(env).expect("render succeeds");
 
     let m = *measured_out
         .lock()
@@ -425,8 +421,7 @@ fn non_clamping_measured_and_z_bounds_propagate_across_wrappers() {
 fn empty_and_flex_row_column_reconcile_cleanly_on_updates() {
     let records = Arc::new(Mutex::new(Vec::new()));
     let env = FrameEnv::default();
-    let mut services = Services::new();
-    let mut tree = Tree::new();
+    let mut ui = StandaloneUi::new();
 
     let make_tree = |gap: f32| {
         row()
@@ -443,10 +438,10 @@ fn empty_and_flex_row_column_reconcile_cleanly_on_updates() {
             )
     };
 
-    tree.update(&make_tree(10.0), env, &mut services);
-    let _ = poll::poll(&mut tree, env, &mut services);
-    layout::layout(&mut tree, Bounds::xy(200.0, 40.0), env, &mut services);
-    let scene1 = render::render(&mut tree, env, &mut services).expect("render succeeds");
+    ui.update(&make_tree(10.0), env);
+    let _ = ui.poll(env);
+    ui.layout(Bounds::xy(200.0, 40.0), env);
+    let scene1 = ui.render(env).expect("render succeeds");
     // 3 children including Empty at index 1 (width 0):
     // total_children = 80, count = 3, gap = 10 -> used = 100 -> free = 100 -> dist.gap = 10 + 50 = 60.
     // Child 1 at x=0, Empty at x=40+60=100, Child 3 at x=100+0+60=160.
@@ -462,10 +457,10 @@ fn empty_and_flex_row_column_reconcile_cleanly_on_updates() {
 
     // Update with identical gap reuses layout; changing to column flips axis.
     let col = column().child(Empty::new());
-    tree.update(&col, env, &mut services);
-    let _ = poll::poll(&mut tree, env, &mut services);
-    layout::layout(&mut tree, Bounds::xy(200.0, 40.0), env, &mut services);
-    let scene2 = render::render(&mut tree, env, &mut services).expect("render succeeds");
+    ui.update(&col, env);
+    let _ = ui.poll(env);
+    ui.layout(Bounds::xy(200.0, 40.0), env);
+    let scene2 = ui.render(env).expect("render succeeds");
     assert!(scene2.phases[0].objects.is_empty());
 }
 
@@ -588,7 +583,6 @@ fn column_with_wrapping_row_allocates_exact_wrapped_height_without_overflow() {
     };
 
     let env = FrameEnv::default();
-    let mut services = Services::new();
 
     // Verify Row::measure directly under width 100 reports exact wrapped height 40.
     let row_probe = MeasureProbe {
@@ -596,11 +590,11 @@ fn column_with_wrapping_row_allocates_exact_wrapped_height_without_overflow() {
         measured_out: Arc::clone(&row_measured),
         child: make_row(),
     };
-    let mut row_tree = Tree::new();
-    row_tree.update(&row_probe, env, &mut services);
-    let _ = poll::poll(&mut row_tree, env, &mut services);
-    layout::layout(&mut row_tree, Bounds::xy(100.0, 120.0), env, &mut services);
-    let _ = render::render(&mut row_tree, env, &mut services).expect("render succeeds");
+    let mut row_ui = StandaloneUi::new();
+    row_ui.update(&row_probe, env);
+    let _ = row_ui.poll(env);
+    row_ui.layout(Bounds::xy(100.0, 120.0), env);
+    let _ = row_ui.render(env).expect("render succeeds");
     let rm = *row_measured
         .lock()
         .expect("measured lock")
@@ -622,11 +616,11 @@ fn column_with_wrapping_row_allocates_exact_wrapped_height_without_overflow() {
                 TaggedLeaf::new(3, Measured::default(), Arc::clone(&records)),
             )),
     };
-    let mut col_tree = Tree::new();
-    col_tree.update(&col_view, env, &mut services);
-    let _ = poll::poll(&mut col_tree, env, &mut services);
-    layout::layout(&mut col_tree, Bounds::xy(100.0, 120.0), env, &mut services);
-    let scene = render::render(&mut col_tree, env, &mut services).expect("render succeeds");
+    let mut col_ui = StandaloneUi::new();
+    col_ui.update(&col_view, env);
+    let _ = col_ui.poll(env);
+    col_ui.layout(Bounds::xy(100.0, 120.0), env);
+    let scene = col_ui.render(env).expect("render succeeds");
 
     let cm = *col_measured
         .lock()
@@ -663,7 +657,6 @@ fn column_with_wrapping_row_allocates_exact_wrapped_height_without_overflow() {
 fn nested_flex_finite_max_and_non_growing_align_do_not_over_allocate() {
     let records = Arc::new(Mutex::new(Vec::new()));
     let env = FrameEnv::default();
-    let mut services = Services::new();
 
     // Part 1: Verify unbounded measurement of inner Flex containing:
     //  - Content { grow: 1.0 } with finite max (min=20, pref=30, max=50)
@@ -700,11 +693,11 @@ fn nested_flex_finite_max_and_non_growing_align_do_not_over_allocate() {
             )),
     };
 
-    let mut tree1 = Tree::new();
-    tree1.update(&outer_unbounded, env, &mut services);
-    let _ = poll::poll(&mut tree1, env, &mut services);
-    layout::layout(&mut tree1, Bounds::xy(200.0, 40.0), env, &mut services);
-    let _ = render::render(&mut tree1, env, &mut services).expect("render succeeds");
+    let mut ui1 = StandaloneUi::new();
+    ui1.update(&outer_unbounded, env);
+    let _ = ui1.poll(env);
+    ui1.layout(Bounds::xy(200.0, 40.0), env);
+    let _ = ui1.render(env).expect("render succeeds");
 
     let m_outer = *outer_unbounded_measured
         .lock()
@@ -743,11 +736,11 @@ fn nested_flex_finite_max_and_non_growing_align_do_not_over_allocate() {
             1.0,
         );
 
-    let mut tree2 = Tree::new();
-    tree2.update(&outer_layout_row, env, &mut services);
-    let _ = poll::poll(&mut tree2, env, &mut services);
-    layout::layout(&mut tree2, Bounds::xy(200.0, 40.0), env, &mut services);
-    let scene2 = render::render(&mut tree2, env, &mut services).expect("render succeeds");
+    let mut ui2 = StandaloneUi::new();
+    ui2.update(&outer_layout_row, env);
+    let _ = ui2.poll(env);
+    ui2.layout(Bounds::xy(200.0, 40.0), env);
+    let scene2 = ui2.render(env).expect("render succeeds");
 
     assert_eq!(object_ids(&scene2), vec![1, 4, 5]);
     assert_point_close(
@@ -898,37 +891,34 @@ fn space_evenly_does_not_overflow_at_usize_max_and_exiting_child_does_not_overri
     }
 
     let env = FrameEnv::default();
-    let mut services = Services::new();
-    let mut tree = Tree::new();
+    let mut ui = StandaloneUi::new();
     let measured = Arc::new(Mutex::new(Vec::new()));
 
     // Start with keyed child #1 (width 10) inside Padding::all(5).
-    tree.update(
+    ui.update(
         &ProbeHost {
             child: Padding::all(5.0, KeepExitLeaf { key: 1, width: 10.0 }),
             measured: Arc::clone(&measured),
         },
         env,
-        &mut services,
     );
-    let _ = poll::poll(&mut tree, env, &mut services);
-    layout::layout(&mut tree, Bounds::xy(200.0, 50.0), env, &mut services);
+    let _ = ui.poll(env);
+    ui.layout(Bounds::xy(200.0, 50.0), env);
     assert_eq!(
         measured.lock().expect("lock").last().copied(),
         Some(Measured::exact(Bounds::xy(20.0, 30.0)))
     );
 
     // Replace with keyed child #2 (width 100); #1 stays alive in Exiting phase.
-    tree.update(
+    ui.update(
         &ProbeHost {
             child: Padding::all(5.0, KeepExitLeaf { key: 2, width: 100.0 }),
             measured: Arc::clone(&measured),
         },
         env,
-        &mut services,
     );
-    let _ = poll::poll(&mut tree, env, &mut services);
-    layout::layout(&mut tree, Bounds::xy(200.0, 50.0), env, &mut services);
+    let _ = ui.poll(env);
+    ui.layout(Bounds::xy(200.0, 50.0), env);
     assert_eq!(
         measured.lock().expect("lock").last().copied(),
         Some(Measured::exact(Bounds::xy(110.0, 30.0)))

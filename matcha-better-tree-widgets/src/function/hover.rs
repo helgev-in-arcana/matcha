@@ -345,10 +345,8 @@ mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
 
+    use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
-    use matcha_better_tree::pass::{input, layout, poll, render};
-    use matcha_better_tree::services::Services;
-    use matcha_better_tree::tree::Tree;
     use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
     use matcha_window::event::device_event::{DeviceEventState, ElementState};
     use nalgebra::Vector3;
@@ -503,10 +501,9 @@ mod tests {
 
     fn move_mouse(
         device: &mut DeviceEventState,
-        tree: &mut Tree,
+        ui: &mut StandaloneUi,
         pos: [f32; 2],
         env: FrameEnv,
-        services: &mut Services,
     ) {
         let ev = device
             .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
@@ -516,18 +513,17 @@ mod tests {
                 event: Some(MouseInput::Moved { position: pos }),
             }))
             .expect("move event");
-        let _ = input::input(tree, &ev, env, services);
+        let _ = ui.input(&ev, env);
     }
 
-    fn setup_tree<V: View>(view: &V, bounds: Bounds) -> (Tree, Services, FrameEnv) {
+    fn setup_ui<V: View>(view: &V, bounds: Bounds) -> (StandaloneUi, FrameEnv) {
         let env = FrameEnv::default();
-        let mut services = Services::new();
-        let mut tree = Tree::new();
-        tree.update(view, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, bounds, env, &mut services);
-        let _ = input::sync_input_state(&mut tree, env, &mut services);
-        (tree, services, env)
+        let mut ui = StandaloneUi::new();
+        ui.update(view, env);
+        let _ = ui.poll(env);
+        ui.layout(bounds, env);
+        let _ = ui.sync_input_state(env);
+        (ui, env)
     }
 
     #[test]
@@ -563,26 +559,26 @@ mod tests {
             observed: Arc::clone(&observed),
             child: hover,
         };
-        let (mut tree, mut services, env) = setup_tree(&root, Bounds::new(200.0, 200.0, 5.0));
+        let (mut ui, env) = setup_ui(&root, Bounds::new(200.0, 200.0, 5.0));
 
         assert_eq!(*observed.lock().expect("observed"), Some(child_m));
-        let scene = render::render(&mut tree, env, &mut services).expect("render");
+        let scene = ui.render(env).expect("render");
         assert!(scene.phases[0].objects.is_empty());
 
         let mut device = DeviceEventState::default();
         // Outside hover zone: no hover, no move callback, default cursor.
-        move_mouse(&mut device, &mut tree, [5.0, 5.0], env, &mut services);
+        move_mouse(&mut device, &mut ui, [5.0, 5.0], env);
         assert!(hovers.lock().expect("hovers").is_empty());
         assert!(moves.lock().expect("moves").is_empty());
-        assert_eq!(services.cursor_icon(), CursorIcon::Default);
+        assert_eq!(ui.cursor_icon(), CursorIcon::Default);
 
         // Enter & move inside: widget-local coordinates subtract offset [20, 30].
-        move_mouse(&mut device, &mut tree, [35.0, 45.0], env, &mut services);
-        assert_eq!(services.cursor_icon(), CursorIcon::Crosshair);
+        move_mouse(&mut device, &mut ui, [35.0, 45.0], env);
+        assert_eq!(ui.cursor_icon(), CursorIcon::Crosshair);
         assert_eq!(*hovers.lock().expect("hovers"), vec![Presence::Direct]);
         assert_eq!(*moves.lock().expect("moves"), vec![[15.0, 15.0]]);
 
-        move_mouse(&mut device, &mut tree, [40.0, 55.0], env, &mut services);
+        move_mouse(&mut device, &mut ui, [40.0, 55.0], env);
         assert_eq!(
             *moves.lock().expect("moves"),
             vec![[15.0, 15.0], [20.0, 25.0]]
@@ -604,14 +600,14 @@ mod tests {
             .key(11)
             .label("hover-zone"),
         };
-        tree.update(&updated, env, &mut services);
-        layout::layout(&mut tree, Bounds::new(200.0, 200.0, 5.0), env, &mut services);
+        ui.update(&updated, env);
+        ui.layout(Bounds::new(200.0, 200.0, 5.0), env);
         assert_eq!(*observed.lock().expect("observed"), None);
-        let _ = input::sync_input_state(&mut tree, env, &mut services);
-        assert_eq!(services.cursor_icon(), CursorIcon::Default);
+        let _ = ui.sync_input_state(env);
+        assert_eq!(ui.cursor_icon(), CursorIcon::Default);
 
         // Leave: hover transitions to None, no move reported.
-        move_mouse(&mut device, &mut tree, [180.0, 180.0], env, &mut services);
+        move_mouse(&mut device, &mut ui, [180.0, 180.0], env);
         assert_eq!(moves.lock().expect("moves").len(), 2);
     }
 
@@ -631,10 +627,10 @@ mod tests {
         .on_hover_change(move |p| hovers_c.lock().expect("hovers").push(p))
         .on_pointer_move(move |pos| moves_c.lock().expect("moves").push(pos));
 
-        let (mut tree, mut services, env) = setup_tree(&view, Bounds::xy(80.0, 80.0));
+        let (mut ui, env) = setup_ui(&view, Bounds::xy(80.0, 80.0));
         let mut device = DeviceEventState::default();
 
-        move_mouse(&mut device, &mut tree, [20.0, 25.0], env, &mut services);
+        move_mouse(&mut device, &mut ui, [20.0, 25.0], env);
         assert_eq!(*hovers.lock().expect("hovers"), vec![Presence::Descendant]);
         assert_eq!(*moves.lock().expect("moves"), vec![[20.0, 25.0]]);
 
@@ -649,7 +645,7 @@ mod tests {
                 }),
             }))
             .expect("press");
-        let _ = input::input(&mut tree, &press, env, &mut services);
+        let _ = ui.input(&press, env);
 
         let release = device
             .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
@@ -662,7 +658,7 @@ mod tests {
                 }),
             }))
             .expect("release");
-        let _ = input::input(&mut tree, &release, env, &mut services);
+        let _ = ui.input(&release, env);
 
         assert_eq!(*clicks.lock().expect("clicks"), 1);
     }
@@ -678,16 +674,16 @@ mod tests {
             .on_hover_change(move |p| hovers_c.lock().expect("hovers").push(p))
             .on_pointer_move(move |pos| moves_c.lock().expect("moves").push(pos));
 
-        let (mut tree, mut services, env) = setup_tree(&view, Bounds::xy(100.0, 100.0));
+        let (mut ui, env) = setup_ui(&view, Bounds::xy(100.0, 100.0));
         let mut device = DeviceEventState::default();
 
         // Corner outside inscribed circle does not hover or fire moves.
-        move_mouse(&mut device, &mut tree, [2.0, 2.0], env, &mut services);
+        move_mouse(&mut device, &mut ui, [2.0, 2.0], env);
         assert!(hovers.lock().expect("hovers").is_empty());
         assert!(moves.lock().expect("moves").is_empty());
 
         // Inside circle hovers and fires move.
-        move_mouse(&mut device, &mut tree, [50.0, 50.0], env, &mut services);
+        move_mouse(&mut device, &mut ui, [50.0, 50.0], env);
         assert_eq!(*hovers.lock().expect("hovers"), vec![Presence::Direct]);
         assert_eq!(*moves.lock().expect("moves"), vec![[50.0, 50.0]]);
     }
@@ -731,22 +727,22 @@ mod tests {
             })
         };
 
-        let (mut tree, mut services, env) = setup_tree(&make_view(1), Bounds::xy(80.0, 80.0));
-        let _ = render::render(&mut tree, env, &mut services).expect("initial render");
+        let (mut ui, env) = setup_ui(&make_view(1), Bounds::xy(80.0, 80.0));
+        let _ = ui.render(env).expect("initial render");
         assert_eq!(
             *paints.lock().expect("paints"),
             vec![(HoverState { hovered: false }, 1)]
         );
 
         // Fresh closure yielding equal visual -> PartialEq cache hit, no repaint.
-        tree.update(&make_view(1), env, &mut services);
-        let _ = render::render(&mut tree, env, &mut services).expect("cached render");
+        ui.update(&make_view(1), env);
+        let _ = ui.render(env).expect("cached render");
         assert_eq!(paints.lock().expect("paints").len(), 1);
 
         let mut device = DeviceEventState::default();
         // Enter -> repaints with hovered: true.
-        move_mouse(&mut device, &mut tree, [20.0, 20.0], env, &mut services);
-        let _ = render::render(&mut tree, env, &mut services).expect("hover enter render");
+        move_mouse(&mut device, &mut ui, [20.0, 20.0], env);
+        let _ = ui.render(env).expect("hover enter render");
         assert_eq!(
             *paints.lock().expect("paints"),
             vec![
@@ -756,13 +752,13 @@ mod tests {
         );
 
         // Moving inside without hover state change does not repaint.
-        move_mouse(&mut device, &mut tree, [30.0, 30.0], env, &mut services);
-        let _ = render::render(&mut tree, env, &mut services).expect("hover move render");
+        move_mouse(&mut device, &mut ui, [30.0, 30.0], env);
+        let _ = ui.render(env).expect("hover move render");
         assert_eq!(paints.lock().expect("paints").len(), 2);
 
         // Leave -> repaints with hovered: false.
-        move_mouse(&mut device, &mut tree, [120.0, 120.0], env, &mut services);
-        let _ = render::render(&mut tree, env, &mut services).expect("hover leave render");
+        move_mouse(&mut device, &mut ui, [120.0, 120.0], env);
+        let _ = ui.render(env).expect("hover leave render");
         assert_eq!(
             *paints.lock().expect("paints"),
             vec![
@@ -773,8 +769,8 @@ mod tests {
         );
 
         // New resolver returning a different visual invalidates render.
-        tree.update(&make_view(2), env, &mut services);
-        let _ = render::render(&mut tree, env, &mut services).expect("new tag render");
+        ui.update(&make_view(2), env);
+        let _ = ui.render(env).expect("new tag render");
         assert_eq!(
             paints.lock().expect("paints").last().copied(),
             Some((HoverState { hovered: false }, 2))
@@ -808,14 +804,14 @@ mod tests {
         };
 
         let bounds = Bounds::xy(100.0, 100.0);
-        let (mut tree, mut services, env) = setup_tree(&make_view(true), bounds);
-        let scene = render::render(&mut tree, env, &mut services).expect("clipped render");
+        let (mut ui, env) = setup_ui(&make_view(true), bounds);
+        let scene = ui.render(env).expect("clipped render");
         assert_eq!(scene.phases[0].objects.len(), 1);
         assert_eq!(scene.pixel_masks.len(), 1);
 
         let mut device = DeviceEventState::default();
         // Corner (2, 2) is outside the circle visual and clipped by CLIP_OPAQUE.
-        move_mouse(&mut device, &mut tree, [2.0, 2.0], env, &mut services);
+        move_mouse(&mut device, &mut ui, [2.0, 2.0], env);
         let press = device
             .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
                 dragging_from_primary: None,
@@ -827,7 +823,7 @@ mod tests {
                 }),
             }))
             .expect("press");
-        let _ = input::input(&mut tree, &press, env, &mut services);
+        let _ = ui.input(&press, env);
         let release = device
             .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
                 dragging_from_primary: None,
@@ -839,12 +835,12 @@ mod tests {
                 }),
             }))
             .expect("release");
-        let _ = input::input(&mut tree, &release, env, &mut services);
+        let _ = ui.input(&release, env);
         assert!(hovers.lock().expect("hovers").is_empty());
         assert_eq!(*clicks.lock().expect("clicks"), 0);
 
         // Center (50, 50) hovers and passes click through to child ClickArea.
-        move_mouse(&mut device, &mut tree, [50.0, 50.0], env, &mut services);
+        move_mouse(&mut device, &mut ui, [50.0, 50.0], env);
         let press = device
             .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
                 dragging_from_primary: None,
@@ -856,7 +852,7 @@ mod tests {
                 }),
             }))
             .expect("press");
-        let _ = input::input(&mut tree, &press, env, &mut services);
+        let _ = ui.input(&press, env);
         let release = device
             .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
                 dragging_from_primary: None,
@@ -868,13 +864,13 @@ mod tests {
                 }),
             }))
             .expect("release");
-        let _ = input::input(&mut tree, &release, env, &mut services);
+        let _ = ui.input(&release, env);
         assert_eq!(*hovers.lock().expect("hovers"), vec![Presence::Descendant]);
         assert_eq!(*clicks.lock().expect("clicks"), 1);
 
         // Disabling clip clears the pixel mask.
-        tree.update(&make_view(false), env, &mut services);
-        let unclipped = render::render(&mut tree, env, &mut services).expect("unclipped render");
+        ui.update(&make_view(false), env);
+        let unclipped = ui.render(env).expect("unclipped render");
         assert!(unclipped.pixel_masks.is_empty());
     }
 }

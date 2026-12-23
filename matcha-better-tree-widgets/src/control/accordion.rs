@@ -1430,11 +1430,9 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
 
+    use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
-    use matcha_better_tree::pass::{input, layout, poll, render};
     use matcha_better_tree::provide::Provide;
-    use matcha_better_tree::services::Services;
-    use matcha_better_tree::tree::Tree;
     use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
     use matcha_window::event::device_event::{
         Code, DeviceEventData, DeviceEventState, ElementState, Key, KeyInput, KeyboardState,
@@ -1563,23 +1561,21 @@ mod tests {
         }
     }
 
-    fn setup_tree<V: View>(view: &V, bounds: Bounds) -> (Tree, Services, FrameEnv) {
+    fn setup_ui<V: View>(view: &V, bounds: Bounds) -> (StandaloneUi, FrameEnv) {
         let env = FrameEnv::default();
-        let mut services = Services::new();
-        let mut tree = Tree::new();
-        tree.update(view, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, bounds, env, &mut services);
-        let _ = input::sync_input_state(&mut tree, env, &mut services);
-        (tree, services, env)
+        let mut ui = StandaloneUi::new();
+        ui.update(view, env);
+        let _ = ui.poll(env);
+        ui.layout(bounds, env);
+        let _ = ui.sync_input_state(env);
+        (ui, env)
     }
 
     fn click_at(
         device: &mut DeviceEventState,
-        tree: &mut Tree,
+        ui: &mut StandaloneUi,
         pos: [f32; 2],
         env: FrameEnv,
-        services: &mut Services,
     ) {
         for ev_data in [
             DeviceEventData::MouseInput {
@@ -1610,7 +1606,7 @@ mod tests {
             let ev = device
                 .process(DeviceEvent::stateless(ev_data))
                 .expect("mouse event");
-            let _ = input::input(tree, &ev, env, services);
+            let _ = ui.input(&ev, env);
         }
     }
 
@@ -1667,34 +1663,34 @@ mod tests {
         assert_eq!(View::label(&initial), Some("faq-accordion"));
         assert!(format!("{initial:?}").contains("Accordion"));
 
-        let (mut tree, mut services, env) = setup_tree(&initial, Bounds::xy(300.0, 260.0));
+        let (mut ui, env) = setup_ui(&initial, Bounds::xy(300.0, 260.0));
         assert_eq!(builds_0.load(Ordering::SeqCst), 0);
         let mut device = DeviceEventState::default();
 
         // Click header 0 -> Some(0).
-        click_at(&mut device, &mut tree, [40.0, 16.0], env, &mut services);
-        assert_eq!(services.cursor_icon(), CursorIcon::Pointer);
+        click_at(&mut device, &mut ui, [40.0, 16.0], env);
+        assert_eq!(ui.cursor_icon(), CursorIcon::Pointer);
         assert_eq!(*emitted.lock().expect("lock"), vec![Some(0)]);
 
         // Sync open = Some(0) with collapsible(true) -> clicking header 0 emits None.
-        tree.update(&make(Some(0), true), env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, Bounds::xy(300.0, 260.0), env, &mut services);
+        ui.update(&make(Some(0), true), env);
+        let _ = ui.poll(env);
+        ui.layout(Bounds::xy(300.0, 260.0), env);
         assert_eq!(builds_0.load(Ordering::SeqCst), 1);
 
-        click_at(&mut device, &mut tree, [40.0, 16.0], env, &mut services);
+        click_at(&mut device, &mut ui, [40.0, 16.0], env);
         assert_eq!(*emitted.lock().expect("lock"), vec![Some(0), None]);
 
         // With collapsible(false), clicking open header 0 emits nothing, clicking header 1 emits Some(1).
-        tree.update(&make(Some(0), false), env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, Bounds::xy(300.0, 260.0), env, &mut services);
+        ui.update(&make(Some(0), false), env);
+        let _ = ui.poll(env);
+        ui.layout(Bounds::xy(300.0, 260.0), env);
 
-        click_at(&mut device, &mut tree, [40.0, 16.0], env, &mut services);
+        click_at(&mut device, &mut ui, [40.0, 16.0], env);
         assert_eq!(emitted.lock().expect("lock").len(), 2);
 
         // Header 0 (~38px) + content (50px + 12px pad) + 1px divider = ~101px; header 1 sits around y=115.
-        click_at(&mut device, &mut tree, [40.0, 115.0], env, &mut services);
+        click_at(&mut device, &mut ui, [40.0, 115.0], env);
         assert_eq!(*emitted.lock().expect("lock"), vec![Some(0), None, Some(1)]);
     }
 
@@ -1716,19 +1712,19 @@ mod tests {
         assert!(item.disabled);
         assert!(format!("{item:?}").contains("AccordionItem"));
 
-        let (mut tree, mut services, env) = setup_tree(&make(vec![0]), Bounds::xy(320.0, 260.0));
+        let (mut ui, env) = setup_ui(&make(vec![0]), Bounds::xy(320.0, 260.0));
         let mut device = DeviceEventState::default();
 
         // Tab focuses accordion on first enabled header (0) and renders focus ring.
-        let before = render::render(&mut tree, env, &mut services).expect("render");
+        let before = ui.render(env).expect("render");
         let tab = key_event(
             &mut device,
             Code::Tab,
             Key::Named(NamedKey::Tab),
             ElementState::Pressed(0),
         );
-        let _ = input::input(&mut tree, &tab, env, &mut services);
-        let after = render::render(&mut tree, env, &mut services).expect("render");
+        let _ = ui.input(&tab, env);
+        let after = ui.render(env).expect("render");
         assert!(after.phases[0].objects.len() > before.phases[0].objects.len());
 
         // ArrowDown skips disabled 1 -> focuses 2; Enter toggles 2 -> emits [0, 2].
@@ -1738,7 +1734,7 @@ mod tests {
             Key::Named(NamedKey::ArrowDown),
             ElementState::Pressed(0),
         );
-        let eff_down = input::input(&mut tree, &down, env, &mut services);
+        let eff_down = ui.input(&down, env);
         assert_eq!(eff_down.propagation, Propagation::Stop);
 
         let enter = key_event(
@@ -1747,33 +1743,33 @@ mod tests {
             Key::Named(NamedKey::Enter),
             ElementState::Pressed(0),
         );
-        let _ = input::input(&mut tree, &enter, env, &mut services);
+        let _ = ui.input(&enter, env);
         assert_eq!(*emitted.lock().expect("lock"), vec![vec![0, 2]]);
 
         // Sync [0, 2], Home jumps to 0, Space toggles 0 off -> emits [2].
-        tree.update(&make(vec![0, 2]), env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
+        ui.update(&make(vec![0, 2]), env);
+        let _ = ui.poll(env);
         let home = key_event(
             &mut device,
             Code::Home,
             Key::Named(NamedKey::Home),
             ElementState::Pressed(0),
         );
-        let _ = input::input(&mut tree, &home, env, &mut services);
+        let _ = ui.input(&home, env);
         let space_down = key_event(
             &mut device,
             Code::Space,
             Key::Character(" ".into()),
             ElementState::Pressed(0),
         );
-        let _ = input::input(&mut tree, &space_down, env, &mut services);
+        let _ = ui.input(&space_down, env);
         let space_up = key_event(
             &mut device,
             Code::Space,
             Key::Character(" ".into()),
             ElementState::Released(0),
         );
-        let _ = input::input(&mut tree, &space_up, env, &mut services);
+        let _ = ui.input(&space_up, env);
         assert_eq!(*emitted.lock().expect("lock"), vec![vec![0, 2], vec![2]]);
 
         // Alt+Home and Ctrl+ArrowDown must pass through without mutating state.
@@ -1786,10 +1782,7 @@ mod tests {
             Key::Named(NamedKey::Home),
             ElementState::Pressed(0),
         );
-        assert_eq!(
-            input::input(&mut tree, &alt_home, env, &mut services).propagation,
-            Propagation::Continue
-        );
+        assert_eq!(ui.input(&alt_home, env).propagation, Propagation::Continue);
 
         let _ = device.process(DeviceEvent::stateless(DeviceEventData::ModifiersChanged(
             Modifiers::CONTROL,
@@ -1800,10 +1793,7 @@ mod tests {
             Key::Named(NamedKey::ArrowDown),
             ElementState::Pressed(0),
         );
-        assert_eq!(
-            input::input(&mut tree, &ctrl_down, env, &mut services).propagation,
-            Propagation::Continue
-        );
+        assert_eq!(ui.input(&ctrl_down, env).propagation, Propagation::Continue);
         assert_eq!(emitted.lock().expect("lock").len(), 2);
     }
 
@@ -1839,7 +1829,7 @@ mod tests {
                     .item("Two", Empty::new().sized_px(200.0, 80.0)),
             });
 
-        let (_tree, _services, _env) = setup_tree(&page, Bounds::xy(340.0, 1000.0));
+        let (_ui, _env) = setup_ui(&page, Bounds::xy(340.0, 1000.0));
         let cm = closed_obs.lock().expect("lock").expect("closed measured");
         let om = open_obs.lock().expect("lock").expect("open measured");
 
@@ -1861,7 +1851,6 @@ mod tests {
     fn accordion_inherits_provided_palette_switches_live_and_respects_explicit_override() {
         let bounds = Bounds::xy(340.0, 220.0);
         let env = FrameEnv::default();
-        let mut services = Services::new();
         let dark = ControlPalette::dark();
         let light = ControlPalette::light();
         let probe = ControlPalette {
@@ -1879,37 +1868,32 @@ mod tests {
             )
         };
 
-        let mut tree = Tree::new();
-        tree.update(&make_inherited(dark), env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, bounds, env, &mut services);
-        let dark_tex = scene_textures(&render::render(&mut tree, env, &mut services).expect("dark"));
+        let mut ui = StandaloneUi::new();
+        ui.update(&make_inherited(dark), env);
+        let _ = ui.poll(env);
+        ui.layout(bounds, env);
+        let dark_tex = scene_textures(&ui.render(env).expect("dark"));
         assert!(!dark_tex.is_empty());
 
         // Equal Provide preserves cached textures.
-        tree.update(&make_inherited(dark), env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, bounds, env, &mut services);
-        assert_eq!(
-            dark_tex,
-            scene_textures(&render::render(&mut tree, env, &mut services).expect("dark eq"))
-        );
+        ui.update(&make_inherited(dark), env);
+        let _ = ui.poll(env);
+        ui.layout(bounds, env);
+        assert_eq!(dark_tex, scene_textures(&ui.render(env).expect("dark eq")));
 
         // Live switch Dark -> Light invalidates and re-renders surface, dividers, chevrons, titles.
-        tree.update(&make_inherited(light), env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, bounds, env, &mut services);
-        let light_tex =
-            scene_textures(&render::render(&mut tree, env, &mut services).expect("light"));
+        ui.update(&make_inherited(light), env);
+        let _ = ui.poll(env);
+        ui.layout(bounds, env);
+        let light_tex = scene_textures(&ui.render(env).expect("light"));
         assert_eq!(light_tex.len(), dark_tex.len());
         assert_ne!(light_tex, dark_tex);
 
         // Probe with transparent border/divider + chevrons drops 4 objects (1 border + 1 divider + 2 chevrons).
-        tree.update(&make_inherited(probe), env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, bounds, env, &mut services);
-        let probe_tex =
-            scene_textures(&render::render(&mut tree, env, &mut services).expect("probe"));
+        ui.update(&make_inherited(probe), env);
+        let _ = ui.poll(env);
+        ui.layout(bounds, env);
+        let probe_tex = scene_textures(&ui.render(env).expect("probe"));
         assert_eq!(probe_tex.len() + 4, dark_tex.len());
 
         // Explicit .style(...) override ignores enclosing Provide(probe) and keeps cached textures.
@@ -1923,19 +1907,17 @@ mod tests {
                     .item("Section B", crate::layout::Empty::new()),
             )
         };
-        let mut explicit_tree = Tree::new();
-        explicit_tree.update(&make_explicit(probe), env, &mut services);
-        let _ = poll::poll(&mut explicit_tree, env, &mut services);
-        layout::layout(&mut explicit_tree, bounds, env, &mut services);
-        let tex1 =
-            scene_textures(&render::render(&mut explicit_tree, env, &mut services).expect("exp 1"));
+        let mut explicit_ui = StandaloneUi::new();
+        explicit_ui.update(&make_explicit(probe), env);
+        let _ = explicit_ui.poll(env);
+        explicit_ui.layout(bounds, env);
+        let tex1 = scene_textures(&explicit_ui.render(env).expect("exp 1"));
         assert_eq!(tex1.len(), dark_tex.len());
 
-        explicit_tree.update(&make_explicit(light), env, &mut services);
-        let _ = poll::poll(&mut explicit_tree, env, &mut services);
-        layout::layout(&mut explicit_tree, bounds, env, &mut services);
-        let tex2 =
-            scene_textures(&render::render(&mut explicit_tree, env, &mut services).expect("exp 2"));
+        explicit_ui.update(&make_explicit(light), env);
+        let _ = explicit_ui.poll(env);
+        explicit_ui.layout(bounds, env);
+        let tex2 = scene_textures(&explicit_ui.render(env).expect("exp 2"));
         assert_eq!(tex1, tex2);
     }
 }

@@ -1188,10 +1188,8 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
-    use matcha_better_tree::pass::{input, layout, poll, render};
-    use matcha_better_tree::services::Services;
-    use matcha_better_tree::tree::Tree;
     use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
     use matcha_window::event::device_event::{
         Code, DeviceEventState, KeyboardState, Location, Modifiers,
@@ -1389,23 +1387,21 @@ mod tests {
         }
     }
 
-    fn setup_tree<V: View>(view: &V, bounds: Bounds) -> (Tree, Services, FrameEnv) {
+    fn setup_ui<V: View>(view: &V, bounds: Bounds) -> (StandaloneUi, FrameEnv) {
         let env = FrameEnv::default().with_viewport_size([bounds.x, bounds.y]);
-        let mut services = Services::new();
-        let mut tree = Tree::new();
-        tree.update(view, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, bounds, env, &mut services);
-        let _ = input::sync_input_state(&mut tree, env, &mut services);
-        (tree, services, env)
+        let mut ui = StandaloneUi::new();
+        ui.update(view, env);
+        let _ = ui.poll(env);
+        ui.layout(bounds, env);
+        let _ = ui.sync_input_state(env);
+        (ui, env)
     }
 
     fn mouse_event(
         device: &mut DeviceEventState,
-        tree: &mut Tree,
+        ui: &mut StandaloneUi,
         sub: MouseInput,
         env: FrameEnv,
-        services: &mut Services,
     ) -> InputEffect {
         let ev = device
             .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
@@ -1415,36 +1411,33 @@ mod tests {
                 event: Some(sub),
             }))
             .expect("mouse event");
-        input::input(tree, &ev, env, services)
+        ui.input(&ev, env)
     }
 
     fn click_at(
         device: &mut DeviceEventState,
-        tree: &mut Tree,
+        ui: &mut StandaloneUi,
         pos: [f32; 2],
         env: FrameEnv,
-        services: &mut Services,
     ) -> InputEffect {
-        let _ = mouse_event(device, tree, MouseInput::Moved { position: pos }, env, services);
+        let _ = mouse_event(device, ui, MouseInput::Moved { position: pos }, env);
         let _ = mouse_event(
             device,
-            tree,
+            ui,
             MouseInput::ButtonInput {
                 state: ElementState::Pressed(0),
                 button: PhysicalMouseButton::Left,
             },
             env,
-            services,
         );
         mouse_event(
             device,
-            tree,
+            ui,
             MouseInput::ButtonInput {
                 state: ElementState::Released(0),
                 button: PhysicalMouseButton::Left,
             },
             env,
-            services,
         )
     }
 
@@ -1516,9 +1509,9 @@ mod tests {
                     }),
             );
 
-        let (mut tree, mut services, env) = setup_tree(&root, VIEWPORT);
+        let (mut ui, env) = setup_ui(&root, VIEWPORT);
         let mut device = DeviceEventState::default();
-        let _ = click_at(&mut device, &mut tree, [40.0, 40.0], env, &mut services);
+        let _ = click_at(&mut device, &mut ui, [40.0, 40.0], env);
         assert_eq!(bg_clicks.load(Ordering::Relaxed), 1);
         assert_eq!(dismissals.load(Ordering::Relaxed), 0);
 
@@ -1527,7 +1520,7 @@ mod tests {
             ElementState::Pressed(1),
             Modifiers::empty(),
         );
-        let _ = input::input(&mut tree, &esc, env, &mut services);
+        let _ = ui.input(&esc, env);
         assert_eq!(dismissals.load(Ordering::Relaxed), 0);
     }
 
@@ -1560,17 +1553,17 @@ mod tests {
                     }),
             );
 
-        let (mut tree, mut services, env) = setup_tree(&root, VIEWPORT);
+        let (mut ui, env) = setup_ui(&root, VIEWPORT);
         let mut device = DeviceEventState::default();
 
         // Click on backdrop corner (well outside 400px-wide centered panel at x=[200..600]).
-        let res = click_at(&mut device, &mut tree, [20.0, 20.0], env, &mut services);
+        let res = click_at(&mut device, &mut ui, [20.0, 20.0], env);
         assert_eq!(res.propagation, Propagation::Stop);
         assert_eq!(dismissals.load(Ordering::Relaxed), 1);
         assert_eq!(bg_clicks.load(Ordering::Relaxed), 0);
 
         // Click inside the panel header/body (must NOT trigger backdrop dismiss or background button).
-        let _ = click_at(&mut device, &mut tree, [400.0, 260.0], env, &mut services);
+        let _ = click_at(&mut device, &mut ui, [400.0, 260.0], env);
         assert_eq!(dismissals.load(Ordering::Relaxed), 1);
         assert_eq!(bg_clicks.load(Ordering::Relaxed), 0);
 
@@ -1584,15 +1577,15 @@ mod tests {
             }),
         )
         .max_width(400.0);
-        let (mut tree_btn, mut services_btn, env_btn) = setup_tree(&confirm_dialog, VIEWPORT);
+        let (mut ui_btn, env_btn) = setup_ui(&confirm_dialog, VIEWPORT);
         let mut device_btn = DeviceEventState::default();
-        let _ = click_at(&mut device_btn, &mut tree_btn, [400.0, 300.0], env_btn, &mut services_btn);
+        let _ = click_at(&mut device_btn, &mut ui_btn, [400.0, 300.0], env_btn);
         assert_eq!(inner_clicks.load(Ordering::Relaxed), 1);
 
         // Confirm narrow viewport clamps width to `bounds.x - 2 * viewport_margin`.
         let (probe, placements, _) = LayoutProbe::new(Bounds::xy(100.0, 40.0));
         let narrow_dialog = Dialog::new(true, probe).max_width(440.0);
-        let _ = setup_tree(&narrow_dialog, Bounds::xy(300.0, 400.0));
+        let _ = setup_ui(&narrow_dialog, Bounds::xy(300.0, 400.0));
         // avail_w = 300 - 2*24 = 252; inner_w = 252 - 2*20 = 212.
         let laid = placements.lock().expect("lock");
         assert_eq!(laid.last().copied(), Some(Bounds::xy(212.0, 40.0)));
@@ -1623,9 +1616,9 @@ mod tests {
                     }),
             );
 
-        let (mut tree, mut services, env) = setup_tree(&root, VIEWPORT);
+        let (mut ui, env) = setup_ui(&root, VIEWPORT);
         let mut device = DeviceEventState::default();
-        let res = click_at(&mut device, &mut tree, [15.0, 15.0], env, &mut services);
+        let res = click_at(&mut device, &mut ui, [15.0, 15.0], env);
         assert_eq!(res.propagation, Propagation::Stop);
         assert_eq!(dismissals.load(Ordering::Relaxed), 0);
         assert_eq!(bg_clicks.load(Ordering::Relaxed), 0);
@@ -1643,7 +1636,7 @@ mod tests {
                 dismissals_c.fetch_add(1, Ordering::Relaxed);
             });
 
-        let (mut tree, mut services, env) = setup_tree(&dialog, VIEWPORT);
+        let (mut ui, env) = setup_ui(&dialog, VIEWPORT);
         // Geometry:
         // panel_w = 400, panel_x = (800 - 400)/2 = 200
         // header_h = close_size (26), header_total_h = 26 + 16 = 42
@@ -1655,86 +1648,78 @@ mod tests {
         // Press on close button, drag off to panel body, release -> should NOT dismiss.
         let _ = mouse_event(
             &mut device,
-            &mut tree,
+            &mut ui,
             MouseInput::Moved {
                 position: close_center,
             },
             env,
-            &mut services,
         );
         let _ = mouse_event(
             &mut device,
-            &mut tree,
+            &mut ui,
             MouseInput::ButtonInput {
                 state: ElementState::Pressed(0),
                 button: PhysicalMouseButton::Left,
             },
             env,
-            &mut services,
         );
         let _ = mouse_event(
             &mut device,
-            &mut tree,
+            &mut ui,
             MouseInput::Moved {
                 position: [300.0, 300.0],
             },
             env,
-            &mut services,
         );
         let _ = mouse_event(
             &mut device,
-            &mut tree,
+            &mut ui,
             MouseInput::ButtonInput {
                 state: ElementState::Released(0),
                 button: PhysicalMouseButton::Left,
             },
             env,
-            &mut services,
         );
         assert_eq!(dismissals.load(Ordering::Relaxed), 0);
 
         // Press and release directly on close button -> dismisses once.
-        let _ = click_at(&mut device, &mut tree, close_center, env, &mut services);
+        let _ = click_at(&mut device, &mut ui, close_center, env);
         assert_eq!(dismissals.load(Ordering::Relaxed), 1);
 
         // Pressing inside panel and dragging out to backdrop -> must NOT trigger backdrop dismiss.
         let _ = mouse_event(
             &mut device,
-            &mut tree,
+            &mut ui,
             MouseInput::Moved {
                 position: [400.0, 300.0],
             },
             env,
-            &mut services,
         );
         let _ = mouse_event(
             &mut device,
-            &mut tree,
+            &mut ui,
             MouseInput::ButtonInput {
                 state: ElementState::Pressed(0),
                 button: PhysicalMouseButton::Left,
             },
             env,
-            &mut services,
         );
         let _ = mouse_event(
             &mut device,
-            &mut tree,
+            &mut ui,
             MouseInput::Moved {
                 position: [10.0, 10.0],
             },
             env,
-            &mut services,
         );
         let _ = mouse_event(
             &mut device,
-            &mut tree,
+            &mut ui,
             MouseInput::ButtonInput {
                 state: ElementState::Released(0),
                 button: PhysicalMouseButton::Left,
             },
             env,
-            &mut services,
         );
         assert_eq!(dismissals.load(Ordering::Relaxed), 1);
     }
@@ -1750,12 +1735,12 @@ mod tests {
                 dismissals_c.fetch_add(1, Ordering::Relaxed);
             });
 
-        let (mut tree, mut services, env) = setup_tree(&dialog, VIEWPORT);
+        let (mut ui, env) = setup_ui(&dialog, VIEWPORT);
 
         // Modified Escape must be ignored and continue propagation so global shortcuts work.
         for mods in [Modifiers::CONTROL, Modifiers::ALT, Modifiers::META] {
             let ev = key_event(Key::Named(NamedKey::Escape), ElementState::Pressed(1), mods);
-            let res = input::input(&mut tree, &ev, env, &mut services);
+            let res = ui.input(&ev, env);
             assert_eq!(res.propagation, Propagation::Continue);
         }
         assert_eq!(dismissals.load(Ordering::Relaxed), 0);
@@ -1766,7 +1751,7 @@ mod tests {
             ElementState::Pressed(1),
             Modifiers::empty(),
         );
-        let res = input::input(&mut tree, &esc, env, &mut services);
+        let res = ui.input(&esc, env);
         assert_eq!(res.propagation, Propagation::Stop);
         assert_eq!(dismissals.load(Ordering::Relaxed), 1);
 
@@ -1776,8 +1761,8 @@ mod tests {
             ElementState::Pressed(1),
             Modifiers::empty(),
         );
-        let _ = input::input(&mut tree, &tab, env, &mut services);
-        let res = input::input(&mut tree, &esc, env, &mut services);
+        let _ = ui.input(&tab, env);
+        let res = ui.input(&esc, env);
         assert_eq!(res.propagation, Propagation::Stop);
         assert_eq!(dismissals.load(Ordering::Relaxed), 2);
 
@@ -1789,8 +1774,8 @@ mod tests {
             .on_dismiss(move || {
                 dd_c.fetch_add(1, Ordering::Relaxed);
             });
-        let (mut tree2, mut services2, env2) = setup_tree(&dialog_no_esc, VIEWPORT);
-        let res = input::input(&mut tree2, &esc, env2, &mut services2);
+        let (mut ui2, env2) = setup_ui(&dialog_no_esc, VIEWPORT);
+        let res = ui2.input(&esc, env2);
         assert_eq!(res.propagation, Propagation::Continue);
         assert_eq!(dismissals_disabled.load(Ordering::Relaxed), 0);
     }
@@ -1820,15 +1805,15 @@ mod tests {
                 dd_c.fetch_add(1, Ordering::Relaxed);
             });
 
-        let (mut tree, mut services, env) = setup_tree(&dialog, VIEWPORT);
+        let (mut ui, env) = setup_ui(&dialog, VIEWPORT);
 
         // Verify scene renders dialog paints first and nested overlay paints after (on top).
-        let scene = render::render(&mut tree, env, &mut services).expect("render");
+        let scene = ui.render(env).expect("render");
         assert!(scene.phases[0].objects.len() >= 4);
 
         // Click inside the nested overlay button at [100, 60] (outside dialog panel!).
         let mut device = DeviceEventState::default();
-        let _ = click_at(&mut device, &mut tree, [100.0, 60.0], env, &mut services);
+        let _ = click_at(&mut device, &mut ui, [100.0, 60.0], env);
         assert_eq!(nested_clicks.load(Ordering::Relaxed), 1);
         assert_eq!(dialog_dismissals.load(Ordering::Relaxed), 0);
     }
@@ -1842,21 +1827,20 @@ mod tests {
         };
 
         let env = FrameEnv::default().with_viewport_size([VIEWPORT.x, VIEWPORT.y]);
-        let mut services = Services::new();
-        let mut tree = Tree::new();
+        let mut ui = StandaloneUi::new();
 
         let v1 = make_view(0.0);
-        tree.update(&v1, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, VIEWPORT, env, &mut services);
+        ui.update(&v1, env);
+        let _ = ui.poll(env);
+        ui.layout(VIEWPORT, env);
         let calls_after_first = layout_calls.load(Ordering::Relaxed);
         assert_eq!(calls_after_first, 1);
 
         // Shift declaring ancestor in Default layer (simulating background scroll).
         let v2 = make_view(-120.0);
-        tree.update(&v2, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, VIEWPORT, env, &mut services);
+        ui.update(&v2, env);
+        let _ = ui.poll(env);
+        ui.layout(VIEWPORT, env);
 
         // Because DialogSurface never reads `ctx.anchor()`, its cached layout is NOT invalidated.
         assert_eq!(layout_calls.load(Ordering::Relaxed), calls_after_first);
@@ -1892,8 +1876,7 @@ mod tests {
         };
 
         let env = FrameEnv::default().with_viewport_size([VIEWPORT.x, VIEWPORT.y]);
-        let mut services = Services::new();
-        let mut tree = Tree::new();
+        let mut ui = StandaloneUi::new();
         let esc = key_event(
             Key::Named(NamedKey::Escape),
             ElementState::Pressed(1),
@@ -1902,47 +1885,40 @@ mod tests {
 
         for expected in [1, 2] {
             let closed = make_dialog(false);
-            tree.update(&closed, env, &mut services);
-            let _ = poll::poll(&mut tree, env, &mut services);
-            layout::layout(&mut tree, VIEWPORT, env, &mut services);
-            let _ = input::sync_input_state(&mut tree, env, &mut services);
+            ui.update(&closed, env);
+            let _ = ui.poll(env);
+            ui.layout(VIEWPORT, env);
+            let _ = ui.sync_input_state(env);
 
             let open = make_dialog(true);
-            tree.update(&open, env, &mut services);
-            let _ = poll::poll(&mut tree, env, &mut services);
-            layout::layout(&mut tree, VIEWPORT, env, &mut services);
-            let _ = input::sync_input_state(&mut tree, env, &mut services);
+            ui.update(&open, env);
+            let _ = ui.poll(env);
+            ui.layout(VIEWPORT, env);
+            let _ = ui.sync_input_state(env);
 
-            let _ = input::input(&mut tree, &esc, env, &mut services);
+            let _ = ui.input(&esc, env);
             assert_eq!(dismissals.load(Ordering::Relaxed), expected);
         }
     }
 
     fn press_key(
-        tree: &mut Tree,
+        ui: &mut StandaloneUi,
         logical_key: Key,
         modifiers: Modifiers,
         env: FrameEnv,
-        services: &mut Services,
     ) -> InputEffect {
         let down = key_event(logical_key.clone(), ElementState::Pressed(1), modifiers);
-        let eff = input::input(tree, &down, env, services);
+        let eff = ui.input(&down, env);
         let up = key_event(logical_key, ElementState::Released(1), modifiers);
-        let _ = input::input(tree, &up, env, services);
+        let _ = ui.input(&up, env);
         eff
     }
 
-    fn update_and_sync<V: View>(
-        tree: &mut Tree,
-        view: &V,
-        bounds: Bounds,
-        env: FrameEnv,
-        services: &mut Services,
-    ) {
-        tree.update(view, env, services);
-        let _ = poll::poll(tree, env, services);
-        layout::layout(tree, bounds, env, services);
-        let _ = input::sync_input_state(tree, env, services);
+    fn update_and_sync<V: View>(ui: &mut StandaloneUi, view: &V, bounds: Bounds, env: FrameEnv) {
+        ui.update(view, env);
+        let _ = ui.poll(env);
+        ui.layout(bounds, env);
+        let _ = ui.sync_input_state(env);
     }
 
     #[test]
@@ -1978,25 +1954,45 @@ mod tests {
                 .title("Trapped"),
             );
 
-        let (mut tree, mut services, env) = setup_tree(&root, VIEWPORT);
+        let (mut ui, env) = setup_ui(&root, VIEWPORT);
 
         // Initial focus lands on the first TabStop ("First") via `request_focus_within()`.
-        let _ = press_key(&mut tree, Key::Named(NamedKey::Enter), Modifiers::empty(), env, &mut services);
+        let _ = press_key(
+            &mut ui,
+            Key::Named(NamedKey::Enter),
+            Modifiers::empty(),
+            env,
+        );
         assert_eq!(first_clicks.load(Ordering::Relaxed), 1);
 
         // Tab -> "Second"
-        let _ = press_key(&mut tree, Key::Named(NamedKey::Tab), Modifiers::empty(), env, &mut services);
-        let _ = press_key(&mut tree, Key::Named(NamedKey::Enter), Modifiers::empty(), env, &mut services);
+        let _ = press_key(&mut ui, Key::Named(NamedKey::Tab), Modifiers::empty(), env);
+        let _ = press_key(
+            &mut ui,
+            Key::Named(NamedKey::Enter),
+            Modifiers::empty(),
+            env,
+        );
         assert_eq!(second_clicks.load(Ordering::Relaxed), 1);
 
         // Tab wraps back to "First" (never escapes to "Background")
-        let _ = press_key(&mut tree, Key::Named(NamedKey::Tab), Modifiers::empty(), env, &mut services);
-        let _ = press_key(&mut tree, Key::Named(NamedKey::Enter), Modifiers::empty(), env, &mut services);
+        let _ = press_key(&mut ui, Key::Named(NamedKey::Tab), Modifiers::empty(), env);
+        let _ = press_key(
+            &mut ui,
+            Key::Named(NamedKey::Enter),
+            Modifiers::empty(),
+            env,
+        );
         assert_eq!(first_clicks.load(Ordering::Relaxed), 2);
 
         // Shift+Tab wraps backwards to "Second"
-        let _ = press_key(&mut tree, Key::Named(NamedKey::Tab), Modifiers::SHIFT, env, &mut services);
-        let _ = press_key(&mut tree, Key::Named(NamedKey::Enter), Modifiers::empty(), env, &mut services);
+        let _ = press_key(&mut ui, Key::Named(NamedKey::Tab), Modifiers::SHIFT, env);
+        let _ = press_key(
+            &mut ui,
+            Key::Named(NamedKey::Enter),
+            Modifiers::empty(),
+            env,
+        );
         assert_eq!(second_clicks.load(Ordering::Relaxed), 2);
         assert_eq!(bg_clicks.load(Ordering::Relaxed), 0);
 
@@ -2021,13 +2017,33 @@ mod tests {
                 empty_dismissals_c.fetch_add(1, Ordering::Relaxed);
             }));
 
-        let (mut empty_tree, mut empty_services, env) = setup_tree(&empty_root, VIEWPORT);
-        let _ = press_key(&mut empty_tree, Key::Named(NamedKey::Tab), Modifiers::empty(), env, &mut empty_services);
-        let _ = press_key(&mut empty_tree, Key::Named(NamedKey::Tab), Modifiers::SHIFT, env, &mut empty_services);
-        let _ = press_key(&mut empty_tree, Key::Named(NamedKey::Enter), Modifiers::empty(), env, &mut empty_services);
+        let (mut empty_ui, env) = setup_ui(&empty_root, VIEWPORT);
+        let _ = press_key(
+            &mut empty_ui,
+            Key::Named(NamedKey::Tab),
+            Modifiers::empty(),
+            env,
+        );
+        let _ = press_key(
+            &mut empty_ui,
+            Key::Named(NamedKey::Tab),
+            Modifiers::SHIFT,
+            env,
+        );
+        let _ = press_key(
+            &mut empty_ui,
+            Key::Named(NamedKey::Enter),
+            Modifiers::empty(),
+            env,
+        );
         assert_eq!(bg_empty_clicks.load(Ordering::Relaxed), 0);
 
-        let esc_res = press_key(&mut empty_tree, Key::Named(NamedKey::Escape), Modifiers::empty(), env, &mut empty_services);
+        let esc_res = press_key(
+            &mut empty_ui,
+            Key::Named(NamedKey::Escape),
+            Modifiers::empty(),
+            env,
+        );
         assert_eq!(esc_res.propagation, Propagation::Stop);
         assert_eq!(empty_dismissals.load(Ordering::Relaxed), 1);
     }
@@ -2066,23 +2082,38 @@ mod tests {
                 )
         };
 
-        let (mut tree, mut services, env) = setup_tree(&build(false), VIEWPORT);
+        let (mut ui, env) = setup_ui(&build(false), VIEWPORT);
         let mut device = DeviceEventState::default();
 
         // Focus trigger button via pointer click.
-        let _ = click_at(&mut device, &mut tree, [45.0, 35.0], env, &mut services);
+        let _ = click_at(&mut device, &mut ui, [45.0, 35.0], env);
         assert_eq!(trigger_clicks.load(Ordering::Relaxed), 1);
 
         // 1. Close via Escape -> restores focus to trigger.
-        update_and_sync(&mut tree, &build(true), VIEWPORT, env, &mut services);
-        let _ = press_key(&mut tree, Key::Named(NamedKey::Enter), Modifiers::empty(), env, &mut services);
+        update_and_sync(&mut ui, &build(true), VIEWPORT, env);
+        let _ = press_key(
+            &mut ui,
+            Key::Named(NamedKey::Enter),
+            Modifiers::empty(),
+            env,
+        );
         assert_eq!(inside_clicks.load(Ordering::Relaxed), 1);
 
-        let _ = press_key(&mut tree, Key::Named(NamedKey::Escape), Modifiers::empty(), env, &mut services);
+        let _ = press_key(
+            &mut ui,
+            Key::Named(NamedKey::Escape),
+            Modifiers::empty(),
+            env,
+        );
         assert_eq!(dismissals.load(Ordering::Relaxed), 1);
-        update_and_sync(&mut tree, &build(false), VIEWPORT, env, &mut services);
+        update_and_sync(&mut ui, &build(false), VIEWPORT, env);
 
-        let _ = press_key(&mut tree, Key::Named(NamedKey::Enter), Modifiers::empty(), env, &mut services);
+        let _ = press_key(
+            &mut ui,
+            Key::Named(NamedKey::Enter),
+            Modifiers::empty(),
+            env,
+        );
         assert_eq!(trigger_clicks.load(Ordering::Relaxed), 2);
 
         // 2. Close via `×` close button -> restores focus to trigger.
@@ -2108,22 +2139,32 @@ mod tests {
                         }),
                 )
         };
-        update_and_sync(&mut tree, &build_with_known_close(true), VIEWPORT, env, &mut services);
+        update_and_sync(&mut ui, &build_with_known_close(true), VIEWPORT, env);
         // Same geometry as `close_button_triggers_on_dismiss_and_drag_off_cancels`: close center [567, 272].
-        let _ = click_at(&mut device, &mut tree, [567.0, 272.0], env, &mut services);
+        let _ = click_at(&mut device, &mut ui, [567.0, 272.0], env);
         assert_eq!(dismissals.load(Ordering::Relaxed), 2);
-        update_and_sync(&mut tree, &build_with_known_close(false), VIEWPORT, env, &mut services);
+        update_and_sync(&mut ui, &build_with_known_close(false), VIEWPORT, env);
 
-        let _ = press_key(&mut tree, Key::Named(NamedKey::Enter), Modifiers::empty(), env, &mut services);
+        let _ = press_key(
+            &mut ui,
+            Key::Named(NamedKey::Enter),
+            Modifiers::empty(),
+            env,
+        );
         assert_eq!(trigger_clicks.load(Ordering::Relaxed), 3);
 
         // 3. Close via backdrop click -> restores focus to trigger.
-        update_and_sync(&mut tree, &build(true), VIEWPORT, env, &mut services);
-        let _ = click_at(&mut device, &mut tree, [10.0, 10.0], env, &mut services);
+        update_and_sync(&mut ui, &build(true), VIEWPORT, env);
+        let _ = click_at(&mut device, &mut ui, [10.0, 10.0], env);
         assert_eq!(dismissals.load(Ordering::Relaxed), 3);
-        update_and_sync(&mut tree, &build(false), VIEWPORT, env, &mut services);
+        update_and_sync(&mut ui, &build(false), VIEWPORT, env);
 
-        let _ = press_key(&mut tree, Key::Named(NamedKey::Enter), Modifiers::empty(), env, &mut services);
+        let _ = press_key(
+            &mut ui,
+            Key::Named(NamedKey::Enter),
+            Modifiers::empty(),
+            env,
+        );
         assert_eq!(trigger_clicks.load(Ordering::Relaxed), 4);
     }
 
@@ -2168,32 +2209,52 @@ mod tests {
                 )
         };
 
-        let (mut tree, mut services, env) = setup_tree(&build(false, false), VIEWPORT);
+        let (mut ui, env) = setup_ui(&build(false, false), VIEWPORT);
         let mut device = DeviceEventState::default();
 
         // Focus outside trigger.
-        let _ = click_at(&mut device, &mut tree, [45.0, 35.0], env, &mut services);
+        let _ = click_at(&mut device, &mut ui, [45.0, 35.0], env);
         assert_eq!(outer_trigger_clicks.load(Ordering::Relaxed), 1);
 
         // Open outer dialog -> focuses "Inner Trigger".
-        update_and_sync(&mut tree, &build(true, false), VIEWPORT, env, &mut services);
-        let _ = press_key(&mut tree, Key::Named(NamedKey::Enter), Modifiers::empty(), env, &mut services);
+        update_and_sync(&mut ui, &build(true, false), VIEWPORT, env);
+        let _ = press_key(
+            &mut ui,
+            Key::Named(NamedKey::Enter),
+            Modifiers::empty(),
+            env,
+        );
         assert_eq!(inner_trigger_clicks.load(Ordering::Relaxed), 1);
 
         // Open nested dialog -> focuses "Inner Confirm".
-        update_and_sync(&mut tree, &build(true, true), VIEWPORT, env, &mut services);
-        let _ = press_key(&mut tree, Key::Named(NamedKey::Enter), Modifiers::empty(), env, &mut services);
+        update_and_sync(&mut ui, &build(true, true), VIEWPORT, env);
+        let _ = press_key(
+            &mut ui,
+            Key::Named(NamedKey::Enter),
+            Modifiers::empty(),
+            env,
+        );
         assert_eq!(inner_action_clicks.load(Ordering::Relaxed), 1);
 
         // Close nested dialog -> restores focus to "Inner Trigger" inside outer dialog.
-        update_and_sync(&mut tree, &build(true, false), VIEWPORT, env, &mut services);
-        let _ = press_key(&mut tree, Key::Named(NamedKey::Enter), Modifiers::empty(), env, &mut services);
+        update_and_sync(&mut ui, &build(true, false), VIEWPORT, env);
+        let _ = press_key(
+            &mut ui,
+            Key::Named(NamedKey::Enter),
+            Modifiers::empty(),
+            env,
+        );
         assert_eq!(inner_trigger_clicks.load(Ordering::Relaxed), 2);
         assert_eq!(outer_trigger_clicks.load(Ordering::Relaxed), 1);
 
         // Close outer dialog -> restores focus to "Outside Trigger".
-        update_and_sync(&mut tree, &build(false, false), VIEWPORT, env, &mut services);
-        let _ = press_key(&mut tree, Key::Named(NamedKey::Enter), Modifiers::empty(), env, &mut services);
+        update_and_sync(&mut ui, &build(false, false), VIEWPORT, env);
+        let _ = press_key(
+            &mut ui,
+            Key::Named(NamedKey::Enter),
+            Modifiers::empty(),
+            env,
+        );
         assert_eq!(outer_trigger_clicks.load(Ordering::Relaxed), 2);
     }
 
@@ -2210,7 +2271,6 @@ mod tests {
         use matcha_better_tree::provide::Provide;
 
         let env = FrameEnv::default().with_viewport_size([VIEWPORT.x, VIEWPORT.y]);
-        let mut services = Services::new();
         let dark = ControlPalette::dark();
         let light = ControlPalette::light();
         let probe = ControlPalette {
@@ -2240,19 +2300,18 @@ mod tests {
             )
         };
 
-        let mut tree = Tree::new();
-        update_and_sync(&mut tree, &make(dark), VIEWPORT, env, &mut services);
+        let mut ui = StandaloneUi::new();
+        update_and_sync(&mut ui, &make(dark), VIEWPORT, env);
         // Outer max_width(360.0) - 2*20px padding = 320.0px content width preserved!
         let inner_bounds = *placements.lock().expect("lock").last().expect("laid out");
         assert!((inner_bounds.x - 320.0).abs() < 0.5);
 
-        let dark_tex = scene_textures(&render::render(&mut tree, env, &mut services).expect("dark"));
+        let dark_tex = scene_textures(&ui.render(env).expect("dark"));
         assert!(dark_tex.len() >= 6);
 
         // Live switch Dark -> Light while BOTH outer and nested dialogs remain OPEN!
-        update_and_sync(&mut tree, &make(light), VIEWPORT, env, &mut services);
-        let light_tex =
-            scene_textures(&render::render(&mut tree, env, &mut services).expect("light"));
+        update_and_sync(&mut ui, &make(light), VIEWPORT, env);
+        let light_tex = scene_textures(&ui.render(env).expect("light"));
         assert_eq!(light_tex.len(), dark_tex.len());
         assert!(
             dark_tex.iter().zip(&light_tex).all(|(a, b)| a != b),
@@ -2260,9 +2319,8 @@ mod tests {
         );
 
         // Transparent surface + border probe removes 2 paints per dialog (4 total across nested modals).
-        update_and_sync(&mut tree, &make(probe), VIEWPORT, env, &mut services);
-        let probe_tex =
-            scene_textures(&render::render(&mut tree, env, &mut services).expect("probe"));
+        update_and_sync(&mut ui, &make(probe), VIEWPORT, env);
+        let probe_tex = scene_textures(&ui.render(env).expect("probe"));
         assert_eq!(probe_tex.len() + 4, dark_tex.len());
 
         // Explicit .palette(&dark) inside Provide(probe) keeps dark surface + border and skips re-render.
@@ -2275,16 +2333,14 @@ mod tests {
                     .palette(&dark),
             )
         };
-        let mut exp_tree = Tree::new();
-        update_and_sync(&mut exp_tree, &make_explicit(probe), VIEWPORT, env, &mut services);
-        let tex1 =
-            scene_textures(&render::render(&mut exp_tree, env, &mut services).expect("exp 1"));
+        let mut exp_ui = StandaloneUi::new();
+        update_and_sync(&mut exp_ui, &make_explicit(probe), VIEWPORT, env);
+        let tex1 = scene_textures(&exp_ui.render(env).expect("exp 1"));
         // Backdrop + surface + border + title = 4 objects (surface & border NOT omitted).
         assert_eq!(tex1.len(), 4);
 
-        update_and_sync(&mut exp_tree, &make_explicit(light), VIEWPORT, env, &mut services);
-        let tex2 =
-            scene_textures(&render::render(&mut exp_tree, env, &mut services).expect("exp 2"));
+        update_and_sync(&mut exp_ui, &make_explicit(light), VIEWPORT, env);
+        let tex2 = scene_textures(&exp_ui.render(env).expect("exp 2"));
         assert_eq!(tex1, tex2);
     }
 }

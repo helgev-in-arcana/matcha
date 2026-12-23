@@ -179,10 +179,8 @@ impl<V: View> Widget for FocusRegionWidget<V> {
 mod tests {
     use std::sync::{Arc, Mutex};
 
+    use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
-    use matcha_better_tree::pass::{input, layout, poll};
-    use matcha_better_tree::services::Services;
-    use matcha_better_tree::tree::Tree;
     use matcha_better_tree::widget::{AnyView, Presence, WidgetEvent};
     use matcha_window::event::device_event::{
         Code, DeviceEvent, DeviceEventData, DeviceEventState, ElementState, Key, KeyInput,
@@ -363,27 +361,21 @@ mod tests {
         }
     }
 
-    fn sync_tree<V: View>(tree: &mut Tree, view: &V, env: FrameEnv, services: &mut Services) {
-        tree.update(view, env, services);
-        let _ = poll::poll(tree, env, services);
-        layout::layout(tree, Bounds::xy(200.0, 100.0), env, services);
-        let _ = input::sync_input_state(tree, env, services);
+    fn sync_ui<V: View>(ui: &mut StandaloneUi, view: &V, env: FrameEnv) {
+        ui.update(view, env);
+        let _ = ui.poll(env);
+        ui.layout(Bounds::xy(200.0, 100.0), env);
+        let _ = ui.sync_input_state(env);
     }
 
-    fn press_tab(
-        device: &mut DeviceEventState,
-        tree: &mut Tree,
-        shift: bool,
-        env: FrameEnv,
-        services: &mut Services,
-    ) {
+    fn press_tab(device: &mut DeviceEventState, ui: &mut StandaloneUi, shift: bool, env: FrameEnv) {
         if shift {
             let mods = device
                 .process(DeviceEvent::stateless(DeviceEventData::ModifiersChanged(
                     Modifiers::SHIFT,
                 )))
                 .expect("shift");
-            let _ = input::input(tree, &mods, env, services);
+            let _ = ui.input(&mods, env);
         }
         let ev = device
             .process(DeviceEvent::stateless(DeviceEventData::Keyboard(KeyInput {
@@ -396,14 +388,14 @@ mod tests {
                 snapshot: KeyboardState::default(),
             })))
             .expect("tab");
-        let _ = input::input(tree, &ev, env, services);
+        let _ = ui.input(&ev, env);
         if shift {
             let mods = device
                 .process(DeviceEvent::stateless(DeviceEventData::ModifiersChanged(
                     Modifiers::empty(),
                 )))
                 .expect("clear shift");
-            let _ = input::input(tree, &mods, env, services);
+            let _ = ui.input(&mods, env);
         }
     }
 
@@ -437,9 +429,8 @@ mod tests {
         let root = Group::new(vec![Box::new(outside), Box::new(region)]);
 
         let env = FrameEnv::default();
-        let mut services = Services::new();
-        let mut tree = Tree::new();
-        sync_tree(&mut tree, &root, env, &mut services);
+        let mut ui = StandaloneUi::new();
+        sync_ui(&mut ui, &root, env);
 
         // Initial auto_focus lands on inner_a.
         assert_eq!(*log.lock().expect("log"), vec![("inner_a", Presence::Direct)]);
@@ -447,14 +438,14 @@ mod tests {
 
         let mut device = DeviceEventState::default();
         // Tab cycles inner_a -> inner_b -> inner_a without escaping to `outside`.
-        press_tab(&mut device, &mut tree, false, env, &mut services);
+        press_tab(&mut device, &mut ui, false, env);
         assert_eq!(
             *log.lock().expect("log"),
             vec![("inner_a", Presence::None), ("inner_b", Presence::Direct)]
         );
         log.lock().expect("log").clear();
 
-        press_tab(&mut device, &mut tree, false, env, &mut services);
+        press_tab(&mut device, &mut ui, false, env);
         assert_eq!(
             *log.lock().expect("log"),
             vec![("inner_b", Presence::None), ("inner_a", Presence::Direct)]
@@ -462,7 +453,7 @@ mod tests {
         log.lock().expect("log").clear();
 
         // Shift+Tab wraps inner_a -> inner_b cleanly without escaping to `outside`.
-        press_tab(&mut device, &mut tree, true, env, &mut services);
+        press_tab(&mut device, &mut ui, true, env);
         assert_eq!(
             *log.lock().expect("log"),
             vec![("inner_a", Presence::None), ("inner_b", Presence::Direct)]
@@ -483,8 +474,8 @@ mod tests {
                 .with_key(10),
             ),
         ]);
-        sync_tree(&mut tree, &root_untrapped, env, &mut services);
-        press_tab(&mut device, &mut tree, false, env, &mut services);
+        sync_ui(&mut ui, &root_untrapped, env);
+        press_tab(&mut device, &mut ui, false, env);
         assert_eq!(
             *log.lock().expect("log"),
             vec![("inner_b", Presence::None), ("outside", Presence::Direct)]
@@ -495,14 +486,13 @@ mod tests {
     fn focus_region_restore_focus_restores_prior_target_on_unmount() {
         let log = Arc::new(Mutex::new(Vec::new()));
         let env = FrameEnv::default();
-        let mut services = Services::new();
-        let mut tree = Tree::new();
+        let mut ui = StandaloneUi::new();
 
         // Step 1: Outside trigger starts focused.
         let closed = Group::new(vec![Box::new(
             FocusProbe::new("trigger", 1, Arc::clone(&log)).auto_focus(),
         )]);
-        sync_tree(&mut tree, &closed, env, &mut services);
+        sync_ui(&mut ui, &closed, env);
         assert_eq!(*log.lock().expect("log"), vec![("trigger", Presence::Direct)]);
         log.lock().expect("log").clear();
 
@@ -514,7 +504,7 @@ mod tests {
                     .with_key(20),
             ),
         ]);
-        sync_tree(&mut tree, &open, env, &mut services);
+        sync_ui(&mut ui, &open, env);
         assert_eq!(
             *log.lock().expect("log"),
             vec![("trigger", Presence::None), ("modal_btn", Presence::Direct)]
@@ -527,7 +517,7 @@ mod tests {
             1,
             Arc::clone(&log),
         ))]);
-        sync_tree(&mut tree, &closed_again, env, &mut services);
+        sync_ui(&mut ui, &closed_again, env);
         assert_eq!(
             *log.lock().expect("log"),
             vec![("trigger", Presence::Direct)]

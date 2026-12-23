@@ -54,7 +54,7 @@ enum TargetTransition {
 }
 
 pub(super) struct FocusState {
-    window_focused: bool,
+    pub(super) window_focused: bool,
     logical: Option<LogicalFocus>,
     restore_stack: Vec<RestoreEntry>,
 }
@@ -70,6 +70,11 @@ impl Default for FocusState {
 }
 
 impl FocusState {
+    pub fn clear(&mut self) {
+        self.logical = None;
+        self.restore_stack.clear();
+    }
+
     pub fn logical_target(&self) -> Option<NodeId> {
         self.logical.as_ref().map(LogicalFocus::target)
     }

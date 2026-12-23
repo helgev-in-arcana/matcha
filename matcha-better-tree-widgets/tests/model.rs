@@ -7,12 +7,10 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
+use matcha_better_tree::StandaloneUi;
 use matcha_better_tree::context::{BuildContext, Context};
 use matcha_better_tree::env::FrameEnv;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
-use matcha_better_tree::pass::{input, layout, poll, render};
-use matcha_better_tree::services::Services;
-use matcha_better_tree::tree::Tree;
 use matcha_better_tree::tree::reconcile::DeclContext;
 use matcha_better_tree::widget::{
     Children, DeviceEvent, Dirty, Draw, HitPolicy, InputEffect, LayoutEffect, MeasureChildren,
@@ -36,23 +34,17 @@ use render_interface::{
     PixelMaskIndex, PrepareOutputLayout, Scene, TextureDescriptor, TextureRegion, TextureSource,
 };
 
-fn build_and_render(view: &impl View, bounds: Bounds) -> (Tree, Services, Scene) {
+fn build_and_render(view: &impl View, bounds: Bounds) -> (StandaloneUi, Scene) {
     let env = FrameEnv::default();
-    let mut services = Services::new();
-    let mut tree = Tree::new();
-    tree.update(view, env, &mut services);
-    let _ = poll::poll(&mut tree, env, &mut services);
-    layout::layout(&mut tree, bounds, env, &mut services);
-    let scene = render::render(&mut tree, env, &mut services).expect("render pass succeeds");
-    (tree, services, scene)
+    let mut ui = StandaloneUi::new();
+    ui.update(view, env);
+    let _ = ui.poll(env);
+    ui.layout(bounds, env);
+    let scene = ui.render(env).expect("render pass succeeds");
+    (ui, scene)
 }
 
-fn dispatch_click(
-    tree: &mut Tree,
-    position: [f32; 2],
-    env: FrameEnv,
-    services: &mut Services,
-) {
+fn dispatch_click(ui: &mut StandaloneUi, position: [f32; 2], env: FrameEnv) {
     let mut device = DeviceEventState::default();
     let moved = device
         .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
@@ -62,7 +54,7 @@ fn dispatch_click(
             event: Some(MouseInput::Moved { position }),
         }))
         .expect("move event");
-    let _ = input::input(tree, &moved, env, services);
+    let _ = ui.input(&moved, env);
 
     let pressed = device
         .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
@@ -75,7 +67,7 @@ fn dispatch_click(
             }),
         }))
         .expect("press event");
-    let _ = input::input(tree, &pressed, env, services);
+    let _ = ui.input(&pressed, env);
 
     let released = device
         .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
@@ -88,7 +80,7 @@ fn dispatch_click(
             }),
         }))
         .expect("release event");
-    let _ = input::input(tree, &released, env, services);
+    let _ = ui.input(&released, env);
 }
 
 #[derive(Clone)]
@@ -428,7 +420,7 @@ fn noop_plain_renderer_executes_all_model_prepare_callbacks() {
         )
         .child(images_row);
 
-    let (_tree, _services, scene) = build_and_render(&root, Bounds::xy(256.0, 256.0));
+    let (_ui, scene) = build_and_render(&root, Bounds::xy(256.0, 256.0));
     assert!(!scene.phases[0].objects.is_empty());
     assert!(
         scene.pixel_masks.len() >= 5,
@@ -492,16 +484,16 @@ fn surface_unclipped_is_passthrough_for_child_and_sibling_behind() {
     let root = Stack::new().child(behind).child(front_overlay);
 
     let env = FrameEnv::default();
-    let (mut tree, mut services, scene) = build_and_render(&root, Bounds::xy(100.0, 100.0));
+    let (mut ui, scene) = build_and_render(&root, Bounds::xy(100.0, 100.0));
     assert!(scene.pixel_masks.is_empty());
 
     // Click left half -> passes through unclipped Surface to `behind`.
-    dispatch_click(&mut tree, [25.0, 50.0], env, &mut services);
+    dispatch_click(&mut ui, [25.0, 50.0], env);
     assert_eq!(behind_clicks.load(Ordering::Relaxed), 1);
     assert_eq!(child_clicks.load(Ordering::Relaxed), 0);
 
     // Click right half -> reaches `child` inside Surface and stops propagation.
-    dispatch_click(&mut tree, [75.0, 50.0], env, &mut services);
+    dispatch_click(&mut ui, [75.0, 50.0], env);
     assert_eq!(behind_clicks.load(Ordering::Relaxed), 1);
     assert_eq!(child_clicks.load(Ordering::Relaxed), 1);
 }
@@ -516,24 +508,23 @@ fn clipped_surface_and_clip_prune_corner_clicks_and_support_hit_test_opt_out() {
     let clipped_surface =
         Surface::new(leaf, ShapeStyle::circle().fill(Color::WHITE)).clip(true);
 
-    let (mut tree, mut services, scene) =
-        build_and_render(&clipped_surface, Bounds::xy(100.0, 100.0));
+    let (mut ui, scene) = build_and_render(&clipped_surface, Bounds::xy(100.0, 100.0));
     assert_eq!(scene.pixel_masks.len(), 1);
 
     // Corner (3, 3) is outside the inscribed circle -> pruned.
-    dispatch_click(&mut tree, [3.0, 3.0], env, &mut services);
+    dispatch_click(&mut ui, [3.0, 3.0], env);
     assert_eq!(surface_clicks.load(Ordering::Relaxed), 0);
     // Center (50, 50) is inside -> delivered.
-    dispatch_click(&mut tree, [50.0, 50.0], env, &mut services);
+    dispatch_click(&mut ui, [50.0, 50.0], env);
     assert_eq!(surface_clicks.load(Ordering::Relaxed), 1);
 
     // Opt-out via clip_hit_test(false) keeps visual mask while allowing corner clicks.
     let visual_only_surface = clipped_surface.clip_hit_test(false);
-    tree.update(&visual_only_surface, env, &mut services);
-    layout::layout(&mut tree, Bounds::xy(100.0, 100.0), env, &mut services);
-    let scene = render::render(&mut tree, env, &mut services).expect("render succeeds");
+    ui.update(&visual_only_surface, env);
+    ui.layout(Bounds::xy(100.0, 100.0), env);
+    let scene = ui.render(env).expect("render succeeds");
     assert_eq!(scene.pixel_masks.len(), 1);
-    dispatch_click(&mut tree, [3.0, 3.0], env, &mut services);
+    dispatch_click(&mut ui, [3.0, 3.0], env);
     assert_eq!(surface_clicks.load(Ordering::Relaxed), 2);
 
     // 2. Clip::rounded(child, 40.0)
@@ -541,22 +532,21 @@ fn clipped_surface_and_clip_prune_corner_clicks_and_support_hit_test_opt_out() {
     let clip_leaf = ClickLeaf::new(Arc::clone(&clip_clicks), Bounds::xy(100.0, 100.0));
     let rounded_clip = Clip::rounded(clip_leaf, 40.0);
 
-    let (mut tree, mut services, scene) =
-        build_and_render(&rounded_clip, Bounds::xy(100.0, 100.0));
+    let (mut ui, scene) = build_and_render(&rounded_clip, Bounds::xy(100.0, 100.0));
     assert_eq!(scene.pixel_masks.len(), 1);
     assert_eq!(scene.phases[0].objects.len(), 1);
 
-    dispatch_click(&mut tree, [3.0, 3.0], env, &mut services);
+    dispatch_click(&mut ui, [3.0, 3.0], env);
     assert_eq!(clip_clicks.load(Ordering::Relaxed), 0);
-    dispatch_click(&mut tree, [50.0, 50.0], env, &mut services);
+    dispatch_click(&mut ui, [50.0, 50.0], env);
     assert_eq!(clip_clicks.load(Ordering::Relaxed), 1);
 
     let visual_only_clip = rounded_clip.clip_hit_test(false);
-    tree.update(&visual_only_clip, env, &mut services);
-    layout::layout(&mut tree, Bounds::xy(100.0, 100.0), env, &mut services);
-    let scene = render::render(&mut tree, env, &mut services).expect("render succeeds");
+    ui.update(&visual_only_clip, env);
+    ui.layout(Bounds::xy(100.0, 100.0), env);
+    let scene = ui.render(env).expect("render succeeds");
     assert_eq!(scene.pixel_masks.len(), 1);
-    dispatch_click(&mut tree, [3.0, 3.0], env, &mut services);
+    dispatch_click(&mut ui, [3.0, 3.0], env);
     assert_eq!(clip_clicks.load(Ordering::Relaxed), 2);
 }
 
@@ -584,7 +574,7 @@ fn zero_size_bounds_emit_zero_objects_and_explicit_zero_clip_masks_overflow() {
         Bounds::xy(0.0, 50.0),
         Bounds::xy(50.0, 0.0),
     ] {
-        let (_tree, _services, scene) = build_and_render(&unclipped_root, zero_bounds);
+        let (_ui, scene) = build_and_render(&unclipped_root, zero_bounds);
         assert!(
             scene.phases[0].objects.is_empty(),
             "zero bounds {zero_bounds:?} must emit 0 objects"
@@ -605,7 +595,7 @@ fn zero_size_bounds_emit_zero_objects_and_explicit_zero_clip_masks_overflow() {
             .height(Length::px(40.0)),
     );
     let collapsed_clip = Clip::rect(overflowing_child.clone());
-    let (_tree, _services, clip_scene) = build_and_render(&collapsed_clip, Bounds::xy(0.0, 40.0));
+    let (_ui, clip_scene) = build_and_render(&collapsed_clip, Bounds::xy(0.0, 40.0));
     assert_eq!(clip_scene.phases[0].objects.len(), 1);
     assert_eq!(clip_scene.pixel_masks.len(), 1);
     assert_eq!(
@@ -616,8 +606,7 @@ fn zero_size_bounds_emit_zero_objects_and_explicit_zero_clip_masks_overflow() {
 
     let collapsed_surface =
         Surface::new(overflowing_child, ShapeStyle::rect().fill(Color::BLACK)).clip(true);
-    let (_tree, _services, surf_scene) =
-        build_and_render(&collapsed_surface, Bounds::xy(0.0, 40.0));
+    let (_ui, surf_scene) = build_and_render(&collapsed_surface, Bounds::xy(0.0, 40.0));
     assert_eq!(surf_scene.phases[0].objects.len(), 1);
     assert_eq!(surf_scene.pixel_masks.len(), 1);
     assert_eq!(
@@ -662,7 +651,7 @@ fn nested_clip_and_clipped_surface_build_valid_pixel_mask_parent_chains() {
     let mid_surface = Surface::new(inner_clip, ShapeStyle::circle().fill(Color::BLACK)).clip(true);
     let outer_clip = Clip::rect(mid_surface);
 
-    let (_tree, _services, scene) = build_and_render(&outer_clip, Bounds::xy(100.0, 100.0));
+    let (_ui, scene) = build_and_render(&outer_clip, Bounds::xy(100.0, 100.0));
     assert_eq!(scene.pixel_masks.len(), 3);
     assert_eq!(scene.pixel_masks[0].parent, None);
     assert_eq!(scene.pixel_masks[1].parent, Some(PixelMaskIndex(0)));
@@ -701,7 +690,7 @@ fn model_ext_postfix_chaining_composes_with_layout_containers() {
         .clip(true),
     );
 
-    let (_tree, _services, scene) = build_and_render(&view, Bounds::xy(200.0, 100.0));
+    let (_ui, scene) = build_and_render(&view, Bounds::xy(200.0, 100.0));
     // Surface fill + Surface border + 2 row child graphics = 4 objects;
     // outer Surface mask (0) -> inner row ModelExt::clip_with mask (1).
     assert_eq!(scene.phases[0].objects.len(), 4);
@@ -742,24 +731,23 @@ fn canvas_visual_with_revision_skips_redraw_until_revision_increments() {
     };
 
     let env = FrameEnv::default();
-    let mut services = Services::new();
-    let mut tree = Tree::new();
+    let mut ui = StandaloneUi::new();
 
-    tree.update(&build_view(1), env, &mut services);
-    let _ = poll::poll(&mut tree, env, &mut services);
-    layout::layout(&mut tree, Bounds::xy(60.0, 40.0), env, &mut services);
-    let scene = render::render(&mut tree, env, &mut services).expect("render 1");
+    ui.update(&build_view(1), env);
+    let _ = ui.poll(env);
+    ui.layout(Bounds::xy(60.0, 40.0), env);
+    let scene = ui.render(env).expect("render 1");
     assert_eq!(calls.load(Ordering::Relaxed), 1);
     assert_eq!(scene.phases[0].objects.len(), 1);
 
     // Same revision: no redraw.
-    tree.update(&build_view(1), env, &mut services);
-    let _ = render::render(&mut tree, env, &mut services).expect("render 2");
+    ui.update(&build_view(1), env);
+    let _ = ui.render(env).expect("render 2");
     assert_eq!(calls.load(Ordering::Relaxed), 1);
 
     // Incremented revision: triggers redraw.
-    tree.update(&build_view(2), env, &mut services);
-    let _ = render::render(&mut tree, env, &mut services).expect("render 3");
+    ui.update(&build_view(2), env);
+    let _ = ui.render(env).expect("render 3");
     assert_eq!(calls.load(Ordering::Relaxed), 2);
 }
 
@@ -840,8 +828,7 @@ fn image_measure_preserves_aspect_ratio_across_layout_constraints() {
     let data = ImageData::from_rgba8_srgb(200, 100, vec![255; 200 * 100 * 4]).expect("200x100");
     let measured = Arc::new(Mutex::new(Vec::new()));
     let env = FrameEnv::default();
-    let mut services = Services::new();
-    let mut tree = Tree::new();
+    let mut ui = StandaloneUi::new();
 
     let cases = [
         // Finite width, unbounded height -> 100x50 (2:1 preserved)
@@ -883,9 +870,9 @@ fn image_measure_preserves_aspect_ratio_across_layout_constraints() {
             measured: Arc::clone(&measured),
             child: Image::new(data.clone()).fit(fit),
         };
-        tree.update(&host, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, Bounds::xy(100.0, 100.0), env, &mut services);
+        ui.update(&host, env);
+        let _ = ui.poll(env);
+        ui.layout(Bounds::xy(100.0, 100.0), env);
         let m = measured.lock().expect("measured lock")[0];
         assert_eq!(m.min, Bounds::xy(0.0, 0.0));
         assert!(
@@ -905,7 +892,7 @@ fn image_measure_preserves_aspect_ratio_across_layout_constraints() {
     // Also verify ImageVisual works directly inside Surface.
     let img_surface =
         Surface::new(Empty::new(), ImageVisual::new(data).fit(ContentFit::Cover)).clip(true);
-    let (_tree, _services, scene) = build_and_render(&img_surface, Bounds::xy(100.0, 100.0));
+    let (_ui, scene) = build_and_render(&img_surface, Bounds::xy(100.0, 100.0));
     assert_eq!(scene.phases[0].objects.len(), 1);
     assert!(!scene.pixel_masks.is_empty());
 }
@@ -916,7 +903,7 @@ fn tuple_visual_paints_first_before_second_in_scene_object_order() {
     let second = ShapeStyle::circle().fill(Color::WHITE).opacity(0.75);
     let graphic = Graphic::new((first, second));
 
-    let (_tree, _services, scene) = build_and_render(&graphic, Bounds::xy(80.0, 60.0));
+    let (_ui, scene) = build_and_render(&graphic, Bounds::xy(80.0, 60.0));
     assert_eq!(scene.phases[0].objects.len(), 2);
     assert_eq!(scene.phases[0].objects[0].opacity, 0.25);
     assert_eq!(scene.phases[0].objects[1].opacity, 0.75);
@@ -927,7 +914,7 @@ fn tuple_visual_paints_first_before_second_in_scene_object_order() {
         (EmptyVisual, ShapeStyle::circle()),
     )
     .clip(true);
-    let (_tree, _services, scene) = build_and_render(&fallback_clip, Bounds::xy(80.0, 80.0));
+    let (_ui, scene) = build_and_render(&fallback_clip, Bounds::xy(80.0, 80.0));
     assert_eq!(scene.pixel_masks.len(), 1);
     assert_eq!(scene.phases[0].objects[0].mask, Some(PixelMaskIndex(0)));
 }
@@ -940,21 +927,20 @@ fn diagonal_rounded_clip_rejects_clicks_in_both_clipped_corners() {
     let view = Clip::new(leaf, diagonal);
 
     let env = FrameEnv::default();
-    let mut services = Services::new();
-    let mut tree = Tree::new();
-    tree.update(&view, env, &mut services);
-    let _ = poll::poll(&mut tree, env, &mut services);
-    layout::layout(&mut tree, Bounds::xy(100.0, 100.0), env, &mut services);
+    let mut ui = StandaloneUi::new();
+    ui.update(&view, env);
+    let _ = ui.poll(env);
+    ui.layout(Bounds::xy(100.0, 100.0), env);
 
     // (95, 95) lies inside the top-left corner's 100x100 square, but outside the bottom-right arc.
-    dispatch_click(&mut tree, [95.0, 95.0], env, &mut services);
+    dispatch_click(&mut ui, [95.0, 95.0], env);
     assert_eq!(clicks.load(Ordering::Relaxed), 0);
 
     // (5, 5) lies outside the top-left arc.
-    dispatch_click(&mut tree, [5.0, 5.0], env, &mut services);
+    dispatch_click(&mut ui, [5.0, 5.0], env);
     assert_eq!(clicks.load(Ordering::Relaxed), 0);
 
     // (50, 50) lies inside both arcs.
-    dispatch_click(&mut tree, [50.0, 50.0], env, &mut services);
+    dispatch_click(&mut ui, [50.0, 50.0], env);
     assert_eq!(clicks.load(Ordering::Relaxed), 1);
 }

@@ -12,15 +12,13 @@ use std::sync::{
 use std::time::Duration;
 
 use gpu_utils::gpu::{Gpu, GpuDescriptor};
+use matcha_better_tree::StandaloneUi;
 use matcha_better_tree::app::App;
 use matcha_better_tree::app::model::ModelContext;
 use matcha_better_tree::component::{Component, ComponentPod, EventSender};
 use matcha_better_tree::context::{BuildContext, Context};
 use matcha_better_tree::env::FrameEnv;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
-use matcha_better_tree::pass::{input, layout, poll, render};
-use matcha_better_tree::services::Services;
-use matcha_better_tree::tree::Tree;
 use matcha_better_tree::tree::reconcile::DeclContext;
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusReason, InputEffect, LayoutEffect,
@@ -57,24 +55,15 @@ fn engine_with_noto_sans_jp() -> TextEngine {
     }
 }
 
-fn services_with_font() -> Services {
-    let mut services = Services::new();
-    services.insert_resource(engine_with_noto_sans_jp());
-    services
-}
-
-fn setup_tree<V: View>(
-    view: &V,
-    bounds: Bounds,
-    env: FrameEnv,
-    services: &mut Services,
-) -> Tree {
-    let mut tree = Tree::new();
-    tree.update(view, env, services);
-    let _ = poll::poll(&mut tree, env, services);
-    layout::layout(&mut tree, bounds, env, services);
-    let _ = input::sync_input_state(&mut tree, env, services);
-    tree
+fn setup_ui<V: View>(view: &V, bounds: Bounds, env: FrameEnv) -> StandaloneUi {
+    let mut ui = StandaloneUi::new();
+    ui.resources_mut()
+        .insert_resource(engine_with_noto_sans_jp());
+    ui.update(view, env);
+    let _ = ui.poll(env);
+    ui.layout(bounds, env);
+    let _ = ui.sync_input_state(env);
+    ui
 }
 
 fn primary_mod() -> Modifiers {
@@ -158,12 +147,7 @@ fn ascii_to_code(ch: char) -> Code {
     }
 }
 
-fn type_ascii(
-    tree: &mut Tree,
-    s: &str,
-    env: FrameEnv,
-    services: &mut Services,
-) -> InputEffect {
+fn type_ascii(ui: &mut StandaloneUi, s: &str, env: FrameEnv) -> InputEffect {
     let mut last = InputEffect::default();
     for ch in s.chars() {
         let text = ch.to_string();
@@ -173,17 +157,16 @@ fn type_ascii(
             Some(&text),
             Modifiers::empty(),
         );
-        last = input::input(tree, &ev, env, services);
+        last = ui.input(&ev, env);
     }
     last
 }
 
 fn move_mouse(
     device: &mut DeviceEventState,
-    tree: &mut Tree,
+    ui: &mut StandaloneUi,
     pos: [f32; 2],
     env: FrameEnv,
-    services: &mut Services,
 ) -> InputEffect {
     let ev = device
         .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
@@ -193,15 +176,14 @@ fn move_mouse(
             event: Some(MouseInput::Moved { position: pos }),
         }))
         .expect("mouse move");
-    input::input(tree, &ev, env, services)
+    ui.input(&ev, env)
 }
 
 fn press_mouse(
     device: &mut DeviceEventState,
-    tree: &mut Tree,
+    ui: &mut StandaloneUi,
     button: PhysicalMouseButton,
     env: FrameEnv,
-    services: &mut Services,
 ) -> InputEffect {
     let ev = device
         .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
@@ -214,15 +196,14 @@ fn press_mouse(
             }),
         }))
         .expect("mouse press");
-    input::input(tree, &ev, env, services)
+    ui.input(&ev, env)
 }
 
 fn release_mouse(
     device: &mut DeviceEventState,
-    tree: &mut Tree,
+    ui: &mut StandaloneUi,
     button: PhysicalMouseButton,
     env: FrameEnv,
-    services: &mut Services,
 ) -> InputEffect {
     let ev = device
         .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
@@ -235,18 +216,17 @@ fn release_mouse(
             }),
         }))
         .expect("mouse release");
-    input::input(tree, &ev, env, services)
+    ui.input(&ev, env)
 }
 
 fn dispatch_wheel(
     device: &mut DeviceEventState,
-    tree: &mut Tree,
+    ui: &mut StandaloneUi,
     pos: [f32; 2],
     delta: ScrollDelta,
     env: FrameEnv,
-    services: &mut Services,
 ) -> InputEffect {
-    let _ = move_mouse(device, tree, pos, env, services);
+    let _ = move_mouse(device, ui, pos, env);
     let ev = device
         .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
             dragging_from_primary: None,
@@ -255,15 +235,14 @@ fn dispatch_wheel(
             event: Some(MouseInput::ScrollRaw { delta }),
         }))
         .expect("wheel event");
-    input::input(tree, &ev, env, services)
+    ui.input(&ev, env)
 }
 
 fn click_with_count(
-    tree: &mut Tree,
+    ui: &mut StandaloneUi,
     pos: [f32; 2],
     count: u32,
     env: FrameEnv,
-    services: &mut Services,
 ) -> InputEffect {
     let press = DeviceEvent::stateless(DeviceEventData::MouseInput {
         dragging_from_primary: None,
@@ -275,7 +254,7 @@ fn click_with_count(
         }),
     })
     .transform(Matrix4::new_translation(&Vector3::new(-pos[0], -pos[1], 0.0)));
-    let eff = input::input(tree, &press, env, services);
+    let eff = ui.input(&press, env);
 
     let release = DeviceEvent::stateless(DeviceEventData::MouseInput {
         dragging_from_primary: None,
@@ -287,7 +266,7 @@ fn click_with_count(
         }),
     })
     .transform(Matrix4::new_translation(&Vector3::new(-pos[0], -pos[1], 0.0)));
-    let _ = input::input(tree, &release, env, services);
+    let _ = ui.input(&release, env);
     eff
 }
 
@@ -390,7 +369,6 @@ impl<V: View> Widget for LayoutCounterWidget<V> {
 
 #[test]
 fn shared_state_reentrancy_in_on_change_and_on_submit_never_deadlocks_and_stays_consistent() {
-    let mut services = services_with_font();
     let env = FrameEnv::default();
     let state = TextState::new();
     let submitted = Arc::new(Mutex::new(Vec::<(String, TextSelection)>::new()));
@@ -423,16 +401,16 @@ fn shared_state_reentrancy_in_on_change_and_on_submit_never_deadlocks_and_stays_
             s_submit.clear();
         });
 
-    let mut tree = setup_tree(&view, Bounds::xy(240.0, 32.0), env, &mut services);
+    let mut ui = setup_ui(&view, Bounds::xy(240.0, 32.0), env);
 
     // Type mixed lowercase, symbols, and digits without polling between characters.
-    let _ = type_ascii(&mut tree, "a!b2", env, &mut services);
+    let _ = type_ascii(&mut ui, "a!b2", env);
     assert_eq!(state.text(), "AB2");
     assert_eq!(observed_sel.lock().expect("sel lock").len(), 4);
 
     // Next update & poll keep buffer and TextState consistent.
-    tree.update(&view, env, &mut services);
-    let _ = poll::poll(&mut tree, env, &mut services);
+    ui.update(&view, env);
+    let _ = ui.poll(env);
     assert_eq!(state.text(), "AB2");
 
     // Press Enter -> `on_submit` sees sanitized "AB2" and calls `state.clear()`.
@@ -442,7 +420,7 @@ fn shared_state_reentrancy_in_on_change_and_on_submit_never_deadlocks_and_stays_
         Some("\n"),
         Modifiers::empty(),
     );
-    let eff = input::input(&mut tree, &enter, env, &mut services);
+    let eff = ui.input(&enter, env);
     assert_eq!(eff.propagation, Propagation::Stop);
     assert!(
         eff.dirty.contains(Dirty::LAYOUT | Dirty::RENDER),
@@ -456,14 +434,13 @@ fn shared_state_reentrancy_in_on_change_and_on_submit_never_deadlocks_and_stays_
     );
 
     // Next poll/update + subsequent typing operates on the cleared buffer (not stale "AB2").
-    let _ = poll::poll(&mut tree, env, &mut services);
-    let _ = type_ascii(&mut tree, "z", env, &mut services);
+    let _ = ui.poll(env);
+    let _ = type_ascii(&mut ui, "z", env);
     assert_eq!(state.text(), "Z");
 }
 
 #[test]
 fn always_value_echo_preserves_selection_caret_and_preedit_while_diff_updates_and_clamps() {
-    let mut services = services_with_font();
     let env = FrameEnv::default();
     let changes = Arc::new(Mutex::new(Vec::<String>::new()));
 
@@ -476,7 +453,7 @@ fn always_value_echo_preserves_selection_caret_and_preedit_while_diff_updates_an
     };
 
     let view0 = make_view("hello");
-    let mut tree = setup_tree(&view0, Bounds::xy(220.0, 32.0), env, &mut services);
+    let mut ui = setup_ui(&view0, Bounds::xy(220.0, 32.0), env);
 
     // Move left twice and select two chars ("ll" -> bytes 2..4, focus at 2, anchor at 4? Wait:
     // caret starts at 5: Left -> 4, Shift+Left x2 -> selection anchor=4, focus=2, range=2..4).
@@ -492,13 +469,13 @@ fn always_value_echo_preserves_selection_caret_and_preedit_while_diff_updates_an
         None,
         Modifiers::SHIFT,
     );
-    let _ = input::input(&mut tree, &left, env, &mut services);
-    let _ = input::input(&mut tree, &shift_left, env, &mut services);
-    let _ = input::input(&mut tree, &shift_left, env, &mut services);
+    let _ = ui.input(&left, env);
+    let _ = ui.input(&shift_left, env);
+    let _ = ui.input(&shift_left, env);
 
     // Echo update with identical `.value("hello")` MUST preserve selection (2..4) and caret!
-    tree.update(&make_view("hello"), env, &mut services);
-    let _ = type_ascii(&mut tree, "X", env, &mut services);
+    ui.update(&make_view("hello"), env);
+    let _ = type_ascii(&mut ui, "X", env);
     assert_eq!(
         changes.lock().expect("changes lock").last().map(String::as_str),
         Some("heXo"),
@@ -506,25 +483,25 @@ fn always_value_echo_preserves_selection_caret_and_preedit_while_diff_updates_an
     );
 
     // Echo the new controlled value "heXo" -> caret stays at byte 3 ("heX|o").
-    tree.update(&make_view("heXo"), env, &mut services);
+    ui.update(&make_view("heXo"), env);
 
     // Start IME preedit at byte 3, then send an echo update with same value "heXo".
     let preedit = DeviceEvent::stateless(DeviceEventData::Ime(ImeEvent::Preedit {
         text: "にほん".to_owned(),
         cursor: Some((0, 6)),
     }));
-    let _ = input::input(&mut tree, &preedit, env, &mut services);
-    layout::layout(&mut tree, Bounds::xy(220.0, 32.0), env, &mut services);
-    let scene_before_echo = render::render(&mut tree, env, &mut services).expect("render preedit");
+    let _ = ui.input(&preedit, env);
+    ui.layout(Bounds::xy(220.0, 32.0), env);
+    let scene_before_echo = ui.render(env).expect("render preedit");
     assert!(
         scene_before_echo.phases[0].objects.len() >= 2,
         "preedit should render clause highlight + text"
     );
 
     // Same `.value("heXo")` must NOT clobber active IME preedit!
-    tree.update(&make_view("heXo"), env, &mut services);
-    layout::layout(&mut tree, Bounds::xy(220.0, 32.0), env, &mut services);
-    let scene_after_echo = render::render(&mut tree, env, &mut services).expect("render after echo");
+    ui.update(&make_view("heXo"), env);
+    ui.layout(Bounds::xy(220.0, 32.0), env);
+    let scene_after_echo = ui.render(env).expect("render after echo");
     assert_eq!(
         scene_after_echo.phases[0].objects.len(),
         scene_before_echo.phases[0].objects.len(),
@@ -533,14 +510,12 @@ fn always_value_echo_preserves_selection_caret_and_preedit_while_diff_updates_an
 
     // Different `.value("あ")` (3 bytes, shorter than previous caret/length) updates text,
     // clears preedit, and clamps selection cleanly to a valid UTF-8 boundary (3).
-    tree.update(&make_view("あ"), env, &mut services);
-    let _ = input::input(
-        &mut tree,
+    ui.update(&make_view("あ"), env);
+    let _ = ui.input(
         &DeviceEvent::stateless(DeviceEventData::Ime(ImeEvent::Disabled)),
         env,
-        &mut services,
     );
-    let _ = type_ascii(&mut tree, "!", env, &mut services);
+    let _ = type_ascii(&mut ui, "!", env);
     assert_eq!(
         changes.lock().expect("changes lock").last().map(String::as_str),
         Some("あ!"),
@@ -550,7 +525,6 @@ fn always_value_echo_preserves_selection_caret_and_preedit_while_diff_updates_an
 
 #[test]
 fn init_preserves_local_edits_and_shared_syncs_in_o1_without_self_invalidation_loop() {
-    let mut services = services_with_font();
     let env = FrameEnv::default();
 
     // 1. Init mode retains widget-side edits across updates.
@@ -559,50 +533,48 @@ fn init_preserves_local_edits_and_shared_syncs_in_o1_without_self_invalidation_l
     let init_view = TextInput::new("seed")
         .auto_focus(true)
         .on_change(move |s| ic1.lock().expect("lock").push(s));
-    let mut init_tree = setup_tree(&init_view, Bounds::xy(200.0, 32.0), env, &mut services);
-    let _ = type_ascii(&mut init_tree, "1", env, &mut services);
+    let mut init_ui = setup_ui(&init_view, Bounds::xy(200.0, 32.0), env);
+    let _ = type_ascii(&mut init_ui, "1", env);
     assert_eq!(
         init_changes.lock().expect("lock").last().map(String::as_str),
         Some("seed1")
     );
 
     let ic2 = Arc::clone(&init_changes);
-    init_tree.update(
+    init_ui.update(
         &TextInput::new("ignored_new_initial")
             .auto_focus(true)
             .on_change(move |s| ic2.lock().expect("lock").push(s)),
         env,
-        &mut services,
     );
-    let _ = type_ascii(&mut init_tree, "2", env, &mut services);
+    let _ = type_ascii(&mut init_ui, "2", env);
     assert_eq!(
         init_changes.lock().expect("lock").last().map(String::as_str),
         Some("seed12")
     );
 
     // 2. Shared mode: widget's own edit causes ZERO redundant self-invalidation on poll/update.
-    let mut services = services_with_font();
     let state = TextState::with_text("base");
     let layouts = Arc::new(AtomicUsize::new(0));
     let view = LayoutCounter {
         layouts: Arc::clone(&layouts),
         child: TextInput::with_state(state.clone()).auto_focus(true),
     };
-    let mut tree = setup_tree(&view, Bounds::xy(200.0, 32.0), env, &mut services);
-    let _ = type_ascii(&mut tree, "!", env, &mut services);
+    let mut ui = setup_ui(&view, Bounds::xy(200.0, 32.0), env);
+    let _ = type_ascii(&mut ui, "!", env);
     assert_eq!(state.text(), "base!");
-    layout::layout(&mut tree, Bounds::xy(200.0, 32.0), env, &mut services);
+    ui.layout(Bounds::xy(200.0, 32.0), env);
     let count_after_edit = layouts.load(Ordering::Relaxed);
 
     // Neither `poll` (at same frame_time) nor `tree.update(&view)` should invalidate after own edit.
-    let self_poll = poll::poll(&mut tree, env, &mut services);
+    let self_poll = ui.poll(env);
     assert!(
         self_poll.dirty.is_empty(),
         "widget's own edit must not self-invalidate on poll, got {:?}",
         self_poll.dirty
     );
-    tree.update(&view, env, &mut services);
-    layout::layout(&mut tree, Bounds::xy(200.0, 32.0), env, &mut services);
+    ui.update(&view, env);
+    ui.layout(Bounds::xy(200.0, 32.0), env);
     assert_eq!(
         layouts.load(Ordering::Relaxed),
         count_after_edit,
@@ -611,45 +583,44 @@ fn init_preserves_local_edits_and_shared_syncs_in_o1_without_self_invalidation_l
 
     // External `set_text` detected by `poll` alone.
     state.set_text("via_poll");
-    let p_text = poll::poll(&mut tree, env, &mut services);
+    let p_text = ui.poll(env);
     assert!(p_text.dirty.contains(Dirty::LAYOUT | Dirty::RENDER));
-    layout::layout(&mut tree, Bounds::xy(200.0, 32.0), env, &mut services);
+    ui.layout(Bounds::xy(200.0, 32.0), env);
 
     // External `set_selection` detected by `poll` alone (RENDER only, no LAYOUT).
     state.set_selection(TextSelection::new(0, 3));
-    let p_sel = poll::poll(&mut tree, env, &mut services);
+    let p_sel = ui.poll(env);
     assert!(p_sel.dirty.contains(Dirty::RENDER));
     assert!(!p_sel.dirty.contains(Dirty::LAYOUT));
 
     // External `clear` detected by `poll` alone.
     state.clear();
-    let p_clear = poll::poll(&mut tree, env, &mut services);
+    let p_clear = ui.poll(env);
     assert!(p_clear.dirty.contains(Dirty::LAYOUT | Dirty::RENDER));
-    layout::layout(&mut tree, Bounds::xy(200.0, 32.0), env, &mut services);
+    ui.layout(Bounds::xy(200.0, 32.0), env);
 
     // External `set_text` detected by `update` alone (without calling `poll` first!).
     let before_update_sync = layouts.load(Ordering::Relaxed);
     state.set_text("via_update");
-    tree.update(&view, env, &mut services);
-    layout::layout(&mut tree, Bounds::xy(200.0, 32.0), env, &mut services);
+    ui.update(&view, env);
+    ui.layout(Bounds::xy(200.0, 32.0), env);
     assert!(
         layouts.load(Ordering::Relaxed) > before_update_sync,
         "update must detect external TextState::set_text in O(1) and trigger relayout"
     );
     // Subsequent poll sees already-synced revision -> no duplicate LAYOUT invalidation.
-    let after_update_poll = poll::poll(&mut tree, env, &mut services);
+    let after_update_poll = ui.poll(env);
     assert!(!after_update_poll.dirty.contains(Dirty::LAYOUT));
 
     // Verify buffer matches "via_update" by typing at clamped end (byte 0 from clear).
     state.set_selection(TextSelection::collapsed("via_update".len()));
-    tree.update(&view, env, &mut services);
-    let _ = type_ascii(&mut tree, "!", env, &mut services);
+    ui.update(&view, env);
+    let _ = type_ascii(&mut ui, "!", env);
     assert_eq!(state.text(), "via_update!");
 }
 
 #[test]
 fn ime_lifecycle_preedit_commit_disabled_and_focus_loss() {
-    let mut services = services_with_font();
     let env = FrameEnv::default();
     let state = TextState::with_text("前");
     let changes = Arc::new(Mutex::new(Vec::<String>::new()));
@@ -669,31 +640,27 @@ fn ime_lifecycle_preedit_commit_disabled_and_focus_loss() {
         )
         .child(Empty::new().sized_px(60.0, 32.0));
 
-    let mut tree = setup_tree(&root, Bounds::xy(240.0, 32.0), env, &mut services);
+    let mut ui = setup_ui(&root, Bounds::xy(240.0, 32.0), env);
 
     // Focused TextInput enables IME and provides a valid in-bounds ImeConfig rect.
-    assert!(services.is_ime_allowed());
-    let initial_area = services.ime_cursor_area().expect("ime area while focused");
+    assert!(ui.is_ime_allowed());
+    let initial_area = ui.ime_cursor_area().expect("ime area while focused");
     assert!(initial_area.position[0] >= 0.0 && initial_area.position[0] <= 180.0);
     assert!(initial_area.size[1] > 0.0);
 
     // 1. Enabled -> Preedit -> single-line Enter during composition must NOT fire on_submit.
-    let eff_en = input::input(
-        &mut tree,
+    let eff_en = ui.input(
         &DeviceEvent::stateless(DeviceEventData::Ime(ImeEvent::Enabled)),
         env,
-        &mut services,
     );
     assert_eq!(eff_en.propagation, Propagation::Stop);
 
-    let eff_pre = input::input(
-        &mut tree,
+    let eff_pre = ui.input(
         &DeviceEvent::stateless(DeviceEventData::Ime(ImeEvent::Preedit {
             text: "にほん".to_owned(),
             cursor: Some((0, 6)),
         })),
         env,
-        &mut services,
     );
     assert_eq!(eff_pre.propagation, Propagation::Stop);
     assert!(eff_pre.dirty.contains(Dirty::LAYOUT | Dirty::RENDER));
@@ -701,9 +668,9 @@ fn ime_lifecycle_preedit_commit_disabled_and_focus_loss() {
     assert!(changes.lock().expect("lock").is_empty());
 
     // Valid ImeConfig rect updates during composition.
-    layout::layout(&mut tree, Bounds::xy(240.0, 32.0), env, &mut services);
-    let _ = input::sync_input_state(&mut tree, env, &mut services);
-    let preedit_area = services.ime_cursor_area().expect("ime area during preedit");
+    ui.layout(Bounds::xy(240.0, 32.0), env);
+    let _ = ui.sync_input_state(env);
+    let preedit_area = ui.ime_cursor_area().expect("ime area during preedit");
     assert!(
         preedit_area.position[0] >= initial_area.position[0],
         "IME cursor area x should advance during preedit: {} vs {}",
@@ -711,7 +678,7 @@ fn ime_lifecycle_preedit_commit_disabled_and_focus_loss() {
         initial_area.position[0]
     );
 
-    let scene_pre = render::render(&mut tree, env, &mut services).expect("render preedit");
+    let scene_pre = ui.render(env).expect("render preedit");
     // Clause highlight + underlined preedit text paint.
     assert!(scene_pre.phases[0].objects.len() >= 2);
 
@@ -722,90 +689,66 @@ fn ime_lifecycle_preedit_commit_disabled_and_focus_loss() {
         Some("\n"),
         Modifiers::empty(),
     );
-    let _ = input::input(&mut tree, &enter, env, &mut services);
+    let _ = ui.input(&enter, env);
     assert!(
         submits.lock().expect("lock").is_empty(),
         "single-line Enter must not fire on_submit while composing"
     );
 
     // 2. Commit inserts text, clears preedit, and fires on_change.
-    let eff_com = input::input(
-        &mut tree,
+    let eff_com = ui.input(
         &DeviceEvent::stateless(DeviceEventData::Ime(ImeEvent::Commit {
             text: "日本".to_owned(),
         })),
         env,
-        &mut services,
     );
     assert_eq!(eff_com.propagation, Propagation::Stop);
     assert_eq!(state.text(), "前日本");
     assert_eq!(*changes.lock().expect("lock"), vec!["前日本".to_owned()]);
 
     // 3. ImeEvent::Disabled cleanly discards active preedit.
-    let _ = input::input(
-        &mut tree,
+    let _ = ui.input(
         &DeviceEvent::stateless(DeviceEventData::Ime(ImeEvent::Preedit {
             text: "仮".to_owned(),
             cursor: Some((0, 3)),
         })),
         env,
-        &mut services,
     );
-    let eff_dis = input::input(
-        &mut tree,
+    let eff_dis = ui.input(
         &DeviceEvent::stateless(DeviceEventData::Ime(ImeEvent::Disabled)),
         env,
-        &mut services,
     );
     assert_eq!(eff_dis.propagation, Propagation::Stop);
     assert!(eff_dis.dirty.contains(Dirty::LAYOUT | Dirty::RENDER));
     assert_eq!(state.text(), "前日本");
 
     // 4. Focus loss cleanly discards active preedit and drops ImeConfig to None.
-    let _ = input::input(
-        &mut tree,
+    let _ = ui.input(
         &DeviceEvent::stateless(DeviceEventData::Ime(ImeEvent::Preedit {
             text: "途中".to_owned(),
             cursor: Some((0, 6)),
         })),
         env,
-        &mut services,
     );
     let mut device = DeviceEventState::default();
     // Click on the non-focusable sibling area at x=210 to blur the TextInput.
-    let _ = move_mouse(&mut device, &mut tree, [210.0, 16.0], env, &mut services);
-    let _ = press_mouse(
-        &mut device,
-        &mut tree,
-        PhysicalMouseButton::Left,
-        env,
-        &mut services,
-    );
-    let _ = release_mouse(
-        &mut device,
-        &mut tree,
-        PhysicalMouseButton::Left,
-        env,
-        &mut services,
-    );
+    let _ = move_mouse(&mut device, &mut ui, [210.0, 16.0], env);
+    let _ = press_mouse(&mut device, &mut ui, PhysicalMouseButton::Left, env);
+    let _ = release_mouse(&mut device, &mut ui, PhysicalMouseButton::Left, env);
+    assert!(!ui.is_ime_allowed(), "focus loss must disable IME");
     assert!(
-        !services.is_ime_allowed(),
-        "focus loss must disable IME"
-    );
-    assert!(
-        services.ime_cursor_area().is_none(),
+        ui.ime_cursor_area().is_none(),
         "focus loss must drop ImeConfig to None"
     );
     assert_eq!(state.text(), "前日本");
-    layout::layout(&mut tree, Bounds::xy(240.0, 32.0), env, &mut services);
-    let scene_blurred = render::render(&mut tree, env, &mut services).expect("render blurred");
+    ui.layout(Bounds::xy(240.0, 32.0), env);
+    let scene_blurred = ui.render(env).expect("render blurred");
     // Only committed text paint remains (no clause highlight, no caret).
     assert_eq!(scene_blurred.phases[0].objects.len(), 1);
 }
 
 #[test]
 fn single_line_vs_multiline_newlines_desired_x_and_outer_scroll_view_handoff() {
-    let mut services = services_with_font();
     let env = FrameEnv::default();
 
     // 1. Single-line strips newlines on insert (key text & IME commit) and fires on_submit on Enter.
@@ -815,7 +758,7 @@ fn single_line_vs_multiline_newlines_desired_x_and_outer_scroll_view_handoff() {
     let sl_view = TextInput::with_state(sl_state.clone())
         .auto_focus(true)
         .on_submit(move |s| sl_sub_cb.lock().expect("lock").push(s));
-    let mut sl_tree = setup_tree(&sl_view, Bounds::xy(200.0, 32.0), env, &mut services);
+    let mut sl_ui = setup_ui(&sl_view, Bounds::xy(200.0, 32.0), env);
 
     let multi_text_key = key_press(
         Code::KeyV,
@@ -823,16 +766,14 @@ fn single_line_vs_multiline_newlines_desired_x_and_outer_scroll_view_handoff() {
         Some("line1\r\nline2\nline3"),
         Modifiers::empty(),
     );
-    let _ = input::input(&mut sl_tree, &multi_text_key, env, &mut services);
+    let _ = sl_ui.input(&multi_text_key, env);
     assert_eq!(sl_state.text(), "line1line2line3");
 
-    let _ = input::input(
-        &mut sl_tree,
+    let _ = sl_ui.input(
         &DeviceEvent::stateless(DeviceEventData::Ime(ImeEvent::Commit {
             text: "\r\n!end\n".to_owned(),
         })),
         env,
-        &mut services,
     );
     assert_eq!(sl_state.text(), "line1line2line3!end");
 
@@ -842,14 +783,13 @@ fn single_line_vs_multiline_newlines_desired_x_and_outer_scroll_view_handoff() {
         Some("\n"),
         Modifiers::empty(),
     );
-    let _ = input::input(&mut sl_tree, &enter, env, &mut services);
+    let _ = sl_ui.input(&enter, env);
     assert_eq!(
         *sl_submits.lock().expect("lock"),
         vec!["line1line2line3!end".to_owned()]
     );
 
     // 2. Multiline Enter inserts '\n', and Up/Down preserves desired_x across an empty line.
-    let mut ml_services = services_with_font();
     let ml_state = TextState::with_text("Hello world!\n\nHello world!");
     // Place caret near end of line 0 ("Hello world|!").
     ml_state.set_selection(TextSelection::collapsed("Hello world".len()));
@@ -857,7 +797,7 @@ fn single_line_vs_multiline_newlines_desired_x_and_outer_scroll_view_handoff() {
         .multiline(true)
         .auto_focus(true)
         .font_size(16.0);
-    let mut ml_tree = setup_tree(&ml_view, Bounds::xy(300.0, 120.0), env, &mut ml_services);
+    let mut ml_ui = setup_ui(&ml_view, Bounds::xy(300.0, 120.0), env);
 
     let down = key_press(
         Code::ArrowDown,
@@ -873,9 +813,9 @@ fn single_line_vs_multiline_newlines_desired_x_and_outer_scroll_view_handoff() {
     );
 
     // Down onto empty middle line (byte 13), then Down onto line 2 -> restores horizontal column!
-    let _ = input::input(&mut ml_tree, &down, env, &mut ml_services);
+    let _ = ml_ui.input(&down, env);
     assert_eq!(ml_state.selection().focus, "Hello world!\n".len());
-    let _ = input::input(&mut ml_tree, &down, env, &mut ml_services);
+    let _ = ml_ui.input(&down, env);
     let line2_start = "Hello world!\n\n".len();
     assert!(
         ml_state.selection().focus >= line2_start + 8,
@@ -885,19 +825,18 @@ fn single_line_vs_multiline_newlines_desired_x_and_outer_scroll_view_handoff() {
     );
 
     // Up back across empty line restores column on line 0.
-    let _ = input::input(&mut ml_tree, &up, env, &mut ml_services);
+    let _ = ml_ui.input(&up, env);
     assert_eq!(ml_state.selection().focus, "Hello world!\n".len());
-    let _ = input::input(&mut ml_tree, &up, env, &mut ml_services);
+    let _ = ml_ui.input(&up, env);
     assert!(ml_state.selection().focus >= 8 && ml_state.selection().focus <= "Hello world!".len());
 
     // Enter inserts '\n' in multiline mode.
     let before_len = ml_state.len();
-    let _ = input::input(&mut ml_tree, &enter, env, &mut ml_services);
+    let _ = ml_ui.input(&enter, env);
     assert_eq!(ml_state.len(), before_len + 1);
     assert!(ml_state.text().contains("\n\n"));
 
     // 3. Multiline TextInput inside an outer vertical ScrollView hands off wheel at scroll edges.
-    let mut sv_services = services_with_font();
     let outer_scroll = ScrollState::new();
     let many_lines = (0..25)
         .map(|i| format!("editor line {i}"))
@@ -916,17 +855,16 @@ fn single_line_vs_multiline_newlines_desired_x_and_outer_scroll_view_handoff() {
     .axis(ScrollAxis::Vertical)
     .state(outer_scroll.clone());
 
-    let mut sv_tree = setup_tree(&nested, Bounds::xy(180.0, 120.0), env, &mut sv_services);
+    let mut sv_ui = setup_ui(&nested, Bounds::xy(180.0, 120.0), env);
     let mut device = DeviceEventState::default();
 
     // Wheel down over the multiline TextInput (y=30): TextInput consumes while it has room.
     let eff1 = dispatch_wheel(
         &mut device,
-        &mut sv_tree,
+        &mut sv_ui,
         [40.0, 30.0],
         ScrollDelta::PixelDelta([0.0, -40.0]),
         env,
-        &mut sv_services,
     );
     assert_eq!(eff1.propagation, Propagation::Stop);
     assert!(
@@ -937,21 +875,19 @@ fn single_line_vs_multiline_newlines_desired_x_and_outer_scroll_view_handoff() {
     // Scroll inner TextInput all the way to the bottom, then one more wheel down bubbles to outer!
     let _ = dispatch_wheel(
         &mut device,
-        &mut sv_tree,
+        &mut sv_ui,
         [40.0, 30.0],
         ScrollDelta::PixelDelta([0.0, -5000.0]),
         env,
-        &mut sv_services,
     );
     assert!(outer_scroll.offset().y.abs() < 1e-3);
 
     let eff_bubble = dispatch_wheel(
         &mut device,
-        &mut sv_tree,
+        &mut sv_ui,
         [40.0, 30.0],
         ScrollDelta::PixelDelta([0.0, -50.0]),
         env,
-        &mut sv_services,
     );
     assert_eq!(eff_bubble.propagation, Propagation::Stop);
     assert!(
@@ -963,7 +899,6 @@ fn single_line_vs_multiline_newlines_desired_x_and_outer_scroll_view_handoff() {
 
 #[test]
 fn pointer_selection_tab_traversal_read_only_and_disabled_semantics() {
-    let mut services = services_with_font();
     let env = FrameEnv::default();
 
     let state_a = TextState::with_text("hello world\nsecond line");
@@ -1000,66 +935,42 @@ fn pointer_selection_tab_traversal_read_only_and_disabled_semantics() {
                 .sized_px(240.0, 32.0),
         );
 
-    let mut tree = setup_tree(&root, Bounds::xy(240.0, 140.0), env, &mut services);
+    let mut ui = setup_ui(&root, Bounds::xy(240.0, 140.0), env);
     let mut device = DeviceEventState::default();
 
     // Hover over enabled input -> CursorIcon::Text; hover over disabled -> CursorIcon::Default.
-    let _ = move_mouse(&mut device, &mut tree, [10.0, 10.0], env, &mut services);
-    assert_eq!(services.cursor_icon(), CursorIcon::Text);
+    let _ = move_mouse(&mut device, &mut ui, [10.0, 10.0], env);
+    assert_eq!(ui.cursor_icon(), CursorIcon::Text);
 
-    let _ = move_mouse(&mut device, &mut tree, [10.0, 108.0], env, &mut services);
-    assert_eq!(services.cursor_icon(), CursorIcon::Default);
+    let _ = move_mouse(&mut device, &mut ui, [10.0, 108.0], env);
+    assert_eq!(ui.cursor_icon(), CursorIcon::Default);
 
     // Clicking disabled input does NOT focus it.
-    let _ = press_mouse(
-        &mut device,
-        &mut tree,
-        PhysicalMouseButton::Left,
-        env,
-        &mut services,
-    );
-    let _ = release_mouse(
-        &mut device,
-        &mut tree,
-        PhysicalMouseButton::Left,
-        env,
-        &mut services,
-    );
+    let _ = press_mouse(&mut device, &mut ui, PhysicalMouseButton::Left, env);
+    let _ = release_mouse(&mut device, &mut ui, PhysicalMouseButton::Left, env);
     assert!(focus_c.lock().expect("lock").is_empty());
 
     // Click and drag on input A (fresh DeviceEventState so click count starts at 1;
     // dragging past right bound uses Exclusive capture).
     let mut device = DeviceEventState::default();
-    let _ = move_mouse(&mut device, &mut tree, [4.0, 10.0], env, &mut services);
-    let _ = press_mouse(
-        &mut device,
-        &mut tree,
-        PhysicalMouseButton::Left,
-        env,
-        &mut services,
-    );
+    let _ = move_mouse(&mut device, &mut ui, [4.0, 10.0], env);
+    let _ = press_mouse(&mut device, &mut ui, PhysicalMouseButton::Left, env);
     assert!(state_a.selection().is_collapsed());
-    let _ = move_mouse(&mut device, &mut tree, [320.0, 10.0], env, &mut services);
+    let _ = move_mouse(&mut device, &mut ui, [320.0, 10.0], env);
     assert!(!state_a.selection().is_collapsed());
     assert!(state_a.selection().end() >= "hello world".len());
-    let _ = release_mouse(
-        &mut device,
-        &mut tree,
-        PhysicalMouseButton::Left,
-        env,
-        &mut services,
-    );
+    let _ = release_mouse(&mut device, &mut ui, PhysicalMouseButton::Left, env);
 
     // Double-click selects word "hello"; triple-click selects line 0 "hello world".
-    let _ = click_with_count(&mut tree, [8.0, 10.0], 2, env, &mut services);
+    let _ = click_with_count(&mut ui, [8.0, 10.0], 2, env);
     assert_eq!(state_a.selection(), TextSelection::new(0, 5));
 
-    let _ = click_with_count(&mut tree, [8.0, 10.0], 3, env, &mut services);
+    let _ = click_with_count(&mut ui, [8.0, 10.0], 3, env);
     assert_eq!(state_a.selection(), TextSelection::new(0, "hello world".len()));
 
     // Tab moves focus from A to read-only B (skipping disabled C on next Tab!).
     let tab = key_press(Code::Tab, Key::Named(NamedKey::Tab), None, Modifiers::empty());
-    let _ = input::input(&mut tree, &tab, env, &mut services);
+    let _ = ui.input(&tab, env);
     assert_eq!(
         focus_b.lock().expect("lock").last().copied(),
         Some(FocusChange::new(Presence::Direct, FocusReason::Keyboard))
@@ -1072,7 +983,7 @@ fn pointer_selection_tab_traversal_read_only_and_disabled_semantics() {
             .expect("focus_b")
             .is_focus_visible()
     );
-    assert!(!services.is_ime_allowed(), "read_only must disable IME");
+    assert!(!ui.is_ime_allowed(), "read_only must disable IME");
 
     // Read-only B allows Ctrl+A selection while blocking typing, Backspace, Delete, Ctrl+X, Ctrl+V, and IME.
     let select_all = key_press(Code::KeyA, Key::Character("a".into()), None, primary_mod());
@@ -1090,26 +1001,24 @@ fn pointer_selection_tab_traversal_read_only_and_disabled_semantics() {
         None,
         Modifiers::empty(),
     );
-    let _ = input::input(&mut tree, &select_all, env, &mut services);
+    let _ = ui.input(&select_all, env);
     assert_eq!(state_b.selection(), TextSelection::new(0, "readonly text".len()));
 
-    let _ = input::input(&mut tree, &cut, env, &mut services);
-    let _ = input::input(&mut tree, &bs, env, &mut services);
-    let _ = input::input(&mut tree, &del, env, &mut services);
-    let _ = type_ascii(&mut tree, "nope", env, &mut services);
-    let _ = input::input(&mut tree, &paste, env, &mut services);
-    let _ = input::input(
-        &mut tree,
+    let _ = ui.input(&cut, env);
+    let _ = ui.input(&bs, env);
+    let _ = ui.input(&del, env);
+    let _ = type_ascii(&mut ui, "nope", env);
+    let _ = ui.input(&paste, env);
+    let _ = ui.input(
         &DeviceEvent::stateless(DeviceEventData::Ime(ImeEvent::Commit {
             text: "日本語".to_owned(),
         })),
         env,
-        &mut services,
     );
     assert_eq!(state_b.text(), "readonly text");
 
     // Tab again wraps back to A, skipping disabled C completely!
-    let _ = input::input(&mut tree, &tab, env, &mut services);
+    let _ = ui.input(&tab, env);
     assert!(focus_c.lock().expect("lock").is_empty());
     assert_eq!(
         focus_a.lock().expect("lock").last().copied(),
@@ -1119,54 +1028,52 @@ fn pointer_selection_tab_traversal_read_only_and_disabled_semantics() {
 
 #[test]
 fn caret_blinking_toggles_every_500ms_and_stops_when_suppressed() {
-    let mut services = services_with_font();
     let t0 = FrameEnv::default().frame_time;
     let env_at = |ms: u64| FrameEnv::default().with_frame_time(t0 + Duration::from_millis(ms));
 
     let state = TextState::with_text("abc");
     let view = TextInput::with_state(state.clone()).auto_focus(true);
-    let mut tree = setup_tree(&view, Bounds::xy(200.0, 32.0), env_at(0), &mut services);
+    let mut ui = setup_ui(&view, Bounds::xy(200.0, 32.0), env_at(0));
 
     // 1. Focused + collapsed + editable + not composing -> WaitUntil(t0 + 500ms) & caret visible.
-    let p0 = poll::poll(&mut tree, env_at(0), &mut services);
+    let p0 = ui.poll(env_at(0));
     assert_eq!(p0.next_poll, NextPoll::WaitUntil(t0 + Duration::from_millis(500)));
-    let scene_0 = render::render(&mut tree, env_at(0), &mut services).expect("render 0ms");
+    let scene_0 = ui.render(env_at(0)).expect("render 0ms");
     let with_caret_count = scene_0.phases[0].objects.len();
 
     // At +500ms -> caret turns OFF, schedules +1000ms.
-    let p500 = poll::poll(&mut tree, env_at(500), &mut services);
+    let p500 = ui.poll(env_at(500));
     assert!(p500.dirty.contains(Dirty::RENDER));
     assert_eq!(
         p500.next_poll,
         NextPoll::WaitUntil(t0 + Duration::from_millis(1000))
     );
-    let scene_500 = render::render(&mut tree, env_at(500), &mut services).expect("render 500ms");
+    let scene_500 = ui.render(env_at(500)).expect("render 500ms");
     assert_eq!(scene_500.phases[0].objects.len() + 1, with_caret_count);
 
     // At +1000ms -> caret turns ON again, schedules +1500ms.
-    let p1000 = poll::poll(&mut tree, env_at(1000), &mut services);
+    let p1000 = ui.poll(env_at(1000));
     assert!(p1000.dirty.contains(Dirty::RENDER));
     assert_eq!(
         p1000.next_poll,
         NextPoll::WaitUntil(t0 + Duration::from_millis(1500))
     );
-    let scene_1000 = render::render(&mut tree, env_at(1000), &mut services).expect("render 1000ms");
+    let scene_1000 = ui.render(env_at(1000)).expect("render 1000ms");
     assert_eq!(scene_1000.phases[0].objects.len(), with_caret_count);
 
     // 2. Non-collapsed selection stops blinking (`NextPoll::Wait`).
     state.set_selection(TextSelection::new(0, 3));
-    let p_sel = poll::poll(&mut tree, env_at(1100), &mut services);
+    let p_sel = ui.poll(env_at(1100));
     assert_eq!(p_sel.next_poll, NextPoll::Wait);
 
     // Collapsing selection externally on an odd 500ms step restarts blink immediately visible!
     state.set_selection(TextSelection::collapsed(3));
-    let p_collapsed = poll::poll(&mut tree, env_at(1600), &mut services);
+    let p_collapsed = ui.poll(env_at(1600));
     assert_eq!(
         p_collapsed.next_poll,
         NextPoll::WaitUntil(t0 + Duration::from_millis(2100))
     );
-    let scene_collapsed =
-        render::render(&mut tree, env_at(1600), &mut services).expect("render collapsed");
+    let scene_collapsed = ui.render(env_at(1600)).expect("render collapsed");
     assert_eq!(
         scene_collapsed.phases[0].objects.len(),
         with_caret_count,
@@ -1174,54 +1081,42 @@ fn caret_blinking_toggles_every_500ms_and_stops_when_suppressed() {
     );
 
     // 3. Composing (active IME preedit) stops blinking (`NextPoll::Wait`).
-    let _ = input::input(
-        &mut tree,
+    let _ = ui.input(
         &DeviceEvent::stateless(DeviceEventData::Ime(ImeEvent::Preedit {
             text: "あ".to_owned(),
             cursor: Some((0, 3)),
         })),
         env_at(1700),
-        &mut services,
     );
-    let p_ime = poll::poll(&mut tree, env_at(1700), &mut services);
+    let p_ime = ui.poll(env_at(1700));
     assert_eq!(p_ime.next_poll, NextPoll::Wait);
 
-    let _ = input::input(
-        &mut tree,
+    let _ = ui.input(
         &DeviceEvent::stateless(DeviceEventData::Ime(ImeEvent::Disabled)),
         env_at(1750),
-        &mut services,
     );
 
     // 4. read_only(true) stops blinking (`NextPoll::Wait`).
-    tree.update(
+    ui.update(
         &TextInput::with_state(state.clone()).read_only(true),
         env_at(1800),
-        &mut services,
     );
-    let p_ro = poll::poll(&mut tree, env_at(1800), &mut services);
+    let p_ro = ui.poll(env_at(1800));
     assert_eq!(p_ro.next_poll, NextPoll::Wait);
 
     // 5. disabled(true) stops blinking (`NextPoll::Wait`).
-    tree.update(
+    ui.update(
         &TextInput::with_state(state.clone()).disabled(true),
         env_at(1850),
-        &mut services,
     );
-    let _ = input::sync_input_state(&mut tree, env_at(1850), &mut services);
-    let p_dis = poll::poll(&mut tree, env_at(1850), &mut services);
+    let _ = ui.sync_input_state(env_at(1850));
+    let p_dis = ui.poll(env_at(1850));
     assert_eq!(p_dis.next_poll, NextPoll::Wait);
 
     // 6. Unfocused stops blinking (`NextPoll::Wait`).
-    let mut unfocused_services = services_with_font();
     let unfocused = TextInput::new("abc");
-    let mut unfocused_tree = setup_tree(
-        &unfocused,
-        Bounds::xy(200.0, 32.0),
-        env_at(0),
-        &mut unfocused_services,
-    );
-    let p_unfocused = poll::poll(&mut unfocused_tree, env_at(0), &mut unfocused_services);
+    let mut unfocused_ui = setup_ui(&unfocused, Bounds::xy(200.0, 32.0), env_at(0));
+    let p_unfocused = unfocused_ui.poll(env_at(0));
     assert_eq!(p_unfocused.next_poll, NextPoll::Wait);
 }
 
@@ -1244,13 +1139,12 @@ fn plain_renderer_renders_text_input_states_and_zero_area_in_atlas_and_dedicated
     });
     let target_view = target_tex.create_view(&wgpu::TextureViewDescriptor::default());
 
-    let mut services = services_with_font();
     let env = FrameEnv::default();
 
     // 1. Zero-area TextInput emits 0 objects and 0 pixel masks and never panics.
     let zero_view = TextInput::new("Zero Area").auto_focus(true).font_size(16.0);
-    let mut zero_tree = setup_tree(&zero_view, Bounds::xy(0.0, 0.0), env, &mut services);
-    let zero_scene = render::render(&mut zero_tree, env, &mut services).expect("render zero-area");
+    let mut zero_ui = setup_ui(&zero_view, Bounds::xy(0.0, 0.0), env);
+    let zero_scene = zero_ui.render(env).expect("render zero-area");
     let zero_objs: usize = zero_scene.phases.iter().map(|p| p.objects.len()).sum();
     assert_eq!(zero_objs, 0, "zero-area TextInput must emit 0 objects");
     assert!(
@@ -1276,38 +1170,33 @@ fn plain_renderer_renders_text_input_states_and_zero_area_in_atlas_and_dedicated
         .surface(ShapeStyle::rounded(6.0).fill(Color::from_hex(0x1B_1D_22)))
         .sized_px(280.0, 36.0);
 
-    let mut services = services_with_font();
     let root = column().gap(8.0).child(caret_box).child(placeholder_box);
-    let mut tree = setup_tree(&root, Bounds::xy(320.0, 240.0), env, &mut services);
-    let scene_caret = render::render(&mut tree, env, &mut services).expect("render caret+placeholder");
+    let mut ui = setup_ui(&root, Bounds::xy(320.0, 240.0), env);
+    let scene_caret = ui.render(env).expect("render caret+placeholder");
     assert!(scene_caret.phases[0].objects.len() >= 4);
 
     // Separate focused trees for selection highlight and IME preedit clause highlight.
-    let mut sel_services = services_with_font();
     let sel_state = TextState::with_text("Selected 日本語");
     sel_state.set_selection(TextSelection::new(0, "Selected ".len()));
     let sel_view = TextInput::with_state(sel_state)
         .auto_focus(true)
         .font_size(16.0)
         .selection_color(Color::rgba(0.2, 0.5, 0.95, 0.4));
-    let mut sel_tree = setup_tree(&sel_view, Bounds::xy(240.0, 40.0), env, &mut sel_services);
-    let scene_sel = render::render(&mut sel_tree, env, &mut sel_services).expect("render selection");
+    let mut sel_ui = setup_ui(&sel_view, Bounds::xy(240.0, 40.0), env);
+    let scene_sel = sel_ui.render(env).expect("render selection");
     assert!(scene_sel.phases[0].objects.len() >= 2);
 
-    let mut ime_services = services_with_font();
     let ime_view = TextInput::new("漢字").auto_focus(true).font_size(16.0);
-    let mut ime_tree = setup_tree(&ime_view, Bounds::xy(240.0, 40.0), env, &mut ime_services);
-    let _ = input::input(
-        &mut ime_tree,
+    let mut ime_ui = setup_ui(&ime_view, Bounds::xy(240.0, 40.0), env);
+    let _ = ime_ui.input(
         &DeviceEvent::stateless(DeviceEventData::Ime(ImeEvent::Preedit {
             text: "へんかん".to_owned(),
             cursor: Some((0, 6)),
         })),
         env,
-        &mut ime_services,
     );
-    layout::layout(&mut ime_tree, Bounds::xy(240.0, 40.0), env, &mut ime_services);
-    let scene_ime = render::render(&mut ime_tree, env, &mut ime_services).expect("render ime");
+    ime_ui.layout(Bounds::xy(240.0, 40.0), env);
+    let scene_ime = ime_ui.render(env).expect("render ime");
     assert!(scene_ime.phases[0].objects.len() >= 2);
 
     for mode in [PlacementMode::Atlas, PlacementMode::Dedicated] {
@@ -1563,7 +1452,6 @@ fn component_pod_search_box_e2e_with_event_sender_ext_and_prelude() {
 
 #[test]
 fn preview_key_down_clearing_shared_state_before_typing_produces_only_new_char() {
-    let mut services = services_with_font();
     let env = FrameEnv::default();
     let state = TextState::with_text("A");
     let preview_state = state.clone();
@@ -1574,8 +1462,8 @@ fn preview_key_down_clearing_shared_state_before_typing_produces_only_new_char()
             Propagation::Continue
         });
 
-    let mut tree = setup_tree(&view, Bounds::xy(200.0, 32.0), env, &mut services);
-    let _ = type_ascii(&mut tree, "x", env, &mut services);
+    let mut ui = setup_ui(&view, Bounds::xy(200.0, 32.0), env);
+    let _ = type_ascii(&mut ui, "x", env);
 
     assert_eq!(
         state.text(),
@@ -1588,26 +1476,23 @@ fn preview_key_down_clearing_shared_state_before_typing_produces_only_new_char()
 #[test]
 fn collapsed_ime_preedit_paints_steady_caret_and_zero_area_guards_hit_ime_and_blink() {
     // 1. Collapsed IME preedit cursor `Some((3, 3))` paints a steady composition caret (Text-M10).
-    let mut services = services_with_font();
     let t0 = FrameEnv::default().frame_time;
     let env_at = |ms: u64| FrameEnv::default().with_frame_time(t0 + Duration::from_millis(ms));
 
     let view = TextInput::new("").auto_focus(true).font_size(16.0);
     let bounds = Bounds::xy(200.0, 32.0);
-    let mut tree = setup_tree(&view, bounds, env_at(0), &mut services);
+    let mut ui = setup_ui(&view, bounds, env_at(0));
 
     // Baseline: preedit with `cursor: None` paints text only (1 object).
-    let _ = input::input(
-        &mut tree,
+    let _ = ui.input(
         &DeviceEvent::stateless(DeviceEventData::Ime(ImeEvent::Preedit {
             text: "あ".to_owned(),
             cursor: None,
         })),
         env_at(0),
-        &mut services,
     );
-    layout::layout(&mut tree, bounds, env_at(0), &mut services);
-    let scene_no_cursor = render::render(&mut tree, env_at(0), &mut services).expect("render none");
+    ui.layout(bounds, env_at(0));
+    let scene_no_cursor = ui.render(env_at(0)).expect("render none");
     assert_eq!(
         scene_no_cursor.phases[0].objects.len(),
         1,
@@ -1615,18 +1500,15 @@ fn collapsed_ime_preedit_paints_steady_caret_and_zero_area_guards_hit_ime_and_bl
     );
 
     // Collapsed preedit cursor `Some((3, 3))` paints preedit text + steady composition caret (2 objects).
-    let _ = input::input(
-        &mut tree,
+    let _ = ui.input(
         &DeviceEvent::stateless(DeviceEventData::Ime(ImeEvent::Preedit {
             text: "あ".to_owned(),
             cursor: Some((3, 3)),
         })),
         env_at(0),
-        &mut services,
     );
-    layout::layout(&mut tree, bounds, env_at(0), &mut services);
-    let scene_collapsed =
-        render::render(&mut tree, env_at(0), &mut services).expect("render collapsed preedit");
+    ui.layout(bounds, env_at(0));
+    let scene_collapsed = ui.render(env_at(0)).expect("render collapsed preedit");
     assert_eq!(
         scene_collapsed.phases[0].objects.len(),
         2,
@@ -1634,13 +1516,12 @@ fn collapsed_ime_preedit_paints_steady_caret_and_zero_area_guards_hit_ime_and_bl
     );
 
     // Caret stays steady (does not blink off or schedule blink timers while composing).
-    let p_later = poll::poll(&mut tree, env_at(600), &mut services);
+    let p_later = ui.poll(env_at(600));
     assert_eq!(p_later.next_poll, NextPoll::Wait);
-    let scene_later = render::render(&mut tree, env_at(600), &mut services).expect("render later");
+    let scene_later = ui.render(env_at(600)).expect("render later");
     assert_eq!(scene_later.phases[0].objects.len(), 2);
 
     // 2. Zero-area (0x0) TextInput rejects hits, returns ime() == None, and schedules no blink (Text-M9).
-    let mut z_services = services_with_font();
     let behind_clicks = Arc::new(AtomicUsize::new(0));
     let behind_cb = Arc::clone(&behind_clicks);
     let zero_view = Stack::new()
@@ -1660,12 +1541,12 @@ fn collapsed_ime_preedit_paints_steady_caret_and_zero_area_guards_hit_ime_and_bl
             None,
         );
 
-    let mut z_tree = setup_tree(&zero_view, Bounds::xy(100.0, 40.0), env_at(0), &mut z_services);
+    let mut z_ui = setup_ui(&zero_view, Bounds::xy(100.0, 40.0), env_at(0));
     assert!(
-        z_services.ime_cursor_area().is_none(),
+        z_ui.ime_cursor_area().is_none(),
         "0x0 TextInput must return ime() == None"
     );
-    let z_poll = poll::poll(&mut z_tree, env_at(0), &mut z_services);
+    let z_poll = z_ui.poll(env_at(0));
     assert_eq!(
         z_poll.next_poll,
         NextPoll::Wait,
@@ -1674,20 +1555,18 @@ fn collapsed_ime_preedit_paints_steady_caret_and_zero_area_guards_hit_ime_and_bl
 
     // Pointer press at [0, 0] passes through the 0x0 TextInput to the ClickArea behind it.
     let mut device = DeviceEventState::default();
-    let _ = move_mouse(&mut device, &mut z_tree, [0.0, 0.0], env_at(10), &mut z_services);
+    let _ = move_mouse(&mut device, &mut z_ui, [0.0, 0.0], env_at(10));
     let _ = press_mouse(
         &mut device,
-        &mut z_tree,
+        &mut z_ui,
         PhysicalMouseButton::Left,
         env_at(10),
-        &mut z_services,
     );
     let _ = release_mouse(
         &mut device,
-        &mut z_tree,
+        &mut z_ui,
         PhysicalMouseButton::Left,
         env_at(10),
-        &mut z_services,
     );
     assert_eq!(
         behind_clicks.load(Ordering::Relaxed),
@@ -1698,7 +1577,6 @@ fn collapsed_ime_preedit_paints_steady_caret_and_zero_area_guards_hit_ime_and_bl
 
 #[test]
 fn multiline_text_input_scrolls_horizontally_for_long_unbroken_token() {
-    let mut services = services_with_font();
     let env = FrameEnv::default();
     let long_token = "W".repeat(60);
     let state = TextState::with_text(long_token);
@@ -1708,12 +1586,12 @@ fn multiline_text_input_scrolls_horizontally_for_long_unbroken_token() {
         .font_size(16.0);
 
     let viewport = Bounds::xy(80.0, 60.0);
-    let mut tree = setup_tree(&view, viewport, env, &mut services);
-    layout::layout(&mut tree, viewport, env, &mut services);
-    let _ = input::sync_input_state(&mut tree, env, &mut services);
+    let mut ui = setup_ui(&view, viewport, env);
+    ui.layout(viewport, env);
+    let _ = ui.sync_input_state(env);
 
     // Caret starts at the end of the long unbroken token -> must scroll horizontally so caret is visible.
-    let ime_end = services
+    let ime_end = ui
         .ime_cursor_area()
         .expect("focused multiline TextInput reports IME area");
     assert!(
@@ -1723,7 +1601,7 @@ fn multiline_text_input_scrolls_horizontally_for_long_unbroken_token() {
         ime_end.position[0]
     );
 
-    let scene_end = render::render(&mut tree, env, &mut services).expect("render scrolled end");
+    let scene_end = ui.render(env).expect("render scrolled end");
     let text_tx_x = scene_end.phases[0].objects[0].transform[(0, 3)];
     assert!(
         text_tx_x < -20.0,
@@ -1732,9 +1610,9 @@ fn multiline_text_input_scrolls_horizontally_for_long_unbroken_token() {
 
     // Moving caret back to Home scrolls horizontal offset back to 0.
     let home = key_press(Code::Home, Key::Named(NamedKey::Home), None, Modifiers::empty());
-    let _ = input::input(&mut tree, &home, env, &mut services);
-    let _ = input::sync_input_state(&mut tree, env, &mut services);
-    let ime_home = services
+    let _ = ui.input(&home, env);
+    let _ = ui.sync_input_state(env);
+    let ime_home = ui
         .ime_cursor_area()
         .expect("focused multiline TextInput reports IME area after Home");
     assert!(
@@ -1742,7 +1620,7 @@ fn multiline_text_input_scrolls_horizontally_for_long_unbroken_token() {
         "Home key must place IME cursor near x=0, got {}",
         ime_home.position[0]
     );
-    let scene_home = render::render(&mut tree, env, &mut services).expect("render after Home");
+    let scene_home = ui.render(env).expect("render after Home");
     let home_tx_x = scene_home.phases[0].objects[0].transform[(0, 3)];
     assert!(
         home_tx_x - text_tx_x > 20.0,

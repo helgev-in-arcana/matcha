@@ -165,10 +165,8 @@ impl<V: View> Widget for AlignWidget<V> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
-    use matcha_better_tree::pass::{layout, poll, render};
-    use matcha_better_tree::services::Services;
-    use matcha_better_tree::tree::Tree;
     use matcha_better_tree::widget::Paint;
     use render_interface::{MeshDescriptor, MeshSource, TextureDescriptor, TextureSource};
     use std::sync::{Arc, Mutex};
@@ -350,12 +348,11 @@ mod tests {
         };
 
         let env = FrameEnv::default();
-        let mut services = Services::new();
-        let mut tree = Tree::new();
-        tree.update(&driver, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, Bounds::new(100.0, 80.0, 7.0), env, &mut services);
-        let scene = render::render(&mut tree, env, &mut services).expect("render succeeds");
+        let mut ui = StandaloneUi::new();
+        ui.update(&driver, env);
+        let _ = ui.poll(env);
+        ui.layout(Bounds::new(100.0, 80.0, 7.0), env);
+        let scene = ui.render(env).expect("render succeeds");
 
         let guard = state.lock().expect("probe lock");
         // First measure comes from MeasureDriver with loosened incoming constraints;
@@ -404,12 +401,11 @@ mod tests {
         };
 
         let env = FrameEnv::default();
-        let mut services = Services::new();
-        let mut tree = Tree::new();
-        tree.update(&driver, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, Bounds::new(100.0, 50.0, 4.0), env, &mut services);
-        let scene = render::render(&mut tree, env, &mut services).expect("render succeeds");
+        let mut ui = StandaloneUi::new();
+        ui.update(&driver, env);
+        let _ = ui.poll(env);
+        ui.layout(Bounds::new(100.0, 50.0, 4.0), env);
+        let scene = ui.render(env).expect("render succeeds");
 
         {
             let guard = state.lock().expect("probe lock");
@@ -427,9 +423,9 @@ mod tests {
             state: Arc::clone(&state),
             child: Align::new(Alignment::TOP_LEFT, leaf),
         };
-        tree.update(&driver_tl, env, &mut services);
-        layout::layout(&mut tree, Bounds::new(100.0, 50.0, 4.0), env, &mut services);
-        let scene2 = render::render(&mut tree, env, &mut services).expect("render succeeds");
+        ui.update(&driver_tl, env);
+        ui.layout(Bounds::new(100.0, 50.0, 4.0), env);
+        let scene2 = ui.render(env).expect("render succeeds");
         assert_eq!(scene2.phases[0].objects[0].transform, Matrix4::identity());
     }
 
@@ -452,12 +448,11 @@ mod tests {
         };
 
         let env = FrameEnv::default();
-        let mut services = Services::new();
-        let mut tree = Tree::new();
-        tree.update(&driver, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, Bounds::new(120.0, 80.0, 4.0), env, &mut services);
-        let scene = render::render(&mut tree, env, &mut services).expect("render succeeds");
+        let mut ui = StandaloneUi::new();
+        ui.update(&driver, env);
+        let _ = ui.poll(env);
+        ui.layout(Bounds::new(120.0, 80.0, 4.0), env);
+        let scene = ui.render(env).expect("render succeeds");
 
         let guard = state.lock().expect("probe lock");
         let m = guard.parent_measured[0];

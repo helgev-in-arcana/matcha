@@ -136,11 +136,10 @@ mod tests {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, Ordering};
 
+    use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::context::BuildContext;
     use matcha_better_tree::env::FrameEnv;
     use matcha_better_tree::metrics::{Constraints, Measured};
-    use matcha_better_tree::services::Services;
-    use matcha_better_tree::tree::Tree;
     use matcha_better_tree::widget::{
         Children, LayoutEffect, Mask, MeasureChildren, View, Widget,
     };
@@ -195,15 +194,13 @@ mod tests {
 
         let ran = Arc::new(AtomicBool::new(false));
         let ran_clone = Arc::clone(&ran);
-        let mut services = Services::new();
-        let mut tree = Tree::new();
-        tree.update(
+        let mut ui = StandaloneUi::new();
+        ui.update(
             &ProbeView(Mutex::new(Some(move |ctx: &mut Context<'_>| {
                 ran_clone.store(true, Ordering::Relaxed);
                 f(ctx);
             }))),
             FrameEnv::default(),
-            &mut services,
         );
         assert!(ran.load(Ordering::Relaxed), "probe callback must execute");
     }

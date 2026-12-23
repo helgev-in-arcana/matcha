@@ -120,7 +120,7 @@ fn find(tree: &Tree, key: u64) -> NodeId {
 
 #[test]
 fn getters_share_the_callback_recorder_across_reborrows_and_isolate_nested_scopes() {
-    let mut services = Services::new();
+    let mut services = Services::default();
     let time = Instant::now();
     let env = FrameEnv::default()
         .with_viewport_size([120.0, 80.0])
@@ -164,7 +164,7 @@ fn getters_share_the_callback_recorder_across_reborrows_and_isolate_nested_scope
 fn observation_keeps_parent_state_after_unwind_and_returns_reads_with_error_results() {
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
-    let mut services = Services::new();
+    let mut services = Services::default();
     let (platform, shared) = services.parts();
     let mut context = Context::new(FrameEnv::default(), Some(platform), shared);
     let ((), reads) = context.observe_reads(|parent| {
@@ -214,25 +214,24 @@ fn caches_record_direct_reads_and_propagate_child_geometry_dependencies() {
         child: view,
         child_position: position(Matrix4::identity()),
     };
-    let mut services = Services::new();
     let env = FrameEnv::default();
-    let mut tree = Tree::new();
-    tree.update(&wrapper, env, &mut services);
-    let id4 = find(&tree, 4);
-    assert_eq!(tree.node_ref(id4).unwrap().caches().measure_deps(), None);
-    assert_eq!(tree.node_ref(id4).unwrap().caches().layout_deps(), None);
-    assert_eq!(tree.node_ref(id4).unwrap().caches().render_deps(), None);
+    let mut ui = StandaloneUi::new();
+    ui.update(&wrapper, env);
+    let id4 = find(&ui.tree, 4);
+    assert_eq!(ui.tree.node_ref(id4).unwrap().caches().measure_deps(), None);
+    assert_eq!(ui.tree.node_ref(id4).unwrap().caches().layout_deps(), None);
+    assert_eq!(ui.tree.node_ref(id4).unwrap().caches().render_deps(), None);
 
-    tree.update(&wrapper, env, &mut services);
-    let root = tree.root().unwrap();
-    let child = child_at(&tree, root, 0);
-    measure_test(&mut tree, child, Constraints::default(), env, &mut services);
+    ui.update(&wrapper, env);
+    let root = ui.tree.root().unwrap();
+    let child = child_at(&ui.tree, root, 0);
+    measure_test(&mut ui, child, Constraints::default(), env);
     // Layout encounters already-cached child measurements; their deps flow into layout_deps.
-    layout::layout(&mut tree, bounds(), env, &mut services);
-    render::render(&mut tree, env, &mut services).unwrap();
-    let _ = input::input(&mut tree, &mouse_event(5.0, 5.0), env, &mut services);
+    ui.layout(bounds(), env);
+    ui.render(env).unwrap();
+    let _ = ui.input(&mouse_event(5.0, 5.0), env);
 
-    let caches = |key| tree.node_ref(find(&tree, key)).unwrap().caches();
+    let caches = |key| ui.tree.node_ref(find(&ui.tree, key)).unwrap().caches();
     assert_eq!(caches(3).measure_deps(), Some(E::VIEWPORT_SIZE));
     assert_eq!(caches(3).layout_deps(), Some(E::FRAME_TIME));
     assert_eq!(caches(3).render_deps(), Some(E::VIEWPORT_SIZE));
@@ -265,31 +264,30 @@ fn skipped_callbacks_keep_dependencies_and_executed_callbacks_replace_them() {
         child: ReadView::new(1, [EnvMask::all(); 3], vec![]),
         child_position: position(Matrix4::identity()),
     };
-    let mut services = Services::new();
     let env = FrameEnv::default();
-    let mut tree = Tree::new();
-    tree.update(&wrapper, env, &mut services);
-    let root = tree.root().unwrap();
-    let child = child_at(&tree, root, 0);
-    let id = find(&tree, 1);
-    measure_test(&mut tree, child, Constraints::default(), env, &mut services);
-    layout::layout(&mut tree, bounds(), env, &mut services);
-    render::render(&mut tree, env, &mut services).unwrap();
+    let mut ui = StandaloneUi::new();
+    ui.update(&wrapper, env);
+    let root = ui.tree.root().unwrap();
+    let child = child_at(&ui.tree, root, 0);
+    let id = find(&ui.tree, 1);
+    measure_test(&mut ui, child, Constraints::default(), env);
+    ui.layout(bounds(), env);
+    ui.render(env).unwrap();
     wrapper.child.reads = [EnvMask::empty(); 3];
-    tree.update(&wrapper, env, &mut services);
-    measure_test(&mut tree, child, Constraints::default(), env, &mut services);
-    layout::layout(&mut tree, bounds(), env, &mut services);
-    render::render(&mut tree, env, &mut services).unwrap();
-    let caches = tree.node_ref(id).unwrap().caches();
+    ui.update(&wrapper, env);
+    measure_test(&mut ui, child, Constraints::default(), env);
+    ui.layout(bounds(), env);
+    ui.render(env).unwrap();
+    let caches = ui.tree.node_ref(id).unwrap().caches();
     assert_eq!(caches.measure_deps(), Some(EnvMask::all()));
     assert_eq!(caches.layout_deps(), Some(EnvMask::all()));
     assert_eq!(caches.render_deps(), Some(EnvMask::all()));
 
-    tree.clear_caches(Dirty::LAYOUT | Dirty::RENDER);
-    measure_test(&mut tree, child, Constraints::default(), env, &mut services);
-    layout::layout(&mut tree, bounds(), env, &mut services);
-    render::render(&mut tree, env, &mut services).unwrap();
-    let caches = tree.node_ref(id).unwrap().caches();
+    ui.clear_caches(Dirty::LAYOUT | Dirty::RENDER);
+    measure_test(&mut ui, child, Constraints::default(), env);
+    ui.layout(bounds(), env);
+    ui.render(env).unwrap();
+    let caches = ui.tree.node_ref(id).unwrap().caches();
     assert_eq!(caches.measure_deps(), Some(EnvMask::empty()));
     assert_eq!(caches.layout_deps(), Some(EnvMask::empty()));
     assert_eq!(caches.render_deps(), Some(EnvMask::empty()));
@@ -297,26 +295,26 @@ fn skipped_callbacks_keep_dependencies_and_executed_callbacks_replace_them() {
 
 #[test]
 fn child_shape_queries_contribute_to_the_callers_cached_result() {
-    let (mut tree, _, leaf) = setup(ReadView::new(1, [EnvMask::empty(); 3], vec![]));
-    let mut services = Services::new();
+    let (mut ui, _, leaf) = setup(ReadView::new(1, [EnvMask::empty(); 3], vec![]));
     let env = FrameEnv::default();
     let mut geometry = ChildGeometry::default();
-    let query = |tree: &mut Tree, services: &mut Services, geometry: &mut ChildGeometry| {
-        with_ctx(env, services, |ctx| {
-            MeasureChild::new(tree, leaf, geometry).hit_test(MouseRay::from_screen([0.0, 0.0]), ctx)
+    let query = |ui: &mut StandaloneUi, geometry: &mut ChildGeometry| {
+        with_ctx(env, &mut ui.services, |ctx| {
+            MeasureChild::new(&mut ui.tree, leaf, geometry)
+                .hit_test(MouseRay::from_screen([0.0, 0.0]), ctx)
         })
     };
     // The query can depend on the child's previous placement even when it has none yet.
-    assert_eq!(query(&mut tree, &mut services, &mut geometry), None);
+    assert_eq!(query(&mut ui, &mut geometry), None);
     assert_eq!(geometry.dependencies.env(), EnvMask::VIEWPORT_SIZE);
-    layout::layout(&mut tree, bounds(), env, &mut services);
-    assert_eq!(query(&mut tree, &mut services, &mut geometry), Some(true));
+    ui.layout(bounds(), env);
+    assert_eq!(query(&mut ui, &mut geometry), Some(true));
     // ReadWidget::hit_test also reads frame_time; both affect the caller's result.
     assert_eq!(geometry.dependencies.env(), EnvMask::all());
 
-    tree.node_ref_mut(leaf).unwrap().mark_exiting();
+    ui.tree.node_ref_mut(leaf).unwrap().mark_exiting();
     let mut geometry = ChildGeometry::default();
-    assert_eq!(query(&mut tree, &mut services, &mut geometry), Some(false));
+    assert_eq!(query(&mut ui, &mut geometry), Some(false));
     assert_eq!(geometry.dependencies.env(), EnvMask::VIEWPORT_SIZE);
 }
 
@@ -330,43 +328,42 @@ fn reordering_keeps_node_caches_and_replacement_starts_fresh() {
             ReadView::new(3, [EnvMask::FRAME_TIME; 3], vec![]),
         ],
     );
-    let mut services = Services::new();
     let env = FrameEnv::default();
-    let mut tree = Tree::new();
-    tree.update(&view, env, &mut services);
-    tree.update(&view, env, &mut services);
-    layout::layout(&mut tree, bounds(), env, &mut services);
-    render::render(&mut tree, env, &mut services).unwrap();
-    let a = find(&tree, 2);
-    let b = find(&tree, 3);
+    let mut ui = StandaloneUi::new();
+    ui.update(&view, env);
+    ui.update(&view, env);
+    ui.layout(bounds(), env);
+    ui.render(env).unwrap();
+    let a = find(&ui.tree, 2);
+    let b = find(&ui.tree, 3);
     assert_eq!(
-        tree.node_ref(a).unwrap().caches().layout_deps(),
+        ui.tree.node_ref(a).unwrap().caches().layout_deps(),
         Some(EnvMask::VIEWPORT_SIZE)
     );
     assert_eq!(
-        tree.node_ref(b).unwrap().caches().layout_deps(),
+        ui.tree.node_ref(b).unwrap().caches().layout_deps(),
         Some(EnvMask::FRAME_TIME)
     );
     view.children.reverse();
-    tree.update(&view, env, &mut services);
-    assert_eq!((find(&tree, 2), find(&tree, 3)), (a, b));
+    ui.update(&view, env);
+    assert_eq!((find(&ui.tree, 2), find(&ui.tree, 3)), (a, b));
     assert_eq!(
-        tree.node_ref(a).unwrap().caches().layout_deps(),
+        ui.tree.node_ref(a).unwrap().caches().layout_deps(),
         Some(EnvMask::VIEWPORT_SIZE)
     );
     assert_eq!(
-        tree.node_ref(b).unwrap().caches().layout_deps(),
+        ui.tree.node_ref(b).unwrap().caches().layout_deps(),
         Some(EnvMask::FRAME_TIME)
     );
 
-    let root = tree.root().unwrap();
-    tree.update(&ProbeView(Arc::default()), env, &mut services);
-    let replaced_root = tree.root().unwrap();
+    let root = ui.tree.root().unwrap();
+    ui.update(&ProbeView(Arc::default()), env);
+    let replaced_root = ui.tree.root().unwrap();
     assert_ne!(replaced_root, root);
-    assert!(tree.node_ref(root).is_none());
+    assert!(ui.tree.node_ref(root).is_none());
     assert_eq!(replaced_root.index(), root.index());
     assert_eq!(replaced_root.generation(), root.generation() + 1);
-    let caches = tree.node_ref(replaced_root).unwrap().caches();
+    let caches = ui.tree.node_ref(replaced_root).unwrap().caches();
     assert_eq!(caches.measure_deps(), None);
     assert_eq!(caches.layout_deps(), None);
     assert_eq!(caches.render_deps(), None);
@@ -520,15 +517,14 @@ fn failed_resource_preparation_does_not_publish_cache_or_dependencies() {
         mask: None,
         reads_backdrop: false,
     });
-    let mut services = Services::new();
     let env = FrameEnv::default();
-    let mut tree = Tree::new();
-    tree.update(&view, env, &mut services);
-    layout::layout(&mut tree, bounds(), env, &mut services);
-    render::render(&mut tree, env, &mut services).unwrap();
-    let root = tree.root().unwrap();
+    let mut ui = StandaloneUi::new();
+    ui.update(&view, env);
+    ui.layout(bounds(), env);
+    ui.render(env).unwrap();
+    let root = ui.tree.root().unwrap();
     {
-        let caches = tree.node_ref(root).unwrap().caches();
+        let caches = ui.tree.node_ref(root).unwrap().caches();
         assert_eq!(caches.render_deps(), Some(EnvMask::FRAME_TIME));
     }
 
@@ -537,22 +533,19 @@ fn failed_resource_preparation_does_not_publish_cache_or_dependencies() {
     view.draw.color.push(conflicting);
     view.reads[2] = EnvMask::VIEWPORT_SIZE;
     view.update_result = Dirty::RENDER;
-    tree.update(&view, env, &mut services);
+    ui.update(&view, env);
     for _ in 0..2 {
-        assert!(matches!(
-            render::render(&mut tree, env, &mut services),
-            Err(RenderError::Resource(_))
-        ));
-        let caches = tree.node_ref(root).unwrap().caches();
+        assert!(matches!(ui.render(env), Err(RenderError::Resource(_))));
+        let caches = ui.tree.node_ref(root).unwrap().caches();
         assert_eq!(caches.render_deps(), None);
     }
     view.draw.color.pop();
     view.reads[2] = EnvMask::empty();
     view.update_result = Dirty::empty(); // Failed preparation must leave the draw retryable.
-    tree.update(&view, env, &mut services);
-    render::render(&mut tree, env, &mut services).unwrap();
+    ui.update(&view, env);
+    ui.render(env).unwrap();
     assert_eq!(
-        tree.node_ref(root).unwrap().caches().render_deps(),
+        ui.tree.node_ref(root).unwrap().caches().render_deps(),
         Some(EnvMask::empty())
     );
 }
@@ -578,19 +571,18 @@ fn clearing_draws_releases_resources_after_the_last_scene_is_dropped() {
         mask: None,
         reads_backdrop: false,
     });
-    let mut tree = Tree::new();
-    let mut services = Services::new();
+    let mut ui = StandaloneUi::new();
     let env = FrameEnv::default();
-    tree.update(&view, env, &mut services);
-    layout::layout(&mut tree, bounds(), env, &mut services);
-    drop(render::render(&mut tree, env, &mut services).unwrap());
+    ui.update(&view, env);
+    ui.layout(bounds(), env);
+    drop(ui.render(env).unwrap());
 
     // The declaration and widget release their copies. Only the cached draw owns the mesh.
     view.draw.color.clear();
-    tree.update(&view, env, &mut services);
+    ui.update(&view, env);
     assert!(lifetime.upgrade().is_some());
-    let scene = render::render(&mut tree, env, &mut services).unwrap();
-    tree.clear_caches(Dirty::RENDER);
+    let scene = ui.render(env).unwrap();
+    ui.clear_caches(Dirty::RENDER);
     assert!(lifetime.upgrade().is_some());
     drop(scene);
     assert!(lifetime.upgrade().is_none());

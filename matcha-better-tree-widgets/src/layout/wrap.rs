@@ -425,12 +425,10 @@ impl Widget for WrapWidget {
 mod tests {
     use std::sync::{Arc, Mutex};
 
+    use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::context::{BuildContext, Context};
     use matcha_better_tree::env::FrameEnv;
     use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
-    use matcha_better_tree::pass::{layout, poll, render};
-    use matcha_better_tree::services::Services;
-    use matcha_better_tree::tree::Tree;
     use matcha_better_tree::widget::{
         Children, Dirty, Draw, LayoutEffect, MeasureChildren, Paint, View, Widget,
     };
@@ -616,13 +614,12 @@ mod tests {
     }
 
     fn run_layout_and_render(view: &impl View, bounds: Bounds) -> render_interface::Scene {
-        let mut tree = Tree::new();
-        let mut services = Services::new();
+        let mut ui = StandaloneUi::new();
         let env = FrameEnv::default().with_viewport_size([bounds.x, bounds.y]);
-        tree.update(view, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, bounds, env, &mut services);
-        render::render(&mut tree, env, &mut services).expect("render succeeds")
+        ui.update(view, env);
+        let _ = ui.poll(env);
+        ui.layout(bounds, env);
+        ui.render(env).expect("render succeeds")
     }
 
     fn object_xy(scene: &render_interface::Scene, index: usize) -> (f32, f32, u64) {

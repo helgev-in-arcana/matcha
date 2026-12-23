@@ -154,10 +154,10 @@ pub trait Widget: Any + utils::MaybeSendSync {
     /// that still matters. `WaitUntil` requests a wakeup; execution may occur later.
     ///
     /// An active child omitted from its parent's declaration is polled as
-    /// [`WidgetPhase::Exiting`]. Return [`Lifecycle::FinishExit`] to drop it on this pass,
-    /// or [`Lifecycle::Keep`] to keep it in layout and drawing. A new declaration with
+    /// [`WidgetPhase::Exiting`]. Return [`PollEffect::FinishExit`] to drop it on this pass,
+    /// or [`PollEffect::Keep`] to keep it in layout and drawing. A new declaration with
     /// the same explicit key and view type updates that widget and cancels its exit.
-    /// Use [`WidgetPhase::default_lifecycle`] for phases this widget does not customize.
+    /// Use [`WidgetPhase::default_effect`] for phases this widget does not customize.
     fn poll(&mut self, info: PollInfo, _ctx: &mut Context) -> PollEffect {
         info.phase.default_effect()
     }
@@ -178,7 +178,7 @@ pub trait Widget: Any + utils::MaybeSendSync {
     /// Store any resolved geometry needed by later input or rendering here.
     /// Measurements taken before layout remain cached, so layout must preserve
     /// the inputs to this widget's own sizing and measurement. Return
-    /// [`LayoutResult::RenderChanged`] when it changes this widget's own drawing at
+    /// [`LayoutEffect::RenderChanged`] when it changes this widget's own drawing at
     /// the same bounds. Changes to this widget's bounds already invalidate its drawing.
     fn layout(
         &mut self,

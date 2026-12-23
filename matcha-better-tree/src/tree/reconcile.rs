@@ -5,13 +5,12 @@ pub(crate) mod host;
 use std::collections::HashMap;
 
 use super::Tree;
-use super::mount::{AnyView, AnyWidget, ChildLink};
+use super::mount::{AnyView, AnyWidget, ChildLink, Mount};
 use super::node::{NodeKind, UiKey, UiNode};
 use crate::arena::Id as NodeId;
 use crate::env::FrameEnv;
 use crate::layer::DetachedLayer;
 use crate::provide::ProvidedValue;
-use crate::services::Services;
 use crate::widget::{Dirty, View};
 use crate::window::config::WindowSpec;
 use host::{ReconcileCtx, ReconcileHost};
@@ -282,13 +281,6 @@ impl<'a> DeclContext<'a> {
 }
 
 impl Tree {
-    /// Reconcile a standalone UI tree against `view`.
-    /// Standalone trees cannot open native windows; use [`crate::app::App`] for windowed apps.
-    /// Call [`crate::pass::poll::poll`] before the next layout, render, or input pass to resolve widget entry and exit.
-    pub fn update<V: View>(&mut self, view: &V, env: FrameEnv, services: &mut Services) {
-        self.reconcile_with(view, env, true, services);
-    }
-
     pub(crate) fn reconcile_with<V: View>(
         &mut self,
         view: &V,
@@ -320,7 +312,12 @@ impl Tree {
                 .expect("live surviving child")
                 .reparent(id);
         }
-        let built = view.build_body(self, id, old_children, rec);
+        let built = view.build_body(Mount {
+            tree: self,
+            id,
+            old_children,
+            rec,
+        });
         let node = UiNode::new(
             view.label().map(str::to_owned),
             view.ui_key(),

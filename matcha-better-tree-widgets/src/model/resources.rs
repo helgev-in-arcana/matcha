@@ -260,11 +260,10 @@ fn f16_bits_to_le_bytes([r, g, b, a]: [u16; 4]) -> [u8; 8] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::context::BuildContext;
     use matcha_better_tree::env::FrameEnv;
     use matcha_better_tree::metrics::{Constraints, Measured};
-    use matcha_better_tree::services::Services;
-    use matcha_better_tree::tree::Tree;
     use matcha_better_tree::widget::{Children, Dirty, Draw, LayoutEffect, MeasureChildren, View, Widget};
     use render_interface::TextureExtent;
 
@@ -315,15 +314,13 @@ mod tests {
 
         let ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let ran_clone = std::sync::Arc::clone(&ran);
-        let mut services = Services::new();
-        let mut tree = Tree::new();
-        tree.update(
+        let mut ui = StandaloneUi::new();
+        ui.update(
             &ProbeView(Mutex::new(Some(move |ctx: &mut Context<'_>| {
                 ran_clone.store(true, Ordering::Relaxed);
                 f(ctx);
             }))),
             FrameEnv::default(),
-            &mut services,
         );
         assert!(ran.load(Ordering::Relaxed), "probe callback must execute");
     }

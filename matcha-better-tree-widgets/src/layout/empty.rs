@@ -91,10 +91,8 @@ impl Widget for EmptyWidget {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
-    use matcha_better_tree::pass::{layout, poll, render};
-    use matcha_better_tree::services::Services;
-    use matcha_better_tree::tree::Tree;
     use matcha_better_tree::widget::{FocusPolicy, HitPolicy};
     use nalgebra::Matrix4;
 
@@ -164,31 +162,29 @@ mod tests {
         assert_eq!(View::label(&view), Some("spacer"));
 
         let env = FrameEnv::default();
-        let mut services = Services::new();
-        let mut tree = Tree::new();
-        tree.update(&view, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, Bounds::new(200.0, 100.0, 12.0), env, &mut services);
-        let scene = render::render(&mut tree, env, &mut services).expect("render succeeds");
+        let mut ui = StandaloneUi::new();
+        ui.update(&view, env);
+        let _ = ui.poll(env);
+        ui.layout(Bounds::new(200.0, 100.0, 12.0), env);
+        let scene = ui.render(env).expect("render succeeds");
         assert!(scene.phases[0].objects.is_empty());
 
-        let mut tree2 = Tree::new();
-        tree2.update(&MeasureHarness(Empty::default()), env, &mut services);
-        let _ = poll::poll(&mut tree2, env, &mut services);
-        layout::layout(&mut tree2, Bounds::new(80.0, 60.0, 5.0), env, &mut services);
-        let scene2 = render::render(&mut tree2, env, &mut services).expect("render succeeds");
+        let mut ui2 = StandaloneUi::new();
+        ui2.update(&MeasureHarness(Empty::default()), env);
+        let _ = ui2.poll(env);
+        ui2.layout(Bounds::new(80.0, 60.0, 5.0), env);
+        let scene2 = ui2.render(env).expect("render succeeds");
         assert!(scene2.phases[0].objects.is_empty());
     }
 
     #[test]
     fn empty_widget_defaults_and_measure_ignore_constraints() {
-        let mut services = Services::new();
         let env = FrameEnv::default();
-        let mut tree = Tree::new();
-        tree.update(&Empty::new(), env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, Bounds::new(50.0, 50.0, 10.0), env, &mut services);
-        let scene = render::render(&mut tree, env, &mut services).expect("render succeeds");
+        let mut ui = StandaloneUi::new();
+        ui.update(&Empty::new(), env);
+        let _ = ui.poll(env);
+        ui.layout(Bounds::new(50.0, 50.0, 10.0), env);
+        let scene = ui.render(env).expect("render succeeds");
         assert!(scene.phases[0].objects.is_empty());
 
         // Verify direct Widget contract traits via a single-use BuildContext probe.
@@ -219,7 +215,7 @@ mod tests {
             }
         }
 
-        let mut probe_tree = Tree::new();
-        probe_tree.update(&CheckWrapper(Empty::new()), env, &mut services);
+        let mut probe_ui = StandaloneUi::new();
+        probe_ui.update(&CheckWrapper(Empty::new()), env);
     }
 }

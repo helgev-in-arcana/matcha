@@ -578,11 +578,9 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
+    use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
     use matcha_better_tree::metrics::Position;
-    use matcha_better_tree::pass::{layout, poll, render};
-    use matcha_better_tree::services::Services;
-    use matcha_better_tree::tree::Tree;
     use matcha_better_tree::tree::reconcile::DeclContext;
 
     struct MeasureProbe<V: View> {
@@ -700,11 +698,10 @@ mod tests {
         };
 
         let env = FrameEnv::default();
-        let mut services = Services::new();
-        let mut tree = Tree::new();
-        tree.update(&probe, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, Bounds::xy(28.0, 28.0), env, &mut services);
+        let mut ui = StandaloneUi::new();
+        ui.update(&probe, env);
+        let _ = ui.poll(env);
+        ui.layout(Bounds::xy(28.0, 28.0), env);
 
         let m = observed.lock().expect("probe lock").expect("measured");
         assert_eq!(m, Measured::exact(Bounds::xy(28.0, 28.0)));
@@ -714,24 +711,23 @@ mod tests {
     fn spinner_poll_advances_angle_while_running_and_stops_when_paused() {
         let base_env = FrameEnv::default();
         let t0 = base_env.frame_time;
-        let mut services = Services::new();
-        let mut tree = Tree::new();
+        let mut ui = StandaloneUi::new();
 
         let running = Spinner::new();
-        tree.update(&running, base_env, &mut services);
-        let s0 = poll::poll(&mut tree, base_env, &mut services);
+        ui.update(&running, base_env);
+        let s0 = ui.poll(base_env);
         assert_eq!(s0.next_poll, NextPoll::Poll);
         assert!(s0.dirty.contains(Dirty::RENDER));
-        layout::layout(&mut tree, Bounds::xy(20.0, 20.0), base_env, &mut services);
-        let scene0 = render::render(&mut tree, base_env, &mut services).expect("render t0");
+        ui.layout(Bounds::xy(20.0, 20.0), base_env);
+        let scene0 = ui.render(base_env).expect("render t0");
         assert_eq!(scene0.phases[0].objects.len(), 2);
 
         // Advance by 225ms (1/4 of 0.9s period -> ~90° rotation).
         let env1 = base_env.with_frame_time(t0 + Duration::from_millis(225));
-        let s1 = poll::poll(&mut tree, env1, &mut services);
+        let s1 = ui.poll(env1);
         assert_eq!(s1.next_poll, NextPoll::Poll);
         assert!(s1.dirty.contains(Dirty::RENDER));
-        let scene1 = render::render(&mut tree, env1, &mut services).expect("render t1");
+        let scene1 = ui.render(env1).expect("render t1");
         assert_eq!(scene1.phases[0].objects.len(), 2);
         // Track stays fixed while the active arc rotates.
         assert_eq!(
@@ -750,15 +746,15 @@ mod tests {
 
         // Pause spinner -> returns NextPoll::Wait and preserves frozen angle across time.
         let paused = Spinner::new().running(false);
-        tree.update(&paused, env1, &mut services);
-        let s2 = poll::poll(&mut tree, env1, &mut services);
+        ui.update(&paused, env1);
+        let s2 = ui.poll(env1);
         assert_eq!(s2.next_poll, NextPoll::Wait);
 
         let env2 = base_env.with_frame_time(t0 + Duration::from_millis(600));
-        let s3 = poll::poll(&mut tree, env2, &mut services);
+        let s3 = ui.poll(env2);
         assert_eq!(s3.next_poll, NextPoll::Wait);
         assert!(!s3.dirty.contains(Dirty::RENDER));
-        let scene2 = render::render(&mut tree, env2, &mut services).expect("render paused");
+        let scene2 = ui.render(env2).expect("render paused");
         assert_eq!(
             scene1.phases[0].objects[1].transform,
             scene2.phases[0].objects[1].transform
@@ -775,12 +771,11 @@ mod tests {
         };
 
         let env = FrameEnv::default();
-        let mut services = Services::new();
-        let mut tree = Tree::new();
-        tree.update(&Spinner::new().style(style).running(false), env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, Bounds::xy(16.0, 16.0), env, &mut services);
-        let scene = render::render(&mut tree, env, &mut services).expect("render");
+        let mut ui = StandaloneUi::new();
+        ui.update(&Spinner::new().style(style).running(false), env);
+        let _ = ui.poll(env);
+        ui.layout(Bounds::xy(16.0, 16.0), env);
+        let scene = ui.render(env).expect("render");
         assert_eq!(scene.phases[0].objects.len(), 1);
     }
 
@@ -789,7 +784,6 @@ mod tests {
         use matcha_better_tree::provide::Provide;
 
         let env = FrameEnv::default();
-        let mut services = Services::new();
         let bounds = Bounds::xy(24.0, 24.0);
 
         let mut trackless = ControlPalette::light();
@@ -797,52 +791,50 @@ mod tests {
 
         // Inherited Spinner with non-color size/stroke overrides updates track live Dark -> Light.
         let spinner = Spinner::new().size(24.0).stroke_width(3.0).running(false);
-        let mut tree = Tree::new();
-        tree.update(&Provide::new(ControlPalette::dark(), spinner.clone()), env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, bounds, env, &mut services);
-        let dark_scene = render::render(&mut tree, env, &mut services).expect("dark");
+        let mut ui = StandaloneUi::new();
+        ui.update(&Provide::new(ControlPalette::dark(), spinner.clone()), env);
+        let _ = ui.poll(env);
+        ui.layout(bounds, env);
+        let dark_scene = ui.render(env).expect("dark");
         assert_eq!(dark_scene.phases[0].objects.len(), 2);
 
-        tree.update(&Provide::new(ControlPalette::light(), spinner.clone()), env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        let light_scene = render::render(&mut tree, env, &mut services).expect("light");
+        ui.update(&Provide::new(ControlPalette::light(), spinner.clone()), env);
+        let _ = ui.poll(env);
+        let light_scene = ui.render(env).expect("light");
         assert_ne!(
             dark_scene.phases[0].objects[0].texture,
             light_scene.phases[0].objects[0].texture
         );
 
-        tree.update(&Provide::new(trackless, spinner), env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        let trackless_scene = render::render(&mut tree, env, &mut services).expect("trackless");
+        ui.update(&Provide::new(trackless, spinner), env);
+        let _ = ui.poll(env);
+        let trackless_scene = ui.render(env).expect("trackless");
         assert_eq!(trackless_scene.phases[0].objects.len(), 1);
 
         // Subtree shadowing: inner Provide overrides outer Provide and prunes outer changes.
         let shadow_spinner = Spinner::new().running(false);
-        let mut shadow_tree = Tree::new();
-        shadow_tree.update(
+        let mut shadow_ui = StandaloneUi::new();
+        shadow_ui.update(
             &Provide::new(
                 ControlPalette::dark(),
                 Provide::new(trackless, shadow_spinner.clone()),
             ),
             env,
-            &mut services,
         );
-        let _ = poll::poll(&mut shadow_tree, env, &mut services);
-        layout::layout(&mut shadow_tree, bounds, env, &mut services);
-        let shadow_1 = render::render(&mut shadow_tree, env, &mut services).expect("shadow 1");
+        let _ = shadow_ui.poll(env);
+        shadow_ui.layout(bounds, env);
+        let shadow_1 = shadow_ui.render(env).expect("shadow 1");
         assert_eq!(shadow_1.phases[0].objects.len(), 1);
 
-        shadow_tree.update(
+        shadow_ui.update(
             &Provide::new(
                 ControlPalette::light(),
                 Provide::new(trackless, shadow_spinner),
             ),
             env,
-            &mut services,
         );
-        let _ = poll::poll(&mut shadow_tree, env, &mut services);
-        let shadow_2 = render::render(&mut shadow_tree, env, &mut services).expect("shadow 2");
+        let _ = shadow_ui.poll(env);
+        let shadow_2 = shadow_ui.render(env).expect("shadow 2");
         assert_eq!(
             shadow_1.phases[0].objects[0].texture,
             shadow_2.phases[0].objects[0].texture
@@ -852,18 +844,14 @@ mod tests {
         let explicit = Spinner::new()
             .palette(&ControlPalette::dark())
             .running(false);
-        let mut exp_tree = Tree::new();
-        exp_tree.update(
-            &Provide::new(ControlPalette::dark(), explicit.clone()),
-            env,
-            &mut services,
-        );
-        let _ = poll::poll(&mut exp_tree, env, &mut services);
-        layout::layout(&mut exp_tree, bounds, env, &mut services);
-        let exp_dark = render::render(&mut exp_tree, env, &mut services).expect("exp dark");
-        exp_tree.update(&Provide::new(trackless, explicit), env, &mut services);
-        let _ = poll::poll(&mut exp_tree, env, &mut services);
-        let exp_light = render::render(&mut exp_tree, env, &mut services).expect("exp light");
+        let mut exp_ui = StandaloneUi::new();
+        exp_ui.update(&Provide::new(ControlPalette::dark(), explicit.clone()), env);
+        let _ = exp_ui.poll(env);
+        exp_ui.layout(bounds, env);
+        let exp_dark = exp_ui.render(env).expect("exp dark");
+        exp_ui.update(&Provide::new(trackless, explicit), env);
+        let _ = exp_ui.poll(env);
+        let exp_light = exp_ui.render(env).expect("exp light");
         assert_eq!(exp_light.phases[0].objects.len(), 2);
         assert_eq!(
             exp_dark.phases[0].objects[0].texture,

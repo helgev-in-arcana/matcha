@@ -493,28 +493,20 @@ fn parent_passes_do_not_visit_window_content_even_with_existing_placement() {
     let native = native_id(&ui, window);
     let env = FrameEnv::default();
 
-    {
-        let mut services = Services::new();
-        let tree = ui.tree_mut();
-        let measured = measure_test(tree, window, Constraints::default(), env, &mut services);
+    with_outer_ui(ui.tree_mut(), |outer| {
+        let measured = measure_test(outer, window, Constraints::default(), env);
         assert_eq!(measured, Bounds::default());
-        layout::layout(tree, bounds(), env, &mut services);
+        outer.layout(bounds(), env);
         assert_eq!(observed.lock().unwrap().layout_calls, 0);
-        render::render(tree, env, &mut services).unwrap();
-        layout_node_test(
-            tree,
-            child,
-            position(Matrix4::identity()),
-            env,
-            &mut services,
-        );
-    }
+        outer.render(env).unwrap();
+        layout_node_test(outer, child, position(Matrix4::identity()), env);
+    });
 
     let assert_content_skipped = |ui: &mut WindowedUi| {
-        let mut services = Services::new();
-        let tree = ui.tree_mut();
-        render::render(tree, env, &mut services).unwrap();
-        let _ = input::input(tree, &mouse_event(5.0, 5.0), env, &mut services);
+        with_outer_ui(ui.tree_mut(), |outer| {
+            outer.render(env).unwrap();
+            let _ = outer.input(&mouse_event(5.0, 5.0), env);
+        });
         let observed = observed.lock().unwrap();
         assert!(observed.events.is_empty());
         assert_eq!(observed.render_calls, 0);
@@ -832,16 +824,14 @@ fn entering_and_leaving_a_window_invalidates_reused_descendants() {
         ui.window_event(old_native, &WindowEvent::CloseRequested),
         None
     );
-    {
-        let mut services = Services::new();
-        let tree = ui.tree_mut();
+    with_outer_ui(ui.tree_mut(), |outer| {
         assert_eq!(
-            measure_test(tree, child, Constraints::default(), env, &mut services).x,
+            measure_test(outer, child, Constraints::default(), env).x,
             10.0
         );
-        layout::layout(tree, bounds(), env, &mut services);
-        render::render(tree, env, &mut services).unwrap();
-    }
+        outer.layout(bounds(), env);
+        outer.render(env).unwrap();
+    });
     assert_eq!(observed.lock().unwrap().layout_calls, 2);
     assert_eq!(observed.lock().unwrap().render_calls, 2);
 

@@ -119,7 +119,7 @@ impl ReconcileHost for Services {
     }
 
     fn enter_window(&mut self, _: NodeId, _: &WindowSpec, _: Instant) -> Option<FrameEnv> {
-        log::error!("Opening declared window: standalone Tree requires an App host");
+        log::error!("Opening declared windows requires an App host");
         None
     }
 

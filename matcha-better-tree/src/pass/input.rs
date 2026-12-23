@@ -14,12 +14,12 @@ use pointer::{MouseAction, PointerState};
 use crate::arena::Id as NodeId;
 use crate::context::{Context, PendingFocusRequest};
 use crate::env::FrameEnv;
-use crate::services::{PlatformState, Services, SharedServices};
+use crate::services::{PlatformState, SharedServices};
 use crate::tree::Tree;
 use crate::widget::input::InputEffect;
 use crate::widget::lifecycle::Dirty;
 
-/// Retained pointer and focus state scoped per window (or per standalone [`Services`]).
+/// Retained pointer and focus state scoped per window (or per [standalone UI](crate::StandaloneUi)).
 #[derive(Default)]
 pub(crate) struct InputState {
     pointer: PointerState,
@@ -28,6 +28,17 @@ pub(crate) struct InputState {
 }
 
 impl InputState {
+    pub fn clear(&mut self) {
+        self.pointer = PointerState::default();
+        self.focus.clear();
+        self.pending_focus = None;
+    }
+
+    // Without a root there are no widget notifications to dispatch.
+    pub fn set_empty_window_focus(&mut self, focused: bool) {
+        self.focus.window_focused = focused;
+    }
+
     pub fn pending_focus_mut(&mut self) -> &mut Option<PendingFocusRequest> {
         &mut self.pending_focus
     }
@@ -39,59 +50,6 @@ impl InputState {
     pub fn focused_node(&self) -> Option<NodeId> {
         self.focus.logical_target()
     }
-}
-
-/// Dispatch a device event (mouse, keyboard, modifiers, or IME) through the retained tree.
-/// Layout must be current.
-pub fn input(
-    tree: &mut Tree,
-    event: &DeviceEvent,
-    env: FrameEnv,
-    services: &mut Services,
-) -> InputEffect {
-    let Some(root) = tree.root() else {
-        return InputEffect::default();
-    };
-    let (platform, shared, state) = services.input_parts_mut();
-    input_subtree(tree, root, event, env, platform, shared, state)
-}
-
-/// Re-synchronize pointer hover, active, and capture state, validate and flush pending focus
-/// requests, and resolve declarative cursor and IME state after layout or tree changes.
-pub fn sync_input_state(tree: &mut Tree, env: FrameEnv, services: &mut Services) -> Dirty {
-    let Some(root) = tree.root() else {
-        return Dirty::empty();
-    };
-    let (platform, shared, state) = services.input_parts_mut();
-    sync_input_state_subtree(tree, root, env, platform, shared, state)
-}
-
-/// Forcibly release all captures and reset hover/active/cursor state when the host window loses focus.
-/// Logical focus target and reason are retained for restoration on [`window_focus_gained`].
-pub fn window_focus_lost(tree: &mut Tree, env: FrameEnv, services: &mut Services) -> Dirty {
-    set_window_focus(tree, false, env, services)
-}
-
-/// Restore retained logical focus when the host window regains focus.
-pub fn window_focus_gained(
-    tree: &mut Tree,
-    env: FrameEnv,
-    services: &mut Services,
-) -> Dirty {
-    set_window_focus(tree, true, env, services)
-}
-
-fn set_window_focus(
-    tree: &mut Tree,
-    focused: bool,
-    env: FrameEnv,
-    services: &mut Services,
-) -> Dirty {
-    let Some(root) = tree.root() else {
-        return Dirty::empty();
-    };
-    let (platform, shared, state) = services.input_parts_mut();
-    window_focus_changed_subtree(tree, root, focused, env, platform, shared, state)
 }
 
 pub(crate) fn input_subtree(

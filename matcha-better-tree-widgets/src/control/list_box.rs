@@ -1527,10 +1527,8 @@ mod tests {
     use super::*;
     use std::sync::Mutex;
 
+    use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
-    use matcha_better_tree::pass::{input, layout, poll, render};
-    use matcha_better_tree::services::Services;
-    use matcha_better_tree::tree::Tree;
     use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
     use matcha_window::event::device_event::{
         Code, DeviceEventData, DeviceEventState, ElementState, Key, KeyInput, KeyboardState,
@@ -1539,23 +1537,21 @@ mod tests {
 
     use crate::function::KeyArea;
 
-    fn setup_tree<V: View>(view: &V, bounds: Bounds) -> (Tree, Services, FrameEnv) {
+    fn setup_ui<V: View>(view: &V, bounds: Bounds) -> (StandaloneUi, FrameEnv) {
         let env = FrameEnv::default();
-        let mut services = Services::new();
-        let mut tree = Tree::new();
-        tree.update(view, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, bounds, env, &mut services);
-        let _ = input::sync_input_state(&mut tree, env, &mut services);
-        (tree, services, env)
+        let mut ui = StandaloneUi::new();
+        ui.update(view, env);
+        let _ = ui.poll(env);
+        ui.layout(bounds, env);
+        let _ = ui.sync_input_state(env);
+        (ui, env)
     }
 
     fn move_mouse(
         device: &mut DeviceEventState,
-        tree: &mut Tree,
+        ui: &mut StandaloneUi,
         pos: [f32; 2],
         env: FrameEnv,
-        services: &mut Services,
     ) {
         let ev = device
             .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
@@ -1565,15 +1561,14 @@ mod tests {
                 event: Some(MouseInput::Moved { position: pos }),
             }))
             .expect("move");
-        let _ = input::input(tree, &ev, env, services);
+        let _ = ui.input(&ev, env);
     }
 
     fn click_at(
         device: &mut DeviceEventState,
-        tree: &mut Tree,
+        ui: &mut StandaloneUi,
         pos: [f32; 2],
         env: FrameEnv,
-        services: &mut Services,
     ) {
         for ev_data in [
             DeviceEventData::MouseInput {
@@ -1604,7 +1599,7 @@ mod tests {
             let ev = device
                 .process(DeviceEvent::stateless(ev_data))
                 .expect("mouse event");
-            let _ = input::input(tree, &ev, env, services);
+            let _ = ui.input(&ev, env);
         }
     }
 
@@ -1659,23 +1654,23 @@ mod tests {
         assert_eq!(View::label(&standalone), Some("single-list"));
         assert!(format!("{standalone:?}").contains("ListBox"));
 
-        let (mut tree, mut services, env) = setup_tree(&make(Some(0)), Bounds::xy(220.0, 200.0));
+        let (mut ui, env) = setup_ui(&make(Some(0)), Bounds::xy(220.0, 200.0));
         let mut device = DeviceEventState::default();
 
         // Row 0 starts at y = 4.0 (height ~33.5px); row 1 is disabled (~39.5..73); row 2 (~75..109).
-        move_mouse(&mut device, &mut tree, [40.0, 18.0], env, &mut services);
-        assert_eq!(services.cursor_icon(), CursorIcon::Pointer);
+        move_mouse(&mut device, &mut ui, [40.0, 18.0], env);
+        assert_eq!(ui.cursor_icon(), CursorIcon::Pointer);
 
         // Clicking row 2 emits 2.
-        click_at(&mut device, &mut tree, [40.0, 90.0], env, &mut services);
+        click_at(&mut device, &mut ui, [40.0, 90.0], env);
         assert_eq!(*selected_log.lock().expect("lock"), vec![2]);
 
-        tree.update(&make(Some(2)), env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
+        ui.update(&make(Some(2)), env);
+        let _ = ui.poll(env);
 
         // Tab focuses the ListBox; ArrowUp skips disabled row 1 -> selects 0; End -> 2; Home -> 0.
         let tab = key_event(Key::Named(NamedKey::Tab), ElementState::Pressed(1), Modifiers::empty());
-        let _ = input::input(&mut tree, &tab, env, &mut services);
+        let _ = ui.input(&tab, env);
 
         for (key, expected) in [
             (NamedKey::ArrowUp, 0),
@@ -1683,9 +1678,9 @@ mod tests {
             (NamedKey::Home, 0),
         ] {
             let ev = key_event(Key::Named(key), ElementState::Pressed(1), Modifiers::empty());
-            let _ = input::input(&mut tree, &ev, env, &mut services);
-            tree.update(&make(Some(expected)), env, &mut services);
-            let _ = poll::poll(&mut tree, env, &mut services);
+            let _ = ui.input(&ev, env);
+            ui.update(&make(Some(expected)), env);
+            let _ = ui.poll(env);
         }
         assert_eq!(*selected_log.lock().expect("lock"), vec![2, 0, 2, 0]);
 
@@ -1696,13 +1691,13 @@ mod tests {
             ElementState::Pressed(1),
             Modifiers::ALT,
         );
-        let _ = input::input(&mut tree, &alt_home, env, &mut services);
+        let _ = ui.input(&alt_home, env);
         let ctrl_down = key_event(
             Key::Named(NamedKey::ArrowDown),
             ElementState::Pressed(1),
             Modifiers::CONTROL,
         );
-        let _ = input::input(&mut tree, &ctrl_down, env, &mut services);
+        let _ = ui.input(&ctrl_down, env);
 
         assert_eq!(selected_log.lock().expect("lock").len(), 4);
         assert_eq!(bubbled.lock().expect("lock").len(), 2);
@@ -1727,12 +1722,11 @@ mod tests {
         };
 
         // Unsorted + duplicate + out-of-range input is normalized.
-        let (mut tree, mut services, env) =
-            setup_tree(&make(vec![2, 2, 99]), Bounds::xy(240.0, 260.0));
+        let (mut ui, env) = setup_ui(&make(vec![2, 2, 99]), Bounds::xy(240.0, 260.0));
 
         // Tab focuses ListBox; initial active cursor starts at first selected (2).
         let tab = key_event(Key::Named(NamedKey::Tab), ElementState::Pressed(1), Modifiers::empty());
-        let _ = input::input(&mut tree, &tab, env, &mut services);
+        let _ = ui.input(&tab, env);
 
         // ArrowUp from 2 skips disabled 1 -> moves active cursor to 0 WITHOUT emitting on_change.
         let up = key_event(
@@ -1740,7 +1734,7 @@ mod tests {
             ElementState::Pressed(1),
             Modifiers::empty(),
         );
-        let _ = input::input(&mut tree, &up, env, &mut services);
+        let _ = ui.input(&up, env);
         assert!(emitted.lock().expect("lock").is_empty());
 
         // Space toggles active row 0 -> emits sorted [0, 2].
@@ -1749,34 +1743,34 @@ mod tests {
             ElementState::Pressed(1),
             Modifiers::empty(),
         );
-        let _ = input::input(&mut tree, &space_down, env, &mut services);
+        let _ = ui.input(&space_down, env);
         let space_up = key_event(
             Key::Character(" ".into()),
             ElementState::Released(1),
             Modifiers::empty(),
         );
-        let _ = input::input(&mut tree, &space_up, env, &mut services);
+        let _ = ui.input(&space_up, env);
         assert_eq!(*emitted.lock().expect("lock"), vec![vec![0, 2]]);
 
-        tree.update(&make(vec![0, 2]), env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
+        ui.update(&make(vec![0, 2]), env);
+        let _ = ui.poll(env);
 
         // End moves active cursor to 3; Enter toggles 3 -> emits [0, 2, 3].
         let end = key_event(Key::Named(NamedKey::End), ElementState::Pressed(1), Modifiers::empty());
-        let _ = input::input(&mut tree, &end, env, &mut services);
+        let _ = ui.input(&end, env);
         let enter = key_event(
             Key::Named(NamedKey::Enter),
             ElementState::Pressed(1),
             Modifiers::empty(),
         );
-        let _ = input::input(&mut tree, &enter, env, &mut services);
+        let _ = ui.input(&enter, env);
         assert_eq!(*emitted.lock().expect("lock"), vec![vec![0, 2], vec![0, 2, 3]]);
 
         // Clicking row 0 toggles 0 off -> emits [2, 3].
-        tree.update(&make(vec![0, 2, 3]), env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
+        ui.update(&make(vec![0, 2, 3]), env);
+        let _ = ui.poll(env);
         let mut device = DeviceEventState::default();
-        click_at(&mut device, &mut tree, [40.0, 18.0], env, &mut services);
+        click_at(&mut device, &mut ui, [40.0, 18.0], env);
         assert_eq!(
             *emitted.lock().expect("lock"),
             vec![vec![0, 2], vec![0, 2, 3], vec![2, 3]]
@@ -1799,8 +1793,8 @@ mod tests {
         )
         .palette(&ControlPalette::light());
 
-        let (mut tree, mut services, env) = setup_tree(&list, Bounds::xy(240.0, 160.0));
-        let scene = render::render(&mut tree, env, &mut services).expect("render");
+        let (mut ui, env) = setup_ui(&list, Bounds::xy(240.0, 160.0));
+        let scene = ui.render(env).expect("render");
         // Container fill + container border + selected row fill >= 3 objects.
         assert!(scene.phases[0].objects.len() >= 3);
 
@@ -1810,11 +1804,11 @@ mod tests {
         let disabled = ListBox::single(vec![ListBoxItem::new("A"), ListBoxItem::new("B")], None)
             .disabled(true)
             .on_select(move |i| emitted_c.lock().expect("lock").push(i));
-        tree.update(&disabled, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, Bounds::xy(240.0, 120.0), env, &mut services);
+        ui.update(&disabled, env);
+        let _ = ui.poll(env);
+        ui.layout(Bounds::xy(240.0, 120.0), env);
         let mut device = DeviceEventState::default();
-        click_at(&mut device, &mut tree, [40.0, 18.0], env, &mut services);
+        click_at(&mut device, &mut ui, [40.0, 18.0], env);
         assert!(emitted.lock().expect("lock").is_empty());
     }
 
@@ -1823,7 +1817,6 @@ mod tests {
         use matcha_better_tree::provide::Provide;
 
         let env = FrameEnv::default();
-        let mut services = Services::new();
         let bounds = Bounds::xy(240.0, 160.0);
         let items = vec![
             ListBoxItem::new("Primary").secondary("Supporting caption"),
@@ -1835,16 +1828,16 @@ mod tests {
 
         // Inherited ListBox updates container, border, and row text children live Dark -> Light.
         let list = ListBox::single(items.clone(), Some(0));
-        let mut tree = Tree::new();
-        tree.update(&Provide::new(ControlPalette::dark(), list.clone()), env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, bounds, env, &mut services);
-        let dark_scene = render::render(&mut tree, env, &mut services).expect("dark");
+        let mut ui = StandaloneUi::new();
+        ui.update(&Provide::new(ControlPalette::dark(), list.clone()), env);
+        let _ = ui.poll(env);
+        ui.layout(bounds, env);
+        let dark_scene = ui.render(env).expect("dark");
         let dark_count = dark_scene.phases[0].objects.len();
 
-        tree.update(&Provide::new(ControlPalette::light(), list.clone()), env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        let light_scene = render::render(&mut tree, env, &mut services).expect("light");
+        ui.update(&Provide::new(ControlPalette::light(), list.clone()), env);
+        let _ = ui.poll(env);
+        let light_scene = ui.render(env).expect("light");
 
         assert_ne!(
             dark_scene.phases[0].objects[0].texture,
@@ -1855,37 +1848,35 @@ mod tests {
             light_scene.phases[0].objects.last().expect("row text").texture
         );
 
-        tree.update(&Provide::new(borderless, list), env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        let borderless_scene = render::render(&mut tree, env, &mut services).expect("borderless");
+        ui.update(&Provide::new(borderless, list), env);
+        let _ = ui.poll(env);
+        let borderless_scene = ui.render(env).expect("borderless");
         assert_eq!(borderless_scene.phases[0].objects.len(), dark_count - 1);
 
         // Subtree shadowing: inner Provide overrides outer Provide and prunes outer changes.
         let shadow_list = ListBox::single(items.clone(), Some(0));
-        let mut shadow_tree = Tree::new();
-        shadow_tree.update(
+        let mut shadow_ui = StandaloneUi::new();
+        shadow_ui.update(
             &Provide::new(
                 ControlPalette::dark(),
                 Provide::new(borderless, shadow_list.clone()),
             ),
             env,
-            &mut services,
         );
-        let _ = poll::poll(&mut shadow_tree, env, &mut services);
-        layout::layout(&mut shadow_tree, bounds, env, &mut services);
-        let shadow_1 = render::render(&mut shadow_tree, env, &mut services).expect("shadow 1");
+        let _ = shadow_ui.poll(env);
+        shadow_ui.layout(bounds, env);
+        let shadow_1 = shadow_ui.render(env).expect("shadow 1");
         assert_eq!(shadow_1.phases[0].objects.len(), dark_count - 1);
 
-        shadow_tree.update(
+        shadow_ui.update(
             &Provide::new(
                 ControlPalette::light(),
                 Provide::new(borderless, shadow_list),
             ),
             env,
-            &mut services,
         );
-        let _ = poll::poll(&mut shadow_tree, env, &mut services);
-        let shadow_2 = render::render(&mut shadow_tree, env, &mut services).expect("shadow 2");
+        let _ = shadow_ui.poll(env);
+        let shadow_2 = shadow_ui.render(env).expect("shadow 2");
         assert_eq!(
             shadow_1.phases[0].objects[0].texture,
             shadow_2.phases[0].objects[0].texture
@@ -1893,18 +1884,14 @@ mod tests {
 
         // Explicit .palette(&dark) ignores ancestor Provide switches (including row texts).
         let explicit = ListBox::single(items, Some(0)).palette(&ControlPalette::dark());
-        let mut exp_tree = Tree::new();
-        exp_tree.update(
-            &Provide::new(ControlPalette::dark(), explicit.clone()),
-            env,
-            &mut services,
-        );
-        let _ = poll::poll(&mut exp_tree, env, &mut services);
-        layout::layout(&mut exp_tree, bounds, env, &mut services);
-        let exp_dark = render::render(&mut exp_tree, env, &mut services).expect("exp dark");
-        exp_tree.update(&Provide::new(borderless, explicit), env, &mut services);
-        let _ = poll::poll(&mut exp_tree, env, &mut services);
-        let exp_light = render::render(&mut exp_tree, env, &mut services).expect("exp light");
+        let mut exp_ui = StandaloneUi::new();
+        exp_ui.update(&Provide::new(ControlPalette::dark(), explicit.clone()), env);
+        let _ = exp_ui.poll(env);
+        exp_ui.layout(bounds, env);
+        let exp_dark = exp_ui.render(env).expect("exp dark");
+        exp_ui.update(&Provide::new(borderless, explicit), env);
+        let _ = exp_ui.poll(env);
+        let exp_light = exp_ui.render(env).expect("exp light");
         assert_eq!(exp_light.phases[0].objects.len(), dark_count);
         assert_eq!(
             exp_dark.phases[0].objects[0].texture,

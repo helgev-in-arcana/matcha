@@ -451,14 +451,12 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use gpu_utils::gpu::{Gpu, GpuDescriptor};
+    use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::app::App;
     use matcha_better_tree::app::model::{Model, ModelContext};
     use matcha_better_tree::component::ComponentPod;
     use matcha_better_tree::env::FrameEnv;
     use matcha_better_tree::metrics::Bounds;
-    use matcha_better_tree::pass::{input, layout, poll, render};
-    use matcha_better_tree::services::Services;
-    use matcha_better_tree::tree::Tree;
     use matcha_better_tree::widget::{DeviceEvent, View};
     use matcha_better_tree_widgets::prelude::Empty;
     use matcha_window::adapter::Adapter;
@@ -504,15 +502,13 @@ mod tests {
                 let mut pod = ComponentPod::new(ShowcaseRoot::with_tab(tab));
                 let view = pod.view(ctx);
 
-                let mut services = Services::new();
-                let mut tree = Tree::new();
-                tree.update(&view, env, &mut services);
-                let _ = poll::poll(&mut tree, env, &mut services);
-                layout::layout(&mut tree, viewport, env, &mut services);
-                let _ = input::sync_input_state(&mut tree, env, &mut services);
+                let mut ui = StandaloneUi::new();
+                ui.update(&view, env);
+                let _ = ui.poll(env);
+                ui.layout(viewport, env);
+                let _ = ui.sync_input_state(env);
 
-                let scene = render::render(&mut tree, env, &mut services)
-                    .expect("showcase render pass succeeds");
+                let scene = ui.render(env).expect("showcase render pass succeeds");
 
                 assert!(
                     !scene.phases.is_empty(),

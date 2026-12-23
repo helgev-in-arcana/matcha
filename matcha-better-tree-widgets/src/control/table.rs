@@ -1462,10 +1462,8 @@ mod tests {
     use super::*;
     use std::sync::Mutex;
 
+    use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
-    use matcha_better_tree::pass::{input, layout, poll, render};
-    use matcha_better_tree::services::Services;
-    use matcha_better_tree::tree::Tree;
     use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
     use matcha_window::event::device_event::{
         Code, DeviceEventData, DeviceEventState, ElementState, Key, KeyInput, KeyboardState,
@@ -1503,36 +1501,33 @@ mod tests {
         ]
     }
 
-    fn setup_tree<V: View>(view: &V, bounds: Bounds) -> (Tree, Services, FrameEnv) {
+    fn setup_ui<V: View>(view: &V, bounds: Bounds) -> (StandaloneUi, FrameEnv) {
         let env = FrameEnv::default();
-        let mut services = Services::new();
-        let mut tree = Tree::new();
-        tree.update(view, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, bounds, env, &mut services);
-        let _ = input::sync_input_state(&mut tree, env, &mut services);
-        (tree, services, env)
+        let mut ui = StandaloneUi::new();
+        ui.update(view, env);
+        let _ = ui.poll(env);
+        ui.layout(bounds, env);
+        let _ = ui.sync_input_state(env);
+        (ui, env)
     }
 
     fn send_mouse(
         device: &mut DeviceEventState,
-        tree: &mut Tree,
+        ui: &mut StandaloneUi,
         ev_data: DeviceEventData,
         env: FrameEnv,
-        services: &mut Services,
     ) {
         let ev = device
             .process(DeviceEvent::stateless(ev_data))
             .expect("mouse event");
-        let _ = input::input(tree, &ev, env, services);
+        let _ = ui.input(&ev, env);
     }
 
     fn click_at(
         device: &mut DeviceEventState,
-        tree: &mut Tree,
+        ui: &mut StandaloneUi,
         pos: [f32; 2],
         env: FrameEnv,
-        services: &mut Services,
     ) {
         for ev_data in [
             DeviceEventData::MouseInput {
@@ -1560,7 +1555,7 @@ mod tests {
                 }),
             },
         ] {
-            send_mouse(device, tree, ev_data, env, services);
+            send_mouse(device, ui, ev_data, env);
         }
     }
 
@@ -1595,20 +1590,20 @@ mod tests {
         assert_eq!(View::label(&initial), Some("users-table"));
 
         let bounds = Bounds::xy(320.0, 140.0);
-        let (mut tree, mut services, env) = setup_tree(&initial, bounds);
+        let (mut ui, env) = setup_ui(&initial, bounds);
         let mut device = DeviceEventState::default();
 
         // Click sortable column 0 header -> (0, Ascending).
-        click_at(&mut device, &mut tree, [40.0, 16.0], env, &mut services);
+        click_at(&mut device, &mut ui, [40.0, 16.0], env);
         assert_eq!(
             *sorts.lock().expect("lock"),
             vec![(0, SortDirection::Ascending)]
         );
 
         // Update controlled sort to (0, Ascending), click col 0 again -> (0, Descending).
-        tree.update(&make(Some((0, SortDirection::Ascending))), env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        click_at(&mut device, &mut tree, [40.0, 16.0], env, &mut services);
+        ui.update(&make(Some((0, SortDirection::Ascending))), env);
+        let _ = ui.poll(env);
+        click_at(&mut device, &mut ui, [40.0, 16.0], env);
         assert_eq!(
             *sorts.lock().expect("lock"),
             vec![
@@ -1618,9 +1613,9 @@ mod tests {
         );
 
         // Update controlled sort to (0, Descending), click col 1 -> switches to (1, Ascending).
-        tree.update(&make(Some((0, SortDirection::Descending))), env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        click_at(&mut device, &mut tree, [160.0, 16.0], env, &mut services);
+        ui.update(&make(Some((0, SortDirection::Descending))), env);
+        let _ = ui.poll(env);
+        click_at(&mut device, &mut ui, [160.0, 16.0], env);
         assert_eq!(
             *sorts.lock().expect("lock"),
             vec![
@@ -1631,7 +1626,7 @@ mod tests {
         );
 
         // Click non-sortable column 2 -> no event emitted.
-        click_at(&mut device, &mut tree, [260.0, 16.0], env, &mut services);
+        click_at(&mut device, &mut ui, [260.0, 16.0], env);
         assert_eq!(sorts.lock().expect("lock").len(), 3);
     }
 
@@ -1643,14 +1638,14 @@ mod tests {
             .on_column_resize(move |col, w| resized_c.lock().expect("lock").push((col, w)));
 
         let bounds = Bounds::xy(400.0, 140.0);
-        let (mut tree, mut services, env) = setup_tree(&view, bounds);
+        let (mut ui, env) = setup_ui(&view, bounds);
         let mut device = DeviceEventState::default();
 
         // Column 0 starts at x = 1.0 (border=1.0), width = 120.0 -> right edge at x = 121.0.
         // Move onto resize handle and verify ResizeHorizontal cursor.
         send_mouse(
             &mut device,
-            &mut tree,
+            &mut ui,
             DeviceEventData::MouseInput {
                 dragging_from_primary: None,
                 dragging_from_secondary: None,
@@ -1660,12 +1655,11 @@ mod tests {
                 }),
             },
             env,
-            &mut services,
         );
-        assert_eq!(services.cursor_icon(), CursorIcon::ResizeHorizontal);
+        assert_eq!(ui.cursor_icon(), CursorIcon::ResizeHorizontal);
         send_mouse(
             &mut device,
-            &mut tree,
+            &mut ui,
             DeviceEventData::MouseInput {
                 dragging_from_primary: None,
                 dragging_from_secondary: None,
@@ -1676,14 +1670,13 @@ mod tests {
                 }),
             },
             env,
-            &mut services,
         );
-        assert_eq!(services.cursor_icon(), CursorIcon::ResizeHorizontal);
+        assert_eq!(ui.cursor_icon(), CursorIcon::ResizeHorizontal);
 
         // Drag right by +40px -> width 160.0.
         send_mouse(
             &mut device,
-            &mut tree,
+            &mut ui,
             DeviceEventData::MouseInput {
                 dragging_from_primary: None,
                 dragging_from_secondary: None,
@@ -1693,13 +1686,12 @@ mod tests {
                 }),
             },
             env,
-            &mut services,
         );
 
         // Drag far left -> clamps to min_width 60.0.
         send_mouse(
             &mut device,
-            &mut tree,
+            &mut ui,
             DeviceEventData::MouseInput {
                 dragging_from_primary: None,
                 dragging_from_secondary: None,
@@ -1709,13 +1701,12 @@ mod tests {
                 }),
             },
             env,
-            &mut services,
         );
 
         // Release.
         send_mouse(
             &mut device,
-            &mut tree,
+            &mut ui,
             DeviceEventData::MouseInput {
                 dragging_from_primary: None,
                 dragging_from_secondary: None,
@@ -1726,7 +1717,6 @@ mod tests {
                 }),
             },
             env,
-            &mut services,
         );
 
         let log = resized.lock().expect("lock").clone();
@@ -1737,10 +1727,10 @@ mod tests {
         assert!((log[1].1 - 60.0).abs() < 1e-3);
 
         // Uncontrolled local width persists across rebuild with same declared column widths.
-        tree.update(&view, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, bounds, env, &mut services);
-        let scene = render::render(&mut tree, env, &mut services).expect("render resized table");
+        ui.update(&view, env);
+        let _ = ui.poll(env);
+        ui.layout(bounds, env);
+        let scene = ui.render(env).expect("render resized table");
         assert!(!scene.phases[0].objects.is_empty());
     }
 
@@ -1765,58 +1755,58 @@ mod tests {
         };
 
         let bounds = Bounds::xy(320.0, 140.0);
-        let (mut tree, mut services, env) = setup_tree(&make(None), bounds);
+        let (mut ui, env) = setup_ui(&make(None), bounds);
         let mut device = DeviceEventState::default();
 
         // Click row 1 (border=1, header=34 -> row 0: [35,67), row 1: [67,99)).
-        click_at(&mut device, &mut tree, [50.0, 80.0], env, &mut services);
+        click_at(&mut device, &mut ui, [50.0, 80.0], env);
         assert_eq!(*selected_log.lock().expect("lock"), vec![1]);
 
         // Focus table via Tab and update controlled selection to row 1.
-        tree.update(&make(Some(1)), env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
+        ui.update(&make(Some(1)), env);
+        let _ = ui.poll(env);
         let tab = key_event(Key::Named(NamedKey::Tab), ElementState::Pressed(1), Modifiers::empty());
-        let _ = input::input(&mut tree, &tab, env, &mut services);
+        let _ = ui.input(&tab, env);
         parent_keys.lock().expect("lock").clear();
 
         // ArrowDown -> row 2 (consumed, parent KeyArea does NOT see it).
         let down = key_event(Key::Named(NamedKey::ArrowDown), ElementState::Pressed(1), Modifiers::empty());
-        let eff_down = input::input(&mut tree, &down, env, &mut services);
+        let eff_down = ui.input(&down, env);
         assert_eq!(eff_down.propagation, Propagation::Stop);
         assert_eq!(*selected_log.lock().expect("lock"), vec![1, 2]);
         assert!(parent_keys.lock().expect("lock").is_empty());
 
         // Home -> row 0.
-        tree.update(&make(Some(2)), env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
+        ui.update(&make(Some(2)), env);
+        let _ = ui.poll(env);
         let home = key_event(Key::Named(NamedKey::Home), ElementState::Pressed(1), Modifiers::empty());
-        let _ = input::input(&mut tree, &home, env, &mut services);
+        let _ = ui.input(&home, env);
         assert_eq!(*selected_log.lock().expect("lock"), vec![1, 2, 0]);
 
         // End -> row 2.
-        tree.update(&make(Some(0)), env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
+        ui.update(&make(Some(0)), env);
+        let _ = ui.poll(env);
         let end = key_event(Key::Named(NamedKey::End), ElementState::Pressed(1), Modifiers::empty());
-        let _ = input::input(&mut tree, &end, env, &mut services);
+        let _ = ui.input(&end, env);
         assert_eq!(*selected_log.lock().expect("lock"), vec![1, 2, 0, 2]);
 
         // ArrowUp -> row 1.
-        tree.update(&make(Some(2)), env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
+        ui.update(&make(Some(2)), env);
+        let _ = ui.poll(env);
         let up = key_event(Key::Named(NamedKey::ArrowUp), ElementState::Pressed(1), Modifiers::empty());
-        let _ = input::input(&mut tree, &up, env, &mut services);
+        let _ = ui.input(&up, env);
         assert_eq!(*selected_log.lock().expect("lock"), vec![1, 2, 0, 2, 1]);
 
         // Modifier guard: Alt+Home and Ctrl+ArrowDown must propagate to parent KeyArea without changing selection.
         let prev_sel_len = selected_log.lock().expect("lock").len();
         let alt_home = key_event(Key::Named(NamedKey::Home), ElementState::Pressed(1), Modifiers::ALT);
-        let _ = input::input(&mut tree, &alt_home, env, &mut services);
+        let _ = ui.input(&alt_home, env);
         let ctrl_down = key_event(
             Key::Named(NamedKey::ArrowDown),
             ElementState::Pressed(1),
             Modifiers::CONTROL,
         );
-        let _ = input::input(&mut tree, &ctrl_down, env, &mut services);
+        let _ = ui.input(&ctrl_down, env);
 
         assert_eq!(selected_log.lock().expect("lock").len(), prev_sel_len);
         assert_eq!(
@@ -1907,7 +1897,7 @@ mod tests {
             constraints: Constraints::new([0.0, 400.0], [0.0, 200.0], [0.0, 0.0]),
             out: Arc::clone(&out),
         };
-        let (_tree, _services, _env) = setup_tree(&probe, Bounds::xy(400.0, 200.0));
+        let (_ui, _env) = setup_ui(&probe, Bounds::xy(400.0, 200.0));
 
         let measured = out.lock().expect("lock").expect("measured table");
         assert!((measured.min.y - expected_h).abs() < 1e-3);
@@ -1920,7 +1910,6 @@ mod tests {
         use matcha_better_tree::provide::Provide;
 
         let env = FrameEnv::default();
-        let mut services = Services::new();
         let bounds = Bounds::xy(360.0, 140.0);
         let rows = vec![
             TableRow::with_id(1, vec!["Alpha".into(), "Active".into(), "10".into()]),
@@ -1931,16 +1920,16 @@ mod tests {
         gridless.border = Color::TRANSPARENT;
 
         let table = Table::new(sample_columns(), rows.clone()).selected_row(Some(0));
-        let mut tree = Tree::new();
-        tree.update(&Provide::new(ControlPalette::dark(), table.clone()), env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, bounds, env, &mut services);
-        let dark_scene = render::render(&mut tree, env, &mut services).expect("dark");
+        let mut ui = StandaloneUi::new();
+        ui.update(&Provide::new(ControlPalette::dark(), table.clone()), env);
+        let _ = ui.poll(env);
+        ui.layout(bounds, env);
+        let dark_scene = ui.render(env).expect("dark");
         let dark_count = dark_scene.phases[0].objects.len();
 
-        tree.update(&Provide::new(ControlPalette::light(), table.clone()), env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        let light_scene = render::render(&mut tree, env, &mut services).expect("light");
+        ui.update(&Provide::new(ControlPalette::light(), table.clone()), env);
+        let _ = ui.poll(env);
+        let light_scene = ui.render(env).expect("light");
         assert_ne!(
             dark_scene.phases[0].objects[0].texture,
             light_scene.phases[0].objects[0].texture
@@ -1950,37 +1939,35 @@ mod tests {
             light_scene.phases[0].objects[1].texture
         );
 
-        tree.update(&Provide::new(gridless, table), env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        let gridless_scene = render::render(&mut tree, env, &mut services).expect("gridless");
+        ui.update(&Provide::new(gridless, table), env);
+        let _ = ui.poll(env);
+        let gridless_scene = ui.render(env).expect("gridless");
         assert!(gridless_scene.phases[0].objects.len() < dark_count);
 
         // Subtree shadowing: inner Provide overrides outer Provide and prunes outer changes.
         let shadow_table = Table::new(sample_columns(), rows.clone()).selected_row(Some(0));
-        let mut shadow_tree = Tree::new();
-        shadow_tree.update(
+        let mut shadow_ui = StandaloneUi::new();
+        shadow_ui.update(
             &Provide::new(
                 ControlPalette::dark(),
                 Provide::new(gridless, shadow_table.clone()),
             ),
             env,
-            &mut services,
         );
-        let _ = poll::poll(&mut shadow_tree, env, &mut services);
-        layout::layout(&mut shadow_tree, bounds, env, &mut services);
-        let shadow_1 = render::render(&mut shadow_tree, env, &mut services).expect("shadow 1");
+        let _ = shadow_ui.poll(env);
+        shadow_ui.layout(bounds, env);
+        let shadow_1 = shadow_ui.render(env).expect("shadow 1");
         assert!(shadow_1.phases[0].objects.len() < dark_count);
 
-        shadow_tree.update(
+        shadow_ui.update(
             &Provide::new(
                 ControlPalette::light(),
                 Provide::new(gridless, shadow_table),
             ),
             env,
-            &mut services,
         );
-        let _ = poll::poll(&mut shadow_tree, env, &mut services);
-        let shadow_2 = render::render(&mut shadow_tree, env, &mut services).expect("shadow 2");
+        let _ = shadow_ui.poll(env);
+        let shadow_2 = shadow_ui.render(env).expect("shadow 2");
         assert_eq!(
             shadow_1.phases[0].objects[0].texture,
             shadow_2.phases[0].objects[0].texture
@@ -1990,18 +1977,14 @@ mod tests {
         let explicit = Table::new(sample_columns(), rows)
             .selected_row(Some(0))
             .palette(&ControlPalette::dark());
-        let mut exp_tree = Tree::new();
-        exp_tree.update(
-            &Provide::new(ControlPalette::dark(), explicit.clone()),
-            env,
-            &mut services,
-        );
-        let _ = poll::poll(&mut exp_tree, env, &mut services);
-        layout::layout(&mut exp_tree, bounds, env, &mut services);
-        let exp_dark = render::render(&mut exp_tree, env, &mut services).expect("exp dark");
-        exp_tree.update(&Provide::new(gridless, explicit), env, &mut services);
-        let _ = poll::poll(&mut exp_tree, env, &mut services);
-        let exp_light = render::render(&mut exp_tree, env, &mut services).expect("exp light");
+        let mut exp_ui = StandaloneUi::new();
+        exp_ui.update(&Provide::new(ControlPalette::dark(), explicit.clone()), env);
+        let _ = exp_ui.poll(env);
+        exp_ui.layout(bounds, env);
+        let exp_dark = exp_ui.render(env).expect("exp dark");
+        exp_ui.update(&Provide::new(gridless, explicit), env);
+        let _ = exp_ui.poll(env);
+        let exp_light = exp_ui.render(env).expect("exp light");
         assert_eq!(exp_light.phases[0].objects.len(), dark_count);
         assert_eq!(
             exp_dark.phases[0].objects[0].texture,

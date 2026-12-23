@@ -8,12 +8,10 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
+use matcha_better_tree::StandaloneUi;
 use matcha_better_tree::context::{BuildContext, Context};
 use matcha_better_tree::env::FrameEnv;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
-use matcha_better_tree::pass::{input, layout, poll, render};
-use matcha_better_tree::services::Services;
-use matcha_better_tree::tree::Tree;
 use matcha_better_tree::tree::reconcile::DeclContext;
 use matcha_better_tree::widget::{
     Children, DeviceEvent, Dirty, Draw, HitPolicy, InputEffect, LayoutEffect, MeasureChildren,
@@ -57,24 +55,20 @@ fn engine_with_noto_sans_jp() -> TextEngine {
     }
 }
 
-fn services_with_noto_sans_jp() -> Services {
-    let mut services = Services::new();
-    services.insert_resource(engine_with_noto_sans_jp());
-    services
+fn ui_with_noto_sans_jp() -> StandaloneUi {
+    let mut ui = StandaloneUi::new();
+    ui.resources_mut()
+        .insert_resource(engine_with_noto_sans_jp());
+    ui
 }
 
-fn build_and_render_with_services(
-    view: &impl View,
-    bounds: Bounds,
-    services: &mut Services,
-) -> (Tree, Scene) {
+fn build_and_render(view: &impl View, bounds: Bounds, ui: &mut StandaloneUi) -> Scene {
     let env = FrameEnv::default();
-    let mut tree = Tree::new();
-    tree.update(view, env, services);
-    let _ = poll::poll(&mut tree, env, services);
-    layout::layout(&mut tree, bounds, env, services);
-    let scene = render::render(&mut tree, env, services).expect("render pass succeeds");
-    (tree, scene)
+    ui.clear();
+    ui.update(view, env);
+    let _ = ui.poll(env);
+    ui.layout(bounds, env);
+    ui.render(env).expect("render pass succeeds")
 }
 
 fn create_noop_device_and_queue() -> (wgpu::Device, wgpu::Queue) {
@@ -248,7 +242,7 @@ impl<V: View> Widget for MeasureProbeWidget<V> {
     }
 }
 
-fn measure_view(view: impl View, constraints: Constraints, services: &mut Services) -> Measured {
+fn measure_view(view: impl View, constraints: Constraints, ui: &mut StandaloneUi) -> Measured {
     let recorded = Arc::new(Mutex::new(Vec::new()));
     let probe = MeasureProbe {
         constraints,
@@ -256,10 +250,10 @@ fn measure_view(view: impl View, constraints: Constraints, services: &mut Servic
         child: view,
     };
     let env = FrameEnv::default();
-    let mut tree = Tree::new();
-    tree.update(&probe, env, services);
-    let _ = poll::poll(&mut tree, env, services);
-    layout::layout(&mut tree, Bounds::xy(300.0, 300.0), env, services);
+    ui.clear();
+    ui.update(&probe, env);
+    let _ = ui.poll(env);
+    ui.layout(Bounds::xy(300.0, 300.0), env);
     let guard = recorded.lock().expect("measured lock");
     *guard.last().expect("measured must be recorded")
 }
@@ -350,12 +344,7 @@ impl Widget for ClickTarget {
     }
 }
 
-fn dispatch_click(
-    tree: &mut Tree,
-    position: [f32; 2],
-    env: FrameEnv,
-    services: &mut Services,
-) {
+fn dispatch_click(ui: &mut StandaloneUi, position: [f32; 2], env: FrameEnv) {
     let mut device = DeviceEventState::default();
     let moved = device
         .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
@@ -365,7 +354,7 @@ fn dispatch_click(
             event: Some(MouseInput::Moved { position }),
         }))
         .expect("move event");
-    let _ = input::input(tree, &moved, env, services);
+    let _ = ui.input(&moved, env);
 
     let pressed = device
         .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
@@ -378,7 +367,7 @@ fn dispatch_click(
             }),
         }))
         .expect("press event");
-    let _ = input::input(tree, &pressed, env, services);
+    let _ = ui.input(&pressed, env);
 
     let released = device
         .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
@@ -391,7 +380,7 @@ fn dispatch_click(
             }),
         }))
         .expect("release event");
-    let _ = input::input(tree, &released, env, services);
+    let _ = ui.input(&released, env);
 }
 
 #[test]
@@ -500,8 +489,8 @@ fn noop_plain_renderer_renders_plain_cjk_rich_ellipsis_and_composed_text_in_both
                 .child(tuple_graphic),
         );
 
-    let mut services = services_with_noto_sans_jp();
-    let (_tree, scene) = build_and_render_with_services(&root, Bounds::xy(320.0, 320.0), &mut services);
+    let mut ui = ui_with_noto_sans_jp();
+    let scene = build_and_render(&root, Bounds::xy(320.0, 320.0), &mut ui);
 
     // 4 standalone Text objects + Surface (ShapeStyle + TextVisual + child Text) + tuple Graphic (ShapeStyle + TextVisual) = 9 objects.
     assert!(
@@ -562,7 +551,7 @@ fn noop_plain_renderer_renders_plain_cjk_rich_ellipsis_and_composed_text_in_both
 
 #[test]
 fn pure_measured_contract_and_layout_column_row_wrapping_integration() {
-    let mut services = services_with_noto_sans_jp();
+    let mut ui = ui_with_noto_sans_jp();
     let sample = "Matcha layout containers negotiate widths cleanly with wrapping text";
     let narrow_constraints =
         Constraints::new([0.0, 110.0], [0.0, Constraints::UNBOUNDED], [0.0, 0.0]);
@@ -574,7 +563,7 @@ fn pure_measured_contract_and_layout_column_row_wrapping_integration() {
             .wrap(TextWrap::NoWrap)
             .ellipsis(false),
         narrow_constraints,
-        &mut services,
+        &mut ui,
     );
     let nowrap_with_ellipsis = measure_view(
         Text::new(sample)
@@ -582,7 +571,7 @@ fn pure_measured_contract_and_layout_column_row_wrapping_integration() {
             .wrap(TextWrap::NoWrap)
             .ellipsis(true),
         narrow_constraints,
-        &mut services,
+        &mut ui,
     );
     assert_eq!(nowrap_no_ellipsis, nowrap_with_ellipsis);
     assert_eq!(nowrap_no_ellipsis.min, nowrap_no_ellipsis.preferred);
@@ -596,7 +585,7 @@ fn pure_measured_contract_and_layout_column_row_wrapping_integration() {
             .wrap(TextWrap::Wrap)
             .ellipsis(false),
         narrow_constraints,
-        &mut services,
+        &mut ui,
     );
     let wrap_with_ellipsis = measure_view(
         Text::new(sample)
@@ -604,7 +593,7 @@ fn pure_measured_contract_and_layout_column_row_wrapping_integration() {
             .wrap(TextWrap::Wrap)
             .ellipsis(true),
         narrow_constraints,
-        &mut services,
+        &mut ui,
     );
     assert_eq!(wrap_no_ellipsis, wrap_with_ellipsis);
     assert!(wrap_no_ellipsis.min.x <= wrap_no_ellipsis.preferred.x);
@@ -626,8 +615,8 @@ fn pure_measured_contract_and_layout_column_row_wrapping_integration() {
             .font_size(16.0),
     });
 
-    let _ = build_and_render_with_services(&narrow_col, Bounds::xy(100.0, 400.0), &mut services);
-    let _ = build_and_render_with_services(&wide_col, Bounds::xy(600.0, 400.0), &mut services);
+    let _ = build_and_render(&narrow_col, Bounds::xy(100.0, 400.0), &mut ui);
+    let _ = build_and_render(&wide_col, Bounds::xy(600.0, 400.0), &mut ui);
 
     let narrow_b = *narrow_bounds.lock().expect("narrow lock").last().expect("narrow bounds");
     let wide_b = *wide_bounds.lock().expect("wide lock").last().expect("wide bounds");
@@ -658,7 +647,7 @@ fn pure_measured_contract_and_layout_column_row_wrapping_integration() {
                 align: None,
             },
         );
-    let _ = build_and_render_with_services(&layout_row, Bounds::xy(180.0, 200.0), &mut services);
+    let _ = build_and_render(&layout_row, Bounds::xy(180.0, 200.0), &mut ui);
     let text_b = *row_text_bounds.lock().expect("row lock").last().expect("row text bounds");
     assert!(
         (text_b.x - 120.0).abs() <= 1.0,
@@ -686,8 +675,8 @@ fn empty_whitespace_zero_opacity_and_zero_bounds_emit_zero_objects_and_masks() {
     ];
 
     for (view, bounds) in cases {
-        let mut services = services_with_noto_sans_jp();
-        let (_tree, scene) = build_and_render_with_services(&view, bounds, &mut services);
+        let mut ui = ui_with_noto_sans_jp();
+        let scene = build_and_render(&view, bounds, &mut ui);
         let total_objects: usize = scene.phases.iter().map(|p| p.objects.len()).sum();
         assert_eq!(total_objects, 0, "expected 0 scene objects for {view:?} in {bounds:?}");
         assert!(
@@ -699,14 +688,13 @@ fn empty_whitespace_zero_opacity_and_zero_bounds_emit_zero_objects_and_masks() {
 
 #[test]
 fn text_is_unclipped_by_default_and_clip_rect_adds_mask_orthogonally() {
-    let mut services = services_with_noto_sans_jp();
+    let mut ui = ui_with_noto_sans_jp();
     let overflowing = Text::new("This long non-wrapping line overflows a tiny 30px box")
         .font_size(18.0)
         .wrap(TextWrap::NoWrap);
 
     let unclipped = SizedBox::fixed(30.0, 20.0, overflowing.clone());
-    let (_tree, unclipped_scene) =
-        build_and_render_with_services(&unclipped, Bounds::xy(200.0, 100.0), &mut services);
+    let unclipped_scene = build_and_render(&unclipped, Bounds::xy(200.0, 100.0), &mut ui);
     assert_eq!(unclipped_scene.phases[0].objects.len(), 1);
     assert!(
         unclipped_scene.pixel_masks.is_empty(),
@@ -715,8 +703,7 @@ fn text_is_unclipped_by_default_and_clip_rect_adds_mask_orthogonally() {
     assert!(unclipped_scene.phases[0].objects[0].mask.is_none());
 
     let clipped = SizedBox::fixed(30.0, 20.0, Clip::rect(overflowing));
-    let (_tree, clipped_scene) =
-        build_and_render_with_services(&clipped, Bounds::xy(200.0, 100.0), &mut services);
+    let clipped_scene = build_and_render(&clipped, Bounds::xy(200.0, 100.0), &mut ui);
     assert_eq!(clipped_scene.phases[0].objects.len(), 1);
     assert_eq!(
         clipped_scene.pixel_masks.len(),
@@ -734,18 +721,17 @@ fn font_registration_and_font_generation_invalidation_updates_retained_text_widg
     let engine = TextEngine::empty();
     assert_eq!(engine.font_generation(), 0);
 
-    let mut services = Services::new();
-    services.insert_resource(engine);
+    let mut ui = StandaloneUi::new();
+    ui.resources_mut().insert_resource(engine);
 
     let env = FrameEnv::default();
-    let mut tree = Tree::new();
     let view = Text::new("日本語とLatin").font_size(18.0);
 
     // Before any font is registered, the widget still updates/layouts/renders without panicking.
-    tree.update(&view, env, &mut services);
-    let _ = poll::poll(&mut tree, env, &mut services);
-    layout::layout(&mut tree, Bounds::xy(240.0, 60.0), env, &mut services);
-    let scene_before = render::render(&mut tree, env, &mut services).expect("render before font");
+    ui.update(&view, env);
+    let _ = ui.poll(env);
+    ui.layout(Bounds::xy(240.0, 60.0), env);
+    let scene_before = ui.render(env).expect("render before font");
     assert_eq!(
         scene_before.phases[0].objects.len(),
         0,
@@ -756,7 +742,8 @@ fn font_registration_and_font_generation_invalidation_updates_retained_text_widg
     let Some(font_bytes) = load_noto_sans_jp_bytes() else {
         return;
     };
-    let shared_engine = services
+    let shared_engine = ui
+        .resources()
         .resource::<TextEngine>()
         .expect("TextEngine resource must exist");
     let faces = shared_engine.register_font_bytes(font_bytes);
@@ -766,13 +753,13 @@ fn font_registration_and_font_generation_invalidation_updates_retained_text_widg
     assert_eq!(shared_engine.font_generation(), 2);
 
     // Next frame (`poll -> layout -> render`) on the SAME retained widget invalidates via font_generation.
-    let summary = poll::poll(&mut tree, env, &mut services);
+    let summary = ui.poll(env);
     assert!(
         summary.dirty.contains(Dirty::LAYOUT) && summary.dirty.contains(Dirty::RENDER),
         "poll must detect font_generation change and mark LAYOUT | RENDER dirty"
     );
-    layout::layout(&mut tree, Bounds::xy(240.0, 60.0), env, &mut services);
-    let scene_after = render::render(&mut tree, env, &mut services).expect("render after font");
+    ui.layout(Bounds::xy(240.0, 60.0), env);
+    let scene_after = ui.render(env).expect("render after font");
     assert_eq!(
         scene_after.phases[0].objects.len(),
         1,
@@ -782,11 +769,10 @@ fn font_registration_and_font_generation_invalidation_updates_retained_text_widg
     // Also verify update(&same_view) detects subsequent font_generation bumps cleanly.
     assert!(shared_engine.set_generic_family(GenericFamily::SystemUi, "Noto Sans JP"));
     assert_eq!(shared_engine.font_generation(), 3);
-    tree.update(&view, env, &mut services);
-    let _ = poll::poll(&mut tree, env, &mut services);
-    layout::layout(&mut tree, Bounds::xy(240.0, 60.0), env, &mut services);
-    let scene_after_update =
-        render::render(&mut tree, env, &mut services).expect("render after second font bump");
+    ui.update(&view, env);
+    let _ = ui.poll(env);
+    ui.layout(Bounds::xy(240.0, 60.0), env);
+    let scene_after_update = ui.render(env).expect("render after second font bump");
     assert_eq!(scene_after_update.phases[0].objects.len(), 1);
 }
 
@@ -885,7 +871,7 @@ fn ieee754_edge_cases_default_color_and_passthrough_hit_policy() {
     assert_eq!(TextStyle::new().text_color(), Color::BLACK);
     assert_eq!(TextVisual::new("abc").text_style().text_color(), Color::BLACK);
 
-    let mut services = services_with_noto_sans_jp();
+    let mut ui = ui_with_noto_sans_jp();
 
     // Malformed IEEE 754 inputs never panic and sanitize cleanly.
     let weird = Text::new("日本語 Edge Case!")
@@ -902,12 +888,11 @@ fn ieee754_edge_cases_default_color_and_passthrough_hit_policy() {
     let measured = measure_view(
         weird.clone(),
         Constraints::new([f32::NAN, f32::INFINITY], [-5.0, f32::NAN], [0.0, 0.0]),
-        &mut services,
+        &mut ui,
     );
     assert!(measured.preferred.x.is_finite() && measured.preferred.y.is_finite());
 
-    let (_tree, scene) =
-        build_and_render_with_services(&weird, Bounds::xy(100.0, 40.0), &mut services);
+    let scene = build_and_render(&weird, Bounds::xy(100.0, 40.0), &mut ui);
     assert_eq!(
         scene.phases[0].objects.len(),
         0,
@@ -920,8 +905,7 @@ fn ieee754_edge_cases_default_color_and_passthrough_hit_policy() {
         24.0,
         Text::new("日本語の長い文章").font_size(16.0).ellipsis(true).max_lines(1),
     );
-    let (_tree, tiny_scene) =
-        build_and_render_with_services(&tiny_ellipsis, Bounds::xy(100.0, 100.0), &mut services);
+    let tiny_scene = build_and_render(&tiny_ellipsis, Bounds::xy(100.0, 100.0), &mut ui);
     assert_eq!(tiny_scene.phases[0].objects.len(), 1);
 
     // HitPolicy::PASSTHROUGH: Text overlaid on top of ClickTarget must not block clicks.
@@ -934,9 +918,8 @@ fn ieee754_edge_cases_default_color_and_passthrough_hit_policy() {
         .child(Text::new("Click through me").font_size(16.0));
 
     let env = FrameEnv::default();
-    let (mut tree, _scene) =
-        build_and_render_with_services(&overlay, Bounds::xy(120.0, 40.0), &mut services);
-    dispatch_click(&mut tree, [20.0, 15.0], env, &mut services);
+    let _scene = build_and_render(&overlay, Bounds::xy(120.0, 40.0), &mut ui);
+    dispatch_click(&mut ui, [20.0, 15.0], env);
     assert_eq!(
         clicks.load(Ordering::Relaxed),
         1,
@@ -983,17 +966,17 @@ fn crlf_nowrap_align_justify_max_lines_and_engine_swap_regressions() {
     assert!(moved_down.index() <= 2, "move_cursor_down must not enter hidden line B");
 
     // 3. Justify must NOT mutate Measured::max.x across wrap hints.
-    let mut services = services_with_noto_sans_jp();
+    let mut ui = ui_with_noto_sans_jp();
     let para = "alpha beta gamma delta epsilon zeta eta theta";
     let m_start = measure_view(
         Text::new(para).font_size(16.0).align(TextAlign::Start),
         Constraints::new([0.0, 120.0], [0.0, Constraints::UNBOUNDED], [0.0, 0.0]),
-        &mut services,
+        &mut ui,
     );
     let m_justify = measure_view(
         Text::new(para).font_size(16.0).align(TextAlign::Justify),
         Constraints::new([0.0, 120.0], [0.0, Constraints::UNBOUNDED], [0.0, 0.0]),
-        &mut services,
+        &mut ui,
     );
     assert!(
         (m_start.max.x - m_justify.max.x).abs() < 1e-3,
@@ -1003,21 +986,21 @@ fn crlf_nowrap_align_justify_max_lines_and_engine_swap_regressions() {
     );
 
     // 4. NoWrap with TextAlign::End must shift the painted quad right inside wide bounds.
-    let (_t1, scene_start) = build_and_render_with_services(
+    let scene_start = build_and_render(
         &Text::new("OK")
             .font_size(16.0)
             .wrap(TextWrap::NoWrap)
             .align(TextAlign::Start),
         Bounds::xy(200.0, 40.0),
-        &mut services,
+        &mut ui,
     );
-    let (_t2, scene_end) = build_and_render_with_services(
+    let scene_end = build_and_render(
         &Text::new("OK")
             .font_size(16.0)
             .wrap(TextWrap::NoWrap)
             .align(TextAlign::End),
         Bounds::xy(200.0, 40.0),
-        &mut services,
+        &mut ui,
     );
     let start_x = scene_start.phases[0].objects[0].transform[(0, 3)];
     let end_x = scene_end.phases[0].objects[0].transform[(0, 3)];
@@ -1034,32 +1017,32 @@ fn crlf_nowrap_align_justify_max_lines_and_engine_swap_regressions() {
             .underline(true)
             .wrap(TextWrap::NoWrap),
     );
-    let (_t3, space_scene) =
-        build_and_render_with_services(&underlined_spaces, Bounds::xy(120.0, 40.0), &mut services);
+    let space_scene = build_and_render(&underlined_spaces, Bounds::xy(120.0, 40.0), &mut ui);
     assert_eq!(
         space_scene.phases[0].objects.len(),
         1,
         "underlined spaces must receive positive width and emit paint"
     );
 
-    // 6. Replacing TextEngine via Services::insert_resource (even generation 0 -> generation 0)
+    // 6. Replacing TextEngine via ui.resources_mut().insert_resource (even generation 0 -> generation 0)
     //    must invalidate retained Text widget caches.
     let env = FrameEnv::default();
-    let mut swap_services = Services::new();
-    swap_services.insert_resource(TextEngine::empty());
-    let mut tree = Tree::new();
+    let mut swap_ui = StandaloneUi::new();
+    swap_ui.resources_mut().insert_resource(TextEngine::empty());
     let view = Text::new("Hello").font_size(16.0);
-    tree.update(&view, env, &mut swap_services);
-    let _ = poll::poll(&mut tree, env, &mut swap_services);
-    layout::layout(&mut tree, Bounds::xy(120.0, 40.0), env, &mut swap_services);
-    let s_empty = render::render(&mut tree, env, &mut swap_services).expect("render empty");
+    swap_ui.update(&view, env);
+    let _ = swap_ui.poll(env);
+    swap_ui.layout(Bounds::xy(120.0, 40.0), env);
+    let s_empty = swap_ui.render(env).expect("render empty");
     assert_eq!(s_empty.phases[0].objects.len(), 0);
 
     // Insert a brand-new engine (generation 0 with system fonts, or Noto if available).
-    swap_services.insert_resource(engine_with_noto_sans_jp());
-    let _ = poll::poll(&mut tree, env, &mut swap_services);
-    layout::layout(&mut tree, Bounds::xy(120.0, 40.0), env, &mut swap_services);
-    let s_loaded = render::render(&mut tree, env, &mut swap_services).expect("render loaded");
+    swap_ui
+        .resources_mut()
+        .insert_resource(engine_with_noto_sans_jp());
+    let _ = swap_ui.poll(env);
+    swap_ui.layout(Bounds::xy(120.0, 40.0), env);
+    let s_loaded = swap_ui.render(env).expect("render loaded");
     assert_eq!(
         s_loaded.phases[0].objects.len(),
         1,

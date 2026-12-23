@@ -2,10 +2,13 @@
 
 use std::any::TypeId;
 
+use nalgebra::Matrix4;
+use render_interface::{MeshSource, TextureSource};
+
 use crate::env::{EnvMask, GeometryEnvironment, PositionBits, ReadDeps};
 use crate::metrics::{Bounds, Constraints, Measured};
 use crate::widget::LayoutEffect;
-use crate::widget::draw::Draw;
+use crate::widget::draw::{Draw, Mask};
 use crate::widget::lifecycle::Dirty;
 
 bitflags::bitflags! {
@@ -43,8 +46,45 @@ impl<T: PartialEq> GeometryInputs<T> {
     }
 }
 
+/// Retain only the colors and masks a widget returned. An empty draw still
+/// has cache dependencies, but needs no heap storage for drawing data.
+pub struct CompactDraw {
+    pub color: Box<[CompactPaint]>,
+    pub mask: Option<Box<Mask>>,
+}
+
+pub struct CompactPaint {
+    pub mesh: MeshSource,
+    pub texture: TextureSource,
+    pub transform: Matrix4<f32>,
+    pub opacity: f32,
+    pub mask: Option<Box<Mask>>,
+    pub reads_backdrop: bool,
+}
+
+impl From<Draw> for CompactDraw {
+    fn from(draw: Draw) -> Self {
+        // Reserve the final length so a short color list needs no shrink on boxing.
+        let mut color = Vec::with_capacity(draw.color.len());
+        for paint in draw.color {
+            color.push(CompactPaint {
+                mesh: paint.mesh,
+                texture: paint.texture,
+                transform: paint.transform,
+                opacity: paint.opacity,
+                mask: paint.mask.map(Box::new),
+                reads_backdrop: paint.reads_backdrop,
+            });
+        }
+        Self {
+            color: color.into_boxed_slice(),
+            mask: draw.mask.map(Box::new),
+        }
+    }
+}
+
 struct CachedRender {
-    draw: Draw,
+    draw: CompactDraw,
     reads: ReadDeps,
 }
 
@@ -120,7 +160,7 @@ impl NodeCaches {
         &mut self,
         anchor_bits: Option<PositionBits>,
         render: impl FnOnce() -> Result<(Draw, ReadDeps), E>,
-    ) -> Result<&Draw, E> {
+    ) -> Result<&CompactDraw, E> {
         if self
             .render
             .as_ref()
@@ -132,7 +172,10 @@ impl NodeCaches {
             Some(cached) => cached,
             empty @ None => {
                 let (draw, reads) = render()?;
-                empty.insert(CachedRender { draw, reads })
+                empty.insert(CachedRender {
+                    draw: draw.into(),
+                    reads,
+                })
             }
         };
         Ok(&cached.draw)
@@ -265,4 +308,10 @@ impl NodeCaches {
             .as_ref()
             .map(|cached| cached.reads.inherited_types())
     }
+}
+
+#[test]
+fn retained_draws_and_paints_are_smaller_than_widget_output() {
+    assert!(size_of::<CompactDraw>() < size_of::<Draw>());
+    assert!(size_of::<CompactPaint>() < size_of::<crate::widget::Paint>());
 }

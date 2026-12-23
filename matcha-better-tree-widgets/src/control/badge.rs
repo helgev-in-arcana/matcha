@@ -1035,34 +1035,25 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
-    use matcha_better_tree::pass::{input, layout, poll, render};
-    use matcha_better_tree::services::Services;
-    use matcha_better_tree::tree::Tree;
     use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
     use matcha_window::event::device_event::{
         Code, DeviceEventData, DeviceEventState, ElementState, Key, KeyInput, KeyboardState,
         Location, Modifiers, MouseInput, NamedKey,
     };
 
-    fn setup_tree<V: View>(view: &V, bounds: Bounds) -> (Tree, Services, FrameEnv) {
+    fn setup_ui<V: View>(view: &V, bounds: Bounds) -> (StandaloneUi, FrameEnv) {
         let env = FrameEnv::default();
-        let mut services = Services::new();
-        let mut tree = Tree::new();
-        tree.update(view, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, bounds, env, &mut services);
-        let _ = input::sync_input_state(&mut tree, env, &mut services);
-        (tree, services, env)
+        let mut ui = StandaloneUi::new();
+        ui.update(view, env);
+        let _ = ui.poll(env);
+        ui.layout(bounds, env);
+        let _ = ui.sync_input_state(env);
+        (ui, env)
     }
 
-    fn move_to(
-        device: &mut DeviceEventState,
-        tree: &mut Tree,
-        pos: [f32; 2],
-        env: FrameEnv,
-        services: &mut Services,
-    ) {
+    fn move_to(device: &mut DeviceEventState, ui: &mut StandaloneUi, pos: [f32; 2], env: FrameEnv) {
         let ev = device
             .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
                 dragging_from_primary: None,
@@ -1071,17 +1062,16 @@ mod tests {
                 event: Some(MouseInput::Moved { position: pos }),
             }))
             .expect("move event");
-        let _ = input::input(tree, &ev, env, services);
+        let _ = ui.input(&ev, env);
     }
 
     fn click_at(
         device: &mut DeviceEventState,
-        tree: &mut Tree,
+        ui: &mut StandaloneUi,
         pos: [f32; 2],
         env: FrameEnv,
-        services: &mut Services,
     ) {
-        move_to(device, tree, pos, env, services);
+        move_to(device, ui, pos, env);
         for state in [ElementState::Pressed(0), ElementState::Released(0)] {
             let ev = device
                 .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
@@ -1094,7 +1084,7 @@ mod tests {
                     }),
                 }))
                 .expect("click event");
-            let _ = input::input(tree, &ev, env, services);
+            let _ = ui.input(&ev, env);
         }
     }
 
@@ -1154,16 +1144,16 @@ mod tests {
     #[test]
     fn static_badge_is_non_focusable_and_renders_pill() {
         let badge = Badge::new("Stable").variant(BadgeVariant::Success);
-        let (mut tree, mut services, env) = setup_tree(&badge, Bounds::xy(70.0, 22.0));
+        let (mut ui, env) = setup_ui(&badge, Bounds::xy(70.0, 22.0));
 
-        let scene = render::render(&mut tree, env, &mut services).expect("render");
+        let scene = ui.render(env).expect("render");
         // Fill + border + text child >= 2 objects.
         assert!(scene.phases[0].objects.len() >= 2);
 
         // Hovering does not switch cursor to pointer when not removable.
         let mut device = DeviceEventState::default();
-        move_to(&mut device, &mut tree, [55.0, 11.0], env, &mut services);
-        assert_eq!(services.cursor_icon(), CursorIcon::Default);
+        move_to(&mut device, &mut ui, [55.0, 11.0], env);
+        assert_eq!(ui.cursor_icon(), CursorIcon::Default);
     }
 
     #[test]
@@ -1177,44 +1167,44 @@ mod tests {
             });
 
         let bounds = Bounds::xy(84.0, 24.0);
-        let (mut tree, mut services, env) = setup_tree(&badge, bounds);
+        let (mut ui, env) = setup_ui(&badge, bounds);
         let mut device = DeviceEventState::default();
 
         // Close button is at x = 84 - 8 - 14 = 62..76, center = (69, 12).
-        let scene_rest = render::render(&mut tree, env, &mut services).expect("render rest");
+        let scene_rest = ui.render(env).expect("render rest");
         let rest_count = scene_rest.phases[0].objects.len();
 
         // Hovering over the close button sets Pointer cursor and adds the hover highlight circle.
-        move_to(&mut device, &mut tree, [69.0, 12.0], env, &mut services);
-        assert_eq!(services.cursor_icon(), CursorIcon::Pointer);
-        let scene_hover = render::render(&mut tree, env, &mut services).expect("render hover");
+        move_to(&mut device, &mut ui, [69.0, 12.0], env);
+        assert_eq!(ui.cursor_icon(), CursorIcon::Pointer);
+        let scene_hover = ui.render(env).expect("render hover");
         assert_eq!(scene_hover.phases[0].objects.len(), rest_count + 1);
 
         // Clicking on the left label area does NOT remove.
-        click_at(&mut device, &mut tree, [16.0, 12.0], env, &mut services);
+        click_at(&mut device, &mut ui, [16.0, 12.0], env);
         assert_eq!(removals.load(Ordering::Relaxed), 0);
 
         // Clicking on the close button invokes on_remove once.
-        click_at(&mut device, &mut tree, [69.0, 12.0], env, &mut services);
+        click_at(&mut device, &mut ui, [69.0, 12.0], env);
         assert_eq!(removals.load(Ordering::Relaxed), 1);
 
         // Tab focuses the removable chip; Enter, Space, Backspace all activate, Alt+Enter passes through.
         let tab = key_event(Key::Named(NamedKey::Tab), ElementState::Pressed(1), Modifiers::empty());
-        let _ = input::input(&mut tree, &tab, env, &mut services);
+        let _ = ui.input(&tab, env);
 
         let alt_enter = key_event(Key::Named(NamedKey::Enter), ElementState::Pressed(1), Modifiers::ALT);
-        let _ = input::input(&mut tree, &alt_enter, env, &mut services);
+        let _ = ui.input(&alt_enter, env);
         assert_eq!(removals.load(Ordering::Relaxed), 1);
 
         let enter = key_event(Key::Named(NamedKey::Enter), ElementState::Pressed(1), Modifiers::empty());
-        let _ = input::input(&mut tree, &enter, env, &mut services);
+        let _ = ui.input(&enter, env);
         assert_eq!(removals.load(Ordering::Relaxed), 2);
 
         let space_down = key_event(Key::Character(" ".into()), ElementState::Pressed(1), Modifiers::empty());
-        let _ = input::input(&mut tree, &space_down, env, &mut services);
+        let _ = ui.input(&space_down, env);
         assert_eq!(removals.load(Ordering::Relaxed), 2);
         let space_up = key_event(Key::Character(" ".into()), ElementState::Released(1), Modifiers::empty());
-        let _ = input::input(&mut tree, &space_up, env, &mut services);
+        let _ = ui.input(&space_up, env);
         assert_eq!(removals.load(Ordering::Relaxed), 3);
 
         let backspace = key_event(
@@ -1222,7 +1212,7 @@ mod tests {
             ElementState::Pressed(1),
             Modifiers::empty(),
         );
-        let _ = input::input(&mut tree, &backspace, env, &mut services);
+        let _ = ui.input(&backspace, env);
         assert_eq!(removals.load(Ordering::Relaxed), 4);
     }
 
@@ -1231,7 +1221,6 @@ mod tests {
         use matcha_better_tree::provide::Provide;
 
         let env = FrameEnv::default();
-        let mut services = Services::new();
         let bounds = Bounds::xy(84.0, 24.0);
 
         let mut borderless = ControlPalette::light();
@@ -1239,16 +1228,16 @@ mod tests {
 
         // Inherited Badge with variant override updates both pill & text live Dark -> Light.
         let badge = Badge::new("Status").variant(BadgeVariant::Neutral);
-        let mut tree = Tree::new();
-        tree.update(&Provide::new(ControlPalette::dark(), badge.clone()), env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, bounds, env, &mut services);
-        let dark_scene = render::render(&mut tree, env, &mut services).expect("dark");
+        let mut ui = StandaloneUi::new();
+        ui.update(&Provide::new(ControlPalette::dark(), badge.clone()), env);
+        let _ = ui.poll(env);
+        ui.layout(bounds, env);
+        let dark_scene = ui.render(env).expect("dark");
         let dark_count = dark_scene.phases[0].objects.len();
 
-        tree.update(&Provide::new(ControlPalette::light(), badge.clone()), env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        let light_scene = render::render(&mut tree, env, &mut services).expect("light");
+        ui.update(&Provide::new(ControlPalette::light(), badge.clone()), env);
+        let _ = ui.poll(env);
+        let light_scene = ui.render(env).expect("light");
 
         // Pill background and child text texture both update on live Provide switch.
         assert_ne!(
@@ -1261,37 +1250,35 @@ mod tests {
         );
 
         // Transparent border in provided palette removes border paint object (actual color read).
-        tree.update(&Provide::new(borderless, badge), env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        let borderless_scene = render::render(&mut tree, env, &mut services).expect("borderless");
+        ui.update(&Provide::new(borderless, badge), env);
+        let _ = ui.poll(env);
+        let borderless_scene = ui.render(env).expect("borderless");
         assert_eq!(borderless_scene.phases[0].objects.len(), dark_count - 1);
 
         // Subtree shadowing: outer Provide change is pruned by inner Provide.
         let shadow_badge = Badge::new("Status").variant(BadgeVariant::Neutral);
-        let mut shadow_tree = Tree::new();
-        shadow_tree.update(
+        let mut shadow_ui = StandaloneUi::new();
+        shadow_ui.update(
             &Provide::new(
                 ControlPalette::dark(),
                 Provide::new(borderless, shadow_badge.clone()),
             ),
             env,
-            &mut services,
         );
-        let _ = poll::poll(&mut shadow_tree, env, &mut services);
-        layout::layout(&mut shadow_tree, bounds, env, &mut services);
-        let shadow_1 = render::render(&mut shadow_tree, env, &mut services).expect("shadow 1");
+        let _ = shadow_ui.poll(env);
+        shadow_ui.layout(bounds, env);
+        let shadow_1 = shadow_ui.render(env).expect("shadow 1");
         assert_eq!(shadow_1.phases[0].objects.len(), dark_count - 1);
 
-        shadow_tree.update(
+        shadow_ui.update(
             &Provide::new(
                 ControlPalette::light(),
                 Provide::new(borderless, shadow_badge),
             ),
             env,
-            &mut services,
         );
-        let _ = poll::poll(&mut shadow_tree, env, &mut services);
-        let shadow_2 = render::render(&mut shadow_tree, env, &mut services).expect("shadow 2");
+        let _ = shadow_ui.poll(env);
+        let shadow_2 = shadow_ui.render(env).expect("shadow 2");
         assert_eq!(
             shadow_1.phases[0].objects[0].texture,
             shadow_2.phases[0].objects[0].texture
@@ -1301,18 +1288,14 @@ mod tests {
         let explicit = Badge::new("Status")
             .variant(BadgeVariant::Neutral)
             .palette(&ControlPalette::dark());
-        let mut exp_tree = Tree::new();
-        exp_tree.update(
-            &Provide::new(ControlPalette::dark(), explicit.clone()),
-            env,
-            &mut services,
-        );
-        let _ = poll::poll(&mut exp_tree, env, &mut services);
-        layout::layout(&mut exp_tree, bounds, env, &mut services);
-        let exp_dark = render::render(&mut exp_tree, env, &mut services).expect("exp dark");
-        exp_tree.update(&Provide::new(borderless, explicit), env, &mut services);
-        let _ = poll::poll(&mut exp_tree, env, &mut services);
-        let exp_light = render::render(&mut exp_tree, env, &mut services).expect("exp light");
+        let mut exp_ui = StandaloneUi::new();
+        exp_ui.update(&Provide::new(ControlPalette::dark(), explicit.clone()), env);
+        let _ = exp_ui.poll(env);
+        exp_ui.layout(bounds, env);
+        let exp_dark = exp_ui.render(env).expect("exp dark");
+        exp_ui.update(&Provide::new(borderless, explicit), env);
+        let _ = exp_ui.poll(env);
+        let exp_light = exp_ui.render(env).expect("exp light");
         assert_eq!(exp_light.phases[0].objects.len(), dark_count);
         assert_eq!(
             exp_dark.phases[0].objects[0].texture,

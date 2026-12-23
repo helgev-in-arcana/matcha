@@ -1060,10 +1060,8 @@ mod tests {
     use super::*;
     use std::sync::Mutex;
 
+    use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
-    use matcha_better_tree::pass::{input, layout, poll, render};
-    use matcha_better_tree::services::Services;
-    use matcha_better_tree::tree::Tree;
     use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
     use matcha_window::event::device_event::DeviceEventState;
 
@@ -1123,23 +1121,21 @@ mod tests {
         }
     }
 
-    fn setup_tree<V: View>(view: &V, bounds: Bounds) -> (Tree, Services, FrameEnv) {
+    fn setup_ui<V: View>(view: &V, bounds: Bounds) -> (StandaloneUi, FrameEnv) {
         let env = FrameEnv::default();
-        let mut services = Services::new();
-        let mut tree = Tree::new();
-        tree.update(view, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, bounds, env, &mut services);
-        let _ = input::sync_input_state(&mut tree, env, &mut services);
-        (tree, services, env)
+        let mut ui = StandaloneUi::new();
+        ui.update(view, env);
+        let _ = ui.poll(env);
+        ui.layout(bounds, env);
+        let _ = ui.sync_input_state(env);
+        (ui, env)
     }
 
     fn move_mouse(
         device: &mut DeviceEventState,
-        tree: &mut Tree,
+        ui: &mut StandaloneUi,
         pos: [f32; 2],
         env: FrameEnv,
-        services: &mut Services,
     ) {
         let ev = device
             .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
@@ -1149,15 +1145,10 @@ mod tests {
                 event: Some(MouseInput::Moved { position: pos }),
             }))
             .expect("move");
-        let _ = input::input(tree, &ev, env, services);
+        let _ = ui.input(&ev, env);
     }
 
-    fn press_mouse(
-        device: &mut DeviceEventState,
-        tree: &mut Tree,
-        env: FrameEnv,
-        services: &mut Services,
-    ) {
+    fn press_mouse(device: &mut DeviceEventState, ui: &mut StandaloneUi, env: FrameEnv) {
         let ev = device
             .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
                 dragging_from_primary: None,
@@ -1169,15 +1160,10 @@ mod tests {
                 }),
             }))
             .expect("press");
-        let _ = input::input(tree, &ev, env, services);
+        let _ = ui.input(&ev, env);
     }
 
-    fn release_mouse(
-        device: &mut DeviceEventState,
-        tree: &mut Tree,
-        env: FrameEnv,
-        services: &mut Services,
-    ) {
+    fn release_mouse(device: &mut DeviceEventState, ui: &mut StandaloneUi, env: FrameEnv) {
         let ev = device
             .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
                 dragging_from_primary: None,
@@ -1189,7 +1175,7 @@ mod tests {
                 }),
             }))
             .expect("release");
-        let _ = input::input(tree, &ev, env, services);
+        let _ = ui.input(&ev, env);
     }
 
     #[test]
@@ -1217,33 +1203,33 @@ mod tests {
         assert_eq!(View::key(&area), Some(3));
         assert_eq!(View::label(&area), Some("list-scroll"));
 
-        let (mut tree, mut services, env) = setup_tree(&area, Bounds::xy(200.0, 200.0));
+        let (mut ui, env) = setup_ui(&area, Bounds::xy(200.0, 200.0));
         let metrics = state.metrics();
         assert_eq!(metrics.viewport_size, [190.0, 200.0]);
         assert_eq!(metrics.content_size, [190.0, 800.0]);
 
         // Initial render draws track + thumb in the vertical scrollbar.
-        let scene = render::render(&mut tree, env, &mut services).expect("render");
+        let scene = ui.render(env).expect("render");
         assert_eq!(scene.phases[0].objects.len(), 2);
 
         let mut device = DeviceEventState::default();
         // Press on thumb at x = 195 (inside right gutter [190, 200]), y = 10 (inside thumb [0, 50]).
-        move_mouse(&mut device, &mut tree, [195.0, 10.0], env, &mut services);
-        assert_eq!(services.cursor_icon(), CursorIcon::Pointer);
-        press_mouse(&mut device, &mut tree, env, &mut services);
-        assert_eq!(services.cursor_icon(), CursorIcon::Grabbing);
+        move_mouse(&mut device, &mut ui, [195.0, 10.0], env);
+        assert_eq!(ui.cursor_icon(), CursorIcon::Pointer);
+        press_mouse(&mut device, &mut ui, env);
+        assert_eq!(ui.cursor_icon(), CursorIcon::Grabbing);
         assert_eq!(state.offset(), ScrollOffset::ZERO);
 
         // Drag down by 75px (half of 150px travel) -> offset.y = 300.0.
-        move_mouse(&mut device, &mut tree, [195.0, 85.0], env, &mut services);
+        move_mouse(&mut device, &mut ui, [195.0, 85.0], env);
         assert!((state.offset().y - 300.0).abs() < 1e-3);
         assert_eq!(state.offset().x, 0.0);
 
         // Drag down to bottom -> clamps to 600.0.
-        move_mouse(&mut device, &mut tree, [195.0, 260.0], env, &mut services);
+        move_mouse(&mut device, &mut ui, [195.0, 260.0], env);
         assert!((state.offset().y - 600.0).abs() < 1e-3);
 
-        release_mouse(&mut device, &mut tree, env, &mut services);
+        release_mouse(&mut device, &mut ui, env);
         assert!(!events.lock().expect("events").is_empty());
     }
 
@@ -1260,19 +1246,19 @@ mod tests {
         // Viewport 190x200, content 190x800 -> thumb_length = 50.0, travel = 150.0, max_offset = 600.0.
         let area = ScrollArea::vertical(state.clone(), FixedLeaf::new(190.0, 800.0))
             .scrollbar_style(style);
-        let (mut tree, mut services, env) = setup_tree(&area, Bounds::xy(200.0, 200.0));
+        let (mut ui, env) = setup_ui(&area, Bounds::xy(200.0, 200.0));
         let mut device = DeviceEventState::default();
 
         // Click on track outside thumb at y = 100.0: centering 50px thumb puts thumb_start = 75.0
         // -> fraction = 75 / 150 = 0.5 -> offset.y = 300.0.
-        move_mouse(&mut device, &mut tree, [195.0, 100.0], env, &mut services);
-        press_mouse(&mut device, &mut tree, env, &mut services);
+        move_mouse(&mut device, &mut ui, [195.0, 100.0], env);
+        press_mouse(&mut device, &mut ui, env);
         assert!((state.offset().y - 300.0).abs() < 1e-3);
 
         // Continuing to drag immediately moves from the centered grab point.
-        move_mouse(&mut device, &mut tree, [195.0, 175.0], env, &mut services);
+        move_mouse(&mut device, &mut ui, [195.0, 175.0], env);
         assert!((state.offset().y - 600.0).abs() < 1e-3);
-        release_mouse(&mut device, &mut tree, env, &mut services);
+        release_mouse(&mut device, &mut ui, env);
     }
 
     #[test]
@@ -1280,17 +1266,17 @@ mod tests {
         let state = ScrollState::new();
         // Content 100x100 fits inside 200x200 -> auto_hide hides scrollbar draws.
         let fitting = ScrollArea::vertical(state.clone(), FixedLeaf::new(100.0, 100.0));
-        let (mut tree, mut services, env) = setup_tree(&fitting, Bounds::xy(200.0, 200.0));
-        let scene_hidden = render::render(&mut tree, env, &mut services).expect("render");
+        let (mut ui, env) = setup_ui(&fitting, Bounds::xy(200.0, 200.0));
+        let scene_hidden = ui.render(env).expect("render");
         assert!(scene_hidden.phases[0].objects.is_empty());
 
         // Switching auto_hide to false shows the scrollbar even when content fits.
         let visible = ScrollArea::vertical(state.clone(), FixedLeaf::new(100.0, 100.0))
             .auto_hide(false);
-        tree.update(&visible, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, Bounds::xy(200.0, 200.0), env, &mut services);
-        let scene_shown = render::render(&mut tree, env, &mut services).expect("render");
+        ui.update(&visible, env);
+        let _ = ui.poll(env);
+        ui.layout(Bounds::xy(200.0, 200.0), env);
+        let scene_shown = ui.render(env).expect("render");
         assert_eq!(scene_shown.phases[0].objects.len(), 2);
 
         // Two-axis ScrollArea preserves x when dragging vertical bar and y when dragging horizontal bar.
@@ -1303,13 +1289,13 @@ mod tests {
         };
         let both = ScrollArea::both(both_state.clone(), FixedLeaf::new(600.0, 600.0))
             .scrollbar_style(style);
-        let (mut tree2, mut services2, env2) = setup_tree(&both, Bounds::xy(210.0, 210.0));
+        let (mut ui2, env2) = setup_ui(&both, Bounds::xy(210.0, 210.0));
         let mut device = DeviceEventState::default();
 
         // Click horizontal scrollbar track at bottom (x = 100, y = 205) -> changes x, preserves y = 75.0.
-        move_mouse(&mut device, &mut tree2, [100.0, 205.0], env2, &mut services2);
-        press_mouse(&mut device, &mut tree2, env2, &mut services2);
-        release_mouse(&mut device, &mut tree2, env2, &mut services2);
+        move_mouse(&mut device, &mut ui2, [100.0, 205.0], env2);
+        press_mouse(&mut device, &mut ui2, env2);
+        release_mouse(&mut device, &mut ui2, env2);
         assert_eq!(both_state.offset().y, 75.0);
         assert_ne!(both_state.offset().x, 50.0);
     }
@@ -1324,17 +1310,17 @@ mod tests {
 
         // Mount paired ScrollArea so ScrollState has real viewport/content metrics.
         let area = ScrollArea::vertical(state.clone(), FixedLeaf::new(100.0, 600.0));
-        let (mut tree, mut services, env) = setup_tree(&area, Bounds::xy(200.0, 200.0));
-        let _ = render::render(&mut tree, env, &mut services).expect("initial render");
+        let (mut ui, env) = setup_ui(&area, Bounds::xy(200.0, 200.0));
+        let _ = ui.render(env).expect("initial render");
 
         // Mutate ScrollState externally and run poll -> tree updates without busy polling.
         state.set_offset(ScrollOffset::new(0.0, 120.0));
-        let summary = poll::poll(&mut tree, env, &mut services);
+        let summary = ui.poll(env);
         assert_eq!(summary.next_poll, matcha_better_tree::widget::NextPoll::Wait);
         assert!(summary.dirty.contains(Dirty::RENDER));
         assert!(summary.dirty.contains(Dirty::LAYOUT));
-        layout::layout(&mut tree, Bounds::xy(200.0, 200.0), env, &mut services);
-        let _ = render::render(&mut tree, env, &mut services).expect("post-poll render");
+        ui.layout(Bounds::xy(200.0, 200.0), env);
+        let _ = ui.render(env).expect("post-poll render");
         assert_eq!(state.offset().y, 120.0);
     }
 
@@ -1362,13 +1348,13 @@ mod tests {
             )
             .child(Scrollbar::vertical(state));
 
-        let (mut tree, mut services, env) = setup_tree(&stacked, Bounds::xy(40.0, 100.0));
+        let (mut ui, env) = setup_ui(&stacked, Bounds::xy(40.0, 100.0));
         let mut device = DeviceEventState::default();
 
         // Click lands inside the Scrollbar's [0..10, 0..100] region -> passes through to ClickArea.
-        move_mouse(&mut device, &mut tree, [5.0, 50.0], env, &mut services);
-        press_mouse(&mut device, &mut tree, env, &mut services);
-        release_mouse(&mut device, &mut tree, env, &mut services);
+        move_mouse(&mut device, &mut ui, [5.0, 50.0], env);
+        press_mouse(&mut device, &mut ui, env);
+        release_mouse(&mut device, &mut ui, env);
         assert_eq!(*clicks.lock().expect("clicks"), 1);
     }
 
@@ -1377,7 +1363,6 @@ mod tests {
         use matcha_better_tree::provide::Provide;
 
         let env = FrameEnv::default();
-        let mut services = Services::new();
         let bounds = Bounds::xy(160.0, 120.0);
 
         let mut trackless = ControlPalette::light();
@@ -1386,16 +1371,16 @@ mod tests {
         // ScrollArea's inner Scrollbar inherits ControlPalette live Dark -> Light.
         let state = ScrollState::new();
         let make_area = || ScrollArea::vertical(state.clone(), FixedLeaf::new(120.0, 400.0));
-        let mut tree = Tree::new();
-        tree.update(&Provide::new(ControlPalette::dark(), make_area()), env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, bounds, env, &mut services);
-        let dark_scene = render::render(&mut tree, env, &mut services).expect("dark");
+        let mut ui = StandaloneUi::new();
+        ui.update(&Provide::new(ControlPalette::dark(), make_area()), env);
+        let _ = ui.poll(env);
+        ui.layout(bounds, env);
+        let dark_scene = ui.render(env).expect("dark");
         assert_eq!(dark_scene.phases[0].objects.len(), 2);
 
-        tree.update(&Provide::new(ControlPalette::light(), make_area()), env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        let light_scene = render::render(&mut tree, env, &mut services).expect("light");
+        ui.update(&Provide::new(ControlPalette::light(), make_area()), env);
+        let _ = ui.poll(env);
+        let light_scene = ui.render(env).expect("light");
         assert_ne!(
             dark_scene.phases[0].objects[0].texture,
             light_scene.phases[0].objects[0].texture
@@ -1405,38 +1390,36 @@ mod tests {
             light_scene.phases[0].objects[1].texture
         );
 
-        tree.update(&Provide::new(trackless, make_area()), env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        let trackless_scene = render::render(&mut tree, env, &mut services).expect("trackless");
+        ui.update(&Provide::new(trackless, make_area()), env);
+        let _ = ui.poll(env);
+        let trackless_scene = ui.render(env).expect("trackless");
         assert_eq!(trackless_scene.phases[0].objects.len(), 1);
 
         // Subtree shadowing: inner Provide overrides outer Provide and prunes outer changes.
         let shadow_state = ScrollState::new();
         let make_shadow = || ScrollArea::vertical(shadow_state.clone(), FixedLeaf::new(120.0, 400.0));
-        let mut shadow_tree = Tree::new();
-        shadow_tree.update(
+        let mut shadow_ui = StandaloneUi::new();
+        shadow_ui.update(
             &Provide::new(
                 ControlPalette::dark(),
                 Provide::new(trackless, make_shadow()),
             ),
             env,
-            &mut services,
         );
-        let _ = poll::poll(&mut shadow_tree, env, &mut services);
-        layout::layout(&mut shadow_tree, bounds, env, &mut services);
-        let shadow_1 = render::render(&mut shadow_tree, env, &mut services).expect("shadow 1");
+        let _ = shadow_ui.poll(env);
+        shadow_ui.layout(bounds, env);
+        let shadow_1 = shadow_ui.render(env).expect("shadow 1");
         assert_eq!(shadow_1.phases[0].objects.len(), 1);
 
-        shadow_tree.update(
+        shadow_ui.update(
             &Provide::new(
                 ControlPalette::light(),
                 Provide::new(trackless, make_shadow()),
             ),
             env,
-            &mut services,
         );
-        let _ = poll::poll(&mut shadow_tree, env, &mut services);
-        let shadow_2 = render::render(&mut shadow_tree, env, &mut services).expect("shadow 2");
+        let _ = shadow_ui.poll(env);
+        let shadow_2 = shadow_ui.render(env).expect("shadow 2");
         assert_eq!(
             shadow_1.phases[0].objects[0].texture,
             shadow_2.phases[0].objects[0].texture
@@ -1448,18 +1431,14 @@ mod tests {
             ScrollArea::vertical(exp_state.clone(), FixedLeaf::new(120.0, 400.0))
                 .palette(&ControlPalette::dark())
         };
-        let mut exp_tree = Tree::new();
-        exp_tree.update(
-            &Provide::new(ControlPalette::dark(), make_explicit()),
-            env,
-            &mut services,
-        );
-        let _ = poll::poll(&mut exp_tree, env, &mut services);
-        layout::layout(&mut exp_tree, bounds, env, &mut services);
-        let exp_dark = render::render(&mut exp_tree, env, &mut services).expect("exp dark");
-        exp_tree.update(&Provide::new(trackless, make_explicit()), env, &mut services);
-        let _ = poll::poll(&mut exp_tree, env, &mut services);
-        let exp_light = render::render(&mut exp_tree, env, &mut services).expect("exp light");
+        let mut exp_ui = StandaloneUi::new();
+        exp_ui.update(&Provide::new(ControlPalette::dark(), make_explicit()), env);
+        let _ = exp_ui.poll(env);
+        exp_ui.layout(bounds, env);
+        let exp_dark = exp_ui.render(env).expect("exp dark");
+        exp_ui.update(&Provide::new(trackless, make_explicit()), env);
+        let _ = exp_ui.poll(env);
+        let exp_light = exp_ui.render(env).expect("exp light");
         assert_eq!(exp_light.phases[0].objects.len(), 2);
         assert_eq!(
             exp_dark.phases[0].objects[0].texture,

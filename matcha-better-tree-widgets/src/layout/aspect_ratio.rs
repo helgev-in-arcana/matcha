@@ -282,12 +282,10 @@ impl<V: View> Widget for AspectRatioWidget<V> {
 mod tests {
     use std::sync::{Arc, Mutex};
 
+    use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::context::{BuildContext, Context};
     use matcha_better_tree::env::FrameEnv;
     use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
-    use matcha_better_tree::pass::{layout, poll, render};
-    use matcha_better_tree::services::Services;
-    use matcha_better_tree::tree::Tree;
     use matcha_better_tree::widget::{
         Children, Dirty, Draw, LayoutEffect, MeasureChildren, Paint, View, Widget,
     };
@@ -477,13 +475,12 @@ mod tests {
     }
 
     fn run_layout_and_render(view: &impl View, bounds: Bounds) -> render_interface::Scene {
-        let mut tree = Tree::new();
-        let mut services = Services::new();
+        let mut ui = StandaloneUi::new();
         let env = FrameEnv::default().with_viewport_size([bounds.x, bounds.y]);
-        tree.update(view, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, bounds, env, &mut services);
-        render::render(&mut tree, env, &mut services).expect("render succeeds")
+        ui.update(view, env);
+        let _ = ui.poll(env);
+        ui.layout(bounds, env);
+        ui.render(env).expect("render succeeds")
     }
 
     fn object_xy(scene: &render_interface::Scene, index: usize) -> (f32, f32, u64) {
@@ -681,27 +678,26 @@ mod tests {
     fn update_marks_dirty_only_when_ratio_changes() {
         let state = Arc::new(Mutex::new(ProbeState::default()));
         let leaf = ProbeLeaf::new(1, Measured::default(), Arc::clone(&state));
-        let mut tree = Tree::new();
-        let mut services = Services::new();
+        let mut ui = StandaloneUi::new();
         let env = FrameEnv::default().with_viewport_size([200.0, 200.0]);
 
         let v1 = AspectRatio::new(2.0, leaf.clone());
-        tree.update(&v1, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, Bounds::xy(200.0, 200.0), env, &mut services);
+        ui.update(&v1, env);
+        let _ = ui.poll(env);
+        ui.layout(Bounds::xy(200.0, 200.0), env);
         let layouts_after_v1 = state.lock().expect("lock").layout_bounds.len();
         assert_eq!(layouts_after_v1, 1);
         assert_eq!(state.lock().expect("lock").layout_bounds[0], Bounds::xy(200.0, 100.0));
 
         // Same ratio -> Dirty::empty(), no re-layout needed.
-        tree.update(&v1, env, &mut services);
-        layout::layout(&mut tree, Bounds::xy(200.0, 200.0), env, &mut services);
+        ui.update(&v1, env);
+        ui.layout(Bounds::xy(200.0, 200.0), env);
         assert_eq!(state.lock().expect("lock").layout_bounds.len(), layouts_after_v1);
 
         // Changed ratio -> Dirty::LAYOUT triggers new layout at 100 x 200.
         let v2 = AspectRatio::new(0.5, leaf);
-        tree.update(&v2, env, &mut services);
-        layout::layout(&mut tree, Bounds::xy(200.0, 200.0), env, &mut services);
+        ui.update(&v2, env);
+        ui.layout(Bounds::xy(200.0, 200.0), env);
         let guard = state.lock().expect("lock");
         assert_eq!(guard.layout_bounds.len(), layouts_after_v1 + 1);
         assert_eq!(guard.layout_bounds[layouts_after_v1], Bounds::xy(100.0, 200.0));

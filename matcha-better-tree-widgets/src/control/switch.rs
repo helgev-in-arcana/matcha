@@ -689,33 +689,29 @@ mod tests {
     use super::*;
     use std::sync::Mutex;
 
+    use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
-    use matcha_better_tree::pass::{input, layout, poll, render};
-    use matcha_better_tree::services::Services;
-    use matcha_better_tree::tree::Tree;
     use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
     use matcha_window::event::device_event::{
         Code, DeviceEventData, DeviceEventState, ElementState, Key, KeyInput, KeyboardState,
         Location, Modifiers, MouseInput, NamedKey,
     };
 
-    fn setup_tree<V: View>(view: &V, bounds: Bounds) -> (Tree, Services, FrameEnv) {
+    fn setup_ui<V: View>(view: &V, bounds: Bounds) -> (StandaloneUi, FrameEnv) {
         let env = FrameEnv::default();
-        let mut services = Services::new();
-        let mut tree = Tree::new();
-        tree.update(view, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, bounds, env, &mut services);
-        let _ = input::sync_input_state(&mut tree, env, &mut services);
-        (tree, services, env)
+        let mut ui = StandaloneUi::new();
+        ui.update(view, env);
+        let _ = ui.poll(env);
+        ui.layout(bounds, env);
+        let _ = ui.sync_input_state(env);
+        (ui, env)
     }
 
     fn click_at(
         device: &mut DeviceEventState,
-        tree: &mut Tree,
+        ui: &mut StandaloneUi,
         pos: [f32; 2],
         env: FrameEnv,
-        services: &mut Services,
     ) {
         for ev_data in [
             DeviceEventData::MouseInput {
@@ -746,7 +742,7 @@ mod tests {
             let ev = device
                 .process(DeviceEvent::stateless(ev_data))
                 .expect("mouse event");
-            let _ = input::input(tree, &ev, env, services);
+            let _ = ui.input(&ev, env);
         }
     }
 
@@ -780,35 +776,34 @@ mod tests {
         assert_eq!(View::key(&off_view), Some(9));
         assert_eq!(View::label(&off_view), Some("theme-switch"));
 
-        let (mut tree, mut services, env) = setup_tree(&off_view, Bounds::xy(140.0, 24.0));
+        let (mut ui, env) = setup_ui(&off_view, Bounds::xy(140.0, 24.0));
         let mut device = DeviceEventState::default();
 
-        click_at(&mut device, &mut tree, [100.0, 12.0], env, &mut services);
+        click_at(&mut device, &mut ui, [100.0, 12.0], env);
         assert_eq!(*emitted.lock().expect("lock"), vec![true]);
 
         // Update to checked=true and toggle off with Space after Tab focus.
-        tree.update(&make(true), env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
+        ui.update(&make(true), env);
+        let _ = ui.poll(env);
         let tab = key_event(Key::Named(NamedKey::Tab), ElementState::Pressed(1));
-        let _ = input::input(&mut tree, &tab, env, &mut services);
+        let _ = ui.input(&tab, env);
         let space_down = key_event(Key::Character(" ".into()), ElementState::Pressed(1));
-        let _ = input::input(&mut tree, &space_down, env, &mut services);
+        let _ = ui.input(&space_down, env);
         let space_up = key_event(Key::Character(" ".into()), ElementState::Released(1));
-        let _ = input::input(&mut tree, &space_up, env, &mut services);
+        let _ = ui.input(&space_up, env);
         assert_eq!(*emitted.lock().expect("lock"), vec![true, false]);
 
         // Standalone off vs on switch thumb translation moves from left inset (3px) to right (19px).
-        let (mut s_tree, mut s_services, s_env) =
-            setup_tree(&Switch::new(false), Bounds::xy(38.0, 22.0));
-        let off_scene = render::render(&mut s_tree, s_env, &mut s_services).expect("render off");
+        let (mut s_ui, s_env) = setup_ui(&Switch::new(false), Bounds::xy(38.0, 22.0));
+        let off_scene = s_ui.render(s_env).expect("render off");
         // Off track has fill + border + thumb = 3 objects; thumb is last.
         assert_eq!(off_scene.phases[0].objects.len(), 3);
         let off_thumb_x = off_scene.phases[0].objects[2].transform[(0, 3)];
         assert!((off_thumb_x - 3.0).abs() < 1e-4);
 
-        s_tree.update(&Switch::new(true), s_env, &mut s_services);
-        let _ = poll::poll(&mut s_tree, s_env, &mut s_services);
-        let on_scene = render::render(&mut s_tree, s_env, &mut s_services).expect("render on");
+        s_ui.update(&Switch::new(true), s_env);
+        let _ = s_ui.poll(s_env);
+        let on_scene = s_ui.render(s_env).expect("render on");
         // On track has fill + thumb = 2 objects; thumb is last.
         assert_eq!(on_scene.phases[0].objects.len(), 2);
         let on_thumb_x = on_scene.phases[0].objects[1].transform[(0, 3)];
@@ -824,9 +819,9 @@ mod tests {
             .disabled(true)
             .on_change(move |v| emitted_c.lock().expect("lock").push(v));
 
-        let (mut tree, mut services, env) = setup_tree(&view, Bounds::xy(38.0, 22.0));
+        let (mut ui, env) = setup_ui(&view, Bounds::xy(38.0, 22.0));
         let mut device = DeviceEventState::default();
-        click_at(&mut device, &mut tree, [19.0, 11.0], env, &mut services);
+        click_at(&mut device, &mut ui, [19.0, 11.0], env);
         assert!(emitted.lock().expect("lock").is_empty());
     }
 
@@ -840,7 +835,7 @@ mod tests {
 
         let setup_with_font = |view: &Provide<ControlPalette, Switch>| {
             let env = FrameEnv::default();
-            let mut services = Services::new();
+            let mut ui = StandaloneUi::new();
             let font_path = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../matcha-web/src/assets/NotoSansJP-VF.ttf");
             let engine = if let Ok(bytes) = std::fs::read(&font_path) {
@@ -851,22 +846,19 @@ mod tests {
             } else {
                 TextEngine::new()
             };
-            services.insert_resource(engine);
-            let mut tree = Tree::new();
-            tree.update(view, env, &mut services);
-            let _ = poll::poll(&mut tree, env, &mut services);
-            layout::layout(&mut tree, Bounds::xy(140.0, 24.0), env, &mut services);
-            (tree, services, env)
+            ui.resources_mut().insert_resource(engine);
+            ui.update(view, env);
+            let _ = ui.poll(env);
+            ui.layout(Bounds::xy(140.0, 24.0), env);
+            (ui, env)
         };
 
         let dark = ControlPalette::dark();
         let light = ControlPalette::light();
 
         let make_inherited = || Switch::new(false).text("Dark mode");
-        let (mut tree, mut services, env) = setup_with_font(&Provide::new(dark, make_inherited()));
-        let dark_textures: Vec<_> = render::render(&mut tree, env, &mut services)
-            .expect("dark")
-            .phases[0]
+        let (mut ui, env) = setup_with_font(&Provide::new(dark, make_inherited()));
+        let dark_textures: Vec<_> = ui.render(env).expect("dark").phases[0]
             .objects
             .iter()
             .map(|o| o.texture)
@@ -874,11 +866,9 @@ mod tests {
         // Track fill + track border + thumb + label text = 4 objects.
         assert_eq!(dark_textures.len(), 4);
 
-        tree.update(&Provide::new(light, make_inherited()), env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        let light_textures: Vec<_> = render::render(&mut tree, env, &mut services)
-            .expect("light")
-            .phases[0]
+        ui.update(&Provide::new(light, make_inherited()), env);
+        let _ = ui.poll(env);
+        let light_textures: Vec<_> = ui.render(env).expect("light").phases[0]
             .objects
             .iter()
             .map(|o| o.texture)
@@ -889,20 +879,15 @@ mod tests {
         assert_ne!(light_textures[3], dark_textures[3], "label text must update");
 
         let make_explicit = || Switch::new(false).text("Dark mode").palette(&dark);
-        let (mut ov_tree, mut ov_services, ov_env) =
-            setup_with_font(&Provide::new(light, make_explicit()));
-        let ov_1: Vec<_> = render::render(&mut ov_tree, ov_env, &mut ov_services)
-            .expect("ov1")
-            .phases[0]
+        let (mut ov_ui, ov_env) = setup_with_font(&Provide::new(light, make_explicit()));
+        let ov_1: Vec<_> = ov_ui.render(ov_env).expect("ov1").phases[0]
             .objects
             .iter()
             .map(|o| o.texture)
             .collect();
-        ov_tree.update(&Provide::new(dark, make_explicit()), ov_env, &mut ov_services);
-        let _ = poll::poll(&mut ov_tree, ov_env, &mut ov_services);
-        let ov_2: Vec<_> = render::render(&mut ov_tree, ov_env, &mut ov_services)
-            .expect("ov2")
-            .phases[0]
+        ov_ui.update(&Provide::new(dark, make_explicit()), ov_env);
+        let _ = ov_ui.poll(ov_env);
+        let ov_2: Vec<_> = ov_ui.render(ov_env).expect("ov2").phases[0]
             .objects
             .iter()
             .map(|o| o.texture)

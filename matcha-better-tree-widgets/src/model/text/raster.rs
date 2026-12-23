@@ -1057,11 +1057,10 @@ mod tests {
     use super::*;
     use std::path::Path;
 
+    use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::context::BuildContext;
     use matcha_better_tree::env::FrameEnv;
     use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
-    use matcha_better_tree::services::Services;
-    use matcha_better_tree::tree::Tree;
     use matcha_better_tree::widget::{Children, Dirty, Draw, LayoutEffect, MeasureChildren, View, Widget};
     use render_interface::TextureExtent;
 
@@ -1130,13 +1129,8 @@ mod tests {
             }
         }
 
-        let mut services = Services::new();
-        let mut tree = Tree::new();
-        tree.update(
-            &ProbeView(Mutex::new(Some(f))),
-            FrameEnv::default(),
-            &mut services,
-        );
+        let mut ui = StandaloneUi::new();
+        ui.update(&ProbeView(Mutex::new(Some(f))), FrameEnv::default());
     }
 
     #[test]

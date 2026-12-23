@@ -225,11 +225,9 @@ mod tests {
     use super::*;
     use crate::model::color::Color;
     use crate::model::resources::solid_texture;
+    use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
     use matcha_better_tree::metrics::Position;
-    use matcha_better_tree::pass::{layout, poll, render};
-    use matcha_better_tree::services::Services;
-    use matcha_better_tree::tree::Tree;
     use matcha_better_tree::tree::reconcile::DeclContext;
     use matcha_better_tree::widget::Paint;
     use nalgebra::{Matrix4, Vector3};
@@ -325,10 +323,9 @@ mod tests {
         let canvas = Canvas::from_visual(visual.clone());
 
         let env = FrameEnv::default();
-        let mut services = Services::new();
-        let mut tree = Tree::new();
-        tree.update(&canvas, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
+        let mut ui = StandaloneUi::new();
+        ui.update(&canvas, env);
+        let _ = ui.poll(env);
 
         // Non-NaN invalid bounds go through the full layout + render pipeline.
         for invalid in [
@@ -338,8 +335,8 @@ mod tests {
             Bounds::xy(-10.0, 50.0),
             Bounds::xy(f32::INFINITY, 50.0),
         ] {
-            layout::layout(&mut tree, invalid, env, &mut services);
-            let scene = render::render(&mut tree, env, &mut services).expect("render succeeds");
+            ui.layout(invalid, env);
+            let scene = ui.render(env).expect("render succeeds");
             assert!(scene.phases[0].objects.is_empty());
         }
 
@@ -353,11 +350,11 @@ mod tests {
                 Bounds::xy(f32::NEG_INFINITY, 50.0),
             ],
         };
-        let mut probe_tree = Tree::new();
-        probe_tree.update(&probe, env, &mut services);
-        let _ = poll::poll(&mut probe_tree, env, &mut services);
-        layout::layout(&mut probe_tree, Bounds::xy(10.0, 10.0), env, &mut services);
-        let scene = render::render(&mut probe_tree, env, &mut services).expect("probe render");
+        let mut probe_ui = StandaloneUi::new();
+        probe_ui.update(&probe, env);
+        let _ = probe_ui.poll(env);
+        probe_ui.layout(Bounds::xy(10.0, 10.0), env);
+        let scene = probe_ui.render(env).expect("probe render");
         assert!(scene.phases[0].objects.is_empty());
 
         assert_eq!(calls.load(Ordering::Relaxed), 0);
@@ -384,24 +381,23 @@ mod tests {
         };
 
         let env = FrameEnv::default();
-        let mut services = Services::new();
-        let mut tree = Tree::new();
+        let mut ui = StandaloneUi::new();
 
-        tree.update(&make_canvas(1), env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, Bounds::xy(80.0, 40.0), env, &mut services);
-        let scene = render::render(&mut tree, env, &mut services).expect("render 1");
+        ui.update(&make_canvas(1), env);
+        let _ = ui.poll(env);
+        ui.layout(Bounds::xy(80.0, 40.0), env);
+        let scene = ui.render(env).expect("render 1");
         assert_eq!(calls.load(Ordering::Relaxed), 1);
         assert_eq!(scene.phases[0].objects.len(), 1);
 
         // Same revision: widget update returns Dirty::empty(), draw cache is reused.
-        tree.update(&make_canvas(1), env, &mut services);
-        let _ = render::render(&mut tree, env, &mut services).expect("render 2");
+        ui.update(&make_canvas(1), env);
+        let _ = ui.render(env).expect("render 2");
         assert_eq!(calls.load(Ordering::Relaxed), 1);
 
         // Incremented revision: widget update returns Dirty::RENDER, callback runs again.
-        tree.update(&make_canvas(2), env, &mut services);
-        let _ = render::render(&mut tree, env, &mut services).expect("render 3");
+        ui.update(&make_canvas(2), env);
+        let _ = ui.render(env).expect("render 3");
         assert_eq!(calls.load(Ordering::Relaxed), 2);
     }
 
@@ -486,11 +482,10 @@ mod tests {
         };
 
         let env = FrameEnv::default();
-        let mut services = Services::new();
-        let mut tree = Tree::new();
-        tree.update(&parent, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, Bounds::xy(100.0, 50.0), env, &mut services);
+        let mut ui = StandaloneUi::new();
+        ui.update(&parent, env);
+        let _ = ui.poll(env);
+        ui.layout(Bounds::xy(100.0, 50.0), env);
 
         assert_eq!(
             *measured.lock().expect("lock"),

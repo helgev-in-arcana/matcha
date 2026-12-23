@@ -3,14 +3,13 @@
 //! explicit frame times, so the example needs neither a window nor a timer.
 use std::time::Duration;
 
+use matcha_better_tree::StandaloneUi;
 use matcha_better_tree::context::{BuildContext, Context};
 use matcha_better_tree::env::FrameEnv;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
-use matcha_better_tree::pass::{layout, poll, render};
-use matcha_better_tree::services::Services;
-use matcha_better_tree::tree::{Tree, reconcile::DeclContext};
+use matcha_better_tree::tree::reconcile::DeclContext;
 use matcha_better_tree::widget::{
-    Children, Dirty, Draw, LayoutEffect, PollEffect, MeasureChildren, NextPoll, PollInfo, View,
+    Children, Dirty, Draw, LayoutEffect, MeasureChildren, NextPoll, PollEffect, PollInfo, View,
     Widget, WidgetPhase,
 };
 use web_time::Instant;
@@ -141,21 +140,20 @@ impl Widget for PageWidget {
 
 fn main() {
     let start = Instant::now();
-    let mut services = Services::new();
-    let mut tree = Tree::new();
+    let mut ui = StandaloneUi::new();
     let mut frame = |millis, declaration: Option<Page>| {
         println!("{millis} ms");
         let env = FrameEnv::default().with_frame_time(start + Duration::from_millis(millis));
         if let Some(page) = declaration {
-            tree.update(&page, env, &mut services);
+            ui.update(&page, env);
         }
-        let next = poll::poll(&mut tree, env, &mut services).next_poll;
+        let next = ui.poll(env).next_poll;
         match next {
             NextPoll::WaitUntil(t) => println!("  next wake: {} ms", (t - start).as_millis()),
             other => println!("  next wake: {other:?}"),
         }
-        layout::layout(&mut tree, Bounds::default(), env, &mut services);
-        render::render(&mut tree, env, &mut services)
+        ui.layout(Bounds::default(), env);
+        ui.render(env)
             .expect("example layout completes before rendering");
     };
 

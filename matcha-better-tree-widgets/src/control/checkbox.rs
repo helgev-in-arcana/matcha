@@ -816,33 +816,29 @@ mod tests {
     use super::*;
     use std::sync::Mutex;
 
+    use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
-    use matcha_better_tree::pass::{input, layout, poll, render};
-    use matcha_better_tree::services::Services;
-    use matcha_better_tree::tree::Tree;
     use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
     use matcha_window::event::device_event::{
         Code, DeviceEventData, DeviceEventState, ElementState, Key, KeyInput, KeyboardState,
         Location, Modifiers, MouseInput, NamedKey,
     };
 
-    fn setup_tree<V: View>(view: &V, bounds: Bounds) -> (Tree, Services, FrameEnv) {
+    fn setup_ui<V: View>(view: &V, bounds: Bounds) -> (StandaloneUi, FrameEnv) {
         let env = FrameEnv::default();
-        let mut services = Services::new();
-        let mut tree = Tree::new();
-        tree.update(view, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, bounds, env, &mut services);
-        let _ = input::sync_input_state(&mut tree, env, &mut services);
-        (tree, services, env)
+        let mut ui = StandaloneUi::new();
+        ui.update(view, env);
+        let _ = ui.poll(env);
+        ui.layout(bounds, env);
+        let _ = ui.sync_input_state(env);
+        (ui, env)
     }
 
     fn click_at(
         device: &mut DeviceEventState,
-        tree: &mut Tree,
+        ui: &mut StandaloneUi,
         pos: [f32; 2],
         env: FrameEnv,
-        services: &mut Services,
     ) {
         for ev_data in [
             DeviceEventData::MouseInput {
@@ -873,7 +869,7 @@ mod tests {
             let ev = device
                 .process(DeviceEvent::stateless(ev_data))
                 .expect("mouse event");
-            let _ = input::input(tree, &ev, env, services);
+            let _ = ui.input(&ev, env);
         }
     }
 
@@ -913,30 +909,30 @@ mod tests {
         assert_eq!(View::key(&initial), Some(42));
         assert_eq!(View::label(&initial), Some("notif-cb"));
 
-        let (mut tree, mut services, env) = setup_tree(&initial, Bounds::xy(180.0, 24.0));
+        let (mut ui, env) = setup_ui(&initial, Bounds::xy(180.0, 24.0));
         let mut device = DeviceEventState::default();
 
         // Clicking on the label portion (well past the 18px box) activates the row.
-        click_at(&mut device, &mut tree, [120.0, 12.0], env, &mut services);
+        click_at(&mut device, &mut ui, [120.0, 12.0], env);
         assert_eq!(*emitted.lock().expect("lock"), vec![true]);
 
         // Checked -> emits false via Space key after Tab focus.
-        tree.update(&make(CheckState::Checked), env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, Bounds::xy(180.0, 24.0), env, &mut services);
+        ui.update(&make(CheckState::Checked), env);
+        let _ = ui.poll(env);
+        ui.layout(Bounds::xy(180.0, 24.0), env);
         let tab = key_event(Key::Named(NamedKey::Tab), ElementState::Pressed(1));
-        let _ = input::input(&mut tree, &tab, env, &mut services);
+        let _ = ui.input(&tab, env);
         let space_down = key_event(Key::Character(" ".into()), ElementState::Pressed(1));
-        let _ = input::input(&mut tree, &space_down, env, &mut services);
+        let _ = ui.input(&space_down, env);
         let space_up = key_event(Key::Character(" ".into()), ElementState::Released(1));
-        let _ = input::input(&mut tree, &space_up, env, &mut services);
+        let _ = ui.input(&space_up, env);
         assert_eq!(*emitted.lock().expect("lock"), vec![true, false]);
 
         // Indeterminate -> emits true on Enter.
-        tree.update(&make(CheckState::Indeterminate), env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
+        ui.update(&make(CheckState::Indeterminate), env);
+        let _ = ui.poll(env);
         let enter = key_event(Key::Named(NamedKey::Enter), ElementState::Pressed(1));
-        let _ = input::input(&mut tree, &enter, env, &mut services);
+        let _ = ui.input(&enter, env);
         assert_eq!(*emitted.lock().expect("lock"), vec![true, false, true]);
     }
 
@@ -947,24 +943,24 @@ mod tests {
 
         // Standalone (no label) Checked checkbox renders box fill + checkmark mesh = 2 objects.
         let checked = Checkbox::new(true);
-        let (mut tree, mut services, env) = setup_tree(&checked, Bounds::xy(18.0, 18.0));
-        let checked_scene = render::render(&mut tree, env, &mut services).expect("render checked");
+        let (mut ui, env) = setup_ui(&checked, Bounds::xy(18.0, 18.0));
+        let checked_scene = ui.render(env).expect("render checked");
         assert_eq!(checked_scene.phases[0].objects.len(), 2);
 
         // Indeterminate renders box fill + horizontal bar = 2 objects.
-        tree.update(&Checkbox::tristate(CheckState::Indeterminate), env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        let ind_scene = render::render(&mut tree, env, &mut services).expect("render ind");
+        ui.update(&Checkbox::tristate(CheckState::Indeterminate), env);
+        let _ = ui.poll(env);
+        let ind_scene = ui.render(env).expect("render ind");
         assert_eq!(ind_scene.phases[0].objects.len(), 2);
 
         // Disabled checkbox ignores pointer clicks.
         let disabled = Checkbox::new(false)
             .disabled(true)
             .on_change(move |v| emitted_c.lock().expect("lock").push(v));
-        tree.update(&disabled, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
+        ui.update(&disabled, env);
+        let _ = ui.poll(env);
         let mut device = DeviceEventState::default();
-        click_at(&mut device, &mut tree, [9.0, 9.0], env, &mut services);
+        click_at(&mut device, &mut ui, [9.0, 9.0], env);
         assert!(emitted.lock().expect("lock").is_empty());
     }
 
@@ -978,7 +974,7 @@ mod tests {
 
         let setup_with_font = |view: &Provide<ControlPalette, Checkbox>| {
             let env = FrameEnv::default();
-            let mut services = Services::new();
+            let mut ui = StandaloneUi::new();
             let font_path = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../matcha-web/src/assets/NotoSansJP-VF.ttf");
             let engine = if let Ok(bytes) = std::fs::read(&font_path) {
@@ -989,57 +985,57 @@ mod tests {
             } else {
                 TextEngine::new()
             };
-            services.insert_resource(engine);
-            let mut tree = Tree::new();
-            tree.update(view, env, &mut services);
-            let _ = poll::poll(&mut tree, env, &mut services);
-            layout::layout(&mut tree, Bounds::xy(180.0, 24.0), env, &mut services);
-            (tree, services, env)
+            ui.resources_mut().insert_resource(engine);
+            ui.update(view, env);
+            let _ = ui.poll(env);
+            ui.layout(Bounds::xy(180.0, 24.0), env);
+            (ui, env)
         };
 
         let dark = ControlPalette::dark();
         let light = ControlPalette::light();
 
         let make_inherited = || Checkbox::new(false).text("Enable notifications");
-        let (mut tree, mut services, env) = setup_with_font(&Provide::new(dark, make_inherited()));
-        let dark_textures: Vec<_> = render::render(&mut tree, env, &mut services)
-            .expect("dark")
-            .phases[0]
+        let (mut ui, env) = setup_with_font(&Provide::new(dark, make_inherited()));
+        let dark_textures: Vec<_> = ui.render(env).expect("dark").phases[0]
             .objects
             .iter()
             .map(|o| o.texture)
             .collect();
         assert_eq!(dark_textures.len(), 3);
 
-        tree.update(&Provide::new(light, make_inherited()), env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        let light_textures: Vec<_> = render::render(&mut tree, env, &mut services)
-            .expect("light")
-            .phases[0]
+        ui.update(&Provide::new(light, make_inherited()), env);
+        let _ = ui.poll(env);
+        let light_textures: Vec<_> = ui.render(env).expect("light").phases[0]
             .objects
             .iter()
             .map(|o| o.texture)
             .collect();
         assert_eq!(light_textures.len(), 3);
         assert_ne!(light_textures[0], dark_textures[0], "box fill must update");
-        assert_ne!(light_textures[1], dark_textures[1], "box border must update");
-        assert_ne!(light_textures[2], dark_textures[2], "label text must update");
+        assert_ne!(
+            light_textures[1], dark_textures[1],
+            "box border must update"
+        );
+        assert_ne!(
+            light_textures[2], dark_textures[2],
+            "label text must update"
+        );
 
-        let make_explicit = || Checkbox::new(false).text("Enable notifications").palette(&dark);
-        let (mut ov_tree, mut ov_services, ov_env) =
-            setup_with_font(&Provide::new(light, make_explicit()));
-        let ov_1: Vec<_> = render::render(&mut ov_tree, ov_env, &mut ov_services)
-            .expect("ov1")
-            .phases[0]
+        let make_explicit = || {
+            Checkbox::new(false)
+                .text("Enable notifications")
+                .palette(&dark)
+        };
+        let (mut ov_ui, ov_env) = setup_with_font(&Provide::new(light, make_explicit()));
+        let ov_1: Vec<_> = ov_ui.render(ov_env).expect("ov1").phases[0]
             .objects
             .iter()
             .map(|o| o.texture)
             .collect();
-        ov_tree.update(&Provide::new(dark, make_explicit()), ov_env, &mut ov_services);
-        let _ = poll::poll(&mut ov_tree, ov_env, &mut ov_services);
-        let ov_2: Vec<_> = render::render(&mut ov_tree, ov_env, &mut ov_services)
-            .expect("ov2")
-            .phases[0]
+        ov_ui.update(&Provide::new(dark, make_explicit()), ov_env);
+        let _ = ov_ui.poll(ov_env);
+        let ov_2: Vec<_> = ov_ui.render(ov_env).expect("ov2").phases[0]
             .objects
             .iter()
             .map(|o| o.texture)

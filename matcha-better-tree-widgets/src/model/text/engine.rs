@@ -208,7 +208,7 @@ impl CrlfMap {
 /// Thread-safe shared font registry and text shaping engine.
 ///
 /// Store one `TextEngine` in widget services (via `Context::get_or_init_resource(TextEngine::new)`
-/// or `services.insert_resource(engine)`) so font discovery and Parley scratch buffers are reused
+/// or `ui.resources_mut().insert_resource(engine)`) so font discovery and Parley scratch buffers are reused
 /// across all text widgets.
 pub struct TextEngine {
     id: u64,

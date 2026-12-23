@@ -783,33 +783,29 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
-    use matcha_better_tree::pass::{input, layout, poll, render};
-    use matcha_better_tree::services::Services;
-    use matcha_better_tree::tree::Tree;
     use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
     use matcha_window::event::device_event::{
         Code, DeviceEventData, DeviceEventState, ElementState, Key, KeyInput, KeyboardState,
         Location, Modifiers, MouseInput, NamedKey,
     };
 
-    fn setup_tree<V: View>(view: &V, bounds: Bounds) -> (Tree, Services, FrameEnv) {
+    fn setup_ui<V: View>(view: &V, bounds: Bounds) -> (StandaloneUi, FrameEnv) {
         let env = FrameEnv::default();
-        let mut services = Services::new();
-        let mut tree = Tree::new();
-        tree.update(view, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, bounds, env, &mut services);
-        let _ = input::sync_input_state(&mut tree, env, &mut services);
-        (tree, services, env)
+        let mut ui = StandaloneUi::new();
+        ui.update(view, env);
+        let _ = ui.poll(env);
+        ui.layout(bounds, env);
+        let _ = ui.sync_input_state(env);
+        (ui, env)
     }
 
     fn click_at(
         device: &mut DeviceEventState,
-        tree: &mut Tree,
+        ui: &mut StandaloneUi,
         pos: [f32; 2],
         env: FrameEnv,
-        services: &mut Services,
     ) {
         for ev_data in [
             DeviceEventData::MouseInput {
@@ -840,7 +836,7 @@ mod tests {
             let ev = device
                 .process(DeviceEvent::stateless(ev_data))
                 .expect("mouse event");
-            let _ = input::input(tree, &ev, env, services);
+            let _ = ui.input(&ev, env);
         }
     }
 
@@ -872,34 +868,34 @@ mod tests {
         assert_eq!(View::key(&btn), Some(3));
         assert_eq!(View::label(&btn), Some("save-btn"));
 
-        let (mut tree, mut services, env) = setup_tree(&btn, Bounds::xy(120.0, 36.0));
+        let (mut ui, env) = setup_ui(&btn, Bounds::xy(120.0, 36.0));
 
         // Unfocused Primary button renders fill (no border) + text child.
-        let scene_before = render::render(&mut tree, env, &mut services).expect("render");
+        let scene_before = ui.render(env).expect("render");
         let objects_before = scene_before.phases[0].objects.len();
 
         // Tab focuses the button (focus_visible = true) -> adds focus ring stroke paint.
         let tab = key_event(Key::Named(NamedKey::Tab), ElementState::Pressed(1));
-        let _ = input::input(&mut tree, &tab, env, &mut services);
-        let scene_focused = render::render(&mut tree, env, &mut services).expect("render focused");
+        let _ = ui.input(&tab, env);
+        let scene_focused = ui.render(env).expect("render focused");
         assert_eq!(scene_focused.phases[0].objects.len(), objects_before + 1);
 
         // Enter activates immediately.
         let enter = key_event(Key::Named(NamedKey::Enter), ElementState::Pressed(1));
-        let _ = input::input(&mut tree, &enter, env, &mut services);
+        let _ = ui.input(&enter, env);
         assert_eq!(count.load(Ordering::Relaxed), 1);
 
         // Space press then release activates once.
         let space_down = key_event(Key::Character(" ".into()), ElementState::Pressed(1));
-        let _ = input::input(&mut tree, &space_down, env, &mut services);
+        let _ = ui.input(&space_down, env);
         assert_eq!(count.load(Ordering::Relaxed), 1);
         let space_up = key_event(Key::Character(" ".into()), ElementState::Released(1));
-        let _ = input::input(&mut tree, &space_up, env, &mut services);
+        let _ = ui.input(&space_up, env);
         assert_eq!(count.load(Ordering::Relaxed), 2);
 
         // Pointer click inside button fires once more.
         let mut device = DeviceEventState::default();
-        click_at(&mut device, &mut tree, [60.0, 18.0], env, &mut services);
+        click_at(&mut device, &mut ui, [60.0, 18.0], env);
         assert_eq!(count.load(Ordering::Relaxed), 3);
     }
 
@@ -914,13 +910,13 @@ mod tests {
                 count_c.fetch_add(1, Ordering::Relaxed);
             });
 
-        let (mut tree, mut services, env) = setup_tree(&btn, Bounds::xy(100.0, 32.0));
+        let (mut ui, env) = setup_ui(&btn, Bounds::xy(100.0, 32.0));
         let mut device = DeviceEventState::default();
-        click_at(&mut device, &mut tree, [50.0, 16.0], env, &mut services);
+        click_at(&mut device, &mut ui, [50.0, 16.0], env);
         let tab = key_event(Key::Named(NamedKey::Tab), ElementState::Pressed(1));
-        let _ = input::input(&mut tree, &tab, env, &mut services);
+        let _ = ui.input(&tab, env);
         let enter = key_event(Key::Named(NamedKey::Enter), ElementState::Pressed(1));
-        let _ = input::input(&mut tree, &enter, env, &mut services);
+        let _ = ui.input(&enter, env);
         assert_eq!(count.load(Ordering::Relaxed), 0);
 
         let light = ControlPalette::light();
@@ -958,9 +954,9 @@ mod tests {
                 count_c.fetch_add(1, Ordering::Relaxed);
             });
 
-        let (mut tree, mut services, env) = setup_tree(&btn, Bounds::xy(90.0, 32.0));
+        let (mut ui, env) = setup_ui(&btn, Bounds::xy(90.0, 32.0));
         let mut device = DeviceEventState::default();
-        click_at(&mut device, &mut tree, [45.0, 16.0], env, &mut services);
+        click_at(&mut device, &mut ui, [45.0, 16.0], env);
         assert_eq!(count.load(Ordering::Relaxed), 1);
     }
 
@@ -1007,8 +1003,8 @@ mod tests {
                 .wrap(TextWrap::NoWrap)
         );
 
-        let (mut tree, mut services, env) = setup_tree(&link, Bounds::xy(100.0, 24.0));
-        let resting = render::render(&mut tree, env, &mut services).expect("render link");
+        let (mut ui, env) = setup_ui(&link, Bounds::xy(100.0, 24.0));
+        let resting = ui.render(env).expect("render link");
         // Transparent background emits no fill object; object 0 is the 1px underline bar.
         assert!(!resting.phases[0].objects.is_empty());
         let resting_underline_tex = resting.phases[0].objects[0].texture;
@@ -1025,8 +1021,8 @@ mod tests {
                 }),
             }))
             .expect("move");
-        let _ = input::input(&mut tree, &mv, env, &mut services);
-        let hovered = render::render(&mut tree, env, &mut services).expect("render hovered link");
+        let _ = ui.input(&mv, env);
+        let hovered = ui.render(env).expect("render hovered link");
         assert_ne!(
             hovered.phases[0].objects[0].texture, resting_underline_tex,
             "hovering Link button should repaint underline bar"
@@ -1035,12 +1031,12 @@ mod tests {
         // Tab focus (while unfocused) adds focus ring alongside underline.
         let before_focus = hovered.phases[0].objects.len();
         let tab = key_event(Key::Named(NamedKey::Tab), ElementState::Pressed(1));
-        let _ = input::input(&mut tree, &tab, env, &mut services);
-        let focused = render::render(&mut tree, env, &mut services).expect("render focused link");
+        let _ = ui.input(&tab, env);
+        let focused = ui.render(env).expect("render focused link");
         assert_eq!(focused.phases[0].objects.len(), before_focus + 1);
 
         // Clicking activates callback.
-        click_at(&mut device, &mut tree, [40.0, 12.0], env, &mut services);
+        click_at(&mut device, &mut ui, [40.0, 12.0], env);
         assert_eq!(count.load(Ordering::Relaxed), 1);
     }
 
@@ -1054,7 +1050,7 @@ mod tests {
 
         let setup_with_font = |view: &Provide<ControlPalette, Button<Text>>| {
             let env = FrameEnv::default();
-            let mut services = Services::new();
+            let mut ui = StandaloneUi::new();
             let font_path = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../matcha-web/src/assets/NotoSansJP-VF.ttf");
             let engine = if let Ok(bytes) = std::fs::read(&font_path) {
@@ -1065,12 +1061,11 @@ mod tests {
             } else {
                 TextEngine::new()
             };
-            services.insert_resource(engine);
-            let mut tree = Tree::new();
-            tree.update(view, env, &mut services);
-            let _ = poll::poll(&mut tree, env, &mut services);
-            layout::layout(&mut tree, Bounds::xy(120.0, 36.0), env, &mut services);
-            (tree, services, env)
+            ui.resources_mut().insert_resource(engine);
+            ui.update(view, env);
+            let _ = ui.poll(env);
+            ui.layout(Bounds::xy(120.0, 36.0), env);
+            (ui, env)
         };
 
         let dark = ControlPalette::dark();
@@ -1078,10 +1073,8 @@ mod tests {
 
         // Inherited Secondary button (even after `.variant(...)`) follows Provide Dark <-> Light.
         let make_inherited = || Button::new("Save").variant(ButtonVariant::Secondary);
-        let (mut tree, mut services, env) = setup_with_font(&Provide::new(dark, make_inherited()));
-        let dark_textures: Vec<_> = render::render(&mut tree, env, &mut services)
-            .expect("dark")
-            .phases[0]
+        let (mut ui, env) = setup_with_font(&Provide::new(dark, make_inherited()));
+        let dark_textures: Vec<_> = ui.render(env).expect("dark").phases[0]
             .objects
             .iter()
             .map(|o| o.texture)
@@ -1089,11 +1082,9 @@ mod tests {
         // Fill + border + text label = 3 objects.
         assert_eq!(dark_textures.len(), 3);
 
-        tree.update(&Provide::new(light, make_inherited()), env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        let light_textures: Vec<_> = render::render(&mut tree, env, &mut services)
-            .expect("light")
-            .phases[0]
+        ui.update(&Provide::new(light, make_inherited()), env);
+        let _ = ui.poll(env);
+        let light_textures: Vec<_> = ui.render(env).expect("light").phases[0]
             .objects
             .iter()
             .map(|o| o.texture)
@@ -1105,20 +1096,15 @@ mod tests {
 
         // Explicit `.palette(&dark)` overrides ancestor `Provide(light)`.
         let make_explicit = || Button::new("Save").palette(&dark);
-        let (mut ov_tree, mut ov_services, ov_env) =
-            setup_with_font(&Provide::new(light, make_explicit()));
-        let ov_1: Vec<_> = render::render(&mut ov_tree, ov_env, &mut ov_services)
-            .expect("ov1")
-            .phases[0]
+        let (mut ov_ui, ov_env) = setup_with_font(&Provide::new(light, make_explicit()));
+        let ov_1: Vec<_> = ov_ui.render(ov_env).expect("ov1").phases[0]
             .objects
             .iter()
             .map(|o| o.texture)
             .collect();
-        ov_tree.update(&Provide::new(dark, make_explicit()), ov_env, &mut ov_services);
-        let _ = poll::poll(&mut ov_tree, ov_env, &mut ov_services);
-        let ov_2: Vec<_> = render::render(&mut ov_tree, ov_env, &mut ov_services)
-            .expect("ov2")
-            .phases[0]
+        ov_ui.update(&Provide::new(dark, make_explicit()), ov_env);
+        let _ = ov_ui.poll(ov_env);
+        let ov_2: Vec<_> = ov_ui.render(ov_env).expect("ov2").phases[0]
             .objects
             .iter()
             .map(|o| o.texture)

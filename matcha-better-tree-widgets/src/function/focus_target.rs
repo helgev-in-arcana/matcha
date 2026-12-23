@@ -151,10 +151,8 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
 
+    use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
-    use matcha_better_tree::pass::{input, layout, poll};
-    use matcha_better_tree::services::Services;
-    use matcha_better_tree::tree::Tree;
     use matcha_better_tree::widget::AnyView;
     use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
     use matcha_window::event::device_event::{
@@ -346,8 +344,8 @@ mod tests {
         }
     }
 
-    fn test_services() -> Services {
-        let mut services = Services::new();
+    fn test_ui() -> StandaloneUi {
+        let mut ui = StandaloneUi::new();
         let font_path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../matcha-web/src/assets/NotoSansJP-VF.ttf");
         let engine = if let Ok(bytes) = std::fs::read(&font_path) {
@@ -359,25 +357,24 @@ mod tests {
         } else {
             TextEngine::new()
         };
-        services.insert_resource(engine);
-        services
+        ui.resources_mut().insert_resource(engine);
+        ui
     }
 
-    fn sync_tree<V: View>(tree: &mut Tree, view: &V, env: FrameEnv, services: &mut Services) {
-        tree.update(view, env, services);
-        let _ = poll::poll(tree, env, services);
-        layout::layout(tree, Bounds::xy(300.0, 300.0), env, services);
-        let _ = input::sync_input_state(tree, env, services);
+    fn sync_ui<V: View>(ui: &mut StandaloneUi, view: &V, env: FrameEnv) {
+        ui.update(view, env);
+        let _ = ui.poll(env);
+        ui.layout(Bounds::xy(300.0, 300.0), env);
+        let _ = ui.sync_input_state(env);
     }
 
     fn press_key(
         device: &mut DeviceEventState,
-        tree: &mut Tree,
+        ui: &mut StandaloneUi,
         code: Code,
         logical_key: Key,
         text: Option<&str>,
         env: FrameEnv,
-        services: &mut Services,
     ) {
         let ev = device
             .process(DeviceEvent::stateless(DeviceEventData::Keyboard(KeyInput {
@@ -390,15 +387,14 @@ mod tests {
                 snapshot: KeyboardState::default(),
             })))
             .expect("key");
-        let _ = input::input(tree, &ev, env, services);
+        let _ = ui.input(&ev, env);
     }
 
     fn click_at(
         device: &mut DeviceEventState,
-        tree: &mut Tree,
+        ui: &mut StandaloneUi,
         pos: [f32; 2],
         env: FrameEnv,
-        services: &mut Services,
     ) {
         let mv = device
             .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
@@ -408,7 +404,7 @@ mod tests {
                 event: Some(MouseInput::Moved { position: pos }),
             }))
             .expect("move");
-        let _ = input::input(tree, &mv, env, services);
+        let _ = ui.input(&mv, env);
 
         let down = device
             .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
@@ -421,7 +417,7 @@ mod tests {
                 }),
             }))
             .expect("down");
-        let _ = input::input(tree, &down, env, services);
+        let _ = ui.input(&down, env);
 
         let up = device
             .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
@@ -434,7 +430,7 @@ mod tests {
                 }),
             }))
             .expect("up");
-        let _ = input::input(tree, &up, env, services);
+        let _ = ui.input(&up, env);
     }
 
     #[test]
@@ -486,65 +482,58 @@ mod tests {
         };
 
         let env = FrameEnv::default();
-        let mut services = test_services();
-        let mut tree = Tree::new();
+        let mut ui = test_ui();
         let mut device = DeviceEventState::default();
 
-        sync_tree(&mut tree, &build_root(0, FocusCommand::None), env, &mut services);
+        sync_ui(&mut ui, &build_root(0, FocusCommand::None), env);
 
         // 1. Focus wrapped TextField via request_focus_for.
-        sync_tree(
-            &mut tree,
+        sync_ui(
+            &mut ui,
             &build_root(1, FocusCommand::Request(tf_handle)),
             env,
-            &mut services,
         );
         press_key(
             &mut device,
-            &mut tree,
+            &mut ui,
             Code::KeyA,
             Key::Character("a".into()),
             Some("a"),
             env,
-            &mut services,
         );
         assert_eq!(tf_state.text(), "a");
         assert_eq!(field_state.text(), "");
 
         // 2. Focus wrapped Field::labeled(..., TextField::new()) via request_focus_for.
-        sync_tree(
-            &mut tree,
+        sync_ui(
+            &mut ui,
             &build_root(2, FocusCommand::Request(field_handle)),
             env,
-            &mut services,
         );
         press_key(
             &mut device,
-            &mut tree,
+            &mut ui,
             Code::KeyB,
             Key::Character("b".into()),
             Some("b"),
             env,
-            &mut services,
         );
         assert_eq!(tf_state.text(), "a");
         assert_eq!(field_state.text(), "b");
 
         // 3. Focus wrapped Button via request_focus_for and activate with Enter.
-        sync_tree(
-            &mut tree,
+        sync_ui(
+            &mut ui,
             &build_root(3, FocusCommand::Request(btn_handle)),
             env,
-            &mut services,
         );
         press_key(
             &mut device,
-            &mut tree,
+            &mut ui,
             Code::Enter,
             Key::Named(NamedKey::Enter),
             None,
             env,
-            &mut services,
         );
         assert_eq!(clicks.load(Ordering::SeqCst), 1);
     }
@@ -576,31 +565,23 @@ mod tests {
         };
 
         let env = FrameEnv::default();
-        let mut services = test_services();
-        let mut tree = Tree::new();
+        let mut ui = test_ui();
         let mut device = DeviceEventState::default();
 
         // Mount with commander NOT focused: transfer_focus_for must be a silent no-op.
-        sync_tree(
-            &mut tree,
-            &build_root(0, FocusCommand::None, false),
-            env,
-            &mut services,
-        );
-        sync_tree(
-            &mut tree,
+        sync_ui(&mut ui, &build_root(0, FocusCommand::None, false), env);
+        sync_ui(
+            &mut ui,
             &build_root(1, FocusCommand::Transfer(target_handle), false),
             env,
-            &mut services,
         );
         press_key(
             &mut device,
-            &mut tree,
+            &mut ui,
             Code::KeyX,
             Key::Character("x".into()),
             Some("x"),
             env,
-            &mut services,
         );
         assert_eq!(
             field_state.text(),
@@ -609,21 +590,19 @@ mod tests {
         );
 
         // Click commander at (20, 15) so it owns focus, then transfer_focus_for succeeds.
-        click_at(&mut device, &mut tree, [20.0, 15.0], env, &mut services);
-        sync_tree(
-            &mut tree,
+        click_at(&mut device, &mut ui, [20.0, 15.0], env);
+        sync_ui(
+            &mut ui,
             &build_root(2, FocusCommand::Transfer(target_handle), false),
             env,
-            &mut services,
         );
         press_key(
             &mut device,
-            &mut tree,
+            &mut ui,
             Code::KeyZ,
             Key::Character("z".into()),
             Some("z"),
             env,
-            &mut services,
         );
         assert_eq!(
             field_state.text(),
@@ -633,15 +612,14 @@ mod tests {
 
         // Pointer click on the FocusTarget-wrapped Button still fires on_click normally,
         // and clicking empty space outside (290, 290) blurs without FocusTarget intercepting.
-        click_at(&mut device, &mut tree, [290.0, 290.0], env, &mut services);
+        click_at(&mut device, &mut ui, [290.0, 290.0], env);
         press_key(
             &mut device,
-            &mut tree,
+            &mut ui,
             Code::KeyQ,
             Key::Character("q".into()),
             Some("q"),
             env,
-            &mut services,
         );
         assert_eq!(
             field_state.text(),

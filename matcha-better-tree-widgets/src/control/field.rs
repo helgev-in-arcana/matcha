@@ -852,10 +852,8 @@ mod tests {
     use std::path::Path;
     use std::sync::{Arc, Mutex};
 
+    use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
-    use matcha_better_tree::pass::{input, layout, poll, render};
-    use matcha_better_tree::services::Services;
-    use matcha_better_tree::tree::Tree;
     use matcha_window::event::device_event::{
         Code, DeviceEvent, DeviceEventData, DeviceEventState, ElementState, Key, KeyInput,
         KeyboardState, Location, NamedKey,
@@ -864,8 +862,8 @@ mod tests {
     use super::super::text_field::TextField;
     use crate::model::{GenericFamily, TextEngine};
 
-    fn test_services() -> Services {
-        let mut services = Services::new();
+    fn test_ui() -> StandaloneUi {
+        let mut ui = StandaloneUi::new();
         let font_path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../matcha-web/src/assets/NotoSansJP-VF.ttf");
         let engine = if let Ok(bytes) = std::fs::read(&font_path) {
@@ -877,29 +875,27 @@ mod tests {
         } else {
             TextEngine::new()
         };
-        services.insert_resource(engine);
-        services
+        ui.resources_mut().insert_resource(engine);
+        ui
     }
 
-    fn setup_tree<V: View>(view: &V, bounds: Bounds) -> (Tree, Services, FrameEnv) {
+    fn setup_ui<V: View>(view: &V, bounds: Bounds) -> (StandaloneUi, FrameEnv) {
         let env = FrameEnv::default();
-        let mut services = test_services();
-        let mut tree = Tree::new();
-        tree.update(view, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, bounds, env, &mut services);
-        let _ = input::sync_input_state(&mut tree, env, &mut services);
-        (tree, services, env)
+        let mut ui = test_ui();
+        ui.update(view, env);
+        let _ = ui.poll(env);
+        ui.layout(bounds, env);
+        let _ = ui.sync_input_state(env);
+        (ui, env)
     }
 
     fn press_key(
         device: &mut DeviceEventState,
-        tree: &mut Tree,
+        ui: &mut StandaloneUi,
         code: Code,
         logical_key: Key,
         text: Option<&str>,
         env: FrameEnv,
-        services: &mut Services,
     ) {
         let ev = device
             .process(DeviceEvent::stateless(DeviceEventData::Keyboard(KeyInput {
@@ -912,7 +908,7 @@ mod tests {
                 snapshot: KeyboardState::default(),
             })))
             .expect("key");
-        let _ = input::input(tree, &ev, env, services);
+        let _ = ui.input(&ev, env);
     }
 
     #[test]
@@ -965,28 +961,26 @@ mod tests {
         let initial = Field::labeled("Email", TextField::new().initial_value("abc"))
             .helper_text("We will never share your email.");
 
-        let (mut tree, mut services, env) = setup_tree(&initial, Bounds::xy(260.0, 120.0));
+        let (mut ui, env) = setup_ui(&initial, Bounds::xy(260.0, 120.0));
         let mut device = DeviceEventState::default();
 
         // Tab focuses the inner TextInput.
         press_key(
             &mut device,
-            &mut tree,
+            &mut ui,
             Code::Tab,
             Key::Named(NamedKey::Tab),
             None,
             env,
-            &mut services,
         );
         // Type 'd' into uncontrolled buffer -> "abcd".
         press_key(
             &mut device,
-            &mut tree,
+            &mut ui,
             Code::KeyD,
             Key::Character("d".into()),
             Some("d"),
             env,
-            &mut services,
         );
 
         // Update with error_text added and invalid(true) on TextField; keyed slots keep focus & buffer!
@@ -1002,20 +996,19 @@ mod tests {
         .helper_text("We will never share your email.")
         .error_text("Invalid email address");
 
-        tree.update(&with_error, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, Bounds::xy(260.0, 120.0), env, &mut services);
-        let _ = input::sync_input_state(&mut tree, env, &mut services);
+        ui.update(&with_error, env);
+        let _ = ui.poll(env);
+        ui.layout(Bounds::xy(260.0, 120.0), env);
+        let _ = ui.sync_input_state(env);
 
         // Continue typing without re-focusing: proves focus and buffer ("abcd") survived!
         press_key(
             &mut device,
-            &mut tree,
+            &mut ui,
             Code::KeyE,
             Key::Character("e".into()),
             Some("e"),
             env,
-            &mut services,
         );
         assert_eq!(*observed.lock().expect("obs"), vec![String::from("abcde")]);
 
@@ -1027,19 +1020,18 @@ mod tests {
                 .initial_value("ALSO_IGNORED")
                 .on_change(move |s| observed2_c.lock().expect("obs2").push(s)),
         );
-        tree.update(&without_label, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, Bounds::xy(260.0, 120.0), env, &mut services);
-        let _ = input::sync_input_state(&mut tree, env, &mut services);
+        ui.update(&without_label, env);
+        let _ = ui.poll(env);
+        ui.layout(Bounds::xy(260.0, 120.0), env);
+        let _ = ui.sync_input_state(env);
 
         press_key(
             &mut device,
-            &mut tree,
+            &mut ui,
             Code::KeyF,
             Key::Character("f".into()),
             Some("f"),
             env,
-            &mut services,
         );
         assert_eq!(*observed2.lock().expect("obs2"), vec![String::from("abcdef")]);
     }
@@ -1047,16 +1039,16 @@ mod tests {
     #[test]
     fn builder_mutation_invalidates_slot_cache_and_layout_keeps_natural_height() {
         let base = Field::labeled("Name", TextField::new().value("Ada")).required(false);
-        let (mut tree, mut services, env) = setup_tree(&base, Bounds::xy(300.0, 400.0));
-        let initial_scene = render::render(&mut tree, env, &mut services).expect("initial render");
+        let (mut ui, env) = setup_ui(&base, Bounds::xy(300.0, 400.0));
+        let initial_scene = ui.render(env).expect("initial render");
         let initial_count = initial_scene.phases[0].objects.len();
 
         // Mutate already-mounted Field via builders: must invalidate `OnceLock` cache.
         let mutated = base.required(true).error_text("Required");
-        tree.update(&mutated, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, Bounds::xy(300.0, 400.0), env, &mut services);
-        let error_scene = render::render(&mut tree, env, &mut services).expect("error render");
+        ui.update(&mutated, env);
+        let _ = ui.poll(env);
+        ui.layout(Bounds::xy(300.0, 400.0), env);
+        let error_scene = ui.render(env).expect("error render");
         assert!(
             error_scene.phases[0].objects.len() > initial_count,
             "error caption should render after builder mutation"
@@ -1080,17 +1072,16 @@ mod tests {
         use crate::model::Text;
         let field = Field::labeled("Summary", Text::new("Read-only value").key(1))
             .helper_text("Cannot be edited");
-        let (mut tree, mut services, env) = setup_tree(&field, Bounds::xy(240.0, 100.0));
-        let scene = render::render(&mut tree, env, &mut services).expect("render text control");
+        let (mut ui, env) = setup_ui(&field, Bounds::xy(240.0, 100.0));
+        let scene = ui.render(env).expect("render text control");
         assert!(scene.phases[0].objects.len() >= 3);
     }
 
     fn click_at(
         device: &mut DeviceEventState,
-        tree: &mut Tree,
+        ui: &mut StandaloneUi,
         pos: [f32; 2],
         env: FrameEnv,
-        services: &mut Services,
     ) {
         use matcha_window::event::device_event::MouseInput;
         use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
@@ -1103,7 +1094,7 @@ mod tests {
                 event: Some(MouseInput::Moved { position: pos }),
             }))
             .expect("move");
-        let _ = input::input(tree, &mv, env, services);
+        let _ = ui.input(&mv, env);
 
         let down = device
             .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
@@ -1116,7 +1107,7 @@ mod tests {
                 }),
             }))
             .expect("down");
-        let _ = input::input(tree, &down, env, services);
+        let _ = ui.input(&down, env);
 
         let up = device
             .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
@@ -1129,7 +1120,7 @@ mod tests {
                 }),
             }))
             .expect("up");
-        let _ = input::input(tree, &up, env, services);
+        let _ = ui.input(&up, env);
     }
 
     #[test]
@@ -1149,27 +1140,26 @@ mod tests {
         .focus_policy(FocusPolicy::None)
         .on_focus_change(move |fc| events_c.lock().expect("events").push(fc));
 
-        let (mut tree, mut services, env) = setup_tree(&view, Bounds::xy(260.0, 160.0));
+        let (mut ui, env) = setup_ui(&view, Bounds::xy(260.0, 160.0));
         let mut device = DeviceEventState::default();
 
         // Clicking the top label rect focuses the inner TextInput.
-        click_at(&mut device, &mut tree, [12.0, 6.0], env, &mut services);
+        click_at(&mut device, &mut ui, [12.0, 6.0], env);
         assert_eq!(events.lock().expect("events").len(), 1);
         assert_eq!(events.lock().expect("events")[0].presence, Presence::Descendant);
         press_key(
             &mut device,
-            &mut tree,
+            &mut ui,
             Code::KeyA,
             Key::Character("a".into()),
             Some("a"),
             env,
-            &mut services,
         );
         assert_eq!(state.text(), "a");
 
         // Clicking the label again while already focused produces ZERO FocusChanged(None) flicker.
         events.lock().expect("events").clear();
-        click_at(&mut device, &mut tree, [24.0, 6.0], env, &mut services);
+        click_at(&mut device, &mut ui, [24.0, 6.0], env);
         assert!(
             events.lock().expect("events").is_empty(),
             "clicking label while already focused must produce zero blur flicker (got {:?})",
@@ -1177,40 +1167,37 @@ mod tests {
         );
         press_key(
             &mut device,
-            &mut tree,
+            &mut ui,
             Code::KeyB,
             Key::Character("b".into()),
             Some("b"),
             env,
-            &mut services,
         );
         assert_eq!(state.text(), "ab");
 
         // Blur via empty space below control, then verify clicking the wrapped TextField directly
         // still works normally (HitPolicy::OPAQUE does not clip children).
-        click_at(&mut device, &mut tree, [12.0, 145.0], env, &mut services);
+        click_at(&mut device, &mut ui, [12.0, 145.0], env);
         press_key(
             &mut device,
-            &mut tree,
+            &mut ui,
             Code::KeyX,
             Key::Character("x".into()),
             Some("x"),
             env,
-            &mut services,
         );
         assert_eq!(state.text(), "ab");
 
         // Fresh DeviceEventState avoids synthetic sub-millisecond multi-click word selection.
         let mut click_device = DeviceEventState::default();
-        click_at(&mut click_device, &mut tree, [40.0, 36.0], env, &mut services);
+        click_at(&mut click_device, &mut ui, [40.0, 36.0], env);
         press_key(
             &mut click_device,
-            &mut tree,
+            &mut ui,
             Code::KeyC,
             Key::Character("c".into()),
             Some("c"),
             env,
-            &mut services,
         );
         assert_eq!(state.text(), "abc");
     }
@@ -1241,8 +1228,8 @@ mod tests {
         };
 
         let view_helper = build_scene(None);
-        let (mut tree, mut services, env) = setup_tree(&view_helper, Bounds::xy(260.0, 160.0));
-        let scene = render::render(&mut tree, env, &mut services).expect("render helper");
+        let (mut ui, env) = setup_ui(&view_helper, Bounds::xy(260.0, 160.0));
+        let scene = ui.render(env).expect("render helper");
         let caption_y = scene.phases[0]
             .objects
             .iter()
@@ -1253,13 +1240,7 @@ mod tests {
         let mut device = DeviceEventState::default();
 
         // 1. Clicking helper caption passes through Field to background ClickArea and does not focus TextField.
-        click_at(
-            &mut device,
-            &mut tree,
-            [12.0, caption_y + 4.0],
-            env,
-            &mut services,
-        );
+        click_at(&mut device, &mut ui, [12.0, caption_y + 4.0], env);
         assert_eq!(
             bg_clicks.load(Ordering::SeqCst),
             1,
@@ -1267,29 +1248,22 @@ mod tests {
         );
         press_key(
             &mut device,
-            &mut tree,
+            &mut ui,
             Code::KeyX,
             Key::Character("x".into()),
             Some("x"),
             env,
-            &mut services,
         );
         assert_eq!(state.text(), "");
 
         // 2. Clicking error caption also passes through Field and does not focus TextField.
         let view_error = build_scene(Some("Invalid email"));
-        tree.update(&view_error, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, Bounds::xy(260.0, 160.0), env, &mut services);
-        let _ = input::sync_input_state(&mut tree, env, &mut services);
+        ui.update(&view_error, env);
+        let _ = ui.poll(env);
+        ui.layout(Bounds::xy(260.0, 160.0), env);
+        let _ = ui.sync_input_state(env);
 
-        click_at(
-            &mut device,
-            &mut tree,
-            [12.0, caption_y + 4.0],
-            env,
-            &mut services,
-        );
+        click_at(&mut device, &mut ui, [12.0, caption_y + 4.0], env);
         assert_eq!(
             bg_clicks.load(Ordering::SeqCst),
             2,
@@ -1297,17 +1271,16 @@ mod tests {
         );
         press_key(
             &mut device,
-            &mut tree,
+            &mut ui,
             Code::KeyY,
             Key::Character("y".into()),
             Some("y"),
             env,
-            &mut services,
         );
         assert_eq!(state.text(), "");
 
         // 3. Clicking empty space below caption passes through Field and does not focus TextField.
-        click_at(&mut device, &mut tree, [12.0, 145.0], env, &mut services);
+        click_at(&mut device, &mut ui, [12.0, 145.0], env);
         assert_eq!(
             bg_clicks.load(Ordering::SeqCst),
             3,
@@ -1315,17 +1288,16 @@ mod tests {
         );
         press_key(
             &mut device,
-            &mut tree,
+            &mut ui,
             Code::KeyZ,
             Key::Character("z".into()),
             Some("z"),
             env,
-            &mut services,
         );
         assert_eq!(state.text(), "");
 
         // 4. Clicking the label DOES hit Field (not background) and focuses TextField.
-        click_at(&mut device, &mut tree, [12.0, 6.0], env, &mut services);
+        click_at(&mut device, &mut ui, [12.0, 6.0], env);
         assert_eq!(
             bg_clicks.load(Ordering::SeqCst),
             3,
@@ -1333,12 +1305,11 @@ mod tests {
         );
         press_key(
             &mut device,
-            &mut tree,
+            &mut ui,
             Code::KeyK,
             Key::Character("k".into()),
             Some("k"),
             env,
-            &mut services,
         );
         assert_eq!(state.text(), "k");
 
@@ -1352,8 +1323,8 @@ mod tests {
                 }),
             )
             .child(Field::new(TextField::new()).helper_text("No label here"));
-        let (mut tree_u, mut services_u, env_u) = setup_tree(&unlabeled, Bounds::xy(260.0, 160.0));
-        click_at(&mut device, &mut tree_u, [12.0, 145.0], env_u, &mut services_u);
+        let (mut ui_u, env_u) = setup_ui(&unlabeled, Bounds::xy(260.0, 160.0));
+        click_at(&mut device, &mut ui_u, [12.0, 145.0], env_u);
         assert_eq!(unlabeled_clicks.load(Ordering::SeqCst), 1);
     }
 
@@ -1373,18 +1344,17 @@ mod tests {
         .focus_policy(FocusPolicy::None)
         .on_focus_change(move |fc| events_c.lock().expect("events").push(fc));
 
-        let (mut tree, mut services, env) = setup_tree(&view, Bounds::xy(260.0, 120.0));
+        let (mut ui, env) = setup_ui(&view, Bounds::xy(260.0, 120.0));
         let mut device = DeviceEventState::default();
 
-        click_at(&mut device, &mut tree, [12.0, 6.0], env, &mut services);
+        click_at(&mut device, &mut ui, [12.0, 6.0], env);
         press_key(
             &mut device,
-            &mut tree,
+            &mut ui,
             Code::KeyA,
             Key::Character("a".into()),
             Some("a"),
             env,
-            &mut services,
         );
         assert!(
             events.lock().expect("events").is_empty(),
@@ -1405,9 +1375,11 @@ mod tests {
                 .required(true)
                 .helper_text("We never spam")
         };
-        let (mut tree, mut services, env) =
-            setup_tree(&Provide::new(dark, make_inherited()), Bounds::xy(280.0, 120.0));
-        let dark_scene = render::render(&mut tree, env, &mut services).expect("render dark");
+        let (mut ui, env) = setup_ui(
+            &Provide::new(dark, make_inherited()),
+            Bounds::xy(280.0, 120.0),
+        );
+        let dark_scene = ui.render(env).expect("render dark");
         let dark_textures: Vec<_> = dark_scene.phases[0]
             .objects
             .iter()
@@ -1417,9 +1389,9 @@ mod tests {
         assert!(dark_textures.len() >= 5);
 
         // Toggle Dark -> Light: label, TextField, and helper caption all repaint!
-        tree.update(&Provide::new(light, make_inherited()), env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        let light_scene = render::render(&mut tree, env, &mut services).expect("render light");
+        ui.update(&Provide::new(light, make_inherited()), env);
+        let _ = ui.poll(env);
+        let light_scene = ui.render(env).expect("render light");
         let light_textures: Vec<_> = light_scene.phases[0]
             .objects
             .iter()
@@ -1440,20 +1412,18 @@ mod tests {
                 .helper_text("We never spam")
                 .palette(&dark)
         };
-        let (mut ov_tree, mut ov_services, ov_env) =
-            setup_tree(&Provide::new(light, make_explicit()), Bounds::xy(280.0, 120.0));
-        let ov_under_light: Vec<_> = render::render(&mut ov_tree, ov_env, &mut ov_services)
-            .expect("ov1")
-            .phases[0]
+        let (mut ov_ui, ov_env) = setup_ui(
+            &Provide::new(light, make_explicit()),
+            Bounds::xy(280.0, 120.0),
+        );
+        let ov_under_light: Vec<_> = ov_ui.render(ov_env).expect("ov1").phases[0]
             .objects
             .iter()
             .map(|o| o.texture)
             .collect();
-        ov_tree.update(&Provide::new(dark, make_explicit()), ov_env, &mut ov_services);
-        let _ = poll::poll(&mut ov_tree, ov_env, &mut ov_services);
-        let ov_under_dark: Vec<_> = render::render(&mut ov_tree, ov_env, &mut ov_services)
-            .expect("ov2")
-            .phases[0]
+        ov_ui.update(&Provide::new(dark, make_explicit()), ov_env);
+        let _ = ov_ui.poll(ov_env);
+        let ov_under_dark: Vec<_> = ov_ui.render(ov_env).expect("ov2").phases[0]
             .objects
             .iter()
             .map(|o| o.texture)

@@ -195,10 +195,8 @@ impl<V: View> Widget for TransformWidget<V> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
-    use matcha_better_tree::pass::{layout, poll, render};
-    use matcha_better_tree::services::Services;
-    use matcha_better_tree::tree::Tree;
     use matcha_better_tree::widget::Paint;
     use nalgebra::Point3;
     use render_interface::{MeshDescriptor, MeshSource, TextureDescriptor, TextureSource};
@@ -395,13 +393,12 @@ mod tests {
         };
 
         let env = FrameEnv::default();
-        let mut services = Services::new();
-        let mut tree = Tree::new();
-        tree.update(&driver, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
+        let mut ui = StandaloneUi::new();
+        ui.update(&driver, env);
+        let _ = ui.poll(env);
         // Box is 100 x 60 x 5 -> default CENTER pivot = (50, 30).
-        layout::layout(&mut tree, Bounds::new(100.0, 60.0, 5.0), env, &mut services);
-        let scene = render::render(&mut tree, env, &mut services).expect("render succeeds");
+        ui.layout(Bounds::new(100.0, 60.0, 5.0), env);
+        let scene = ui.render(env).expect("render succeeds");
 
         let guard = state.lock().expect("probe lock");
         assert_eq!(guard.measured_constraints, vec![incoming]);
@@ -432,8 +429,7 @@ mod tests {
             state: Arc::clone(&state),
         };
         let env = FrameEnv::default();
-        let mut services = Services::new();
-        let mut tree = Tree::new();
+        let mut ui = StandaloneUi::new();
 
         let t1 = Transform::new(leaf.clone())
             .origin(Alignment::TOP_LEFT)
@@ -441,10 +437,10 @@ mod tests {
             .scale(f32::NEG_INFINITY, 3.0)
             .rotate(f32::NAN);
 
-        tree.update(&t1, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, Bounds::xy(20.0, 20.0), env, &mut services);
-        let scene = render::render(&mut tree, env, &mut services).expect("render succeeds");
+        ui.update(&t1, env);
+        let _ = ui.poll(env);
+        ui.layout(Bounds::xy(20.0, 20.0), env);
+        let scene = ui.render(env).expect("render succeeds");
         assert_point_close(
             scene.phases[0].objects[0]
                 .transform
@@ -453,16 +449,16 @@ mod tests {
         );
 
         // Unchanged transform keeps child layout cached and preserves Scene transform.
-        tree.update(&t1, env, &mut services);
-        layout::layout(&mut tree, Bounds::xy(20.0, 20.0), env, &mut services);
+        ui.update(&t1, env);
+        ui.layout(Bounds::xy(20.0, 20.0), env);
         assert_eq!(state.lock().expect("lock").layout_bounds.len(), 1);
 
         // Changing translation invalidates Transform's placement without re-running the
         // child's cached local layout (same bounds), updating the Scene transform.
         let t2 = Transform::new(leaf).translate(10.0, 20.0);
-        tree.update(&t2, env, &mut services);
-        layout::layout(&mut tree, Bounds::xy(20.0, 20.0), env, &mut services);
-        let scene2 = render::render(&mut tree, env, &mut services).expect("render succeeds");
+        ui.update(&t2, env);
+        ui.layout(Bounds::xy(20.0, 20.0), env);
+        let scene2 = ui.render(env).expect("render succeeds");
         assert_eq!(state.lock().expect("lock").layout_bounds.len(), 1);
         assert_point_close(
             scene2.phases[0].objects[0]
@@ -491,16 +487,10 @@ mod tests {
         };
 
         let env = FrameEnv::default();
-        let mut services = Services::new();
-        let mut tree = Tree::new();
-        tree.update(&driver, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(
-            &mut tree,
-            Bounds::new(-20.0, f32::NAN, f32::INFINITY),
-            env,
-            &mut services,
-        );
+        let mut ui = StandaloneUi::new();
+        ui.update(&driver, env);
+        let _ = ui.poll(env);
+        ui.layout(Bounds::new(-20.0, f32::NAN, f32::INFINITY), env);
 
         let guard = state.lock().expect("probe lock");
         let m = guard.parent_measured[0];

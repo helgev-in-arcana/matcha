@@ -46,6 +46,14 @@ impl<W: Widget> Mounted<W> {
     }
 }
 
+// Keep arena and reconciliation details behind the type-erased view boundary.
+pub struct Mount<'a, 'host> {
+    pub(super) tree: &'a mut Tree,
+    pub(super) id: NodeId,
+    pub(super) old_children: Vec<Candidate>,
+    pub(super) rec: &'a mut ReconcileCtx<'host>,
+}
+
 pub struct BuiltBody {
     pub(super) kind: NodeKind,
     pub(super) phase: WidgetPhase,
@@ -60,13 +68,7 @@ pub(crate) struct BodyUpdate {
 pub trait AnyView: Any {
     fn label(&self) -> Option<&str>;
     fn ui_key(&self) -> UiKey;
-    fn build_body(
-        &self,
-        tree: &mut Tree,
-        id: NodeId,
-        old_children: Vec<Candidate>,
-        rec: &mut ReconcileCtx<'_>,
-    ) -> BuiltBody;
+    fn build_body(&self, mount: Mount<'_, '_>) -> BuiltBody;
 }
 
 impl<V: View> AnyView for V {
@@ -81,13 +83,13 @@ impl<V: View> AnyView for V {
         }
     }
 
-    fn build_body(
-        &self,
-        tree: &mut Tree,
-        id: NodeId,
-        old_children: Vec<Candidate>,
-        rec: &mut ReconcileCtx<'_>,
-    ) -> BuiltBody {
+    fn build_body(&self, mount: Mount<'_, '_>) -> BuiltBody {
+        let Mount {
+            tree,
+            id,
+            old_children,
+            rec,
+        } = mount;
         let mut phase = WidgetPhase::Active;
         let initial_phase = rec.can_poll().then_some(&mut phase);
         let widget = self.build(&mut BuildContext::new(rec.node_context(id), initial_phase));

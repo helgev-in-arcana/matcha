@@ -5,7 +5,7 @@ use crate::context::Context;
 use crate::env::{EnvMask, FrameEnv};
 use crate::pass::input::InputState;
 use crate::provide::InheritedScope;
-use crate::services::{PlatformState, Services, SharedServices};
+use crate::services::{PlatformState, SharedServices};
 use crate::tree::Tree;
 use crate::tree::caches::InvalidatedCaches;
 use crate::widget::lifecycle::{Dirty, PollEffect, NextPoll};
@@ -16,17 +16,6 @@ use crate::widget::lifecycle::{Dirty, PollEffect, NextPoll};
 pub struct PollSummary {
     pub dirty: Dirty,
     pub next_poll: NextPoll,
-}
-
-/// Poll a standalone tree once, children before parents, even when caches are valid.
-/// Call this before measurement/layout/rendering and use the same frame time for those
-/// passes. The returned timing replaces the previous full-pass request.
-pub fn poll(tree: &mut Tree, env: FrameEnv, services: &mut Services) -> PollSummary {
-    let Some(root) = tree.root() else {
-        return PollSummary::default();
-    };
-    let (platform, shared, input) = services.input_parts_mut();
-    poll_subtree(tree, root, env, EnvMask::empty(), platform, shared, input)
 }
 
 pub(crate) fn poll_subtree(

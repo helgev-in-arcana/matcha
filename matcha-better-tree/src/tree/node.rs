@@ -4,7 +4,7 @@ use std::any::TypeId;
 
 use nalgebra::Matrix4;
 
-use super::caches::NodeCaches;
+use super::caches::{CompactDraw, NodeCaches};
 use super::mount::AnyWidget;
 use crate::arena::Id as NodeId;
 use crate::env::{PositionBits, ReadDeps};
@@ -263,7 +263,7 @@ impl UiNode {
         bounds: Bounds,
         anchor_bits: Option<PositionBits>,
         render: impl FnOnce(&dyn AnyWidget, Bounds) -> Result<(Draw, ReadDeps), E>,
-    ) -> Result<&Draw, E> {
+    ) -> Result<&CompactDraw, E> {
         let body = self.body.as_deref().expect("live node has a mounted body");
         self.caches
             .cached_or_render(anchor_bits, || render(body, bounds))

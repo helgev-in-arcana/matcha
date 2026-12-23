@@ -487,10 +487,8 @@ impl<V: View, R: Visual> Widget for KeyAreaWidget<V, R> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
-    use matcha_better_tree::pass::{input, layout, poll, render};
-    use matcha_better_tree::services::Services;
-    use matcha_better_tree::tree::Tree;
     use matcha_better_tree::widget::{FocusReason, Presence};
     use matcha_window::event::device_event::{
         Code, DeviceEventState, Key, KeyboardState, Location, NamedKey,
@@ -658,12 +656,11 @@ mod tests {
         assert_eq!(View::label(&area), Some("shortcut-scope"));
 
         let env = FrameEnv::default();
-        let mut services = Services::new();
-        let mut tree = Tree::new();
-        tree.update(&area, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, Bounds::new(80.0, 60.0, 5.0), env, &mut services);
-        let scene = render::render(&mut tree, env, &mut services).expect("render succeeds");
+        let mut ui = StandaloneUi::new();
+        ui.update(&area, env);
+        let _ = ui.poll(env);
+        ui.layout(Bounds::new(80.0, 60.0, 5.0), env);
+        let scene = ui.render(env).expect("render succeeds");
 
         assert_eq!(
             *bounds_log.lock().expect("bounds lock"),
@@ -680,8 +677,8 @@ mod tests {
         .hit_policy(HitPolicy::PASSTHROUGH)
         .on_key_down(|_| Propagation::Continue)
         .key(99);
-        tree.update(&updated, env, &mut services);
-        layout::layout(&mut tree, Bounds::new(80.0, 60.0, 5.0), env, &mut services);
+        ui.update(&updated, env);
+        ui.layout(Bounds::new(80.0, 60.0, 5.0), env);
         assert_eq!(bounds_log.lock().expect("bounds lock").len(), 1);
     }
 
@@ -732,15 +729,14 @@ mod tests {
         };
 
         let env = FrameEnv::default();
-        let mut services = Services::new();
-        let mut tree = Tree::new();
+        let mut ui = StandaloneUi::new();
         let mut device = DeviceEventState::default();
 
         // 1. Preview returns Stop -> cancels inner & outer bubble.
-        tree.update(&make_tree_view(true, false), env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, Bounds::xy(100.0, 100.0), env, &mut services);
-        let _ = input::sync_input_state(&mut tree, env, &mut services);
+        ui.update(&make_tree_view(true, false), env);
+        let _ = ui.poll(env);
+        ui.layout(Bounds::xy(100.0, 100.0), env);
+        let _ = ui.sync_input_state(env);
 
         let down = key_event(
             &mut device,
@@ -748,7 +744,7 @@ mod tests {
             Key::Character("a".into()),
             ElementState::Pressed(0),
         );
-        let eff = input::input(&mut tree, &down, env, &mut services);
+        let eff = ui.input(&down, env);
         assert_eq!(eff.propagation, Propagation::Stop);
         assert_eq!(*log.lock().expect("log lock"), vec!["outer-preview"]);
 
@@ -758,7 +754,7 @@ mod tests {
             Key::Character("a".into()),
             ElementState::Released(0),
         );
-        let _ = input::input(&mut tree, &up, env, &mut services);
+        let _ = ui.input(&up, env);
         assert_eq!(
             *log.lock().expect("log lock"),
             vec!["outer-preview", "inner-up"]
@@ -766,14 +762,14 @@ mod tests {
 
         // 2. Preview returns Continue, inner returns Continue -> outer-preview, inner-down, outer-down.
         log.lock().expect("log lock").clear();
-        tree.update(&make_tree_view(false, false), env, &mut services);
+        ui.update(&make_tree_view(false, false), env);
         let down2 = key_event(
             &mut device,
             Code::KeyB,
             Key::Character("b".into()),
             ElementState::Pressed(0),
         );
-        let eff2 = input::input(&mut tree, &down2, env, &mut services);
+        let eff2 = ui.input(&down2, env);
         assert_eq!(eff2.propagation, Propagation::Continue);
         assert_eq!(
             *log.lock().expect("log lock"),
@@ -782,14 +778,14 @@ mod tests {
 
         // 3. Preview returns Continue, inner returns Stop -> outer-down skipped.
         log.lock().expect("log lock").clear();
-        tree.update(&make_tree_view(false, true), env, &mut services);
+        ui.update(&make_tree_view(false, true), env);
         let down3 = key_event(
             &mut device,
             Code::KeyC,
             Key::Character("c".into()),
             ElementState::Pressed(0),
         );
-        let eff3 = input::input(&mut tree, &down3, env, &mut services);
+        let eff3 = ui.input(&down3, env);
         assert_eq!(eff3.propagation, Propagation::Stop);
         assert_eq!(
             *log.lock().expect("log lock"),
@@ -802,7 +798,7 @@ mod tests {
                 Modifiers::CONTROL | Modifiers::SHIFT,
             )))
             .expect("modifiers event");
-        let _ = input::input(&mut tree, &mods_evt, env, &mut services);
+        let _ = ui.input(&mods_evt, env);
         assert_eq!(
             *mods_log.lock().expect("mods lock"),
             vec![Modifiers::CONTROL | Modifiers::SHIFT]
@@ -838,15 +834,14 @@ mod tests {
         };
 
         let env = FrameEnv::default();
-        let mut services = Services::new();
-        let mut tree = Tree::new();
+        let mut ui = StandaloneUi::new();
         let mut device = DeviceEventState::default();
 
         // Start with Tab blocked on A.
-        tree.update(&make_pair(true), env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, Bounds::xy(200.0, 100.0), env, &mut services);
-        let _ = input::sync_input_state(&mut tree, env, &mut services);
+        ui.update(&make_pair(true), env);
+        let _ = ui.poll(env);
+        ui.layout(Bounds::xy(200.0, 100.0), env);
+        let _ = ui.sync_input_state(env);
 
         assert_eq!(
             *focus_a.lock().expect("fa lock"),
@@ -860,27 +855,27 @@ mod tests {
             Key::Named(NamedKey::Tab),
             ElementState::Pressed(0),
         );
-        let _ = input::input(&mut tree, &tab_press, env, &mut services);
+        let _ = ui.input(&tab_press, env);
         let tab_release = key_event(
             &mut device,
             Code::Tab,
             Key::Named(NamedKey::Tab),
             ElementState::Released(0),
         );
-        let _ = input::input(&mut tree, &tab_release, env, &mut services);
+        let _ = ui.input(&tab_release, env);
 
         // Tab was stopped -> focus stayed on A.
         assert!(focus_b.lock().expect("fb lock").is_empty());
 
         // Now allow Tab to continue -> focus moves from A to B with FocusReason::Keyboard.
-        tree.update(&make_pair(false), env, &mut services);
+        ui.update(&make_pair(false), env);
         let tab_press2 = key_event(
             &mut device,
             Code::Tab,
             Key::Named(NamedKey::Tab),
             ElementState::Pressed(0),
         );
-        let _ = input::input(&mut tree, &tab_press2, env, &mut services);
+        let _ = ui.input(&tab_press2, env);
 
         assert_eq!(
             *focus_b.lock().expect("fb lock"),
@@ -899,8 +894,7 @@ mod tests {
         let key_hits = Arc::new(Mutex::new(0usize));
 
         let env = FrameEnv::default();
-        let mut services = Services::new();
-        let mut tree = Tree::new();
+        let mut ui = StandaloneUi::new();
         let mut device = DeviceEventState::default();
 
         // auto_focus + disabled on build must not acquire focus.
@@ -911,16 +905,15 @@ mod tests {
                 .auto_focus(true)
                 .disabled(true)
                 .on_focus_change(move |fc| fl.lock().expect("fl lock").push(fc));
-            tree.update(&view, env, &mut services);
-            let _ = poll::poll(&mut tree, env, &mut services);
-            layout::layout(&mut tree, Bounds::xy(100.0, 100.0), env, &mut services);
-            let _ = input::sync_input_state(&mut tree, env, &mut services);
+            ui.update(&view, env);
+            let _ = ui.poll(env);
+            ui.layout(Bounds::xy(100.0, 100.0), env);
+            let _ = ui.sync_input_state(env);
             assert!(focus_log.lock().expect("fl lock").is_empty());
         }
 
         // Fresh tree: enabled auto_focus acquires focus, then toggling disabled drops it and suppresses keys.
-        let mut tree2 = Tree::new();
-        let mut services2 = Services::new();
+        let mut ui2 = StandaloneUi::new();
         let make_view = |disabled: bool| {
             let fl = Arc::clone(&focus_log);
             let kh = Arc::clone(&key_hits);
@@ -935,10 +928,10 @@ mod tests {
                 })
         };
 
-        tree2.update(&make_view(false), env, &mut services2);
-        let _ = poll::poll(&mut tree2, env, &mut services2);
-        layout::layout(&mut tree2, Bounds::xy(100.0, 100.0), env, &mut services2);
-        let _ = input::sync_input_state(&mut tree2, env, &mut services2);
+        ui2.update(&make_view(false), env);
+        let _ = ui2.poll(env);
+        ui2.layout(Bounds::xy(100.0, 100.0), env);
+        let _ = ui2.sync_input_state(env);
         assert_eq!(
             *focus_log.lock().expect("fl lock"),
             vec![FocusChange::new(Presence::Direct, FocusReason::Programmatic)]
@@ -950,12 +943,12 @@ mod tests {
             Key::Character("x".into()),
             ElementState::Pressed(0),
         );
-        let _ = input::input(&mut tree2, &down, env, &mut services2);
+        let _ = ui2.input(&down, env);
         assert_eq!(*key_hits.lock().expect("kh lock"), 1);
 
         // Toggle disabled -> focus is dropped and further key presses are ignored.
-        tree2.update(&make_view(true), env, &mut services2);
-        let _ = input::sync_input_state(&mut tree2, env, &mut services2);
+        ui2.update(&make_view(true), env);
+        let _ = ui2.sync_input_state(env);
         assert_eq!(
             focus_log.lock().expect("fl lock").last().copied(),
             Some(FocusChange::new(Presence::None, FocusReason::Programmatic))
@@ -967,7 +960,7 @@ mod tests {
             Key::Character("y".into()),
             ElementState::Pressed(0),
         );
-        let _ = input::input(&mut tree2, &down2, env, &mut services2);
+        let _ = ui2.input(&down2, env);
         assert_eq!(*key_hits.lock().expect("kh lock"), 1);
     }
 
@@ -1044,16 +1037,15 @@ mod tests {
         };
 
         let env = FrameEnv::default();
-        let mut services = Services::new();
-        let mut tree = Tree::new();
+        let mut ui = StandaloneUi::new();
         let mut device = DeviceEventState::default();
 
         // Build + auto_focus programmatic on A.
-        tree.update(&make_pair(false, false), env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, Bounds::xy(200.0, 100.0), env, &mut services);
-        let _ = input::sync_input_state(&mut tree, env, &mut services);
-        let _ = render::render(&mut tree, env, &mut services).expect("render succeeds");
+        ui.update(&make_pair(false, false), env);
+        let _ = ui.poll(env);
+        ui.layout(Bounds::xy(200.0, 100.0), env);
+        let _ = ui.sync_input_state(env);
+        let _ = ui.render(env).expect("render succeeds");
 
         assert_eq!(paints_a.load(Ordering::Relaxed), 1);
         assert_eq!(
@@ -1075,13 +1067,13 @@ mod tests {
         );
 
         // Second render without state change -> no re-paint.
-        let _ = render::render(&mut tree, env, &mut services).expect("render succeeds");
+        let _ = ui.render(env).expect("render succeeds");
         assert_eq!(paints_a.load(Ordering::Relaxed), 1);
         assert_eq!(paints_b.load(Ordering::Relaxed), 1);
 
         // Update with fresh closures yielding equal visuals -> PartialEq cache hit -> no re-paint.
-        tree.update(&make_pair(false, false), env, &mut services);
-        let _ = render::render(&mut tree, env, &mut services).expect("render succeeds");
+        ui.update(&make_pair(false, false), env);
+        let _ = ui.render(env).expect("render succeeds");
         assert_eq!(paints_a.load(Ordering::Relaxed), 1);
         assert_eq!(paints_b.load(Ordering::Relaxed), 1);
 
@@ -1092,8 +1084,8 @@ mod tests {
             Key::Named(NamedKey::Tab),
             ElementState::Pressed(0),
         );
-        let _ = input::input(&mut tree, &tab, env, &mut services);
-        let _ = render::render(&mut tree, env, &mut services).expect("render succeeds");
+        let _ = ui.input(&tab, env);
+        let _ = ui.render(env).expect("render succeeds");
 
         assert_eq!(paints_a.load(Ordering::Relaxed), 2);
         assert_eq!(
@@ -1115,14 +1107,14 @@ mod tests {
         );
 
         // Update B's resolver so it now ignores focus_visible -> resolved visual changes -> re-paints B once.
-        tree.update(&make_pair(false, true), env, &mut services);
-        let _ = render::render(&mut tree, env, &mut services).expect("render succeeds");
+        ui.update(&make_pair(false, true), env);
+        let _ = ui.render(env).expect("render succeeds");
         assert_eq!(paints_a.load(Ordering::Relaxed), 2);
         assert_eq!(paints_b.load(Ordering::Relaxed), 3);
 
         // Disable B while focused -> KeyState immediately reports disabled=true, focused=false, focus_visible=false.
-        tree.update(&make_pair(true, false), env, &mut services);
-        let _ = render::render(&mut tree, env, &mut services).expect("render succeeds");
+        ui.update(&make_pair(true, false), env);
+        let _ = ui.render(env).expect("render succeeds");
         assert_eq!(paints_b.load(Ordering::Relaxed), 4);
         assert_eq!(
             observed_b.lock().expect("ob lock").last().copied(),
@@ -1134,8 +1126,8 @@ mod tests {
         );
 
         // Dropping focus in sync_input_state while disabled produces the same KeyState -> no extra paint.
-        let _ = input::sync_input_state(&mut tree, env, &mut services);
-        let _ = render::render(&mut tree, env, &mut services).expect("render succeeds");
+        let _ = ui.sync_input_state(env);
+        let _ = ui.render(env).expect("render succeeds");
         assert_eq!(paints_b.load(Ordering::Relaxed), 4);
     }
 
@@ -1233,17 +1225,16 @@ mod tests {
         assert!(format!("{cloned:?}").contains("has_visual: true"));
 
         let env = FrameEnv::default();
-        let mut services = Services::new();
-        let mut tree = Tree::new();
-        tree.update(&view_clipped, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, Bounds::xy(100.0, 100.0), env, &mut services);
+        let mut ui = StandaloneUi::new();
+        ui.update(&view_clipped, env);
+        let _ = ui.poll(env);
+        ui.layout(Bounds::xy(100.0, 100.0), env);
 
-        let scene_clipped = render::render(&mut tree, env, &mut services).expect("render succeeds");
+        let scene_clipped = ui.render(env).expect("render succeeds");
         assert!(!scene_clipped.phases[0].objects.is_empty());
         assert!(!scene_clipped.pixel_masks.is_empty());
 
-        let click_at = |tree: &mut Tree, services: &mut Services, pos: [f32; 2]| {
+        let click_at = |ui: &mut StandaloneUi, pos: [f32; 2]| {
             let mut device = DeviceEventState::default();
             let moved = device
                 .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
@@ -1253,7 +1244,7 @@ mod tests {
                     event: Some(MouseInput::Moved { position: pos }),
                 }))
                 .expect("move event");
-            let _ = input::input(tree, &moved, env, services);
+            let _ = ui.input(&moved, env);
             let pressed = device
                 .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
                     dragging_from_primary: None,
@@ -1265,7 +1256,7 @@ mod tests {
                     }),
                 }))
                 .expect("press event");
-            let _ = input::input(tree, &pressed, env, services);
+            let _ = ui.input(&pressed, env);
             let released = device
                 .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
                     dragging_from_primary: None,
@@ -1277,24 +1268,23 @@ mod tests {
                     }),
                 }))
                 .expect("release event");
-            let _ = input::input(tree, &released, env, services);
+            let _ = ui.input(&released, env);
         };
 
         // Corner (2, 2) is outside inscribed circle -> clipped away from child!
-        click_at(&mut tree, &mut services, [2.0, 2.0]);
+        click_at(&mut ui, [2.0, 2.0]);
         assert_eq!(*clicks.lock().expect("clicks lock"), 0);
 
         // Center (50, 50) is inside circle -> reaches child!
-        click_at(&mut tree, &mut services, [50.0, 50.0]);
+        click_at(&mut ui, [50.0, 50.0]);
         assert_eq!(*clicks.lock().expect("clicks lock"), 1);
 
         // Disabling clip triggers Dirty::RENDER and removes the pixel mask, allowing corner clicks.
-        tree.update(&make_view(false), env, &mut services);
-        let scene_unclipped =
-            render::render(&mut tree, env, &mut services).expect("render succeeds");
+        ui.update(&make_view(false), env);
+        let scene_unclipped = ui.render(env).expect("render succeeds");
         assert!(scene_unclipped.pixel_masks.is_empty());
 
-        click_at(&mut tree, &mut services, [2.0, 2.0]);
+        click_at(&mut ui, [2.0, 2.0]);
         assert_eq!(*clicks.lock().expect("clicks lock"), 2);
     }
 
@@ -1320,12 +1310,11 @@ mod tests {
         };
 
         let env = FrameEnv::default();
-        let mut services = Services::new();
-        let mut tree = Tree::new();
-        tree.update(&view, env, &mut services);
-        let _ = poll::poll(&mut tree, env, &mut services);
-        layout::layout(&mut tree, Bounds::xy(200.0, 100.0), env, &mut services);
-        let _ = input::sync_input_state(&mut tree, env, &mut services);
+        let mut ui = StandaloneUi::new();
+        ui.update(&view, env);
+        let _ = ui.poll(env);
+        ui.layout(Bounds::xy(200.0, 100.0), env);
+        let _ = ui.sync_input_state(env);
 
         assert_eq!(
             *first_focus.lock().expect("first lock"),
