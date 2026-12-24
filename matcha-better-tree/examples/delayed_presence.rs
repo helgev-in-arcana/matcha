@@ -89,11 +89,6 @@ impl View for Page {
     fn label(&self) -> Option<&str> {
         Some("page")
     }
-    fn children<'a>(&'a self, ctx: &mut DeclContext<'a>) {
-        if let Some(notice) = &self.0 {
-            ctx.child(notice);
-        }
-    }
 
     fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
         PageWidget
@@ -102,6 +97,12 @@ impl View for Page {
 
 impl Widget for PageWidget {
     type V = Page;
+
+    fn children<'a>(&'a self, view: &'a Self::V, ctx: &mut DeclContext<'a>) {
+        if let Some(notice) = &view.0 {
+            ctx.child(notice);
+        }
+    }
 
     fn update(&mut self, _: &Page, _: &mut Context) -> Dirty {
         Dirty::empty()

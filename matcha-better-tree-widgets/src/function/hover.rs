@@ -204,10 +204,6 @@ impl<V: View, M: Visual, R: Visual> View for HoverArea<V, M, R> {
             _marker: PhantomData,
         }
     }
-
-    fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
-        children.child(&self.child);
-    }
 }
 
 struct HoverAreaWidget<V: View, M: Visual, R: Visual> {
@@ -223,6 +219,10 @@ struct HoverAreaWidget<V: View, M: Visual, R: Visual> {
 
 impl<V: View, M: Visual, R: Visual> Widget for HoverAreaWidget<V, M, R> {
     type V = HoverArea<V, M, R>;
+
+    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
+        children.child(&view.child);
+    }
 
     fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
         let clip_changed = self.clip != view.clip || (view.clip && self.hit_shape != view.hit_shape);
@@ -430,10 +430,6 @@ mod tests {
                 _marker: PhantomData,
             }
         }
-
-        fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
-            children.child(&self.child);
-        }
     }
 
     struct OffsetBoxWidget<V: View> {
@@ -445,6 +441,10 @@ mod tests {
 
     impl<V: View> Widget for OffsetBoxWidget<V> {
         type V = OffsetBox<V>;
+
+        fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
+            children.child(&view.child);
+        }
 
         fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
             if self.offset != view.offset || self.child_size != view.child_size {

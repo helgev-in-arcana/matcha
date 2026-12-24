@@ -93,7 +93,8 @@ impl<V: View> AnyView for V {
         let mut phase = WidgetPhase::Active;
         let initial_phase = rec.can_poll().then_some(&mut phase);
         let widget = self.build(&mut BuildContext::new(rec.node_context(id), initial_phase));
-        let mut declaration = DeclContext::from_view(self, id, old_children);
+        let mut declaration = DeclContext::new(id, old_children);
+        widget.children(self, &mut declaration);
         let kind = declaration.node_kind();
         let provided = declaration.take_provided();
         let children = if let Some(ref value) = provided {
@@ -205,11 +206,12 @@ impl<W: Widget> AnyWidget for Mounted<W> {
         let view = (view as &dyn Any).downcast_ref::<W::V>()?;
         let old_children = tree.child_candidates(self);
         let mut dirty = self.widget.update(view, &mut rec.node_context(id));
-        let mut declaration = DeclContext::from_view(view, id, old_children);
+        let mut declaration = DeclContext::new(id, old_children);
+        self.widget.children(view, &mut declaration);
         let mut changed_provider = None;
         let layout_changed = if let Some(current) = self.provided.as_deref_mut() {
-            // A view can delegate to Provide::children conditionally. Keep the
-            // mounted scope for retiring children when that declaration disappears.
+            // Retiring children still need the mounted scope if their parent
+            // stops declaring its inherited value.
             if let Some(next) = declaration.take_provided()
                 && !current.same_value(&next)
             {

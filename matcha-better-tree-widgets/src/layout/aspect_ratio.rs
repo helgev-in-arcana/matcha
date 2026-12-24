@@ -131,10 +131,6 @@ impl<V: View> View for AspectRatio<V> {
             _marker: std::marker::PhantomData,
         }
     }
-
-    fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
-        children.child(&self.child);
-    }
 }
 
 struct AspectRatioWidget<V: View> {
@@ -160,6 +156,10 @@ fn measure_first_child(
 
 impl<V: View> Widget for AspectRatioWidget<V> {
     type V = AspectRatio<V>;
+
+    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
+        children.child(&view.child);
+    }
 
     fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
         if self.ratio != view.ratio {
@@ -417,14 +417,14 @@ mod tests {
                 _marker: std::marker::PhantomData,
             }
         }
-
-        fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
-            children.child(&self.child);
-        }
     }
 
     impl<V: View> Widget for MeasureDriverWidget<V> {
         type V = MeasureDriver<V>;
+
+        fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
+            children.child(&view.child);
+        }
 
         fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
             self.constraints = view.constraints;

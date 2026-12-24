@@ -321,10 +321,6 @@ impl<V: View, M: Visual, R: Visual> View for ClickArea<V, M, R> {
             _marker: PhantomData,
         }
     }
-
-    fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
-        children.child(&self.child);
-    }
 }
 
 struct ClickAreaWidget<V: View, M: Visual, R: Visual> {
@@ -545,6 +541,10 @@ impl<V: View, M: Visual, R: Visual> ClickAreaWidget<V, M, R> {
 
 impl<V: View, M: Visual, R: Visual> Widget for ClickAreaWidget<V, M, R> {
     type V = ClickArea<V, M, R>;
+
+    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
+        children.child(&view.child);
+    }
 
     fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
         let clip_changed = self.clip != view.clip || (view.clip && self.hit_shape != view.hit_shape);
@@ -795,10 +795,6 @@ mod tests {
                 _marker: PhantomData,
             }
         }
-
-        fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
-            children.child(&self.child);
-        }
     }
 
     struct PlacedBoxWidget<V: View> {
@@ -809,6 +805,10 @@ mod tests {
 
     impl<V: View> Widget for PlacedBoxWidget<V> {
         type V = PlacedBox<V>;
+
+        fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
+            children.child(&view.child);
+        }
 
         fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
             if self.offset != view.offset || self.child_size != view.child_size {
@@ -874,10 +874,6 @@ mod tests {
                 _marker: PhantomData,
             }
         }
-
-        fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
-            children.child(&self.child);
-        }
     }
 
     struct MeasureProbeWidget<V: View> {
@@ -887,6 +883,10 @@ mod tests {
 
     impl<V: View> Widget for MeasureProbeWidget<V> {
         type V = MeasureProbe<V>;
+
+        fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
+            children.child(&view.child);
+        }
 
         fn update(&mut self, _view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
             Dirty::empty()

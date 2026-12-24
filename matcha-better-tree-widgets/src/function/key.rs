@@ -283,10 +283,6 @@ impl<V: View, R: Visual> View for KeyArea<V, R> {
             _marker: PhantomData,
         }
     }
-
-    fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
-        children.child(&self.child);
-    }
 }
 
 struct KeyAreaWidget<V: View, R: Visual> {
@@ -327,6 +323,10 @@ impl<V: View, R: Visual> KeyAreaWidget<V, R> {
 
 impl<V: View, R: Visual> Widget for KeyAreaWidget<V, R> {
     type V = KeyArea<V, R>;
+
+    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
+        children.child(&view.child);
+    }
 
     fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
         let clip_changed = self.clip != view.clip;
@@ -566,17 +566,17 @@ mod tests {
         fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
             PairWidget::<A, B>(PhantomData)
         }
-
-        fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
-            children.child(&self.first);
-            children.child(&self.second);
-        }
     }
 
     struct PairWidget<A: View, B: View>(PhantomData<fn() -> (A, B)>);
 
     impl<A: View, B: View> Widget for PairWidget<A, B> {
         type V = Pair<A, B>;
+
+        fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
+            children.child(&view.first);
+            children.child(&view.second);
+        }
 
         fn update(&mut self, _view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
             Dirty::empty()

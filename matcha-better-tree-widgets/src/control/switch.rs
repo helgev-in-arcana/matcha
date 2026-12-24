@@ -254,17 +254,6 @@ impl View for Switch {
             on_change: self.on_change.clone(),
         }
     }
-
-    fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
-        if let Some(text) = &self.text {
-            let slot = self.text_slot.get_or_init(|| SwitchLabel {
-                text: text.clone(),
-                disabled: self.disabled,
-                appearance: self.appearance.clone(),
-            });
-            children.child(slot);
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -479,6 +468,17 @@ impl SwitchWidget {
 
 impl Widget for SwitchWidget {
     type V = Switch;
+
+    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
+        if let Some(text) = &view.text {
+            let slot = view.text_slot.get_or_init(|| SwitchLabel {
+                text: text.clone(),
+                disabled: view.disabled,
+                appearance: view.appearance.clone(),
+            });
+            children.child(slot);
+        }
+    }
 
     fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
         let prev_layout = self.appearance.layout_style();

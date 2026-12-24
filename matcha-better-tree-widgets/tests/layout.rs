@@ -135,10 +135,6 @@ impl<V: View> View for MeasureProbe<V> {
             _marker: std::marker::PhantomData,
         }
     }
-
-    fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
-        children.child(&self.child);
-    }
 }
 
 struct MeasureProbeWidget<V: View> {
@@ -149,6 +145,10 @@ struct MeasureProbeWidget<V: View> {
 
 impl<V: View> Widget for MeasureProbeWidget<V> {
     type V = MeasureProbe<V>;
+
+    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
+        children.child(&view.child);
+    }
 
     fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
         self.constraints = view.constraints;
@@ -848,12 +848,13 @@ fn space_evenly_does_not_overflow_at_usize_max_and_exiting_child_does_not_overri
                 _marker: std::marker::PhantomData,
             }
         }
-        fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
-            children.child(&self.child);
-        }
     }
     impl<V: View> Widget for ProbeHostWidget<V> {
         type V = ProbeHost<V>;
+
+        fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
+            children.child(&view.child);
+        }
         fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
             self.measured = Arc::clone(&view.measured);
             Dirty::LAYOUT

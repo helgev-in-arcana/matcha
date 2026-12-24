@@ -50,11 +50,6 @@ impl View for ReadView {
     fn key(&self) -> Option<u64> {
         Some(self.key)
     }
-    fn children<'a>(&'a self, ctx: &mut DeclContext<'a>) {
-        for child in &self.children {
-            ctx.child(child);
-        }
-    }
 
     fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
         ReadWidget {
@@ -66,6 +61,12 @@ impl View for ReadView {
 
 impl Widget for ReadWidget {
     type V = ReadView;
+
+    fn children<'a>(&'a self, view: &'a Self::V, ctx: &mut DeclContext<'a>) {
+        for child in &view.children {
+            ctx.child(child);
+        }
+    }
     fn update(&mut self, view: &ReadView, _: &mut Context) -> Dirty {
         self.reads = view.reads;
         self.draw = view.draw.clone();

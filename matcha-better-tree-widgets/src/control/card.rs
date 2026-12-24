@@ -211,10 +211,6 @@ impl<V: View> View for Card<V> {
             _marker: PhantomData,
         }
     }
-
-    fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
-        children.child(&self.child);
-    }
 }
 
 struct CardWidget<V: View> {
@@ -235,6 +231,10 @@ impl<V: View> CardWidget<V> {
 
 impl<V: View> Widget for CardWidget<V> {
     type V = Card<V>;
+
+    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
+        children.child(&view.child);
+    }
 
     fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
         let layout_changed = self.appearance.padding() != view.appearance.padding();

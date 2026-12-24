@@ -2497,10 +2497,6 @@ mod tests {
                 _marker: PhantomData,
             }
         }
-
-        fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
-            children.child(&self.child);
-        }
     }
 
     struct MeasureProbeWidget<V: View> {
@@ -2511,6 +2507,10 @@ mod tests {
 
     impl<V: View> Widget for MeasureProbeWidget<V> {
         type V = MeasureProbe<V>;
+
+        fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
+            children.child(&view.child);
+        }
 
         fn update(&mut self, _view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
             Dirty::empty()
@@ -2567,17 +2567,17 @@ mod tests {
         fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
             PairWidget::<A, B>(PhantomData)
         }
-
-        fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
-            children.child(&self.first);
-            children.child(&self.second);
-        }
     }
 
     struct PairWidget<A: View, B: View>(PhantomData<fn() -> (A, B)>);
 
     impl<A: View, B: View> Widget for PairWidget<A, B> {
         type V = Pair<A, B>;
+
+        fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
+            children.child(&view.first);
+            children.child(&view.second);
+        }
 
         fn update(&mut self, _view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
             Dirty::empty()
@@ -3294,10 +3294,6 @@ mod tests {
                 _marker: PhantomData,
             }
         }
-
-        fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
-            children.child(&self.child);
-        }
     }
 
     struct PreviewMutatorWidget<V: View> {
@@ -3308,6 +3304,10 @@ mod tests {
 
     impl<V: View> Widget for PreviewMutatorWidget<V> {
         type V = PreviewMutator<V>;
+
+        fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
+            children.child(&view.child);
+        }
 
         fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
             self.state = view.state.clone();

@@ -54,12 +54,6 @@ impl View for PollView {
         Some(self.name)
     }
 
-    fn children<'a>(&'a self, ctx: &mut DeclContext<'a>) {
-        for child in &self.children {
-            ctx.child_with_z_index(child, (), child.z_index);
-        }
-    }
-
     fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
         PollWidget {
             name: self.name,
@@ -72,6 +66,12 @@ impl View for PollView {
 
 impl Widget for PollWidget {
     type V = PollView;
+
+    fn children<'a>(&'a self, view: &'a Self::V, ctx: &mut DeclContext<'a>) {
+        for child in &view.children {
+            ctx.child_with_z_index(child, (), child.z_index);
+        }
+    }
 
     fn update(&mut self, _: &Self::V, _: &mut Context) -> Dirty {
         Dirty::empty()
@@ -333,14 +333,14 @@ fn parent_draw_follows_the_child_width_resolved_during_layout() {
                 drawn_widths: Arc::clone(&self.drawn_widths),
             }
         }
-
-        fn children<'a>(&'a self, ctx: &mut DeclContext<'a>) {
-            ctx.child(&self.child);
-        }
     }
 
     impl Widget for ParentWidget {
         type V = Parent;
+
+        fn children<'a>(&'a self, view: &'a Self::V, ctx: &mut DeclContext<'a>) {
+            ctx.child(&view.child);
+        }
 
         fn update(&mut self, _: &Parent, _: &mut Context) -> Dirty {
             Dirty::empty()

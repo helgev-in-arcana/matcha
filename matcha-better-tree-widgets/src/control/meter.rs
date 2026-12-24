@@ -590,10 +590,6 @@ mod tests {
                 _marker: PhantomData,
             }
         }
-
-        fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
-            children.child(&self.child);
-        }
     }
 
     struct MeasureProbeWidget<V: View> {
@@ -604,6 +600,10 @@ mod tests {
 
     impl<V: View> Widget for MeasureProbeWidget<V> {
         type V = MeasureProbe<V>;
+
+        fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
+            children.child(&view.child);
+        }
 
         fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
             self.constraints = view.constraints;

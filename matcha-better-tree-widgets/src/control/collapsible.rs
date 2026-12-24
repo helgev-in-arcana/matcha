@@ -203,13 +203,6 @@ impl<C: View> View for Collapsible<C> {
             _marker: PhantomData,
         }
     }
-
-    fn children<'a>(&'a self, children: &mut DeclContext<'a, Self::ChildData>) {
-        children.child_with(&self.header, CHILD_HEADER);
-        if self.header.open {
-            children.child_with(&self.content, CHILD_CONTENT);
-        }
-    }
 }
 
 struct CollapsibleWidget<C: View> {
@@ -251,6 +244,13 @@ fn surface_shape(style: &CollapsibleStyle) -> ShapeStyle {
 
 impl<C: View> Widget for CollapsibleWidget<C> {
     type V = Collapsible<C>;
+
+    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a, u8>) {
+        children.child_with(&view.header, CHILD_HEADER);
+        if view.header.open {
+            children.child_with(&view.content, CHILD_CONTENT);
+        }
+    }
 
     fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
         let prev_padding = self.content_padding();
@@ -885,10 +885,6 @@ mod tests {
                 _marker: PhantomData,
             }
         }
-
-        fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
-            children.child(&self.child);
-        }
     }
 
     struct MeasureProbeWidget<V: View> {
@@ -899,6 +895,10 @@ mod tests {
 
     impl<V: View> Widget for MeasureProbeWidget<V> {
         type V = MeasureProbe<V>;
+
+        fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
+            children.child(&view.child);
+        }
 
         fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
             self.constraints = view.constraints;

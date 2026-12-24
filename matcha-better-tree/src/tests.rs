@@ -163,9 +163,6 @@ struct ContainerWidget<V> {
 
 impl<V: View> View for ContainerView<V> {
     type ChildData = Position;
-    fn children<'a>(&'a self, ctx: &mut DeclContext<'a, Position>) {
-        ctx.child_with(&self.child, self.child_position);
-    }
 
     fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
         ContainerWidget::<V> {
@@ -176,6 +173,10 @@ impl<V: View> View for ContainerView<V> {
 
 impl<V: View> Widget for ContainerWidget<V> {
     type V = ContainerView<V>;
+
+    fn children<'a>(&'a self, view: &'a Self::V, ctx: &mut DeclContext<'a, Position>) {
+        ctx.child_with(&view.child, view.child_position);
+    }
 
     fn update(&mut self, _: &Self::V, _: &mut Context) -> Dirty {
         Dirty::empty()
@@ -639,12 +640,6 @@ pub(crate) struct WindowList<V: View>(pub Vec<crate::window::Window<V>>);
 impl<V: View> View for WindowList<V> {
     type ChildData = ();
 
-    fn children<'a>(&'a self, ctx: &mut DeclContext<'a>) {
-        for window in &self.0 {
-            ctx.child(window);
-        }
-    }
-
     fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
         WindowListWidget(PhantomData)
     }
@@ -654,6 +649,12 @@ struct WindowListWidget<V>(PhantomData<fn() -> V>);
 
 impl<V: View> Widget for WindowListWidget<V> {
     type V = WindowList<V>;
+
+    fn children<'a>(&'a self, view: &'a Self::V, ctx: &mut DeclContext<'a>) {
+        for window in &view.0 {
+            ctx.child(window);
+        }
+    }
 
     fn update(&mut self, _: &Self::V, _: &mut Context) -> Dirty {
         Dirty::empty()

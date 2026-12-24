@@ -316,22 +316,6 @@ impl View for RadioGroup {
             space_pressed: false,
         }
     }
-
-    fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
-        let slots = self.label_slots.get_or_init(|| {
-            self.options
-                .iter()
-                .map(|opt| RadioLabel {
-                    text: opt.label.clone(),
-                    disabled: self.disabled || opt.disabled,
-                    appearance: self.appearance.clone(),
-                })
-                .collect()
-        });
-        for slot in slots {
-            children.child(slot);
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -912,6 +896,22 @@ impl RadioGroupWidget {
 
 impl Widget for RadioGroupWidget {
     type V = RadioGroup;
+
+    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
+        let slots = view.label_slots.get_or_init(|| {
+            view.options
+                .iter()
+                .map(|opt| RadioLabel {
+                    text: opt.label.clone(),
+                    disabled: view.disabled || opt.disabled,
+                    appearance: view.appearance.clone(),
+                })
+                .collect()
+        });
+        for slot in slots {
+            children.child(slot);
+        }
+    }
 
     fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
         let next_disabled: Vec<bool> = view.options.iter().map(|e| e.disabled).collect();

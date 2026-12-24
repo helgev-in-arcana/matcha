@@ -36,18 +36,28 @@ pub trait View: Any {
         None
     }
 
+    /// Create the retained state for one mount. The same view can be mounted
+    /// more than once, so initialize private interaction state here.
     fn build(&self, ctx: &mut BuildContext<'_>) -> impl Widget<V = Self>;
-
-    /// Declare this view's complete list of children in sibling order.
-    /// Reconciliation calls this once after building or updating the widget.
-    fn children<'a>(&'a self, _children: &mut DeclContext<'a, Self::ChildData>) {}
 }
 
 pub trait Widget: Any + utils::MaybeSendSync {
     type V: View;
 
-    /// Update this widget's retained state. The framework calls [`View::children`]
-    /// for the current declaration even when this method returns empty flags.
+    /// Declare all children in sibling order using this widget's retained state and
+    /// the current view. Reconciliation calls this once after [`View::build`] or
+    /// [`Widget::update`], including updates that return empty flags.
+    ///
+    /// Borrow existing child views or pass newly constructed ones by value.
+    /// The tree consumes the declarations before reconciliation returns.
+    fn children<'a>(
+        &'a self,
+        _view: &'a Self::V,
+        _children: &mut DeclContext<'a, <Self::V as View>::ChildData>,
+    ) {
+    }
+
+    /// Update this widget's retained state from the current declaration.
     /// Report LAYOUT for changes affecting measurement/child layout, RENDER for changes to
     /// this widget's drawing, or LAYOUT | RENDER for both. Descendant layout caches are retained until
     /// their own update or Constraints/Bounds keys require work.

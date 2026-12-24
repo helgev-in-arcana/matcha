@@ -17,11 +17,6 @@ struct Branch<V> {
 
 impl<V: View> View for Branch<V> {
     type ChildData = ();
-    fn children<'a>(&'a self, ctx: &mut DeclContext<'a>) {
-        if let Some(child) = &self.child {
-            ctx.child(child);
-        }
-    }
 
     fn build(&self, ctx: &mut BuildContext) -> impl Widget<V = Self> {
         if self.enter_at.is_some() {
@@ -45,6 +40,12 @@ struct BranchWidget<V> {
 
 impl<V: View> Widget for BranchWidget<V> {
     type V = Branch<V>;
+
+    fn children<'a>(&'a self, view: &'a Self::V, ctx: &mut DeclContext<'a>) {
+        if let Some(child) = &view.child {
+            ctx.child(child);
+        }
+    }
 
     fn update(&mut self, _: &Branch<V>, _: &mut Context) -> Dirty {
         Dirty::empty()

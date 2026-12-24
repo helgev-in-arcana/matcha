@@ -768,10 +768,6 @@ fn image_measure_preserves_aspect_ratio_across_layout_constraints() {
                 measured: Arc::clone(&self.measured),
             }
         }
-
-        fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
-            children.child(&self.child);
-        }
     }
 
     struct ProbeHostWidget {
@@ -781,6 +777,10 @@ fn image_measure_preserves_aspect_ratio_across_layout_constraints() {
 
     impl Widget for ProbeHostWidget {
         type V = ProbeHost;
+
+        fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
+            children.child(&view.child);
+        }
 
         fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
             self.constraints = view.constraints;

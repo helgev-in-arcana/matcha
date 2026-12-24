@@ -75,10 +75,6 @@ impl<V: View> View for FocusTarget<V> {
             _marker: PhantomData,
         }
     }
-
-    fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
-        children.child(&self.child);
-    }
 }
 
 struct FocusTargetWidget<V: View> {
@@ -88,6 +84,10 @@ struct FocusTargetWidget<V: View> {
 
 impl<V: View> Widget for FocusTargetWidget<V> {
     type V = FocusTarget<V>;
+
+    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
+        children.child(&view.child);
+    }
 
     fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
         self.handle = view.handle;
@@ -280,18 +280,18 @@ mod tests {
         fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
             VGroupWidget
         }
-
-        fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
-            for child in &self.children {
-                children.child(&**child);
-            }
-        }
     }
 
     struct VGroupWidget;
 
     impl Widget for VGroupWidget {
         type V = VGroup;
+
+        fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
+            for child in &view.children {
+                children.child(&**child);
+            }
+        }
 
         fn update(&mut self, _view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
             Dirty::empty()

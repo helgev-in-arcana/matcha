@@ -310,10 +310,6 @@ impl<V: View> View for LayoutCounter<V> {
             _marker: std::marker::PhantomData,
         }
     }
-
-    fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
-        children.child(&self.child);
-    }
 }
 
 struct LayoutCounterWidget<V: View> {
@@ -323,6 +319,10 @@ struct LayoutCounterWidget<V: View> {
 
 impl<V: View> Widget for LayoutCounterWidget<V> {
     type V = LayoutCounter<V>;
+
+    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
+        children.child(&view.child);
+    }
 
     fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
         self.layouts = Arc::clone(&view.layouts);

@@ -44,12 +44,6 @@ impl View for RenderTestView {
         Some(self.key)
     }
 
-    fn children<'a>(&'a self, ctx: &mut DeclContext<'a, Matrix4<f32>>) {
-        for (child, affine) in &self.children {
-            ctx.child_with(child, *affine);
-        }
-    }
-
     fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
         RenderTestWidget {
             draw: self.draw.clone(),
@@ -60,6 +54,12 @@ impl View for RenderTestView {
 
 impl Widget for RenderTestWidget {
     type V = RenderTestView;
+
+    fn children<'a>(&'a self, view: &'a Self::V, ctx: &mut DeclContext<'a, Matrix4<f32>>) {
+        for (child, affine) in &view.children {
+            ctx.child_with(child, *affine);
+        }
+    }
 
     fn update(&mut self, view: &Self::V, _: &mut Context) -> Dirty {
         self.draw = view.draw.clone();

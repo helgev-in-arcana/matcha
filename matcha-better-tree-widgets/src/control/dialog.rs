@@ -311,18 +311,18 @@ impl<C: View> View for Dialog<C> {
     fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
         DialogHostWidget::<C>(PhantomData)
     }
-
-    fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
-        if self.open {
-            children.child(&self.overlay);
-        }
-    }
 }
 
 struct DialogHostWidget<C: View>(PhantomData<fn() -> C>);
 
 impl<C: View> Widget for DialogHostWidget<C> {
     type V = Dialog<C>;
+
+    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
+        if view.open {
+            children.child(&view.overlay);
+        }
+    }
 
     fn update(&mut self, _view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
         Dirty::empty()
@@ -393,10 +393,6 @@ impl<C: View> View for DialogSurface<C> {
             press: DialogPress::None,
             _marker: PhantomData,
         }
-    }
-
-    fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
-        children.child(&self.content);
     }
 }
 
@@ -653,6 +649,10 @@ impl<C: View> DialogSurfaceWidget<C> {
 
 impl<C: View> Widget for DialogSurfaceWidget<C> {
     type V = DialogSurface<C>;
+
+    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
+        children.child(&view.content);
+    }
 
     fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
         let next = view.snapshot_props();
@@ -1274,16 +1274,16 @@ mod tests {
         fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
             OverlayHostWidget::<V>(PhantomData)
         }
-
-        fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
-            children.child(&self.inner);
-        }
     }
 
     struct OverlayHostWidget<V: View>(PhantomData<fn() -> V>);
 
     impl<V: View> Widget for OverlayHostWidget<V> {
         type V = OverlayHost<V>;
+
+        fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
+            children.child(&view.inner);
+        }
 
         fn update(&mut self, _view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
             Dirty::empty()
@@ -1329,10 +1329,6 @@ mod tests {
                 _marker: PhantomData,
             }
         }
-
-        fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
-            children.child(&self.child);
-        }
     }
 
     struct FixedOverlayBoxWidget<V: View> {
@@ -1343,6 +1339,10 @@ mod tests {
 
     impl<V: View> Widget for FixedOverlayBoxWidget<V> {
         type V = FixedOverlayBox<V>;
+
+        fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
+            children.child(&view.child);
+        }
 
         fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
             self.origin = view.origin;

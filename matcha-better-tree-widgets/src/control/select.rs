@@ -19,11 +19,10 @@ mod trigger;
 mod tests;
 
 use std::fmt;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use matcha_better_tree::context::BuildContext;
 use matcha_better_tree::layer::Overlay;
-use matcha_better_tree::tree::reconcile::DeclContext;
 use matcha_better_tree::widget::{View, Widget};
 
 use crate::function::SharedCallback;
@@ -230,6 +229,7 @@ pub(super) fn apply_select_palette(base: SelectStyle, palette: &ControlPalette) 
 /// `ArrowUp`) opens a viewport-aware [`Anchored`] dropdown menu in [`Overlay`]. Selecting an
 /// enabled option invokes [`Self::on_change`] with its index, closes the dropdown, and
 /// restores keyboard focus to the trigger.
+#[derive(Clone)]
 pub struct Select {
     options: Vec<SelectOption>,
     selected: Option<usize>,
@@ -242,28 +242,6 @@ pub struct Select {
     on_change: Option<SharedCallback<usize>>,
     key: Option<u64>,
     label: Option<String>,
-    popup: PopupState,
-    overlay: OnceLock<Overlay<SelectPopupBackdrop>>,
-}
-
-impl Clone for Select {
-    fn clone(&self) -> Self {
-        Self {
-            options: self.options.clone(),
-            selected: self.selected,
-            placeholder: self.placeholder.clone(),
-            disabled: self.disabled,
-            invalid: self.invalid,
-            placement: self.placement,
-            style: self.style,
-            explicit_palette: self.explicit_palette,
-            on_change: self.on_change.clone(),
-            key: self.key,
-            label: self.label.clone(),
-            popup: PopupState::new(),
-            overlay: OnceLock::new(),
-        }
-    }
 }
 
 impl fmt::Debug for Select {
@@ -308,26 +286,19 @@ impl Select {
             on_change: None,
             key: None,
             label: None,
-            popup: PopupState::new(),
-            overlay: OnceLock::new(),
         }
     }
 
     /// Sets the controlled selected option index (or `None` to display the placeholder).
     #[must_use]
     pub fn selected(mut self, selected: Option<usize>) -> Self {
-        let _ = self.overlay.take();
         self.selected = selected;
         self
     }
 
     /// Registers a callback invoked with the chosen option index when the user selects an option.
     #[must_use]
-    pub fn on_change(
-        mut self,
-        handler: impl Fn(usize) + utils::MaybeSendSync + 'static,
-    ) -> Self {
-        let _ = self.overlay.take();
+    pub fn on_change(mut self, handler: impl Fn(usize) + utils::MaybeSendSync + 'static) -> Self {
         self.on_change = Some(Arc::new(handler));
         self
     }
@@ -335,7 +306,6 @@ impl Select {
     /// Sets the muted placeholder text shown when no valid option is selected (default `"Select..."`).
     #[must_use]
     pub fn placeholder(mut self, placeholder: impl Into<String>) -> Self {
-        let _ = self.overlay.take();
         self.placeholder = placeholder.into();
         self
     }
@@ -343,7 +313,6 @@ impl Select {
     /// Disables pointer and keyboard interaction for this select control.
     #[must_use]
     pub fn disabled(mut self, disabled: bool) -> Self {
-        let _ = self.overlay.take();
         self.disabled = disabled;
         self
     }
@@ -351,7 +320,6 @@ impl Select {
     /// Marks the control as invalid, rendering [`SelectStyle::invalid_border_color`].
     #[must_use]
     pub fn invalid(mut self, invalid: bool) -> Self {
-        let _ = self.overlay.take();
         self.invalid = invalid;
         self
     }
@@ -360,7 +328,6 @@ impl Select {
     /// (default [`AnchorPlacement::BottomStart`]).
     #[must_use]
     pub fn placement(mut self, placement: AnchorPlacement) -> Self {
-        let _ = self.overlay.take();
         self.placement = placement;
         self
     }
@@ -368,7 +335,6 @@ impl Select {
     /// Applies color tokens derived from `palette` while preserving sizing/spacing overrides.
     #[must_use]
     pub fn palette(mut self, palette: &ControlPalette) -> Self {
-        let _ = self.overlay.take();
         self.style = apply_select_palette(self.style, palette);
         self.explicit_palette = true;
         self
@@ -377,7 +343,6 @@ impl Select {
     /// Replaces the full [`SelectStyle`].
     #[must_use]
     pub fn style(mut self, style: SelectStyle) -> Self {
-        let _ = self.overlay.take();
         self.style = style;
         self.explicit_palette = true;
         self
@@ -396,6 +361,23 @@ impl Select {
         self.label = Some(label.into());
         self
     }
+
+    fn overlay(&self, popup: &PopupState) -> Overlay<SelectPopupBackdrop> {
+        let menu = SelectMenu::new(
+            popup.clone(),
+            self.options.clone(),
+            self.selected,
+            self.style,
+            self.explicit_palette,
+            self.on_change.clone(),
+        );
+        let anchored = Anchored::new(menu)
+            .placement(self.placement)
+            .match_anchor_width(true)
+            .offset(sanitize_non_negative(self.style.menu_offset))
+            .viewport_margin(MENU_VIEWPORT_MARGIN);
+        Overlay::new(SelectPopupBackdrop::new(popup.clone(), anchored))
+    }
 }
 
 impl View for Select {
@@ -411,25 +393,5 @@ impl View for Select {
 
     fn build(&self, ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
         SelectWidget::from_view(self, ctx.context().node_id())
-    }
-
-    fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
-        let overlay = self.overlay.get_or_init(|| {
-            let menu = SelectMenu::new(
-                self.popup.clone(),
-                self.options.clone(),
-                self.selected,
-                self.style,
-                self.explicit_palette,
-                self.on_change.clone(),
-            );
-            let anchored = Anchored::new(menu)
-                .placement(self.placement)
-                .match_anchor_width(true)
-                .offset(sanitize_non_negative(self.style.menu_offset))
-                .viewport_margin(MENU_VIEWPORT_MARGIN);
-            Overlay::new(SelectPopupBackdrop::new(self.popup.clone(), anchored))
-        });
-        children.child(overlay);
     }
 }

@@ -6,7 +6,7 @@ use crate::context::{BuildContext, Context};
 use crate::metrics::{Bounds, Constraints, Measured};
 use crate::tree::reconcile::DeclContext;
 use crate::widget::{
-    Children, Dirty, Draw, LayoutEffect, MeasureChildren, MouseRay, View, Widget,
+    AnyView, Children, Dirty, Draw, LayoutEffect, MeasureChildren, MouseRay, View, Widget,
 };
 
 /// Window-global stacking layer.
@@ -77,10 +77,6 @@ impl<V: View> View for Overlay<V> {
     fn build(&self, _: &mut BuildContext<'_>) -> impl Widget<V = Self> {
         LayerPortalWidget::<Self>(PhantomData)
     }
-
-    fn children<'a>(&'a self, children: &mut DeclContext<'a>) {
-        children.declare_layer(DetachedLayer::Overlay, &self.view);
-    }
 }
 
 /// Promotes `view` into the window-global [`Layer::Background`] layer while keeping it
@@ -130,16 +126,33 @@ impl<V: View> View for Background<V> {
     fn build(&self, _: &mut BuildContext<'_>) -> impl Widget<V = Self> {
         LayerPortalWidget::<Self>(PhantomData)
     }
+}
 
-    fn children<'a>(&'a self, children: &mut DeclContext<'a>) {
-        children.declare_layer(DetachedLayer::Background, &self.view);
+trait Portal: View<ChildData = ()> {
+    fn content(&self) -> (DetachedLayer, &dyn AnyView);
+}
+
+impl<V: View> Portal for Overlay<V> {
+    fn content(&self) -> (DetachedLayer, &dyn AnyView) {
+        (DetachedLayer::Overlay, &self.view)
+    }
+}
+
+impl<V: View> Portal for Background<V> {
+    fn content(&self) -> (DetachedLayer, &dyn AnyView) {
+        (DetachedLayer::Background, &self.view)
     }
 }
 
 struct LayerPortalWidget<V: View>(PhantomData<fn() -> V>);
 
-impl<V: View<ChildData = ()>> Widget for LayerPortalWidget<V> {
+impl<V: Portal> Widget for LayerPortalWidget<V> {
     type V = V;
+
+    fn children<'a>(&'a self, view: &'a V, children: &mut DeclContext<'a>) {
+        let (layer, child) = view.content();
+        children.declare_layer(layer, child);
+    }
 
     fn update(&mut self, _: &Self::V, _: &mut Context<'_>) -> Dirty {
         Dirty::empty()

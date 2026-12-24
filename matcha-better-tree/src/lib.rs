@@ -1,6 +1,6 @@
 //! Retained UI tree, independent UI passes, and matcha-window application host.
 //!
-//! [`View::children`](widget::View::children) declares children after each build or update.
+//! [`Widget::children`](widget::Widget::children) declares children after each build or update.
 //! The tree retains widget state across declarations by explicit sibling key
 //! or, for unkeyed siblings, by occurrence within the same view type. A change of view
 //! type replaces the widget; its children can still match the new declarations.

@@ -459,10 +459,6 @@ impl View for Badge {
             space_pressed: false,
         }
     }
-
-    fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
-        children.child(&self.text);
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -703,6 +699,10 @@ impl BadgeWidget {
 
 impl Widget for BadgeWidget {
     type V = Badge;
+
+    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
+        children.child(&view.text);
+    }
 
     fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
         let was_removable = self.is_removable();

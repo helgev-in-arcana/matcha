@@ -71,16 +71,16 @@ impl<V: View> View for Window<V> {
     fn build(&self, _: &mut BuildContext<'_>) -> impl Widget<V = Self> {
         WindowWidget::<V>(PhantomData)
     }
-
-    fn children<'a>(&'a self, children: &mut DeclContext<'a>) {
-        children.declare_window(&self.spec, &self.view);
-    }
 }
 
 struct WindowWidget<V: View>(PhantomData<fn() -> V>);
 
 impl<V: View> Widget for WindowWidget<V> {
     type V = Window<V>;
+
+    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
+        children.declare_window(&view.spec, &view.view);
+    }
 
     fn update(&mut self, _: &Self::V, _: &mut Context<'_>) -> Dirty {
         Dirty::empty()

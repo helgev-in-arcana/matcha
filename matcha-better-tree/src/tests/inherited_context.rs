@@ -14,7 +14,7 @@ use web_time::Instant;
 use super::*;
 use crate::app::window_ui::WindowedUi;
 use crate::layer::{Background, Overlay};
-use crate::provide::{InheritedScope, Provide};
+use crate::provide::{InheritedScope, Provide, ProvidedValue};
 use crate::window::Window;
 use crate::window::config::{Apply, WindowConfig};
 
@@ -275,7 +275,7 @@ impl Widget for FullProbeWidget {
 struct StackView<C: View> {
     key: Option<u64>,
     children: Vec<C>,
-    delegated: Option<Provide<NonCloneToken, C>>,
+    provided: Option<(Arc<NonCloneToken>, C)>,
     measure_children_in_layout: bool,
     measure_calls: Arc<AtomicUsize>,
     layout_calls: Arc<AtomicUsize>,
@@ -288,7 +288,7 @@ impl<C: View> StackView<C> {
         Self {
             key: None,
             children,
-            delegated: None,
+            provided: None,
             measure_children_in_layout: true,
             measure_calls: Arc::new(AtomicUsize::new(0)),
             layout_calls: Arc::new(AtomicUsize::new(0)),
@@ -334,19 +334,19 @@ impl<C: View> View for StackView<C> {
             _child: PhantomData,
         }
     }
-
-    fn children<'a>(&'a self, ctx: &mut DeclContext<'a>) {
-        if let Some(provider) = &self.delegated {
-            provider.children(ctx);
-        }
-        for child in &self.children {
-            ctx.child(child);
-        }
-    }
 }
 
 impl<C: View> Widget for StackWidget<C> {
     type V = StackView<C>;
+
+    fn children<'a>(&'a self, view: &'a Self::V, ctx: &mut DeclContext<'a>) {
+        if let Some((value, child)) = &view.provided {
+            ctx.declare_provided(ProvidedValue::new(Arc::clone(value)), child);
+        }
+        for child in &view.children {
+            ctx.child(child);
+        }
+    }
 
     fn update(&mut self, view: &Self::V, _: &mut Context<'_>) -> Dirty {
         self.measure_children_in_layout = view.measure_children_in_layout;
@@ -429,20 +429,20 @@ impl<N: View, P: View> View for PortalWrapper<N, P> {
             _types: PhantomData,
         }
     }
-
-    fn children<'a>(&'a self, ctx: &mut DeclContext<'a>) {
-        ctx.child(&self.normal);
-        if let Some(overlay) = &self.overlay {
-            ctx.child(overlay);
-        }
-        if let Some(background) = &self.background {
-            ctx.child(background);
-        }
-    }
 }
 
 impl<N: View, P: View> Widget for PortalWrapperWidget<N, P> {
     type V = PortalWrapper<N, P>;
+
+    fn children<'a>(&'a self, view: &'a Self::V, ctx: &mut DeclContext<'a>) {
+        ctx.child(&view.normal);
+        if let Some(overlay) = &view.overlay {
+            ctx.child(overlay);
+        }
+        if let Some(background) = &view.background {
+            ctx.child(background);
+        }
+    }
 
     fn update(&mut self, view: &Self::V, _: &mut Context<'_>) -> Dirty {
         self.layout_calls = Arc::clone(&view.layout_calls);
@@ -711,16 +711,16 @@ fn selective_invalidation_isolates_measure_layout_render_and_non_readers() {
 }
 
 #[test]
-fn a_view_can_stop_delegating_its_children_to_provide() {
+fn a_widget_can_stop_providing_an_inherited_value() {
     let mut ui = StandaloneUi::new();
     let env = FrameEnv::default();
     let mut view = StackView::new(Vec::new());
     let child = FullProbeView::new(Arc::default()).with_key(10);
-    view.delegated = Some(Provide::new(NonCloneToken(1), child));
+    view.provided = Some((Arc::new(NonCloneToken(1)), child));
     ui.update(&view, env);
     let leaf = find_by_key(&ui.tree, 10);
 
-    view.delegated = None;
+    view.provided = None;
     ui.update(&view, env);
     let _ = ui.poll(env);
     assert!(ui.tree.node_ref(leaf).is_none());
@@ -1234,16 +1234,16 @@ impl<A: View, B: View, C: View> View for ThreeWindows<A, B, C> {
     fn build(&self, _: &mut BuildContext<'_>) -> impl Widget<V = Self> {
         ThreeWindowsWidget::<A, B, C>(PhantomData)
     }
-
-    fn children<'a>(&'a self, ctx: &mut DeclContext<'a>) {
-        ctx.child(&self.0);
-        ctx.child(&self.1);
-        ctx.child(&self.2);
-    }
 }
 
 impl<A: View, B: View, C: View> Widget for ThreeWindowsWidget<A, B, C> {
     type V = ThreeWindows<A, B, C>;
+
+    fn children<'a>(&'a self, view: &'a Self::V, ctx: &mut DeclContext<'a>) {
+        ctx.child(&view.0);
+        ctx.child(&view.1);
+        ctx.child(&view.2);
+    }
 
     fn update(&mut self, _: &Self::V, _: &mut Context<'_>) -> Dirty {
         Dirty::empty()

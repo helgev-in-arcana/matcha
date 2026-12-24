@@ -275,24 +275,24 @@ impl View for FocusNode {
             record_ids: self.record_ids,
         }
     }
-
-    fn children<'a>(&'a self, ctx: &mut DeclContext<'a, Position>) {
-        for &(kind, idx) in &self.order {
-            match kind {
-                0 => {
-                    let (child, z) = &self.children[idx];
-                    ctx.child_with_z_index(child, child.pos, *z);
-                }
-                1 => ctx.child_with(&self.overlays[idx], Position::default()),
-                2 => ctx.child_with(&self.backgrounds[idx], Position::default()),
-                _ => unreachable!(),
-            }
-        }
-    }
 }
 
 impl Widget for FocusWidget {
     type V = FocusNode;
+
+    fn children<'a>(&'a self, view: &'a Self::V, ctx: &mut DeclContext<'a, Position>) {
+        for &(kind, idx) in &view.order {
+            match kind {
+                0 => {
+                    let (child, z) = &view.children[idx];
+                    ctx.child_with_z_index(child, child.pos, *z);
+                }
+                1 => ctx.child_with(&view.overlays[idx], Position::default()),
+                2 => ctx.child_with(&view.backgrounds[idx], Position::default()),
+                _ => unreachable!(),
+            }
+        }
+    }
 
     fn update(&mut self, view: &Self::V, ctx: &mut Context<'_>) -> Dirty {
         self.hit_policy = view.hit_policy;

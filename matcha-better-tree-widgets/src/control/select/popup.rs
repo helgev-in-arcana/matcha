@@ -41,10 +41,6 @@ impl View for SelectPopupBackdrop {
             pressed_backdrop: false,
         }
     }
-
-    fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
-        children.child(&self.anchored);
-    }
 }
 
 struct SelectPopupBackdropWidget {
@@ -121,6 +117,10 @@ impl SelectPopupBackdropWidget {
 
 impl Widget for SelectPopupBackdropWidget {
     type V = SelectPopupBackdrop;
+
+    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
+        children.child(&view.anchored);
+    }
 
     fn update(&mut self, _view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
         // Preserve `self.popup` created at `build()` so open state survives `View` rebuilds.

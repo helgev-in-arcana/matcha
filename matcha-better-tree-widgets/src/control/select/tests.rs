@@ -65,10 +65,6 @@ impl<V: View> View for SelectTestScene<V> {
             _marker: std::marker::PhantomData,
         }
     }
-
-    fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
-        children.child(&self.child);
-    }
 }
 
 struct SelectTestSceneWidget<V: View> {
@@ -80,6 +76,10 @@ struct SelectTestSceneWidget<V: View> {
 
 impl<V: View> Widget for SelectTestSceneWidget<V> {
     type V = SelectTestScene<V>;
+
+    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
+        children.child(&view.child);
+    }
 
     fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
         let changed = self.origin != view.origin || self.trigger_size != view.trigger_size;
@@ -343,6 +343,20 @@ fn trigger_renders_placeholder_and_selected_label() {
     assert_eq!(summary.next_poll, NextPoll::Wait);
     let scene_selected = ui.render(env).expect("render");
     assert!(scene_selected.phases[0].objects.len() >= 2);
+}
+
+#[test]
+fn opening_a_menu_only_affects_its_own_mount() {
+    let view = SelectTestScene::new([100.0, 80.0], Select::new(["One", "Two"]));
+    let viewport = Bounds::xy(800.0, 600.0);
+    let (mut a, env) = setup_ui(&view, viewport);
+    let (mut b, _) = setup_ui(&view, viewport);
+    let closed = b.render(env).expect("closed menu").phases[0].objects.len();
+    click_at(&mut DeviceEventState::default(), &mut a, [120.0, 95.0], env);
+    let _ = settle_frame(&mut a, viewport, env);
+    let _ = settle_frame(&mut b, viewport, env);
+    assert!(a.render(env).expect("opened menu").phases[0].objects.len() > closed);
+    assert_eq!(b.render(env).expect("other mount").phases[0].objects.len(), closed);
 }
 
 #[test]

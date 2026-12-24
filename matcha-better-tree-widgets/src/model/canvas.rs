@@ -416,10 +416,6 @@ mod tests {
                     measured: Arc::clone(&self.measured),
                 }
             }
-
-            fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
-                children.child(&self.child);
-            }
         }
 
         struct ProbeParentWidget {
@@ -428,6 +424,10 @@ mod tests {
 
         impl Widget for ProbeParentWidget {
             type V = ProbeParent;
+
+            fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
+                children.child(&view.child);
+            }
 
             fn update(&mut self, _: &Self::V, _: &mut Context<'_>) -> Dirty {
                 Dirty::empty()

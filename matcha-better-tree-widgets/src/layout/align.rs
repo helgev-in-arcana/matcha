@@ -74,10 +74,6 @@ impl<V: View> View for Align<V> {
             _marker: std::marker::PhantomData,
         }
     }
-
-    fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
-        children.child(&self.child);
-    }
 }
 
 struct AlignWidget<V: View> {
@@ -87,6 +83,10 @@ struct AlignWidget<V: View> {
 
 impl<V: View> Widget for AlignWidget<V> {
     type V = Align<V>;
+
+    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
+        children.child(&view.child);
+    }
 
     fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
         if self.alignment != view.alignment {
@@ -262,10 +262,6 @@ mod tests {
                 _marker: std::marker::PhantomData,
             }
         }
-
-        fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
-            children.child(&self.child);
-        }
     }
 
     struct MeasureDriverWidget<V: View> {
@@ -276,6 +272,10 @@ mod tests {
 
     impl<V: View> Widget for MeasureDriverWidget<V> {
         type V = MeasureDriver<V>;
+
+        fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
+            children.child(&view.child);
+        }
 
         fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
             self.constraints = view.constraints;

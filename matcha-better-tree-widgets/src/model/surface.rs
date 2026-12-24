@@ -103,10 +103,6 @@ impl<V: View, M: Visual> View for Surface<V, M> {
             _marker: PhantomData,
         }
     }
-
-    fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
-        children.child(&self.child);
-    }
 }
 
 struct SurfaceWidget<V: View, M: Visual> {
@@ -118,6 +114,10 @@ struct SurfaceWidget<V: View, M: Visual> {
 
 impl<V: View, M: Visual> Widget for SurfaceWidget<V, M> {
     type V = Surface<V, M>;
+
+    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
+        children.child(&view.child);
+    }
 
     fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
         if self.visual != view.visual
@@ -273,10 +273,6 @@ impl<V: View, M: Visual> View for Clip<V, M> {
             _marker: PhantomData,
         }
     }
-
-    fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
-        children.child(&self.child);
-    }
 }
 
 struct ClipWidget<V: View, M: Visual> {
@@ -287,6 +283,10 @@ struct ClipWidget<V: View, M: Visual> {
 
 impl<V: View, M: Visual> Widget for ClipWidget<V, M> {
     type V = Clip<V, M>;
+
+    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
+        children.child(&view.child);
+    }
 
     fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
         if self.mask != view.mask || self.clip_hit_test != view.clip_hit_test {
@@ -639,10 +639,6 @@ mod tests {
                 _marker: PhantomData,
             }
         }
-
-        fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
-            children.child(&self.child);
-        }
     }
 
     struct MeasureDriverWidget<V: View> {
@@ -653,6 +649,10 @@ mod tests {
 
     impl<V: View> Widget for MeasureDriverWidget<V> {
         type V = MeasureDriver<V>;
+
+        fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
+            children.child(&view.child);
+        }
 
         fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
             self.constraints = view.constraints;

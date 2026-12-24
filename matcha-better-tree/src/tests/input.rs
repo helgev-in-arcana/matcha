@@ -136,14 +136,6 @@ impl View for InputView {
     fn key(&self) -> Option<u64> {
         Some(self.key)
     }
-    fn children<'a>(&'a self, ctx: &mut DeclContext<'a, Position>) {
-        for child in &self.children {
-            match child.z_index {
-                Some(z) => ctx.child_with_z_index(child, child.placement, z),
-                None => ctx.child_with(child, child.placement),
-            }
-        }
-    }
 
     fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
         InputWidget {
@@ -176,6 +168,15 @@ impl InputWidget {
 
 impl Widget for InputWidget {
     type V = InputView;
+
+    fn children<'a>(&'a self, view: &'a Self::V, ctx: &mut DeclContext<'a, Position>) {
+        for child in &view.children {
+            match child.z_index {
+                Some(z) => ctx.child_with_z_index(child, child.placement, z),
+                None => ctx.child_with(child, child.placement),
+            }
+        }
+    }
     fn update(&mut self, view: &Self::V, _: &mut Context) -> Dirty {
         self.view = view.clone();
         Dirty::empty()
@@ -2308,9 +2309,6 @@ fn focus_falls_back_to_parent_on_exit_removal_or_replacement_and_survives_ancest
         fn key(&self) -> Option<u64> {
             Some(10)
         }
-        fn children<'a>(&'a self, ctx: &mut DeclContext<'a>) {
-            ctx.child(&self.child);
-        }
 
         fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
             WrapperWidget::<MARK>(Arc::clone(&self.notes))
@@ -2318,6 +2316,10 @@ fn focus_falls_back_to_parent_on_exit_removal_or_replacement_and_survives_ancest
     }
     impl<const MARK: u64> Widget for WrapperWidget<MARK> {
         type V = Wrapper<MARK>;
+
+        fn children<'a>(&'a self, view: &'a Self::V, ctx: &mut DeclContext<'a>) {
+            ctx.child(&view.child);
+        }
         fn update(&mut self, _: &Self::V, _: &mut Context) -> Dirty {
             Dirty::empty()
         }

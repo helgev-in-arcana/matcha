@@ -427,19 +427,6 @@ impl<V: View> View for Button<V> {
             _marker: PhantomData,
         }
     }
-
-    fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
-        if let Some(text) = &self.label_text {
-            let themed = self.themed_label.get_or_init(|| ThemedButtonLabel {
-                text: text.clone(),
-                appearance: self.appearance,
-                disabled: self.disabled,
-            });
-            children.child(themed);
-        } else {
-            children.child(&self.child);
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -637,6 +624,19 @@ impl<V: View> ButtonWidget<V> {
 
 impl<V: View> Widget for ButtonWidget<V> {
     type V = Button<V>;
+
+    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
+        if let Some(text) = &view.label_text {
+            let themed = view.themed_label.get_or_init(|| ThemedButtonLabel {
+                text: text.clone(),
+                appearance: view.appearance,
+                disabled: view.disabled,
+            });
+            children.child(themed);
+        } else {
+            children.child(&view.child);
+        }
+    }
 
     fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
         let layout_changed =

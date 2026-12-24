@@ -70,7 +70,7 @@ fn key_press(key: Key) -> DeviceEvent {
     }))
 }
 
-/// Wrapper that owns its `Overlay` / `Background` children so `View::children` can borrow them.
+/// Wrapper that owns its `Overlay` / `Background` children for `Widget::children` to borrow.
 struct LayeredHostView {
     key: u64,
     pos: Position,
@@ -279,28 +279,28 @@ impl View for LayeredHostView {
             notifications: Arc::clone(&self.notifications),
         }
     }
+}
 
-    fn children<'a>(&'a self, ctx: &mut DeclContext<'a, Position>) {
-        for &(kind, idx) in &self.order {
+impl Widget for LayeredHostWidget {
+    type V = LayeredHostView;
+
+    fn children<'a>(&'a self, view: &'a Self::V, ctx: &mut DeclContext<'a, Position>) {
+        for &(kind, idx) in &view.order {
             match kind {
                 0 => {
-                    let (child, z) = &self.normal_children[idx];
+                    let (child, z) = &view.normal_children[idx];
                     ctx.child_with_z_index(child, child.pos, *z);
                 }
                 1 => {
-                    ctx.child_with(&self.overlays[idx], Position::default());
+                    ctx.child_with(&view.overlays[idx], Position::default());
                 }
                 2 => {
-                    ctx.child_with(&self.backgrounds[idx], Position::default());
+                    ctx.child_with(&view.backgrounds[idx], Position::default());
                 }
                 _ => unreachable!(),
             }
         }
     }
-}
-
-impl Widget for LayeredHostWidget {
-    type V = LayeredHostView;
 
     fn update(&mut self, view: &Self::V, _: &mut Context<'_>) -> Dirty {
         self.exit_deadline = None;

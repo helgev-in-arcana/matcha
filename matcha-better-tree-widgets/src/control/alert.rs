@@ -514,13 +514,6 @@ impl View for Alert {
             space_pressed: false,
         }
     }
-
-    fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
-        if let Some(title) = &self.title {
-            children.child(title);
-        }
-        children.child(&self.message);
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -769,6 +762,13 @@ impl AlertWidget {
 
 impl Widget for AlertWidget {
     type V = Alert;
+
+    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
+        if let Some(title) = &view.title {
+            children.child(title);
+        }
+        children.child(&view.message);
+    }
 
     fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
         let next_has_title = view.title.is_some();
@@ -1363,10 +1363,6 @@ mod tests {
                 _marker: PhantomData,
             }
         }
-
-        fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
-            children.child(&self.child);
-        }
     }
 
     struct MeasureProbeWidget<V: View> {
@@ -1377,6 +1373,10 @@ mod tests {
 
     impl<V: View> Widget for MeasureProbeWidget<V> {
         type V = MeasureProbe<V>;
+
+        fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
+            children.child(&view.child);
+        }
 
         fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
             self.constraints = view.constraints;

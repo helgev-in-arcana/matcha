@@ -329,12 +329,6 @@ fn platform_getters_default_outside_window_scope_and_reflect_declarative_ime() {
     impl View for ImeProbe {
         type ChildData = ();
 
-        fn children<'a>(&'a self, ctx: &mut DeclContext<'a>) {
-            for window in &self.windows {
-                ctx.child(window);
-            }
-        }
-
         fn build(&self, ctx: &mut BuildContext) -> impl Widget<V = Self> {
             (self.inspect)(ctx.context());
             ImeProbeWidget { ime: self.ime }
@@ -346,6 +340,12 @@ fn platform_getters_default_outside_window_scope_and_reflect_declarative_ime() {
     }
     impl Widget for ImeProbeWidget {
         type V = ImeProbe;
+
+        fn children<'a>(&'a self, view: &'a Self::V, ctx: &mut DeclContext<'a>) {
+            for window in &view.windows {
+                ctx.child(window);
+            }
+        }
 
         fn update(&mut self, view: &Self::V, ctx: &mut Context) -> Dirty {
             self.ime = view.ime;

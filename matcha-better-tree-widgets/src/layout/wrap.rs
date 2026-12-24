@@ -170,12 +170,6 @@ impl View for Wrap {
             cross_align: self.cross_align,
         }
     }
-
-    fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
-        for child in &self.children {
-            children.child_with_z_index(&*child.view, (), child.z_index);
-        }
-    }
 }
 
 struct WrapWidget {
@@ -250,6 +244,12 @@ fn pack_runs(items: &[MeasuredChild], main_limit: f32, spacing: f32) -> Vec<Run>
 
 impl Widget for WrapWidget {
     type V = Wrap;
+
+    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
+        for child in &view.children {
+            children.child_with_z_index(&*child.view, (), child.z_index);
+        }
+    }
 
     fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
         let changed = self.axis != view.axis
@@ -558,14 +558,14 @@ mod tests {
                 _marker: std::marker::PhantomData,
             }
         }
-
-        fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
-            children.child(&self.child);
-        }
     }
 
     impl<V: View> Widget for MeasureProbeWidget<V> {
         type V = MeasureProbe<V>;
+
+        fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
+            children.child(&view.child);
+        }
 
         fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
             self.constraints = view.constraints;

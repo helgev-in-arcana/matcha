@@ -29,8 +29,10 @@ enum DeclKind<'a> {
     Provided(ProvidedValue),
 }
 
-/// Direct children declared by a parent in [`View::children`]. Borrowed views
-/// live through this reconciliation. Each child carries its parent's data and z-index.
+/// Direct children declared by a parent in [`Widget::children`](crate::widget::Widget::children).
+/// Borrowed views must live through reconciliation. Owned views are boxed for the
+/// duration of the declaration and dropped after use. Both use the same sibling
+/// matching rules, parent data and stacking order.
 pub struct DeclContext<'a, P = ()> {
     current: NodeId,
     old_children: Vec<Candidate>,
@@ -50,28 +52,36 @@ struct Reconciled {
     layout_changed: bool,
 }
 
+enum DeclaredView<'a> {
+    Borrowed(&'a dyn AnyView),
+    Owned(Box<dyn AnyView>),
+}
+
+impl DeclaredView<'_> {
+    fn as_view(&self) -> &dyn AnyView {
+        match self {
+            Self::Borrowed(view) => *view,
+            Self::Owned(view) => view.as_ref(),
+        }
+    }
+}
+
 struct QueuedView<'a, P> {
     key: UiKey,
     existing: Option<Candidate>,
-    view: &'a dyn AnyView,
+    view: DeclaredView<'a>,
     data: P,
     z_index: i32,
 }
 
 impl<'a, P: PartialEq> DeclContext<'a, P> {
-    pub(super) fn from_view(
-        view: &'a impl View<ChildData = P>,
-        current: NodeId,
-        old_children: Vec<Candidate>,
-    ) -> Self {
-        let mut children = Self {
+    pub(super) fn new(current: NodeId, old_children: Vec<Candidate>) -> Self {
+        Self {
             current,
             old_children,
             queued: Vec::new(),
             kind: DeclKind::Widget,
-        };
-        view.children(&mut children);
-        children
+        }
     }
 
     pub(super) fn node_kind(&self) -> NodeKind {
@@ -168,9 +178,10 @@ impl<'a, P: PartialEq> DeclContext<'a, P> {
 
         let mut declared = Vec::with_capacity(self.queued.len());
         for child in self.queued {
+            let view = child.view.as_view();
             let node = match child.existing {
                 Some(old) => {
-                    let change = tree.update_node(old.node, child.view, rec);
+                    let change = tree.update_node(old.node, view, rec);
                     // A surviving parent's old link anchors retirees even if its target was
                     // replaced. A newly built parent inherits candidates but has no old links.
                     if let Some(link) = links.get_mut(old.index) {
@@ -181,7 +192,7 @@ impl<'a, P: PartialEq> DeclContext<'a, P> {
                     }
                     change.node
                 }
-                None => tree.mount_node(Some(self.current), child.view, Vec::new(), rec),
+                None => tree.mount_node(Some(self.current), view, Vec::new(), rec),
             };
             declared.push(ChildLink {
                 node,
@@ -228,17 +239,27 @@ impl<'a, P> DeclContext<'a, P> {
         self.child_with_z_index(view, data, 0);
     }
 
+    /// Declare a newly constructed child with parent-specific properties.
+    pub fn child_owned_with(&mut self, view: impl View, data: P) {
+        self.child_owned_with_z_index(view, data, 0);
+    }
+
     /// Declare a child and its stacking order among siblings. Higher values paint in
     /// front and are hit-tested first. Equal values follow declaration order, and a
     /// child's whole subtree stays above its parent's own drawing even at negative values.
     /// Changing only the z-index preserves layout, polling order, and widget identity.
     /// A retiring child keeps its last declared z-index until removal or revival.
     pub fn child_with_z_index(&mut self, view: &'a dyn AnyView, data: P, z_index: i32) {
-        self.push_child(view, data, z_index);
+        self.push_child(DeclaredView::Borrowed(view), data, z_index);
     }
 
-    fn push_child(&mut self, view: &'a dyn AnyView, data: P, z_index: i32) {
-        let key = view.ui_key();
+    /// Like [`Self::child_with_z_index`], taking ownership of the child view.
+    pub fn child_owned_with_z_index(&mut self, view: impl View, data: P, z_index: i32) {
+        self.push_child(DeclaredView::Owned(Box::new(view)), data, z_index);
+    }
+
+    fn push_child(&mut self, view: DeclaredView<'a>, data: P, z_index: i32) {
+        let key = view.as_view().ui_key();
         debug_assert!(
             matches!(key, UiKey::Type(_)) || self.queued.iter().all(|q| q.key != key),
             "explicit key {key:?} is used by more than one sibling"
@@ -264,12 +285,17 @@ impl<'a> DeclContext<'a> {
         self.child_with(view, ());
     }
 
+    /// Declare a newly constructed child without storing it in the parent.
+    pub fn child_owned(&mut self, view: impl View) {
+        self.child_owned_with(view, ());
+    }
+
     pub(crate) fn declare_window<V: View>(&mut self, spec: &'a WindowSpec, content: &'a V) {
         self.kind = DeclKind::Window(spec);
         self.child(content);
     }
 
-    pub(crate) fn declare_layer<V: View>(&mut self, layer: DetachedLayer, content: &'a V) {
+    pub(crate) fn declare_layer(&mut self, layer: DetachedLayer, content: &'a dyn AnyView) {
         self.kind = DeclKind::Layer(layer);
         self.child(content);
     }

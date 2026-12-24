@@ -40,15 +40,6 @@ impl View for NodeView {
     fn key(&self) -> Option<u64> {
         Some(self.key)
     }
-    fn children<'a>(&'a self, ctx: &mut DeclContext<'a>) {
-        self.calls.lock().unwrap().child_declarations += 1;
-        for child in &self.children {
-            ctx.child(child);
-        }
-        if let Some(child) = &self.alternate_child {
-            ctx.child(child);
-        }
-    }
 
     fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
         self.calls.lock().unwrap().builds += 1;
@@ -61,6 +52,17 @@ impl View for NodeView {
 
 impl Widget for NodeWidget {
     type V = NodeView;
+
+    fn children<'a>(&'a self, view: &'a Self::V, ctx: &mut DeclContext<'a>) {
+        view.calls.lock().expect("declaration log").child_declarations += 1;
+        for child in &view.children {
+            ctx.child(child);
+        }
+        if let Some(child) = &view.alternate_child {
+            ctx.child(child);
+        }
+    }
+
     fn update(&mut self, view: &Self::V, _: &mut Context) -> Dirty {
         self.calls.lock().unwrap().updates += 1;
         let changed = self.width != view.width;
@@ -423,12 +425,6 @@ struct DynHostWidget;
 impl View for DynHost {
     type ChildData = ();
 
-    fn children<'a>(&'a self, ctx: &mut DeclContext<'a>) {
-        for child in &self.0 {
-            ctx.child(child.as_ref());
-        }
-    }
-
     fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
         DynHostWidget
     }
@@ -436,6 +432,12 @@ impl View for DynHost {
 
 impl Widget for DynHostWidget {
     type V = DynHost;
+
+    fn children<'a>(&'a self, view: &'a Self::V, ctx: &mut DeclContext<'a>) {
+        for child in &view.0 {
+            ctx.child(child.as_ref());
+        }
+    }
 
     fn update(&mut self, _: &Self::V, _: &mut Context) -> Dirty {
         Dirty::empty()

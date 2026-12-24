@@ -187,10 +187,6 @@ impl<T: PartialEq + utils::MaybeSendSync + 'static, V: View> View for Provide<T,
     fn build(&self, _: &mut BuildContext<'_>) -> impl Widget<V = Self> {
         ProvideWidget::<T, V>(PhantomData)
     }
-
-    fn children<'a>(&'a self, children: &mut DeclContext<'a>) {
-        children.declare_provided(ProvidedValue::new(Arc::clone(&self.value)), &self.child);
-    }
 }
 
 struct ProvideWidget<T: PartialEq + utils::MaybeSendSync + 'static, V: View>(
@@ -199,6 +195,10 @@ struct ProvideWidget<T: PartialEq + utils::MaybeSendSync + 'static, V: View>(
 
 impl<T: PartialEq + utils::MaybeSendSync + 'static, V: View> Widget for ProvideWidget<T, V> {
     type V = Provide<T, V>;
+
+    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
+        children.declare_provided(ProvidedValue::new(Arc::clone(&view.value)), &view.child);
+    }
 
     fn update(&mut self, _: &Self::V, _: &mut Context<'_>) -> Dirty {
         Dirty::empty()

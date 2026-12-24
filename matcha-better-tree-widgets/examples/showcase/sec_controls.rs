@@ -100,10 +100,6 @@ impl<V: View> View for FocusJumpTrigger<V> {
             _marker: PhantomData,
         }
     }
-
-    fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
-        children.child(&self.child);
-    }
 }
 
 struct FocusJumpTriggerWidget<V: View> {
@@ -113,6 +109,10 @@ struct FocusJumpTriggerWidget<V: View> {
 
 impl<V: View> Widget for FocusJumpTriggerWidget<V> {
     type V = FocusJumpTrigger<V>;
+
+    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
+        children.child(&view.child);
+    }
 
     fn update(&mut self, view: &Self::V, ctx: &mut Context<'_>) -> Dirty {
         if view.seq != self.last_seq {

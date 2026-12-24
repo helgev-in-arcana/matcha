@@ -285,17 +285,6 @@ impl<V: View> View for Field<V> {
             _marker: PhantomData,
         }
     }
-
-    fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
-        let slots = self.slots.get_or_init(|| self.build_text_slots());
-        if let Some(label) = &slots.label {
-            children.child(label);
-        }
-        children.child(&self.control);
-        if let Some(caption) = &slots.caption {
-            children.child(caption);
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -336,6 +325,17 @@ impl<V: View> FieldWidget<V> {
 
 impl<V: View> Widget for FieldWidget<V> {
     type V = Field<V>;
+
+    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
+        let slots = view.slots.get_or_init(|| view.build_text_slots());
+        if let Some(label) = &slots.label {
+            children.child(label);
+        }
+        children.child(&view.control);
+        if let Some(caption) = &slots.caption {
+            children.child(caption);
+        }
+    }
 
     fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
         let has_label = view.field_label.is_some();
@@ -773,16 +773,16 @@ impl<V: View> View for FieldControlSlot<V> {
     fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
         FieldControlSlotWidget::<V>(PhantomData)
     }
-
-    fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
-        children.child(&self.0);
-    }
 }
 
 struct FieldControlSlotWidget<V: View>(PhantomData<fn() -> V>);
 
 impl<V: View> Widget for FieldControlSlotWidget<V> {
     type V = FieldControlSlot<V>;
+
+    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
+        children.child(&view.0);
+    }
 
     fn update(&mut self, _view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
         Dirty::empty()

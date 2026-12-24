@@ -256,11 +256,6 @@ impl<A: View, B: View> View for SplitPane<A, B> {
             _views: PhantomData,
         }
     }
-
-    fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
-        children.child(&self.first);
-        children.child(&self.second);
-    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -591,6 +586,11 @@ impl<A: View, B: View> SplitPaneWidget<A, B> {
 
 impl<A: View, B: View> Widget for SplitPaneWidget<A, B> {
     type V = SplitPane<A, B>;
+
+    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
+        children.child(&view.first);
+        children.child(&view.second);
+    }
 
     fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
         self.on_ratio_change = view.on_ratio_change.clone();
@@ -1174,10 +1174,6 @@ mod tests {
                 _marker: PhantomData,
             }
         }
-
-        fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
-            children.child(&self.child);
-        }
     }
 
     struct MeasureProbeWidget<V: View> {
@@ -1188,6 +1184,10 @@ mod tests {
 
     impl<V: View> Widget for MeasureProbeWidget<V> {
         type V = MeasureProbe<V>;
+
+        fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
+            children.child(&view.child);
+        }
 
         fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
             self.constraints = view.constraints;

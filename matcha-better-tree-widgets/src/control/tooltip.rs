@@ -112,8 +112,6 @@ struct TooltipProps {
 pub struct Tooltip<T: View> {
     trigger: T,
     props: TooltipProps,
-    shared: Arc<Mutex<TooltipShared>>,
-    overlay: Overlay<Anchored<TooltipBubble<T>>>,
     key: Option<u64>,
     label: Option<String>,
 }
@@ -145,27 +143,18 @@ impl<T: View> Tooltip<T> {
             style: TooltipStyle::default(),
             explicit_palette: false,
         };
-        let shared = Arc::new(Mutex::new(TooltipShared::default()));
-        let overlay = build_tooltip_overlay(&props, Arc::clone(&shared));
         Self {
             trigger,
             props,
-            shared,
-            overlay,
             key: None,
             label: None,
         }
-    }
-
-    fn sync_overlay(&mut self) {
-        self.overlay = build_tooltip_overlay(&self.props, Arc::clone(&self.shared));
     }
 
     /// Sets the preferred [`AnchorPlacement`] relative to the trigger (default `AnchorPlacement::Top`).
     #[must_use]
     pub fn placement(mut self, placement: AnchorPlacement) -> Self {
         self.props.placement = placement;
-        self.sync_overlay();
         self
     }
 
@@ -173,7 +162,6 @@ impl<T: View> Tooltip<T> {
     #[must_use]
     pub fn delay(mut self, delay: Duration) -> Self {
         self.props.delay = delay;
-        self.sync_overlay();
         self
     }
 
@@ -181,7 +169,6 @@ impl<T: View> Tooltip<T> {
     #[must_use]
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.props.disabled = disabled;
-        self.sync_overlay();
         self
     }
 
@@ -190,7 +177,6 @@ impl<T: View> Tooltip<T> {
     pub fn palette(mut self, palette: &ControlPalette) -> Self {
         self.props.style = apply_tooltip_palette(self.props.style, palette);
         self.props.explicit_palette = true;
-        self.sync_overlay();
         self
     }
 
@@ -199,7 +185,6 @@ impl<T: View> Tooltip<T> {
     pub fn style(mut self, style: TooltipStyle) -> Self {
         self.props.style = style;
         self.props.explicit_palette = true;
-        self.sync_overlay();
         self
     }
 
@@ -265,14 +250,9 @@ impl<T: View> View for Tooltip<T> {
         TooltipWidget::<T> {
             disabled: self.props.disabled,
             hover_presence: Presence::None,
-            shared: Arc::clone(&self.shared),
+            shared: Arc::new(Mutex::new(TooltipShared::default())),
             _marker: PhantomData,
         }
-    }
-
-    fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
-        children.child(&self.trigger);
-        children.child(&self.overlay);
     }
 }
 
@@ -303,6 +283,14 @@ impl<T: View> TooltipWidget<T> {
 
 impl<T: View> Widget for TooltipWidget<T> {
     type V = Tooltip<T>;
+
+    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
+        children.child(&view.trigger);
+        children.child_owned(build_tooltip_overlay::<T>(
+            &view.props,
+            Arc::clone(&self.shared),
+        ));
+    }
 
     fn update(&mut self, view: &Self::V, ctx: &mut Context<'_>) -> Dirty {
         // Keep `self.shared` from initial `build()` so hover/shown state survives rebuilds.
@@ -678,6 +666,29 @@ mod tests {
             }))
             .expect("released event");
         let _ = ui.input(&released, env);
+    }
+
+    #[test]
+    fn hovering_one_mount_does_not_show_the_other_bubble() {
+        let viewport = Bounds::xy(400.0, 300.0);
+        let env = FrameEnv::default().with_viewport_size([viewport.x, viewport.y]);
+        let trigger = SizedBox::fixed(80.0, 30.0, Empty::new());
+        let view = Align::center(Tooltip::new(trigger, "Save").delay(Duration::ZERO));
+        let mut a = StandaloneUi::new();
+        let mut b = StandaloneUi::new();
+        for ui in [&mut a, &mut b] {
+            ui.update(&view, env);
+            let _ = ui.poll(env);
+            ui.layout(viewport, env);
+        }
+        let hover = move_event(&mut DeviceEventState::default(), [200.0, 150.0]);
+        let _ = a.input(&hover, env);
+        for (ui, hidden) in [(&mut a, false), (&mut b, true)] {
+            let _ = ui.poll(env);
+            ui.layout(viewport, env);
+            let scene = ui.render(env).expect("tooltip scene");
+            assert_eq!(scene.phases[0].objects.is_empty(), hidden);
+        }
     }
 
     #[test]

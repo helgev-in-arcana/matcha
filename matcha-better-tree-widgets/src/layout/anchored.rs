@@ -395,10 +395,6 @@ impl<V: View> View for Anchored<V> {
             _marker: std::marker::PhantomData,
         }
     }
-
-    fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
-        children.child(&self.child);
-    }
 }
 
 struct AnchoredWidget<V: View> {
@@ -408,6 +404,10 @@ struct AnchoredWidget<V: View> {
 
 impl<V: View> Widget for AnchoredWidget<V> {
     type V = Anchored<V>;
+
+    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
+        children.child(&view.child);
+    }
 
     fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
         if self.config != view.config {
@@ -689,16 +689,16 @@ mod tests {
         fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
             TriggerWithOverlayWidget::<V>(std::marker::PhantomData)
         }
-
-        fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
-            children.child(&self.overlay);
-        }
     }
 
     struct TriggerWithOverlayWidget<V: View>(std::marker::PhantomData<fn() -> V>);
 
     impl<V: View> Widget for TriggerWithOverlayWidget<V> {
         type V = TriggerWithOverlay<V>;
+
+        fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
+            children.child(&view.overlay);
+        }
 
         fn update(&mut self, _view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
             Dirty::empty()
@@ -754,10 +754,6 @@ mod tests {
                 _marker: std::marker::PhantomData,
             }
         }
-
-        fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
-            children.child(&self.trigger);
-        }
     }
 
     struct SceneWithOverlayWidget<V: View> {
@@ -768,6 +764,10 @@ mod tests {
 
     impl<V: View> Widget for SceneWithOverlayWidget<V> {
         type V = SceneWithOverlay<V>;
+
+        fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
+            children.child(&view.trigger);
+        }
 
         fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
             let changed = self.anchor_pos != view.anchor_pos;

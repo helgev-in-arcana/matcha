@@ -256,15 +256,6 @@ impl View for Tabs {
             panel_padding: self.bar.panel_padding(),
         }
     }
-
-    fn children<'a>(&'a self, children: &mut DeclContext<'a, Self::ChildData>) {
-        children.child_with(&self.bar, CHILD_BAR);
-        if let Some(active) = self.bar.active_index()
-            && let Some(panel) = self.panels.get(active)
-        {
-            children.child_with(panel, CHILD_PANEL);
-        }
-    }
 }
 
 struct TabsWidget {
@@ -273,6 +264,15 @@ struct TabsWidget {
 
 impl Widget for TabsWidget {
     type V = Tabs;
+
+    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a, u8>) {
+        children.child_with(&view.bar, CHILD_BAR);
+        if let Some(active) = view.bar.active_index()
+            && let Some(panel) = view.panels.get(active)
+        {
+            children.child_with(panel, CHILD_PANEL);
+        }
+    }
 
     fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
         let next_padding = view.bar.panel_padding();
@@ -414,16 +414,16 @@ impl View for TabPanelSlot {
     fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
         TabPanelSlotWidget
     }
-
-    fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
-        children.child(self.content.as_ref());
-    }
 }
 
 struct TabPanelSlotWidget;
 
 impl Widget for TabPanelSlotWidget {
     type V = TabPanelSlot;
+
+    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
+        children.child(view.content.as_ref());
+    }
 
     fn update(&mut self, _view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
         Dirty::empty()
@@ -1286,10 +1286,6 @@ mod tests {
                 _marker: PhantomData,
             }
         }
-
-        fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
-            children.child(&self.child);
-        }
     }
 
     struct MeasureProbeWidget<V: View> {
@@ -1300,6 +1296,10 @@ mod tests {
 
     impl<V: View> Widget for MeasureProbeWidget<V> {
         type V = MeasureProbe<V>;
+
+        fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
+            children.child(&view.child);
+        }
 
         fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
             self.constraints = view.constraints;

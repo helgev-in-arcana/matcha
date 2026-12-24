@@ -621,15 +621,6 @@ impl View for ListBox {
             space_pressed: false,
         }
     }
-
-    fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
-        for entry in &self.entries {
-            children.child(&entry.primary);
-            if let Some(secondary) = &entry.secondary {
-                children.child(secondary);
-            }
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1084,6 +1075,15 @@ impl ListBoxWidget {
 
 impl Widget for ListBoxWidget {
     type V = ListBox;
+
+    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
+        for entry in &view.entries {
+            children.child(&entry.primary);
+            if let Some(secondary) = &entry.secondary {
+                children.child(secondary);
+            }
+        }
+    }
 
     fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
         let next_items: Vec<ListItemMeta> = view

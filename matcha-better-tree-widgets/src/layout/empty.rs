@@ -93,6 +93,7 @@ mod tests {
     use super::*;
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
+    use matcha_better_tree::tree::reconcile::DeclContext;
     use matcha_better_tree::widget::{FocusPolicy, HitPolicy};
     use nalgebra::Matrix4;
 
@@ -104,16 +105,16 @@ mod tests {
         fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
             MeasureHarnessWidget
         }
-
-        fn children<'a>(&'a self, children: &mut matcha_better_tree::tree::reconcile::DeclContext<'a>) {
-            children.child(&self.0);
-        }
     }
 
     struct MeasureHarnessWidget;
 
     impl Widget for MeasureHarnessWidget {
         type V = MeasureHarness;
+
+        fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
+            children.child(&view.0);
+        }
 
         fn update(&mut self, _view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
             Dirty::empty()

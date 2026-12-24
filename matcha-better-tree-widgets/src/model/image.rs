@@ -748,10 +748,6 @@ mod tests {
                     recorded: Arc::clone(&self.recorded),
                 }
             }
-
-            fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
-                children.child(&self.child);
-            }
         }
 
         struct MeasureHostWidget {
@@ -761,6 +757,10 @@ mod tests {
 
         impl Widget for MeasureHostWidget {
             type V = MeasureHost;
+
+            fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
+                children.child(&view.child);
+            }
 
             fn update(&mut self, view: &Self::V, _: &mut Context<'_>) -> Dirty {
                 self.constraints = view.constraints;
@@ -879,10 +879,6 @@ mod tests {
                     layouts: Arc::clone(&self.layouts),
                 }
             }
-
-            fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
-                children.child(&self.child);
-            }
         }
 
         struct LayoutSpyWidget {
@@ -891,6 +887,10 @@ mod tests {
 
         impl Widget for LayoutSpyWidget {
             type V = LayoutSpy;
+
+            fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
+                children.child(&view.child);
+            }
 
             fn update(&mut self, _: &Self::V, _: &mut Context<'_>) -> Dirty {
                 Dirty::empty()

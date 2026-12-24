@@ -304,24 +304,6 @@ impl View for SegmentedControl {
             space_pressed: false,
         }
     }
-
-    fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
-        let slots = self.label_slots.get_or_init(|| {
-            self.options
-                .iter()
-                .enumerate()
-                .map(|(idx, opt)| SegmentLabel {
-                    text: opt.label.clone(),
-                    disabled: self.disabled || opt.disabled,
-                    active: idx == self.selected,
-                    appearance: self.appearance.clone(),
-                })
-                .collect()
-        });
-        for slot in slots {
-            children.child(slot);
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -866,6 +848,24 @@ impl SegmentedControlWidget {
 
 impl Widget for SegmentedControlWidget {
     type V = SegmentedControl;
+
+    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
+        let slots = view.label_slots.get_or_init(|| {
+            view.options
+                .iter()
+                .enumerate()
+                .map(|(idx, opt)| SegmentLabel {
+                    text: opt.label.clone(),
+                    disabled: view.disabled || opt.disabled,
+                    active: idx == view.selected,
+                    appearance: view.appearance.clone(),
+                })
+                .collect()
+        });
+        for slot in slots {
+            children.child(slot);
+        }
+    }
 
     fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
         let next_disabled: Vec<bool> = view.options.iter().map(|e| e.disabled).collect();

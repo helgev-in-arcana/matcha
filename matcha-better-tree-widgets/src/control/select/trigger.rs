@@ -2,6 +2,7 @@
 
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
+use matcha_better_tree::tree::reconcile::DeclContext;
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy,
     InputEffect, LayoutEffect, MeasureChildren, MouseRay, PointerCapture, PollEffect, PollInfo,
@@ -49,8 +50,9 @@ pub struct SelectWidget {
 
 impl SelectWidget {
     #[must_use]
-    pub fn from_view(view: &Select, trigger_id: Option<UiId>) -> Self {
-        view.popup.set_trigger_id(trigger_id);
+    pub(super) fn from_view(view: &Select, trigger_id: Option<UiId>) -> Self {
+        let popup = PopupState::new();
+        popup.set_trigger_id(trigger_id);
         Self {
             options: view.options.clone(),
             selected: view.selected,
@@ -59,7 +61,7 @@ impl SelectWidget {
             invalid: view.invalid,
             style: view.style,
             explicit_palette: view.explicit_palette,
-            popup: view.popup.clone(),
+            popup,
             last_open: false,
             hover_presence: Presence::None,
             focus_presence: Presence::None,
@@ -223,9 +225,12 @@ impl SelectWidget {
 impl Widget for SelectWidget {
     type V = Select;
 
+    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
+        children.child_owned(view.overlay(&self.popup));
+    }
+
     fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-        // Preserve `self.popup` created at `build()` so open state survives `View` rebuilds.
-        let prev_text = self.display_text().0.to_owned();
+        let prev_text = self.display_text().0;
         let next_text = view
             .selected
             .and_then(|idx| view.options.get(idx))
@@ -241,8 +246,9 @@ impl Widget for SelectWidget {
             || sanitize_non_negative(self.style.font_size)
                 != sanitize_non_negative(view.style.font_size);
 
+        let options_changed = self.options != view.options;
         let render_changed = layout_changed
-            || self.options != view.options
+            || options_changed
             || self.selected != view.selected
             || self.placeholder != view.placeholder
             || self.disabled != view.disabled
@@ -255,9 +261,11 @@ impl Widget for SelectWidget {
             self.popup.close_silently();
         }
 
-        self.options = view.options.clone();
+        if options_changed {
+            self.options = view.options.clone();
+        }
         self.selected = view.selected;
-        self.placeholder = view.placeholder.clone();
+        self.placeholder.clone_from(&view.placeholder);
         self.disabled = view.disabled;
         self.invalid = view.invalid;
         self.style = view.style;

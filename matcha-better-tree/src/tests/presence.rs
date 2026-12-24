@@ -59,11 +59,6 @@ impl View for Item {
     fn key(&self) -> Option<u64> {
         Some(self.key)
     }
-    fn children<'a>(&'a self, ctx: &mut DeclContext<'a, Slot>) {
-        for (offset, child) in &self.children {
-            ctx.child_with(child, Slot(*offset));
-        }
-    }
 
     fn build(&self, ctx: &mut BuildContext) -> impl Widget<V = Self> {
         self.trace.lock().unwrap().builds += 1;
@@ -88,6 +83,12 @@ impl Drop for ItemWidget {
 
 impl Widget for ItemWidget {
     type V = Item;
+
+    fn children<'a>(&'a self, view: &'a Self::V, ctx: &mut DeclContext<'a, Slot>) {
+        for (offset, child) in &view.children {
+            ctx.child_with(child, Slot(*offset));
+        }
+    }
 
     fn update(&mut self, _: &Item, _: &mut Context) -> Dirty {
         // A declaration revives an exiting item even if no Active poll runs before its next exit.

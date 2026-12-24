@@ -125,12 +125,6 @@ struct RowWidget<V, P> {
 impl<V: View, P: Allocation> View for Row<V, P> {
     type ChildData = P;
 
-    fn children<'a>(&'a self, ctx: &mut DeclContext<'a, P>) {
-        for (label, child) in &self.slots {
-            ctx.child_with(child, P::from_label(label));
-        }
-    }
-
     fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
         RowWidget::<V, P> {
             log: self.log.clone(),
@@ -141,6 +135,12 @@ impl<V: View, P: Allocation> View for Row<V, P> {
 
 impl<V: View, P: Allocation> Widget for RowWidget<V, P> {
     type V = Row<V, P>;
+
+    fn children<'a>(&'a self, view: &'a Self::V, ctx: &mut DeclContext<'a, P>) {
+        for (label, child) in &view.slots {
+            ctx.child_with(child, P::from_label(label));
+        }
+    }
 
     fn update(&mut self, _: &Self::V, _: &mut Context) -> Dirty {
         Dirty::empty()
@@ -279,6 +279,92 @@ fn property_comparison_controls_parent_layout_and_keeps_keyed_settings_with_thei
     assert_eq!(b.lock().unwrap().builds, 1);
     assert_eq!(a.lock().unwrap().layouts, vec![12.0, 14.0]);
     assert_eq!(b.lock().unwrap().layouts, vec![25.0]);
+}
+
+#[test]
+fn owned_and_borrowed_children_share_identity_and_follow_retained_parent_state() {
+    struct Pair(Leaf, Leaf);
+    struct PairWidget(bool);
+
+    impl View for Pair {
+        type ChildData = f32;
+
+        fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
+            PairWidget(false)
+        }
+    }
+
+    impl Widget for PairWidget {
+        type V = Pair;
+
+        fn update(&mut self, _: &Pair, _: &mut Context) -> Dirty {
+            self.0 = !self.0;
+            Dirty::empty()
+        }
+
+        fn children<'a>(&'a self, view: &'a Pair, ctx: &mut DeclContext<'a, f32>) {
+            let (first, second) = if self.0 {
+                (&view.1, &view.0)
+            } else {
+                (&view.0, &view.1)
+            };
+            ctx.child_owned_with_z_index(
+                Leaf {
+                    key: first.key,
+                    natural_width: first.natural_width,
+                    log: Arc::clone(&first.log),
+                },
+                first.natural_width,
+                1,
+            );
+            ctx.child_with(second, second.natural_width);
+        }
+
+        fn measure(&self, _: Constraints, _: MeasureChildren<'_, f32>, _: &mut Context) -> Measured {
+            Measured::default()
+        }
+
+        fn layout(
+            &mut self,
+            _: Bounds,
+            mut children: Children<'_, f32>,
+            ctx: &mut Context,
+        ) -> LayoutEffect {
+            children.for_each(|width, mut child| {
+                assert_eq!(child.measure(Constraints::default(), ctx).preferred.x, *width);
+                child.layout(Position::default(), ctx);
+            });
+            LayoutEffect::Unchanged
+        }
+
+        fn render(&self, _: Bounds, _: &mut Context) -> Draw {
+            Draw::default()
+        }
+    }
+
+    let leaf = |key, natural_width| Leaf {
+        key,
+        natural_width,
+        log: Arc::default(),
+    };
+    let pair = Pair(leaf(1, 10.0), leaf(2, 20.0));
+    let mut ui = StandaloneUi::new();
+    let env = FrameEnv::default();
+    ui.update(&pair, env);
+    let root = ui.tree.root().expect("pair mounted");
+    let first = ui.tree.node_ref(root).expect("pair").body().child_id(0);
+    ui.layout(bounds(), env);
+    for expected_index in [1, 0] {
+        ui.update(&pair, env);
+        ui.layout(bounds(), env);
+        let parent = ui.tree.node_ref(root).expect("retained pair").body();
+        assert_eq!(parent.child_id(expected_index), first);
+        assert_eq!(parent.child_id_at_z_order_index(1), parent.child_id(0));
+        assert_eq!(Arc::strong_count(&pair.0.log), 2);
+        assert_eq!(Arc::strong_count(&pair.1.log), 2);
+    }
+    assert_eq!(pair.0.log.lock().expect("first leaf").builds, 1);
+    assert_eq!(pair.1.log.lock().expect("second leaf").builds, 1);
 }
 
 #[test]

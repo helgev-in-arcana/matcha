@@ -103,10 +103,6 @@ impl<V: View> View for FocusRegion<V> {
             _marker: PhantomData,
         }
     }
-
-    fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
-        children.child(&self.child);
-    }
 }
 
 struct FocusRegionWidget<V: View> {
@@ -117,6 +113,10 @@ struct FocusRegionWidget<V: View> {
 
 impl<V: View> Widget for FocusRegionWidget<V> {
     type V = FocusRegion<V>;
+
+    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
+        children.child(&view.child);
+    }
 
     fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
         self.scope = view.scope;
@@ -305,18 +305,18 @@ mod tests {
         fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
             GroupWidget
         }
-
-        fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
-            for child in &self.children {
-                children.child(&**child);
-            }
-        }
     }
 
     struct GroupWidget;
 
     impl Widget for GroupWidget {
         type V = Group;
+
+        fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
+            for child in &view.children {
+                children.child(&**child);
+            }
+        }
 
         fn update(&mut self, _view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
             Dirty::empty()

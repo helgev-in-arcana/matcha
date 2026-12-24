@@ -270,12 +270,6 @@ impl View for Flex {
             cross_align: self.cross_align,
         }
     }
-
-    fn children<'a>(&'a self, children: &mut DeclContext<'a, Self::ChildData>) {
-        for child in &self.children {
-            children.child_with_z_index(&*child.view, child.item, child.z_index);
-        }
-    }
 }
 
 struct FlexWidget {
@@ -408,6 +402,12 @@ fn allocate_main(available_main: f32, passes: &mut [ChildPass]) {
 
 impl Widget for FlexWidget {
     type V = Flex;
+
+    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a, FlexItem>) {
+        for child in &view.children {
+            children.child_with_z_index(&*child.view, child.item, child.z_index);
+        }
+    }
 
     fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
         let changed = self.axis != view.axis
@@ -859,14 +859,14 @@ mod tests {
                 measured_out: Arc::clone(&self.measured_out),
             }
         }
-
-        fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
-            children.child(&self.child);
-        }
     }
 
     impl Widget for MeasureProbeWidget {
         type V = MeasureProbeParent;
+
+        fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
+            children.child(&view.child);
+        }
 
         fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
             self.constraints = view.constraints;

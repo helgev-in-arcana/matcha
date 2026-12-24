@@ -257,43 +257,43 @@ impl<T: View, C: View> View for Popover<T, C> {
     fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
         PopoverWidget::<T, C>(PhantomData)
     }
-
-    fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
-        children.child(&self.trigger);
-        if self.open {
-            let overlay = self.overlay.get_or_init(|| {
-                let content = self
-                    .pending_content
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .take();
-                let panel = PopoverPanel {
-                    content,
-                    style: self.config.style,
-                    explicit_palette: self.config.explicit_palette,
-                };
-                let anchored = Anchored::new(panel)
-                    .placement(self.config.placement)
-                    .match_anchor_width(self.config.match_anchor_width)
-                    .offset(self.config.style.offset)
-                    .viewport_margin(self.config.style.viewport_margin);
-                Overlay::new(PopoverBackdrop {
-                    dismiss_on_outside_click: self.config.dismiss_on_outside_click,
-                    dismiss_on_escape: self.config.dismiss_on_escape,
-                    trap_focus: self.config.trap_focus,
-                    on_dismiss: self.config.on_dismiss.clone(),
-                    anchored,
-                })
-            });
-            children.child(overlay);
-        }
-    }
 }
 
 struct PopoverWidget<T: View, C: View>(PhantomData<fn() -> (T, C)>);
 
 impl<T: View, C: View> Widget for PopoverWidget<T, C> {
     type V = Popover<T, C>;
+
+    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
+        children.child(&view.trigger);
+        if view.open {
+            let overlay = view.overlay.get_or_init(|| {
+                let content = view
+                    .pending_content
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .take();
+                let panel = PopoverPanel {
+                    content,
+                    style: view.config.style,
+                    explicit_palette: view.config.explicit_palette,
+                };
+                let anchored = Anchored::new(panel)
+                    .placement(view.config.placement)
+                    .match_anchor_width(view.config.match_anchor_width)
+                    .offset(view.config.style.offset)
+                    .viewport_margin(view.config.style.viewport_margin);
+                Overlay::new(PopoverBackdrop {
+                    dismiss_on_outside_click: view.config.dismiss_on_outside_click,
+                    dismiss_on_escape: view.config.dismiss_on_escape,
+                    trap_focus: view.config.trap_focus,
+                    on_dismiss: view.config.on_dismiss.clone(),
+                    anchored,
+                })
+            });
+            children.child(overlay);
+        }
+    }
 
     fn update(&mut self, _view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
         Dirty::empty()
@@ -365,10 +365,6 @@ impl<C: View> View for PopoverBackdrop<C> {
             _marker: PhantomData,
         }
     }
-
-    fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
-        children.child(&self.anchored);
-    }
 }
 
 struct PopoverBackdropWidget<C: View> {
@@ -409,6 +405,10 @@ impl<C: View> PopoverBackdropWidget<C> {
 
 impl<C: View> Widget for PopoverBackdropWidget<C> {
     type V = PopoverBackdrop<C>;
+
+    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
+        children.child(&view.anchored);
+    }
 
     fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
         self.dismiss_on_outside_click = view.dismiss_on_outside_click;
@@ -537,12 +537,6 @@ impl<C: View> View for PopoverPanel<C> {
             _marker: PhantomData,
         }
     }
-
-    fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
-        if let Some(content) = &self.content {
-            children.child(content);
-        }
-    }
 }
 
 struct PopoverPanelWidget<C: View> {
@@ -566,6 +560,12 @@ impl<C: View> PopoverPanelWidget<C> {
 
 impl<C: View> Widget for PopoverPanelWidget<C> {
     type V = PopoverPanel<C>;
+
+    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
+        if let Some(content) = &view.content {
+            children.child(content);
+        }
+    }
 
     fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
         let layout_changed = sanitize_non_negative(self.style.padding)

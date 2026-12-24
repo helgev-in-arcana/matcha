@@ -324,10 +324,6 @@ impl<V: View, M: Visual, R: Visual> View for DragArea<V, M, R> {
             _marker: PhantomData,
         }
     }
-
-    fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
-        children.child(&self.child);
-    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -655,6 +651,10 @@ impl<V: View, M: Visual, R: Visual> DragAreaWidget<V, M, R> {
 impl<V: View, M: Visual, R: Visual> Widget for DragAreaWidget<V, M, R> {
     type V = DragArea<V, M, R>;
 
+    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
+        children.child(&view.child);
+    }
+
     fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
         let clip_changed = self.clip != view.clip || (view.clip && self.hit_shape != view.hit_shape);
         let becoming_disabled = !self.disabled && view.disabled;
@@ -889,10 +889,6 @@ mod tests {
                 _marker: PhantomData,
             }
         }
-
-        fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
-            children.child(&self.child);
-        }
     }
 
     struct MovableBoxWidget<V: View> {
@@ -904,6 +900,10 @@ mod tests {
 
     impl<V: View> Widget for MovableBoxWidget<V> {
         type V = MovableBox<V>;
+
+        fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
+            children.child(&view.child);
+        }
 
         fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
             if self.offset != view.offset || self.child_size != view.child_size {

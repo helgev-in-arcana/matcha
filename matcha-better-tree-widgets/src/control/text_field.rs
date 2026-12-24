@@ -437,11 +437,6 @@ impl View for TextField {
             focused: false,
         }
     }
-
-    fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
-        let input = self.input.get_or_init(|| self.build_input());
-        children.child(input);
-    }
 }
 
 /// Pure chrome parameters used by [`TextFieldWidget`] to resolve its border and fill.
@@ -520,6 +515,11 @@ struct TextFieldWidget {
 
 impl Widget for TextFieldWidget {
     type V = TextField;
+
+    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
+        let input = view.input.get_or_init(|| view.build_input());
+        children.child(input);
+    }
 
     fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
         let padding_changed = self.appearance.layout_padding() != view.appearance.layout_padding();

@@ -10,7 +10,7 @@
 use std::borrow::Cow;
 use std::fmt;
 use std::ops::RangeInclusive;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use matcha_better_tree::context::{BuildContext, Context};
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
@@ -155,6 +155,7 @@ impl NumberInputAppearance {
 
 /// Controlled numeric input [`View`] with inline text editing, `−` / `+` steppers, and
 /// optional left-edge horizontal drag-scrubbing.
+#[derive(Clone)]
 pub struct NumberInput {
     value: f64,
     min: f64,
@@ -170,29 +171,6 @@ pub struct NumberInput {
     on_commit: Option<SharedCallback<f64>>,
     key: Option<u64>,
     label: Option<String>,
-    child_input: OnceLock<TextInput>,
-}
-
-impl Clone for NumberInput {
-    fn clone(&self) -> Self {
-        Self {
-            value: self.value,
-            min: self.min,
-            max: self.max,
-            step: self.step,
-            precision: self.precision,
-            scrubbable: self.scrubbable,
-            invalid: self.invalid,
-            disabled: self.disabled,
-            read_only: self.read_only,
-            appearance: self.appearance.clone(),
-            on_change: self.on_change.clone(),
-            on_commit: self.on_commit.clone(),
-            key: self.key,
-            label: self.label.clone(),
-            child_input: OnceLock::new(),
-        }
-    }
 }
 
 impl fmt::Debug for NumberInput {
@@ -242,7 +220,6 @@ impl NumberInput {
             on_commit: None,
             key: None,
             label: None,
-            child_input: OnceLock::new(),
         }
     }
 
@@ -252,7 +229,6 @@ impl NumberInput {
     /// and the current value is clamped into the resulting range.
     #[must_use]
     pub fn range(mut self, range: RangeInclusive<f64>) -> Self {
-        let _ = self.child_input.take();
         let (min, max) = sanitize_number_range(range);
         self.min = min;
         self.max = max;
@@ -264,7 +240,6 @@ impl NumberInput {
     /// (default `1.0`). Non-finite or non-positive values fall back to `1.0`.
     #[must_use]
     pub fn step(mut self, step: f64) -> Self {
-        let _ = self.child_input.take();
         self.step = if step.is_finite() && step > 0.0 {
             step
         } else {
@@ -276,7 +251,6 @@ impl NumberInput {
     /// Sets fixed decimal places used when formatting the displayed value.
     #[must_use]
     pub fn precision(mut self, precision: usize) -> Self {
-        let _ = self.child_input.take();
         self.precision = Some(precision.min(MAX_FORMAT_PRECISION));
         self
     }
@@ -284,7 +258,6 @@ impl NumberInput {
     /// Enables or disables the left-edge horizontal drag-scrub handle (default `true`).
     #[must_use]
     pub fn scrubbable(mut self, scrubbable: bool) -> Self {
-        let _ = self.child_input.take();
         self.scrubbable = scrubbable;
         self
     }
@@ -292,7 +265,6 @@ impl NumberInput {
     /// Marks the control invalid, rendering [`NumberInputStyle::error_border_color`].
     #[must_use]
     pub fn invalid(mut self, invalid: bool) -> Self {
-        let _ = self.child_input.take();
         self.invalid = invalid;
         self
     }
@@ -300,7 +272,6 @@ impl NumberInput {
     /// Disables focus participation, text editing, steppers, and drag-scrubbing.
     #[must_use]
     pub fn disabled(mut self, disabled: bool) -> Self {
-        let _ = self.child_input.take();
         self.disabled = disabled;
         self
     }
@@ -311,7 +282,6 @@ impl NumberInput {
     /// typing, `ArrowUp`/`ArrowDown`, stepper buttons, and drag-scrubbing.
     #[must_use]
     pub fn read_only(mut self, read_only: bool) -> Self {
-        let _ = self.child_input.take();
         self.read_only = read_only;
         self
     }
@@ -319,7 +289,6 @@ impl NumberInput {
     /// Replaces the [`NumberInputStyle`].
     #[must_use]
     pub fn style(mut self, style: NumberInputStyle) -> Self {
-        let _ = self.child_input.take();
         self.appearance = NumberInputAppearance::Explicit(Box::new(style));
         self
     }
@@ -333,11 +302,7 @@ impl NumberInput {
     /// Registers a callback invoked whenever a valid value change occurs (typing commit,
     /// stepping, or continuous scrubbing).
     #[must_use]
-    pub fn on_change(
-        mut self,
-        callback: impl Fn(f64) + utils::MaybeSendSync + 'static,
-    ) -> Self {
-        let _ = self.child_input.take();
+    pub fn on_change(mut self, callback: impl Fn(f64) + utils::MaybeSendSync + 'static) -> Self {
         self.on_change = Some(Arc::new(callback));
         self
     }
@@ -345,11 +310,7 @@ impl NumberInput {
     /// Registers a callback invoked when a value change finalizes (`Enter`, focus loss,
     /// `ArrowUp`/`ArrowDown`, stepper click, or scrub release).
     #[must_use]
-    pub fn on_commit(
-        mut self,
-        callback: impl Fn(f64) + utils::MaybeSendSync + 'static,
-    ) -> Self {
-        let _ = self.child_input.take();
+    pub fn on_commit(mut self, callback: impl Fn(f64) + utils::MaybeSendSync + 'static) -> Self {
         self.on_commit = Some(Arc::new(callback));
         self
     }
@@ -448,16 +409,6 @@ impl NumberInput {
             });
         self.configure_input_style(input)
     }
-
-    #[must_use]
-    fn build_fallback_input(&self) -> TextInput {
-        let input = TextInput::new(format_number(self.value, self.precision))
-            .multiline(false)
-            .disabled(self.disabled)
-            .read_only(self.read_only)
-            .key(INNER_INPUT_SLOT_KEY);
-        self.configure_input_style(input)
-    }
 }
 
 impl View for NumberInput {
@@ -487,9 +438,6 @@ impl View for NumberInput {
             on_change: self.on_change.clone(),
             on_commit: self.on_commit.clone(),
         }));
-        let _ = self
-            .child_input
-            .set(self.build_inner_input(&text_state, &bridge));
 
         NumberInputWidget {
             bridge,
@@ -504,13 +452,6 @@ impl View for NumberInput {
             hovered_region: None,
             interaction: PointerInteraction::Idle,
         }
-    }
-
-    fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
-        let input = self
-            .child_input
-            .get_or_init(|| self.build_fallback_input());
-        children.child(input);
     }
 }
 
@@ -1108,6 +1049,10 @@ impl NumberInputWidget {
 impl Widget for NumberInputWidget {
     type V = NumberInput;
 
+    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
+        children.child_owned(view.build_inner_input(&self.text_state, &self.bridge));
+    }
+
     fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
         let prev_layout = self.appearance.layout_style();
         let next_layout = view.appearance.layout_style();
@@ -1137,10 +1082,6 @@ impl Widget for NumberInputWidget {
                 state.text_state.set_text(formatted);
             }
         }
-
-        let _ = view
-            .child_input
-            .set(view.build_inner_input(&self.text_state, &self.bridge));
 
         if (!self.disabled && view.disabled) || (!self.read_only && view.read_only) {
             self.interaction = PointerInteraction::Idle;
@@ -1759,6 +1700,32 @@ mod tests {
         assert_eq!(View::key(&input_view), Some(3));
         assert_eq!(View::label(&input_view), Some("qty"));
         assert!(format!("{input_view:?}").contains("NumberInput"));
+    }
+
+    #[test]
+    fn mounting_one_view_twice_keeps_editors_and_commit_targets_independent() {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let make = |name: &'static str| {
+            let sender = sender.clone();
+            NumberInput::new(5.0).on_commit(move |value| {
+                sender.send((name, value)).expect("record commit");
+            })
+        };
+        let view = make("initial");
+        let bounds = Bounds::xy(200.0, 32.0);
+        let (mut a, env) = setup_ui(&view, bounds);
+        let (mut b, _) = setup_ui(&view, bounds);
+        a.update(&make("a"), env);
+        let _ = a.poll(env);
+        a.layout(bounds, env);
+
+        for (ui, code, digit) in [(&mut a, Code::Digit2, "2"), (&mut b, Code::Digit3, "3")] {
+            let device = &mut DeviceEventState::default();
+            let _ = press_key(device, ui, Code::Tab, Key::Named(NamedKey::Tab), None, env);
+            let _ = press_key(device, ui, code, Key::Character(digit.into()), Some(digit), env);
+            let _ = press_key(device, ui, Code::Enter, Key::Named(NamedKey::Enter), None, env);
+        }
+        assert_eq!(receiver.try_iter().collect::<Vec<_>>(), [("a", 52.0), ("initial", 53.0)]);
     }
 
     #[test]

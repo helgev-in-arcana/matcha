@@ -863,16 +863,6 @@ impl<V: View> View for ScrollArea<V> {
             _marker: PhantomData,
         }
     }
-
-    fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
-        children.child(&self.scroll_view);
-        if self.axis.allows_y() {
-            children.child(&self.v_bar);
-        }
-        if self.axis.allows_x() {
-            children.child(&self.h_bar);
-        }
-    }
 }
 
 struct ScrollAreaWidget<V: View> {
@@ -893,6 +883,16 @@ impl<V: View> ScrollAreaWidget<V> {
 
 impl<V: View> Widget for ScrollAreaWidget<V> {
     type V = ScrollArea<V>;
+
+    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
+        children.child(&view.scroll_view);
+        if view.axis.allows_y() {
+            children.child(&view.v_bar);
+        }
+        if view.axis.allows_x() {
+            children.child(&view.h_bar);
+        }
+    }
 
     fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
         if self.axis != view.axis {

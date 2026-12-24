@@ -276,12 +276,6 @@ impl View for Grid {
             align_y: self.align_y,
         }
     }
-
-    fn children<'a>(&'a self, children: &mut DeclContext<'a, Self::ChildData>) {
-        for child in &self.children {
-            children.child_with_z_index(&*child.view, child.item, child.z_index);
-        }
-    }
 }
 
 struct GridWidget {
@@ -634,6 +628,12 @@ fn align_offset(align: CrossAlign, cell: f32, child: f32) -> f32 {
 
 impl Widget for GridWidget {
     type V = Grid;
+
+    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a, GridItem>) {
+        for child in &view.children {
+            children.child_with_z_index(&*child.view, child.item, child.z_index);
+        }
+    }
 
     fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
         let changed = self.columns != view.columns
@@ -1191,14 +1191,14 @@ mod tests {
                 _marker: std::marker::PhantomData,
             }
         }
-
-        fn children<'a>(&'a self, children: &mut DeclContext<'a, ()>) {
-            children.child(&self.child);
-        }
     }
 
     impl<V: View> Widget for MeasureProbeWidget<V> {
         type V = MeasureProbe<V>;
+
+        fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
+            children.child(&view.child);
+        }
 
         fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
             self.constraints = view.constraints;
