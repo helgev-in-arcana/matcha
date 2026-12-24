@@ -9,7 +9,7 @@
 
 use std::fmt;
 use std::marker::PhantomData;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::Arc;
 
 use matcha_better_tree::context::{BuildContext, Context};
 use matcha_better_tree::layer::Overlay;
@@ -78,33 +78,6 @@ impl Default for PopoverStyle {
     }
 }
 
-#[derive(Clone)]
-struct PopoverConfig {
-    placement: AnchorPlacement,
-    match_anchor_width: bool,
-    dismiss_on_outside_click: bool,
-    dismiss_on_escape: bool,
-    trap_focus: bool,
-    on_dismiss: Option<SharedCallback<()>>,
-    style: PopoverStyle,
-    explicit_palette: bool,
-}
-
-impl Default for PopoverConfig {
-    fn default() -> Self {
-        Self {
-            placement: AnchorPlacement::BottomStart,
-            match_anchor_width: false,
-            dismiss_on_outside_click: true,
-            dismiss_on_escape: true,
-            trap_focus: true,
-            on_dismiss: None,
-            style: PopoverStyle::default(),
-            explicit_palette: false,
-        }
-    }
-}
-
 #[must_use]
 const fn apply_popover_palette(base: PopoverStyle, palette: &ControlPalette) -> PopoverStyle {
     let themed = PopoverStyle::from_palette(palette);
@@ -124,27 +97,27 @@ const fn apply_popover_palette(base: PopoverStyle, palette: &ControlPalette) -> 
 pub struct Popover<T: View, C: View> {
     open: bool,
     trigger: T,
-    pending_content: Mutex<Option<C>>,
-    overlay: OnceLock<Overlay<PopoverBackdrop<C>>>,
-    config: PopoverConfig,
+    overlay: Overlay<PopoverBackdrop<C>>,
     key: Option<u64>,
     label: Option<String>,
 }
 
 impl<T: View, C: View> fmt::Debug for Popover<T, C> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let backdrop = self.overlay.view();
+        let (anchor, panel) = backdrop.anchored.parts();
         f.debug_struct("Popover")
             .field("open", &self.open)
-            .field("placement", &self.config.placement)
-            .field("match_anchor_width", &self.config.match_anchor_width)
+            .field("placement", &anchor.placement)
+            .field("match_anchor_width", &anchor.match_anchor_width)
             .field(
                 "dismiss_on_outside_click",
-                &self.config.dismiss_on_outside_click,
+                &backdrop.dismiss_on_outside_click,
             )
-            .field("dismiss_on_escape", &self.config.dismiss_on_escape)
-            .field("trap_focus", &self.config.trap_focus)
-            .field("has_on_dismiss", &self.config.on_dismiss.is_some())
-            .field("style", &self.config.style)
+            .field("dismiss_on_escape", &backdrop.dismiss_on_escape)
+            .field("trap_focus", &backdrop.trap_focus)
+            .field("has_on_dismiss", &backdrop.on_dismiss.is_some())
+            .field("style", &panel.style)
             .field("key", &self.key)
             .field("label", &self.label)
             .finish_non_exhaustive()
@@ -157,12 +130,26 @@ impl<T: View, C: View> Popover<T, C> {
     /// dismissal enabled.
     #[must_use]
     pub fn new(open: bool, trigger: T, content: C) -> Self {
+        let style = PopoverStyle::default();
+        let panel = PopoverPanel {
+            content,
+            style,
+            explicit_palette: false,
+        };
+        let anchored = Anchored::new(panel)
+            .placement(AnchorPlacement::BottomStart)
+            .offset(style.offset)
+            .viewport_margin(style.viewport_margin);
         Self {
             open,
             trigger,
-            pending_content: Mutex::new(Some(content)),
-            overlay: OnceLock::new(),
-            config: PopoverConfig::default(),
+            overlay: Overlay::new(PopoverBackdrop {
+                dismiss_on_outside_click: true,
+                dismiss_on_escape: true,
+                trap_focus: true,
+                on_dismiss: None,
+                anchored,
+            }),
             key: None,
             label: None,
         }
@@ -171,14 +158,16 @@ impl<T: View, C: View> Popover<T, C> {
     /// Sets the preferred [`AnchorPlacement`] relative to `trigger` (default `AnchorPlacement::BottomStart`).
     #[must_use]
     pub fn placement(mut self, placement: AnchorPlacement) -> Self {
-        self.config.placement = placement;
+        let (anchor, _) = self.overlay.view_mut().anchored.parts_mut();
+        anchor.placement = placement;
         self
     }
 
     /// When enabled, sets the popover's minimum width to match the trigger anchor's width (default `false`).
     #[must_use]
     pub fn match_anchor_width(mut self, match_width: bool) -> Self {
-        self.config.match_anchor_width = match_width;
+        let (anchor, _) = self.overlay.view_mut().anchored.parts_mut();
+        anchor.match_anchor_width = match_width;
         self
     }
 
@@ -186,14 +175,14 @@ impl<T: View, C: View> Popover<T, C> {
     /// and block clicks from passing through to the default layer (default `true`).
     #[must_use]
     pub fn dismiss_on_outside_click(mut self, dismiss: bool) -> Self {
-        self.config.dismiss_on_outside_click = dismiss;
+        self.overlay.view_mut().dismiss_on_outside_click = dismiss;
         self
     }
 
     /// Controls whether pressing unmodified `Escape` invokes [`Self::on_dismiss`] (default `true`).
     #[must_use]
     pub fn dismiss_on_escape(mut self, dismiss: bool) -> Self {
-        self.config.dismiss_on_escape = dismiss;
+        self.overlay.view_mut().dismiss_on_escape = dismiss;
         self
     }
 
@@ -201,30 +190,34 @@ impl<T: View, C: View> Popover<T, C> {
     /// (default `true`). Prior focus is still restored on close when focus remains inside.
     #[must_use]
     pub fn trap_focus(mut self, trap: bool) -> Self {
-        self.config.trap_focus = trap;
+        self.overlay.view_mut().trap_focus = trap;
         self
     }
 
     /// Registers a callback invoked when the user requests to close the popover.
     #[must_use]
     pub fn on_dismiss(mut self, handler: impl Fn() + utils::MaybeSendSync + 'static) -> Self {
-        self.config.on_dismiss = Some(Arc::new(move |()| handler()));
+        self.overlay.view_mut().on_dismiss = Some(Arc::new(move |()| handler()));
         self
     }
 
     /// Applies color tokens from `palette` while preserving custom sizing and spacing overrides.
     #[must_use]
     pub fn palette(mut self, palette: &ControlPalette) -> Self {
-        self.config.style = apply_popover_palette(self.config.style, palette);
-        self.config.explicit_palette = true;
+        let (_, panel) = self.overlay.view_mut().anchored.parts_mut();
+        panel.style = apply_popover_palette(panel.style, palette);
+        panel.explicit_palette = true;
         self
     }
 
     /// Replaces the full [`PopoverStyle`].
     #[must_use]
     pub fn style(mut self, style: PopoverStyle) -> Self {
-        self.config.style = style;
-        self.config.explicit_palette = true;
+        let (anchor, panel) = self.overlay.view_mut().anchored.parts_mut();
+        anchor.set_offset(style.offset);
+        anchor.set_viewport_margin(style.viewport_margin);
+        panel.style = style;
+        panel.explicit_palette = true;
         self
     }
 
@@ -267,31 +260,7 @@ impl<T: View, C: View> Widget for PopoverWidget<T, C> {
     fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
         children.child(&view.trigger);
         if view.open {
-            let overlay = view.overlay.get_or_init(|| {
-                let content = view
-                    .pending_content
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .take();
-                let panel = PopoverPanel {
-                    content,
-                    style: view.config.style,
-                    explicit_palette: view.config.explicit_palette,
-                };
-                let anchored = Anchored::new(panel)
-                    .placement(view.config.placement)
-                    .match_anchor_width(view.config.match_anchor_width)
-                    .offset(view.config.style.offset)
-                    .viewport_margin(view.config.style.viewport_margin);
-                Overlay::new(PopoverBackdrop {
-                    dismiss_on_outside_click: view.config.dismiss_on_outside_click,
-                    dismiss_on_escape: view.config.dismiss_on_escape,
-                    trap_focus: view.config.trap_focus,
-                    on_dismiss: view.config.on_dismiss.clone(),
-                    anchored,
-                })
-            });
-            children.child(overlay);
+            children.child(&view.overlay);
         }
     }
 
@@ -522,7 +491,7 @@ impl<C: View> Widget for PopoverBackdropWidget<C> {
 }
 
 struct PopoverPanel<C: View> {
-    content: Option<C>,
+    content: C,
     style: PopoverStyle,
     explicit_palette: bool,
 }
@@ -562,9 +531,7 @@ impl<C: View> Widget for PopoverPanelWidget<C> {
     type V = PopoverPanel<C>;
 
     fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-        if let Some(content) = &view.content {
-            children.child(content);
-        }
+        children.child(&view.content);
     }
 
     fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
@@ -802,6 +769,34 @@ mod tests {
             repeat: false,
             snapshot,
         }))
+    }
+
+    #[test]
+    fn rebuilding_a_mounted_popover_replaces_its_dismiss_handler() {
+        let viewport = Bounds::xy(400.0, 300.0);
+        let env = FrameEnv::default().with_viewport_size([viewport.x, viewport.y]);
+        let mut ui = StandaloneUi::new();
+        let view = Popover::new(
+            true,
+            SizedBox::fixed(80.0, 30.0, Empty::new()),
+            SizedBox::fixed(120.0, 60.0, Empty::new()),
+        )
+        .on_dismiss(|| panic!("stale dismiss handler"));
+        update_and_sync(&mut ui, &view, viewport, env);
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&calls);
+        let view = view.on_dismiss(move || {
+            count.fetch_add(1, Ordering::Relaxed);
+        });
+        update_and_sync(&mut ui, &view, viewport, env);
+        click_at(
+            &mut ui,
+            &mut DeviceEventState::default(),
+            [380.0, 280.0],
+            env,
+        );
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
     }
 
     #[test]

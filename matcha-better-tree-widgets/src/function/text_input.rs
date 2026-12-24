@@ -86,7 +86,7 @@ pub(crate) struct TextInputColors {
     pub caret: Color,
 }
 
-pub(crate) type TextInputColorResolver = fn(&mut Context<'_>, &mut TextInputColors);
+pub(crate) type TextInputColorResolver = fn(&mut Context<'_>, bool, &mut TextInputColors);
 
 /// Headless single-line or multiline editable text leaf [`View`].
 ///
@@ -187,6 +187,11 @@ impl TextInput {
         self
     }
 
+    pub(crate) fn initial_value(mut self, value: impl Into<String>) -> Self {
+        self.source = TextSource::Init(value.into());
+        self
+    }
+
     /// Switches this `TextInput` to a shared [`TextState`] single source of truth.
     #[must_use]
     pub fn state(mut self, state: TextState) -> Self {
@@ -217,6 +222,10 @@ impl TextInput {
     pub const fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
+    }
+
+    pub(crate) const fn is_disabled(&self) -> bool {
+        self.disabled
     }
 
     /// Sets placeholder text rendered when both text and IME preedit are empty.
@@ -303,12 +312,11 @@ impl TextInput {
         self
     }
 
-    /// Attaches a dynamic color resolver invoked during `render` so higher-level controls
-    /// can inherit colors from [`Context::inherited`] while registering selective read
-    /// dependencies directly on this leaf widget.
+    /// Resolve theme colors for the current disabled state during render.
+    /// Passing `None` restores the explicit colors on the input.
     #[must_use]
-    pub(crate) fn color_resolver(mut self, resolver: TextInputColorResolver) -> Self {
-        self.color_resolver = Some(resolver);
+    pub(crate) fn color_resolver(mut self, resolver: Option<TextInputColorResolver>) -> Self {
+        self.color_resolver = resolver;
         self
     }
 
@@ -777,7 +785,7 @@ impl TextInputWidget {
             caret: self.caret_color.unwrap_or_else(|| self.style.text_color()),
         };
         if let Some(resolver) = &self.color_resolver {
-            resolver(ctx, &mut colors);
+            resolver(ctx, self.disabled, &mut colors);
         }
         colors
     }
@@ -3680,14 +3688,14 @@ mod tests {
         let make_input = || {
             TextInput::new("Hello")
                 .placeholder("Hint")
-                .color_resolver(|ctx, colors| {
+                .color_resolver(Some(|ctx, _, colors| {
                     if let Some(theme) = ctx.inherited::<InputTheme>() {
                         colors.text = theme.text;
                         colors.placeholder = theme.placeholder;
                         colors.selection = theme.selection;
                         colors.caret = theme.caret;
                     }
-                })
+                }))
         };
 
         let mut ui = test_ui();

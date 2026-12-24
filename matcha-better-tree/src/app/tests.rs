@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex, OnceLock, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 
 use gpu_utils::gpu::{Gpu, GpuDescriptor};
 use matcha_window::adapter::{Adapter, EventLoop};
@@ -421,12 +421,14 @@ fn requests_during_view_are_delivered_on_the_next_dispatch() {
     struct RequestTwice {
         counter: Counter,
         requests_left: usize,
-        handle: Arc<OnceLock<ViewUpdateHandle>>,
+        first_handle: Option<mpsc::Sender<ViewUpdateHandle>>,
     }
 
     impl Model for RequestTwice {
         fn view(&mut self, ctx: &ModelContext<'_>) -> impl View {
-            self.handle.get_or_init(|| ctx.view_update_handle().clone());
+            if let Some(sender) = self.first_handle.take() {
+                sender.send(ctx.view_update_handle().clone()).expect("send handle");
+            }
             if self.requests_left > 0 {
                 self.requests_left -= 1;
                 ctx.view_update_handle().request();
@@ -436,11 +438,11 @@ fn requests_during_view_are_delivered_on_the_next_dispatch() {
     }
 
     let (counter, observed) = Counter::new();
-    let handle = Arc::new(OnceLock::new());
+    let (sender, handle) = mpsc::channel();
     let model = RequestTwice {
         counter,
         requests_left: 2,
-        handle: Arc::clone(&handle),
+        first_handle: Some(sender),
     };
     let event_loop = HeadlessEventLoop::new();
     let proxy = HeadlessEventLoopProxy::new();
@@ -454,8 +456,9 @@ fn requests_during_view_are_delivered_on_the_next_dispatch() {
     assert!(proxy.drain_commands().is_empty());
     adapter.destroy_surface(&event_loop);
     adapter.suspended(&event_loop);
+    let handle = handle.try_recv().expect("initial view supplied the handle");
     for _ in 0..3 {
-        handle.get().unwrap().request();
+        handle.request();
     }
     assert_eq!(proxy.drain_commands(), [()]);
     adapter.ui_command(&event_loop, ());
@@ -475,9 +478,9 @@ fn requests_during_view_are_delivered_on_the_next_dispatch() {
     assert_eq!(event_loop.created_window_ids().len(), 1);
     assert!(proxy.drain_commands().is_empty());
     adapter.exiting(&event_loop);
-    handle.get().unwrap().request();
+    handle.request();
     assert!(proxy.drain_commands().is_empty());
     drop(adapter);
-    handle.get().unwrap().request();
+    handle.request();
     assert!(proxy.drain_commands().is_empty());
 }

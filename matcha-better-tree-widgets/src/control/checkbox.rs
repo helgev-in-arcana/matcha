@@ -7,7 +7,7 @@
 
 use std::borrow::Cow;
 use std::fmt;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use matcha_better_tree::context::{BuildContext, Context};
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
@@ -169,30 +169,13 @@ impl CheckboxAppearance {
 
 /// Interactive checkbox supporting boolean ([`Checkbox::new`]) and tri-state
 /// ([`Checkbox::tristate`]) values with an optional adjacent label.
+#[derive(Clone)]
 pub struct Checkbox {
     state: CheckState,
-    text: Option<String>,
-    disabled: bool,
-    appearance: CheckboxAppearance,
+    content: CheckboxLabel,
     on_change: Option<SharedCallback<bool>>,
     key: Option<u64>,
     label: Option<String>,
-    text_slot: OnceLock<CheckboxLabel>,
-}
-
-impl Clone for Checkbox {
-    fn clone(&self) -> Self {
-        Self {
-            state: self.state,
-            text: self.text.clone(),
-            disabled: self.disabled,
-            appearance: self.appearance.clone(),
-            on_change: self.on_change.clone(),
-            key: self.key,
-            label: self.label.clone(),
-            text_slot: OnceLock::new(),
-        }
-    }
 }
 
 impl Checkbox {
@@ -207,37 +190,35 @@ impl Checkbox {
     pub fn tristate(state: CheckState) -> Self {
         Self {
             state,
-            text: None,
-            disabled: false,
-            appearance: CheckboxAppearance::Inherited,
+            content: CheckboxLabel {
+                text: None,
+                disabled: false,
+                appearance: CheckboxAppearance::Inherited,
+            },
             on_change: None,
             key: None,
             label: None,
-            text_slot: OnceLock::new(),
         }
     }
 
     /// Attaches an optional text label rendered beside the checkbox indicator.
     #[must_use]
     pub fn text(mut self, text: impl Into<String>) -> Self {
-        let _ = self.text_slot.take();
-        self.text = Some(text.into());
+        self.content.text = Some(text.into());
         self
     }
 
     /// Disables pointer and keyboard interaction.
     #[must_use]
     pub fn disabled(mut self, disabled: bool) -> Self {
-        let _ = self.text_slot.take();
-        self.disabled = disabled;
+        self.content.disabled = disabled;
         self
     }
 
     /// Replaces the [`CheckboxStyle`].
     #[must_use]
     pub fn style(mut self, style: CheckboxStyle) -> Self {
-        let _ = self.text_slot.take();
-        self.appearance = CheckboxAppearance::Explicit(Box::new(style));
+        self.content.appearance = CheckboxAppearance::Explicit(Box::new(style));
         self
     }
 
@@ -275,9 +256,9 @@ impl fmt::Debug for Checkbox {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Checkbox")
             .field("state", &self.state)
-            .field("text", &self.text)
-            .field("disabled", &self.disabled)
-            .field("appearance", &self.appearance)
+            .field("text", &self.content.text)
+            .field("disabled", &self.content.disabled)
+            .field("appearance", &self.content.appearance)
             .field("has_on_change", &self.on_change.is_some())
             .field("key", &self.key)
             .field("label", &self.label)
@@ -299,8 +280,8 @@ impl View for Checkbox {
     fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
         CheckboxWidget {
             state: self.state,
-            appearance: self.appearance.clone(),
-            pressable: PressableState::new(self.disabled),
+            appearance: self.content.appearance.clone(),
+            pressable: PressableState::new(self.content.disabled),
             on_change: self.on_change.clone(),
         }
     }
@@ -308,7 +289,7 @@ impl View for Checkbox {
 
 #[derive(Debug, Clone, PartialEq)]
 struct CheckboxLabel {
-    text: String,
+    text: Option<String>,
     disabled: bool,
     appearance: CheckboxAppearance,
 }
@@ -322,7 +303,7 @@ impl View for CheckboxLabel {
             .resource::<TextEngine>()
             .map(|engine| engine.version());
         CheckboxLabelWidget {
-            text: self.text.clone(),
+            text: self.text.clone().unwrap_or_default(),
             disabled: self.disabled,
             appearance: self.appearance.clone(),
             font_version: Mutex::new(initial_version),
@@ -362,12 +343,13 @@ impl Widget for CheckboxLabelWidget {
 
     fn update(&mut self, view: &Self::V, ctx: &mut Context<'_>) -> Dirty {
         let font_changed = self.check_font_generation(ctx);
-        let text_changed = self.text != view.text;
+        let text = view.text.as_deref().unwrap_or_default();
+        let text_changed = self.text != text;
         let layout_style_changed =
             self.appearance.layout_style().text_style != view.appearance.layout_style().text_style;
         let visual_changed =
             self.appearance != view.appearance || self.disabled != view.disabled;
-        self.text.clone_from(&view.text);
+        text.clone_into(&mut self.text);
         self.disabled = view.disabled;
         self.appearance = view.appearance.clone();
 
@@ -525,29 +507,24 @@ impl Widget for CheckboxWidget {
     type V = Checkbox;
 
     fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-        if let Some(text) = &view.text {
-            let slot = view.text_slot.get_or_init(|| CheckboxLabel {
-                text: text.clone(),
-                disabled: view.disabled,
-                appearance: view.appearance.clone(),
-            });
-            children.child(slot);
+        if view.content.text.is_some() {
+            children.child(&view.content);
         }
     }
 
     fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
         let prev_layout = self.appearance.layout_style();
-        let next_layout = view.appearance.layout_style();
+        let next_layout = view.content.appearance.layout_style();
         let layout_changed = sanitize_non_negative(prev_layout.box_size)
             != sanitize_non_negative(next_layout.box_size)
             || sanitize_non_negative(prev_layout.gap) != sanitize_non_negative(next_layout.gap);
-        let render_changed = self.state != view.state || self.appearance != view.appearance;
+        let render_changed = self.state != view.state || self.appearance != view.content.appearance;
 
         self.state = view.state;
-        self.appearance = view.appearance.clone();
+        self.appearance = view.content.appearance.clone();
         self.on_change = view.on_change.clone();
 
-        let mut dirty = self.pressable.set_disabled(view.disabled);
+        let mut dirty = self.pressable.set_disabled(view.content.disabled);
         if layout_changed {
             dirty |= Dirty::LAYOUT;
         }

@@ -231,7 +231,7 @@ pub(super) fn apply_select_palette(base: SelectStyle, palette: &ControlPalette) 
 /// restores keyboard focus to the trigger.
 #[derive(Clone)]
 pub struct Select {
-    options: Vec<SelectOption>,
+    options: Arc<[SelectOption]>,
     selected: Option<usize>,
     placeholder: String,
     disabled: bool,
@@ -365,7 +365,7 @@ impl Select {
     fn overlay(&self, popup: &PopupState) -> Overlay<SelectPopupBackdrop> {
         let menu = SelectMenu::new(
             popup.clone(),
-            self.options.clone(),
+            Arc::clone(&self.options),
             self.selected,
             self.style,
             self.explicit_palette,

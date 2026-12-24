@@ -343,27 +343,17 @@ impl NumberInput {
                     .style(text_style)
                     .selection_color(base.selection_color)
                     .caret_color(base.caret_color)
-                    .color_resolver(if self.disabled {
-                        |ctx, colors| {
-                            let palette = ctx
-                                .inherited::<ControlPalette>()
-                                .map_or_else(ControlPalette::default, |p| *p);
-                            let style = NumberInputStyle::from_palette(&palette);
-                            colors.text = style.disabled_text_color;
-                            colors.selection = style.selection_color;
-                            colors.caret = style.caret_color;
-                        }
-                    } else {
-                        |ctx, colors| {
-                            let palette = ctx
-                                .inherited::<ControlPalette>()
-                                .map_or_else(ControlPalette::default, |p| *p);
-                            let style = NumberInputStyle::from_palette(&palette);
-                            colors.text = style.text_style.text_color();
-                            colors.selection = style.selection_color;
-                            colors.caret = style.caret_color;
-                        }
-                    })
+                    .color_resolver(Some(|ctx, disabled, colors| {
+                        let palette = ctx.inherited::<ControlPalette>().copied().unwrap_or_default();
+                        let style = NumberInputStyle::from_palette(&palette);
+                        colors.text = if disabled {
+                            style.disabled_text_color
+                        } else {
+                            style.text_style.text_color()
+                        };
+                        colors.selection = style.selection_color;
+                        colors.caret = style.caret_color;
+                    }))
             }
             NumberInputAppearance::Explicit(style) => {
                 let text_style = if self.disabled {

@@ -1,5 +1,7 @@
 //! Anchored dropdown option list view & widget for [`Select`](super::Select).
 
+use std::sync::Arc;
+
 use matcha_better_tree::context::{BuildContext, Context};
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
@@ -39,7 +41,7 @@ const SCROLL_EPSILON: f32 = 1e-4;
 
 pub struct SelectMenu {
     popup: PopupState,
-    options: Vec<SelectOption>,
+    options: Arc<[SelectOption]>,
     selected: Option<usize>,
     style: SelectStyle,
     explicit_palette: bool,
@@ -50,7 +52,7 @@ impl SelectMenu {
     #[must_use]
     pub fn new(
         popup: PopupState,
-        options: Vec<SelectOption>,
+        options: Arc<[SelectOption]>,
         selected: Option<usize>,
         style: SelectStyle,
         explicit_palette: bool,
@@ -73,7 +75,7 @@ impl View for SelectMenu {
     fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
         SelectMenuWidget {
             popup: self.popup.clone(),
-            options: self.options.clone(),
+            options: Arc::clone(&self.options),
             selected: self.selected,
             style: self.style,
             explicit_palette: self.explicit_palette,
@@ -93,7 +95,7 @@ impl View for SelectMenu {
 
 struct SelectMenuWidget {
     popup: PopupState,
-    options: Vec<SelectOption>,
+    options: Arc<[SelectOption]>,
     selected: Option<usize>,
     style: SelectStyle,
     explicit_palette: bool,
@@ -515,7 +517,7 @@ impl Widget for SelectMenuWidget {
                 || self.style != view.style
                 || self.explicit_palette != view.explicit_palette);
 
-        self.options = view.options.clone();
+        self.options = Arc::clone(&view.options);
         self.selected = view.selected;
         self.style = view.style;
         self.explicit_palette = view.explicit_palette;
@@ -665,7 +667,7 @@ impl Widget for SelectMenuWidget {
         let mut max_label_w = 0.0_f32;
         if !self.options.is_empty() {
             let engine = ctx.get_or_init_resource(TextEngine::new);
-            for opt in &self.options {
+            for opt in self.options.iter() {
                 if !opt.label.is_empty() {
                     let w = measure_single_line_text(&engine, &opt.label, &text_style)[0];
                     max_label_w = max_label_w.max(w);

@@ -9,7 +9,7 @@
 
 use std::borrow::Cow;
 use std::fmt;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use matcha_better_tree::context::{BuildContext, Context};
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
@@ -126,7 +126,7 @@ impl Default for SegmentedControlStyle {
 #[derive(Debug, Clone, PartialEq)]
 enum SegmentedControlAppearance {
     Inherited,
-    Explicit(Box<SegmentedControlStyle>),
+    Explicit(Arc<SegmentedControlStyle>),
 }
 
 impl SegmentedControlAppearance {
@@ -158,30 +158,15 @@ impl SegmentedControlAppearance {
 /// authoritative `selected` index; clicking an enabled segment or navigating with
 /// `ArrowLeft`, `ArrowRight`, `Home`, or `End` emits the newly chosen index via
 /// [`Self::on_change`].
+#[derive(Clone)]
 pub struct SegmentedControl {
-    options: Vec<SegmentOption>,
+    labels: Vec<SegmentLabel>,
     selected: usize,
     disabled: bool,
     appearance: SegmentedControlAppearance,
     on_change: Option<SharedCallback<usize>>,
     key: Option<u64>,
     label: Option<String>,
-    label_slots: OnceLock<Vec<SegmentLabel>>,
-}
-
-impl Clone for SegmentedControl {
-    fn clone(&self) -> Self {
-        Self {
-            options: self.options.clone(),
-            selected: self.selected,
-            disabled: self.disabled,
-            appearance: self.appearance.clone(),
-            on_change: self.on_change.clone(),
-            key: self.key,
-            label: self.label.clone(),
-            label_slots: OnceLock::new(),
-        }
-    }
 }
 
 impl SegmentedControl {
@@ -189,30 +174,43 @@ impl SegmentedControl {
     #[must_use]
     pub fn new(options: impl Into<Vec<SegmentOption>>, selected: usize) -> Self {
         Self {
-            options: options.into(),
+            labels: options
+                .into()
+                .into_iter()
+                .enumerate()
+                .map(|(index, option)| SegmentLabel {
+                    option,
+                    group_disabled: false,
+                    active: index == selected,
+                    appearance: SegmentedControlAppearance::Inherited,
+                })
+                .collect(),
             selected,
             disabled: false,
             appearance: SegmentedControlAppearance::Inherited,
             on_change: None,
             key: None,
             label: None,
-            label_slots: OnceLock::new(),
         }
     }
 
     /// Disables pointer and keyboard interaction for the entire control.
     #[must_use]
     pub fn disabled(mut self, disabled: bool) -> Self {
-        let _ = self.label_slots.take();
         self.disabled = disabled;
+        for label in &mut self.labels {
+            label.group_disabled = disabled;
+        }
         self
     }
 
     /// Replaces the [`SegmentedControlStyle`].
     #[must_use]
     pub fn style(mut self, style: SegmentedControlStyle) -> Self {
-        let _ = self.label_slots.take();
-        self.appearance = SegmentedControlAppearance::Explicit(Box::new(style));
+        self.appearance = SegmentedControlAppearance::Explicit(Arc::new(style));
+        for label in &mut self.labels {
+            label.appearance = self.appearance.clone();
+        }
         self
     }
 
@@ -261,7 +259,7 @@ fn resolve_segment_text_style(
 impl fmt::Debug for SegmentedControl {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SegmentedControl")
-            .field("segment_count", &self.options.len())
+            .field("segment_count", &self.labels.len())
             .field("selected", &self.selected)
             .field("disabled", &self.disabled)
             .field("appearance", &self.appearance)
@@ -284,7 +282,8 @@ impl View for SegmentedControl {
     }
 
     fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        let segment_disabled: Vec<bool> = self.options.iter().map(|e| e.disabled).collect();
+        let segment_disabled: Vec<bool> =
+            self.labels.iter().map(|label| label.option.disabled).collect();
         let active_index = segment_disabled
             .get(self.selected)
             .is_some_and(|&d| !d)
@@ -308,10 +307,16 @@ impl View for SegmentedControl {
 
 #[derive(Debug, Clone, PartialEq)]
 struct SegmentLabel {
-    text: String,
-    disabled: bool,
+    option: SegmentOption,
+    group_disabled: bool,
     active: bool,
     appearance: SegmentedControlAppearance,
+}
+
+impl SegmentLabel {
+    fn disabled(&self) -> bool {
+        self.group_disabled || self.option.disabled
+    }
 }
 
 impl View for SegmentLabel {
@@ -323,8 +328,8 @@ impl View for SegmentLabel {
             .resource::<TextEngine>()
             .map(|engine| engine.version());
         SegmentLabelWidget {
-            text: self.text.clone(),
-            disabled: self.disabled,
+            text: self.option.label.clone(),
+            disabled: self.disabled(),
             active: self.active,
             appearance: self.appearance.clone(),
             font_version: Mutex::new(initial_version),
@@ -365,14 +370,14 @@ impl Widget for SegmentLabelWidget {
 
     fn update(&mut self, view: &Self::V, ctx: &mut Context<'_>) -> Dirty {
         let font_changed = self.check_font_generation(ctx);
-        let text_changed = self.text != view.text;
+        let text_changed = self.text != view.option.label;
         let layout_style_changed =
             self.appearance.layout_style().text_style != view.appearance.layout_style().text_style;
         let visual_changed = self.appearance != view.appearance
-            || self.disabled != view.disabled
+            || self.disabled != view.disabled()
             || self.active != view.active;
-        self.text.clone_from(&view.text);
-        self.disabled = view.disabled;
+        self.text.clone_from(&view.option.label);
+        self.disabled = view.disabled();
         self.active = view.active;
         self.appearance = view.appearance.clone();
 
@@ -850,25 +855,14 @@ impl Widget for SegmentedControlWidget {
     type V = SegmentedControl;
 
     fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-        let slots = view.label_slots.get_or_init(|| {
-            view.options
-                .iter()
-                .enumerate()
-                .map(|(idx, opt)| SegmentLabel {
-                    text: opt.label.clone(),
-                    disabled: view.disabled || opt.disabled,
-                    active: idx == view.selected,
-                    appearance: view.appearance.clone(),
-                })
-                .collect()
-        });
-        for slot in slots {
-            children.child(slot);
+        for label in &view.labels {
+            children.child(label);
         }
     }
 
     fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-        let next_disabled: Vec<bool> = view.options.iter().map(|e| e.disabled).collect();
+        let next_disabled: Vec<bool> =
+            view.labels.iter().map(|label| label.option.disabled).collect();
         let prev_layout = self.appearance.layout_style();
         let next_layout = view.appearance.layout_style();
         let layout_changed = self.segment_disabled.len() != next_disabled.len()
@@ -1296,6 +1290,14 @@ mod tests {
         assert_eq!(View::key(&control), Some(22));
         assert_eq!(View::label(&control), Some("period-seg"));
         assert!(format!("{control:?}").contains("SegmentedControl"));
+
+        let muted = control.clone().disabled(true).palette(&ControlPalette::light());
+        assert!(muted.labels.iter().all(|label| label.disabled()));
+        assert!(muted.labels.iter().all(|label| label.appearance == muted.appearance));
+        let restored = muted.disabled(false);
+        assert!(!restored.labels[0].disabled());
+        assert!(restored.labels[1].disabled());
+        assert!(!control.labels[0].disabled());
 
         // Width 306 -> pad 3 on each side -> inner 300 -> 3 equal 100px segments:
         // [3..103], [103..203], [203..303].

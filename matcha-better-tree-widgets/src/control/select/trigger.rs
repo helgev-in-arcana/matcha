@@ -1,5 +1,7 @@
 //! Retained trigger button widget for [`Select`](super::Select).
 
+use std::sync::Arc;
+
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::tree::reconcile::DeclContext;
@@ -32,7 +34,7 @@ const CHEVRON_BOX_SIZE: f32 = 12.0;
 const CHEVRON_GAP: f32 = 8.0;
 
 pub struct SelectWidget {
-    options: Vec<SelectOption>,
+    options: Arc<[SelectOption]>,
     selected: Option<usize>,
     placeholder: String,
     disabled: bool,
@@ -54,7 +56,7 @@ impl SelectWidget {
         let popup = PopupState::new();
         popup.set_trigger_id(trigger_id);
         Self {
-            options: view.options.clone(),
+            options: Arc::clone(&view.options),
             selected: view.selected,
             placeholder: view.placeholder.clone(),
             disabled: view.disabled,
@@ -246,9 +248,8 @@ impl Widget for SelectWidget {
             || sanitize_non_negative(self.style.font_size)
                 != sanitize_non_negative(view.style.font_size);
 
-        let options_changed = self.options != view.options;
         let render_changed = layout_changed
-            || options_changed
+            || self.options != view.options
             || self.selected != view.selected
             || self.placeholder != view.placeholder
             || self.disabled != view.disabled
@@ -261,9 +262,7 @@ impl Widget for SelectWidget {
             self.popup.close_silently();
         }
 
-        if options_changed {
-            self.options = view.options.clone();
-        }
+        self.options = Arc::clone(&view.options);
         self.selected = view.selected;
         self.placeholder.clone_from(&view.placeholder);
         self.disabled = view.disabled;

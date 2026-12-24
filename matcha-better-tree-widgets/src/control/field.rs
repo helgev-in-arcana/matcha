@@ -9,7 +9,7 @@
 use std::borrow::Cow;
 use std::fmt;
 use std::marker::PhantomData;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use matcha_better_tree::context::{BuildContext, Context};
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
@@ -70,7 +70,7 @@ impl Default for FieldStyle {
 #[derive(Debug, Clone, PartialEq)]
 enum FieldAppearance {
     Inherited,
-    Explicit(Box<FieldStyle>),
+    Explicit(Arc<FieldStyle>),
 }
 
 impl FieldAppearance {
@@ -96,49 +96,26 @@ impl FieldAppearance {
     }
 }
 
-struct FieldTextSlots {
-    label: Option<FieldTextSlot>,
-    caption: Option<FieldTextSlot>,
-}
-
 /// Generic form-field wrapper pairing an optional label, a keyed control `V`, and an
 /// optional helper or validation error caption.
+#[derive(Clone)]
 pub struct Field<V: View> {
     control: FieldControlSlot<V>,
-    field_label: Option<String>,
+    field_label: Option<FieldTextSlot>,
     required: bool,
-    helper_text: Option<String>,
-    error_text: Option<String>,
+    caption: Option<FieldTextSlot>,
     appearance: FieldAppearance,
     key: Option<u64>,
     label: Option<String>,
-    slots: OnceLock<FieldTextSlots>,
-}
-
-impl<V: View + Clone> Clone for Field<V> {
-    fn clone(&self) -> Self {
-        Self {
-            control: self.control.clone(),
-            field_label: self.field_label.clone(),
-            required: self.required,
-            helper_text: self.helper_text.clone(),
-            error_text: self.error_text.clone(),
-            appearance: self.appearance.clone(),
-            key: self.key,
-            label: self.label.clone(),
-            slots: OnceLock::new(),
-        }
-    }
 }
 
 impl<V: View + fmt::Debug> fmt::Debug for Field<V> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Field")
             .field("control", &self.control.0)
-            .field("field_label", &self.field_label)
+            .field("field_label", &self.field_label.as_ref().map(|s| &s.kind))
             .field("required", &self.required)
-            .field("helper_text", &self.helper_text)
-            .field("error_text", &self.error_text)
+            .field("caption", &self.caption.as_ref().map(|s| &s.kind))
             .field("appearance", &self.appearance)
             .field("key", &self.key)
             .field("label", &self.label)
@@ -154,12 +131,10 @@ impl<V: View> Field<V> {
             control: FieldControlSlot(control),
             field_label: None,
             required: false,
-            helper_text: None,
-            error_text: None,
+            caption: None,
             appearance: FieldAppearance::Inherited,
             key: None,
             label: None,
-            slots: OnceLock::new(),
         }
     }
 
@@ -172,8 +147,13 @@ impl<V: View> Field<V> {
     /// Sets the label text displayed above the control.
     #[must_use]
     pub fn field_label(mut self, label: impl Into<String>) -> Self {
-        let _ = self.slots.take();
-        self.field_label = Some(label.into());
+        self.field_label = Some(FieldTextSlot {
+            kind: FieldTextKind::Label {
+                text: label.into(),
+                required: self.required,
+            },
+            appearance: self.appearance.clone(),
+        });
         self
     }
 
@@ -181,16 +161,27 @@ impl<V: View> Field<V> {
     /// whenever [`Self::field_label`] is present.
     #[must_use]
     pub fn required(mut self, required: bool) -> Self {
-        let _ = self.slots.take();
         self.required = required;
+        if let Some(FieldTextKind::Label { required: flag, .. }) =
+            self.field_label.as_mut().map(|slot| &mut slot.kind)
+        {
+            *flag = required;
+        }
         self
     }
 
     /// Sets helper caption text displayed below the control when no error text is set.
     #[must_use]
     pub fn helper_text(mut self, text: impl Into<String>) -> Self {
-        let _ = self.slots.take();
-        self.helper_text = Some(text.into());
+        if !matches!(
+            self.caption.as_ref().map(|s| &s.kind),
+            Some(FieldTextKind::Error(_))
+        ) {
+            self.caption = Some(FieldTextSlot {
+                kind: FieldTextKind::Helper(text.into()),
+                appearance: self.appearance.clone(),
+            });
+        }
         self
     }
 
@@ -198,16 +189,20 @@ impl<V: View> Field<V> {
     /// [`Self::helper_text`]).
     #[must_use]
     pub fn error_text(mut self, text: impl Into<String>) -> Self {
-        let _ = self.slots.take();
-        self.error_text = Some(text.into());
+        self.caption = Some(FieldTextSlot {
+            kind: FieldTextKind::Error(text.into()),
+            appearance: self.appearance.clone(),
+        });
         self
     }
 
     /// Replaces the [`FieldStyle`].
     #[must_use]
     pub fn style(mut self, style: FieldStyle) -> Self {
-        let _ = self.slots.take();
-        self.appearance = FieldAppearance::Explicit(Box::new(style));
+        self.appearance = FieldAppearance::Explicit(Arc::new(style));
+        for slot in self.field_label.iter_mut().chain(&mut self.caption) {
+            slot.appearance = self.appearance.clone();
+        }
         self
     }
 
@@ -230,39 +225,6 @@ impl<V: View> Field<V> {
         self.label = Some(label.into());
         self
     }
-
-    #[must_use]
-    fn has_caption(&self) -> bool {
-        self.error_text.is_some() || self.helper_text.is_some()
-    }
-
-    #[must_use]
-    fn build_text_slots(&self) -> FieldTextSlots {
-        let label = self.field_label.as_ref().map(|text| FieldTextSlot {
-            kind: FieldTextKind::Label {
-                text: text.clone(),
-                required: self.required,
-            },
-            appearance: self.appearance.clone(),
-            key: FIELD_LABEL_KEY,
-        });
-
-        let caption = if let Some(err) = &self.error_text {
-            Some(FieldTextSlot {
-                kind: FieldTextKind::Error(err.clone()),
-                appearance: self.appearance.clone(),
-                key: FIELD_CAPTION_KEY,
-            })
-        } else {
-            self.helper_text.as_ref().map(|helper| FieldTextSlot {
-                kind: FieldTextKind::Helper(helper.clone()),
-                appearance: self.appearance.clone(),
-                key: FIELD_CAPTION_KEY,
-            })
-        };
-
-        FieldTextSlots { label, caption }
-    }
 }
 
 impl<V: View> View for Field<V> {
@@ -279,7 +241,7 @@ impl<V: View> View for Field<V> {
     fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
         FieldWidget::<V> {
             has_label: self.field_label.is_some(),
-            has_caption: self.has_caption(),
+            has_caption: self.caption.is_some(),
             gap: sanitize_non_negative(self.appearance.layout_style().gap),
             label_rect: None,
             _marker: PhantomData,
@@ -327,19 +289,18 @@ impl<V: View> Widget for FieldWidget<V> {
     type V = Field<V>;
 
     fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-        let slots = view.slots.get_or_init(|| view.build_text_slots());
-        if let Some(label) = &slots.label {
+        if let Some(label) = &view.field_label {
             children.child(label);
         }
         children.child(&view.control);
-        if let Some(caption) = &slots.caption {
+        if let Some(caption) = &view.caption {
             children.child(caption);
         }
     }
 
     fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
         let has_label = view.field_label.is_some();
-        let has_caption = view.has_caption();
+        let has_caption = view.caption.is_some();
         let gap = sanitize_non_negative(view.appearance.layout_style().gap);
         if !has_label {
             self.label_rect = None;
@@ -604,14 +565,16 @@ impl FieldTextKind {
 struct FieldTextSlot {
     kind: FieldTextKind,
     appearance: FieldAppearance,
-    key: u64,
 }
 
 impl View for FieldTextSlot {
     type ChildData = ();
 
     fn key(&self) -> Option<u64> {
-        Some(self.key)
+        Some(match self.kind {
+            FieldTextKind::Label { .. } => FIELD_LABEL_KEY,
+            FieldTextKind::Helper(_) | FieldTextKind::Error(_) => FIELD_CAPTION_KEY,
+        })
     }
 
     fn build(&self, ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
@@ -662,7 +625,9 @@ impl Widget for FieldTextSlotWidget {
         let appearance_changed = self.appearance != view.appearance;
         let layout_style_changed =
             self.appearance.layout_style() != view.appearance.layout_style();
-        self.kind = view.kind.clone();
+        if kind_changed {
+            self.kind = view.kind.clone();
+        }
         self.appearance = view.appearance.clone();
 
         if font_changed || kind_changed || layout_style_changed {
@@ -932,8 +897,16 @@ mod tests {
         assert_eq!(View::key(&required_field), Some(9));
         assert_eq!(View::label(&required_field), Some("email-field"));
 
-        let slots = required_field.build_text_slots();
-        let label_slot = slots.label.expect("label slot");
+        let reordered = Field::new(TextField::new())
+            .required(true)
+            .field_label("Email")
+            .error_text("Invalid address")
+            .helper_text("We never spam")
+            .palette(&light);
+        assert_eq!(required_field.field_label, reordered.field_label);
+        assert_eq!(required_field.caption, reordered.caption);
+
+        let label_slot = required_field.field_label.expect("label slot");
         assert_eq!(View::key(&label_slot), Some(FIELD_LABEL_KEY));
         assert_eq!(
             label_slot.kind.build_visual(&style),
@@ -944,7 +917,7 @@ mod tests {
             .style(style.label_style.clone())
         );
         // Error text takes priority over helper text.
-        let caption_slot = slots.caption.expect("caption slot");
+        let caption_slot = required_field.caption.expect("caption slot");
         assert_eq!(View::key(&caption_slot), Some(FIELD_CAPTION_KEY));
         assert_eq!(
             caption_slot.kind.build_visual(&style),
@@ -953,7 +926,7 @@ mod tests {
 
         // Required without field_label produces no label text.
         let unlabeled = Field::new(TextField::new()).required(true);
-        assert!(unlabeled.build_text_slots().label.is_none());
+        assert!(unlabeled.field_label.is_none());
     }
 
     #[test]
@@ -1037,13 +1010,13 @@ mod tests {
     }
 
     #[test]
-    fn builder_mutation_invalidates_slot_cache_and_layout_keeps_natural_height() {
+    fn builder_updates_text_slots_and_layout_keeps_natural_height() {
         let base = Field::labeled("Name", TextField::new().value("Ada")).required(false);
         let (mut ui, env) = setup_ui(&base, Bounds::xy(300.0, 400.0));
         let initial_scene = ui.render(env).expect("initial render");
         let initial_count = initial_scene.phases[0].objects.len();
 
-        // Mutate already-mounted Field via builders: must invalidate `OnceLock` cache.
+        // Update the label and add a caption after the first mount.
         let mutated = base.required(true).error_text("Required");
         ui.update(&mutated, env);
         let _ = ui.poll(env);

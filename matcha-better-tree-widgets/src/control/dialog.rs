@@ -8,7 +8,7 @@
 use std::f32::consts::FRAC_1_SQRT_2;
 use std::fmt;
 use std::marker::PhantomData;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use matcha_better_tree::context::{BuildContext, Context};
 use matcha_better_tree::layer::Overlay;
@@ -114,7 +114,6 @@ impl Default for DialogStyle {
     }
 }
 
-#[derive(Clone)]
 struct DialogProps {
     title: Option<String>,
     description: Option<String>,
@@ -164,7 +163,6 @@ fn apply_dialog_palette(base: DialogStyle, palette: &ControlPalette) -> DialogSt
 /// [`Self::on_dismiss`].
 pub struct Dialog<C: View> {
     open: bool,
-    props: Arc<Mutex<DialogProps>>,
     overlay: Overlay<DialogSurface<C>>,
     key: Option<u64>,
     label: Option<String>,
@@ -177,46 +175,35 @@ impl<C: View> Dialog<C> {
     /// is presented inside a centered modal panel over a full-viewport backdrop scrim.
     #[must_use]
     pub fn new(open: bool, content: C) -> Self {
-        let props = Arc::new(Mutex::new(DialogProps::default()));
-        let overlay = Overlay::new(DialogSurface {
-            props: Arc::clone(&props),
-            content,
-        });
         Self {
             open,
-            props,
-            overlay,
+            overlay: Overlay::new(DialogSurface {
+                props: DialogProps::default(),
+                content,
+            }),
             key: None,
             label: None,
         }
     }
 
-    fn with_props_mut(&mut self, f: impl FnOnce(&mut DialogProps)) {
-        let mut guard = self.props.lock().unwrap_or_else(PoisonError::into_inner);
-        f(&mut guard);
-    }
-
     /// Sets the dialog heading displayed at the top of the panel.
     #[must_use]
     pub fn title(mut self, title: impl Into<String>) -> Self {
-        let title = title.into();
-        self.with_props_mut(|p| p.title = Some(title));
+        self.overlay.view_mut().props.title = Some(title.into());
         self
     }
 
     /// Sets the secondary description text displayed below the title.
     #[must_use]
     pub fn description(mut self, description: impl Into<String>) -> Self {
-        let description = description.into();
-        self.with_props_mut(|p| p.description = Some(description));
+        self.overlay.view_mut().props.description = Some(description.into());
         self
     }
 
     /// Sets the maximum dialog panel width in logical pixels.
     #[must_use]
     pub fn max_width(mut self, max_width: f32) -> Self {
-        let max_width = sanitize_limit(max_width);
-        self.with_props_mut(|p| p.style.max_width = max_width);
+        self.overlay.view_mut().props.style.max_width = sanitize_limit(max_width);
         self
     }
 
@@ -224,7 +211,7 @@ impl<C: View> Dialog<C> {
     /// (default `true`).
     #[must_use]
     pub fn dismiss_on_backdrop(mut self, dismiss: bool) -> Self {
-        self.with_props_mut(|p| p.dismiss_on_backdrop = dismiss);
+        self.overlay.view_mut().props.dismiss_on_backdrop = dismiss;
         self
     }
 
@@ -232,7 +219,7 @@ impl<C: View> Dialog<C> {
     /// (default `true`).
     #[must_use]
     pub fn dismiss_on_escape(mut self, dismiss: bool) -> Self {
-        self.with_props_mut(|p| p.dismiss_on_escape = dismiss);
+        self.overlay.view_mut().props.dismiss_on_escape = dismiss;
         self
     }
 
@@ -240,28 +227,23 @@ impl<C: View> Dialog<C> {
     /// `×` close button, backdrop click, or `Escape`.
     #[must_use]
     pub fn on_dismiss(mut self, handler: impl Fn() + utils::MaybeSendSync + 'static) -> Self {
-        let cb: SharedCallback<()> = Arc::new(move |()| handler());
-        self.with_props_mut(|p| p.on_dismiss = Some(cb));
+        self.overlay.view_mut().props.on_dismiss = Some(Arc::new(move |()| handler()));
         self
     }
 
     /// Applies color tokens from `palette` while preserving any custom sizing/spacing overrides.
     #[must_use]
-    pub fn palette(mut self, palette: &ControlPalette) -> Self {
-        self.with_props_mut(|p| {
-            p.style = apply_dialog_palette(p.style, palette);
-            p.explicit_palette = true;
-        });
-        self
+    pub fn palette(self, palette: &ControlPalette) -> Self {
+        let style = apply_dialog_palette(self.overlay.view().props.style, palette);
+        self.style(style)
     }
 
     /// Replaces the full [`DialogStyle`] explicitly.
     #[must_use]
     pub fn style(mut self, style: DialogStyle) -> Self {
-        self.with_props_mut(|p| {
-            p.style = style;
-            p.explicit_palette = true;
-        });
+        let props = &mut self.overlay.view_mut().props;
+        props.style = style;
+        props.explicit_palette = true;
         self
     }
 
@@ -282,7 +264,7 @@ impl<C: View> Dialog<C> {
 
 impl<C: View> fmt::Debug for Dialog<C> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let props = self.props.lock().unwrap_or_else(PoisonError::into_inner);
+        let props = &self.overlay.view().props;
         f.debug_struct("Dialog")
             .field("open", &self.open)
             .field("title", &props.title)
@@ -360,17 +342,8 @@ impl<C: View> Widget for DialogHostWidget<C> {
 }
 
 struct DialogSurface<C: View> {
-    props: Arc<Mutex<DialogProps>>,
+    props: DialogProps,
     content: C,
-}
-
-impl<C: View> DialogSurface<C> {
-    fn snapshot_props(&self) -> DialogProps {
-        self.props
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-    }
 }
 
 impl<C: View> View for DialogSurface<C> {
@@ -378,15 +351,15 @@ impl<C: View> View for DialogSurface<C> {
 
     fn build(&self, ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
         ctx.context().request_focus_within();
-        let props = self.snapshot_props();
+        let props = &self.props;
         DialogSurfaceWidget::<C> {
-            title: props.title,
-            description: props.description,
+            title: props.title.clone(),
+            description: props.description.clone(),
             style: props.style,
             explicit_palette: props.explicit_palette,
             dismiss_on_backdrop: props.dismiss_on_backdrop,
             dismiss_on_escape: props.dismiss_on_escape,
-            on_dismiss: props.on_dismiss,
+            on_dismiss: props.on_dismiss.clone(),
             layout: DialogLayout::default(),
             font_version: None,
             close_hovered: false,
@@ -655,7 +628,7 @@ impl<C: View> Widget for DialogSurfaceWidget<C> {
     }
 
     fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-        let next = view.snapshot_props();
+        let next = &view.props;
         let was_dismissible = self.on_dismiss.is_some();
         let now_dismissible = next.on_dismiss.is_some();
 
@@ -680,13 +653,13 @@ impl<C: View> Widget for DialogSurfaceWidget<C> {
             || self.style != next.style
             || self.explicit_palette != next.explicit_palette;
 
-        self.title = next.title;
-        self.description = next.description;
+        self.title.clone_from(&next.title);
+        self.description.clone_from(&next.description);
         self.style = next.style;
         self.explicit_palette = next.explicit_palette;
         self.dismiss_on_backdrop = next.dismiss_on_backdrop;
         self.dismiss_on_escape = next.dismiss_on_escape;
-        self.on_dismiss = next.on_dismiss;
+        self.on_dismiss.clone_from(&next.on_dismiss);
 
         if was_dismissible && !now_dismissible {
             self.close_hovered = false;
@@ -1186,6 +1159,7 @@ fn build_cross_paint(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use matcha_better_tree::StandaloneUi;
@@ -1860,8 +1834,8 @@ mod tests {
 
         assert_eq!(View::key(&a), Some(42));
         assert_eq!(View::label(&a), Some("confirm-dialog"));
-        let style_a = a.props.lock().expect("lock").style;
-        let style_b = b.props.lock().expect("lock").style;
+        let style_a = a.overlay.view().props.style;
+        let style_b = b.overlay.view().props.style;
         assert_eq!(style_a, style_b);
         assert_eq!(style_a.max_width, 520.0);
         assert_eq!(style_a.surface_color, light.surface);

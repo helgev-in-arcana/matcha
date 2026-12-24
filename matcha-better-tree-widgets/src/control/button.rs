@@ -5,10 +5,9 @@
 //! `Danger`, `Link`), pointer hover/press states, keyboard `Enter`/`Space` activation, and a crisp
 //! `focus_visible` ring. Its retained `Widget` stays private behind [`View::build`].
 
-use std::any::Any;
 use std::fmt;
 use std::marker::PhantomData;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use matcha_better_tree::context::{BuildContext, Context};
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
@@ -234,28 +233,39 @@ fn link_underline_for(palette: ControlPalette, variant: ButtonVariant) -> Option
 ///
 /// Clicking or pressing `Enter`/`Space` while focused invokes [`Self::on_click`], which
 /// takes a zero-argument callback compatible with [`crate::function::EventSenderExt::emit`].
+#[derive(Clone)]
 pub struct Button<V: View> {
-    child: V,
-    label_text: Option<String>,
-    appearance: ButtonAppearance,
-    disabled: bool,
+    content: ButtonContent<V>,
     on_click: Option<SharedCallback<()>>,
     key: Option<u64>,
     label: Option<String>,
-    themed_label: OnceLock<ThemedButtonLabel>,
 }
 
-impl<V: View + Clone> Clone for Button<V> {
-    fn clone(&self) -> Self {
+#[derive(Debug, Clone)]
+enum ButtonContent<V> {
+    Label(ThemedButtonLabel),
+    Custom(V, ButtonProps),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct ButtonProps {
+    appearance: ButtonAppearance,
+    disabled: bool,
+}
+
+impl ButtonProps {
+    fn new() -> Self {
         Self {
-            child: self.child.clone(),
-            label_text: self.label_text.clone(),
-            appearance: self.appearance,
-            disabled: self.disabled,
-            on_click: self.on_click.clone(),
-            key: self.key,
-            label: self.label.clone(),
-            themed_label: OnceLock::new(),
+            appearance: ButtonAppearance::Inherited(ButtonVariant::Secondary),
+            disabled: false,
+        }
+    }
+
+    fn foreground(&self, style: &ButtonStyle) -> Color {
+        if self.disabled {
+            style.disabled_foreground
+        } else {
+            style.foreground
         }
     }
 }
@@ -268,21 +278,14 @@ impl Button<Text> {
     /// calls automatically update the label's foreground color.
     #[must_use]
     pub fn new(label: impl Into<String>) -> Self {
-        let text: String = label.into();
-        let appearance = ButtonAppearance::Inherited(ButtonVariant::Secondary);
-        let fg = appearance.resolve().foreground;
-        let child = Text::new(text.clone())
-            .style(control_text_style(fg).font_weight(FontWeight::MEDIUM))
-            .wrap(TextWrap::NoWrap);
         Self {
-            child,
-            label_text: Some(text),
-            appearance,
-            disabled: false,
+            content: ButtonContent::Label(ThemedButtonLabel {
+                text: label.into(),
+                props: ButtonProps::new(),
+            }),
             on_click: None,
             key: None,
             label: None,
-            themed_label: OnceLock::new(),
         }
     }
 }
@@ -294,22 +297,18 @@ impl<V: View> Button<V> {
     #[must_use]
     pub fn with_child(child: V) -> Self {
         Self {
-            child,
-            label_text: None,
-            appearance: ButtonAppearance::Inherited(ButtonVariant::Secondary),
-            disabled: false,
+            content: ButtonContent::Custom(child, ButtonProps::new()),
             on_click: None,
             key: None,
             label: None,
-            themed_label: OnceLock::new(),
         }
     }
 
     /// Selects a semantic [`ButtonVariant`], preserving any previously chosen palette.
     #[must_use]
     pub fn variant(mut self, variant: ButtonVariant) -> Self {
-        let _ = self.themed_label.take();
-        self.appearance = match self.appearance {
+        let props = self.props_mut();
+        props.appearance = match props.appearance {
             ButtonAppearance::Inherited(_) | ButtonAppearance::Custom(_) => {
                 ButtonAppearance::Inherited(variant)
             }
@@ -317,43 +316,37 @@ impl<V: View> Button<V> {
                 ButtonAppearance::Palette { palette, variant }
             }
         };
-        self.sync_label_foreground();
         self
     }
 
     /// Applies `palette`, preserving any previously chosen [`ButtonVariant`].
     #[must_use]
     pub fn palette(mut self, palette: &ControlPalette) -> Self {
-        let _ = self.themed_label.take();
-        let variant = match self.appearance {
+        let props = self.props_mut();
+        let variant = match props.appearance {
             ButtonAppearance::Inherited(variant) | ButtonAppearance::Palette { variant, .. } => {
                 variant
             }
             ButtonAppearance::Custom(_) => ButtonVariant::Secondary,
         };
-        self.appearance = ButtonAppearance::Palette {
+        props.appearance = ButtonAppearance::Palette {
             palette: *palette,
             variant,
         };
-        self.sync_label_foreground();
         self
     }
 
     /// Overrides the full [`ButtonStyle`] explicitly.
     #[must_use]
     pub fn style(mut self, style: ButtonStyle) -> Self {
-        let _ = self.themed_label.take();
-        self.appearance = ButtonAppearance::Custom(style);
-        self.sync_label_foreground();
+        self.props_mut().appearance = ButtonAppearance::Custom(style);
         self
     }
 
     /// Disables pointer clicks, keyboard activation, focusability, and hover states.
     #[must_use]
     pub fn disabled(mut self, disabled: bool) -> Self {
-        let _ = self.themed_label.take();
-        self.disabled = disabled;
-        self.sync_label_foreground();
+        self.props_mut().disabled = disabled;
         self
     }
 
@@ -378,19 +371,17 @@ impl<V: View> Button<V> {
         self
     }
 
-    fn sync_label_foreground(&mut self) {
-        if self.label_text.is_none() {
-            return;
+    fn props(&self) -> &ButtonProps {
+        match &self.content {
+            ButtonContent::Label(label) => &label.props,
+            ButtonContent::Custom(_, props) => props,
         }
-        let style = self.appearance.resolve();
-        let fg = if self.disabled {
-            style.disabled_foreground
-        } else {
-            style.foreground
-        };
-        if let Some(text) = (&mut self.child as &mut dyn Any).downcast_mut::<Text>() {
-            let prev = std::mem::replace(text, Text::new(""));
-            *text = prev.color(fg);
+    }
+
+    fn props_mut(&mut self) -> &mut ButtonProps {
+        match &mut self.content {
+            ButtonContent::Label(label) => &mut label.props,
+            ButtonContent::Custom(_, props) => props,
         }
     }
 }
@@ -398,9 +389,7 @@ impl<V: View> Button<V> {
 impl<V: View + fmt::Debug> fmt::Debug for Button<V> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Button")
-            .field("child", &self.child)
-            .field("appearance", &self.appearance)
-            .field("disabled", &self.disabled)
+            .field("content", &self.content)
             .field("has_on_click", &self.on_click.is_some())
             .field("key", &self.key)
             .field("label", &self.label)
@@ -420,9 +409,10 @@ impl<V: View> View for Button<V> {
     }
 
     fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
+        let props = self.props();
         ButtonWidget::<V> {
-            appearance: self.appearance,
-            pressable: PressableState::new(self.disabled),
+            appearance: props.appearance,
+            pressable: PressableState::new(props.disabled),
             on_click: self.on_click.clone(),
             _marker: PhantomData,
         }
@@ -432,8 +422,7 @@ impl<V: View> View for Button<V> {
 #[derive(Debug, Clone, PartialEq)]
 struct ThemedButtonLabel {
     text: String,
-    appearance: ButtonAppearance,
-    disabled: bool,
+    props: ButtonProps,
 }
 
 impl View for ThemedButtonLabel {
@@ -446,8 +435,7 @@ impl View for ThemedButtonLabel {
             .map(|engine| engine.version());
         ThemedButtonLabelWidget {
             text: self.text.clone(),
-            appearance: self.appearance,
-            disabled: self.disabled,
+            props: self.props.clone(),
             font_version: Mutex::new(initial_version),
         }
     }
@@ -455,8 +443,7 @@ impl View for ThemedButtonLabel {
 
 struct ThemedButtonLabelWidget {
     text: String,
-    appearance: ButtonAppearance,
-    disabled: bool,
+    props: ButtonProps,
     font_version: Mutex<Option<(u64, u64)>>,
 }
 
@@ -486,11 +473,11 @@ impl Widget for ThemedButtonLabelWidget {
     fn update(&mut self, view: &Self::V, ctx: &mut Context<'_>) -> Dirty {
         let font_changed = self.check_font_generation(ctx);
         let text_changed = self.text != view.text;
-        let visual_changed =
-            self.appearance != view.appearance || self.disabled != view.disabled;
+        let visual_changed = self.props != view.props;
         self.text.clone_from(&view.text);
-        self.appearance = view.appearance;
-        self.disabled = view.disabled;
+        if visual_changed {
+            self.props.clone_from(&view.props);
+        }
 
         if font_changed || text_changed {
             Dirty::LAYOUT | Dirty::RENDER
@@ -565,12 +552,8 @@ impl Widget for ThemedButtonLabelWidget {
     }
 
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
-        let (style, _) = self.appearance.resolve_with_ctx(ctx);
-        let fg = if self.disabled {
-            style.disabled_foreground
-        } else {
-            style.foreground
-        };
+        let (style, _) = self.props.appearance.resolve_with_ctx(ctx);
+        let fg = self.props.foreground(&style);
         let visual = TextVisual::new(self.text.clone())
             .style(control_text_style(fg).font_weight(FontWeight::MEDIUM))
             .wrap(TextWrap::NoWrap);
@@ -626,26 +609,20 @@ impl<V: View> Widget for ButtonWidget<V> {
     type V = Button<V>;
 
     fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-        if let Some(text) = &view.label_text {
-            let themed = view.themed_label.get_or_init(|| ThemedButtonLabel {
-                text: text.clone(),
-                appearance: view.appearance,
-                disabled: view.disabled,
-            });
-            children.child(themed);
-        } else {
-            children.child(&view.child);
+        match &view.content {
+            ButtonContent::Label(label) => children.child(label),
+            ButtonContent::Custom(child, _) => children.child(child),
         }
     }
 
     fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-        let layout_changed =
-            self.appearance.resolve().padding != view.appearance.resolve().padding;
-        let render_changed = self.appearance != view.appearance;
-        self.appearance = view.appearance;
+        let props = view.props();
+        let layout_changed = self.appearance.resolve().padding != props.appearance.resolve().padding;
+        let render_changed = self.appearance != props.appearance;
+        self.appearance = props.appearance;
         self.on_click = view.on_click.clone();
 
-        let mut dirty = self.pressable.set_disabled(view.disabled);
+        let mut dirty = self.pressable.set_disabled(props.disabled);
         if layout_changed {
             dirty |= Dirty::LAYOUT;
         }
@@ -854,6 +831,15 @@ mod tests {
         }))
     }
 
+    fn assert_label(button: &Button<Text>, text: &str, color: Color) {
+        let ButtonContent::Label(label) = &button.content else {
+            panic!("expected a built-in label");
+        };
+        assert_eq!(label.text, text);
+        let style = label.props.appearance.resolve();
+        assert_eq!(label.props.foreground(&style), color);
+    }
+
     #[test]
     fn button_pointer_click_keyboard_activation_and_focus_ring() {
         let count = Arc::new(AtomicUsize::new(0));
@@ -922,26 +908,21 @@ mod tests {
         let light = ControlPalette::light();
         let a = Button::new("Ok").palette(&light).variant(ButtonVariant::Primary);
         let b = Button::new("Ok").variant(ButtonVariant::Primary).palette(&light);
-        assert_eq!(a.appearance.resolve(), b.appearance.resolve());
+        assert_eq!(a.props().appearance.resolve(), b.props().appearance.resolve());
         assert_eq!(
-            a.appearance.resolve(),
+            a.props().appearance.resolve(),
             ButtonStyle::from_palette(&light, ButtonVariant::Primary)
         );
 
-        let expected_text = |label: &str, color: Color| {
-            Text::new(label)
-                .style(control_text_style(color).font_weight(FontWeight::MEDIUM))
-                .wrap(TextWrap::NoWrap)
-        };
         let dark = ControlPalette::dark();
         let danger = Button::new("Remove").variant(ButtonVariant::Danger);
-        assert_eq!(danger.child, expected_text("Remove", dark.text_on_accent));
+        assert_label(&danger, "Remove", dark.text_on_accent);
 
         let light_sec = Button::new("Cancel").palette(&light);
-        assert_eq!(light_sec.child, expected_text("Cancel", light.text));
+        assert_label(&light_sec, "Cancel", light.text);
 
         let disabled_btn = Button::new("Save").palette(&light).disabled(true);
-        assert_eq!(disabled_btn.child, expected_text("Save", light.disabled_fg));
+        assert_label(&disabled_btn, "Save", light.disabled_fg);
     }
 
     #[test]
@@ -986,22 +967,12 @@ mod tests {
             .on_click(move || {
                 count_c.fetch_add(1, Ordering::Relaxed);
             });
-        assert_eq!(
-            link.child,
-            Text::new("Learn more")
-                .style(control_text_style(light.accent).font_weight(FontWeight::MEDIUM))
-                .wrap(TextWrap::NoWrap)
-        );
+        assert_label(&link, "Learn more", light.accent);
         let disabled_link = Button::new("Learn more")
             .variant(ButtonVariant::Link)
             .palette(&light)
             .disabled(true);
-        assert_eq!(
-            disabled_link.child,
-            Text::new("Learn more")
-                .style(control_text_style(light.disabled_fg).font_weight(FontWeight::MEDIUM))
-                .wrap(TextWrap::NoWrap)
-        );
+        assert_label(&disabled_link, "Learn more", light.disabled_fg);
 
         let (mut ui, env) = setup_ui(&link, Bounds::xy(100.0, 24.0));
         let resting = ui.render(env).expect("render link");

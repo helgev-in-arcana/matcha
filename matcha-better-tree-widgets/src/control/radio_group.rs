@@ -8,7 +8,7 @@
 
 use std::borrow::Cow;
 use std::fmt;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use matcha_better_tree::context::{BuildContext, Context};
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
@@ -135,7 +135,7 @@ impl Default for RadioGroupStyle {
 #[derive(Debug, Clone, PartialEq)]
 enum RadioGroupAppearance {
     Inherited,
-    Explicit(Box<RadioGroupStyle>),
+    Explicit(Arc<RadioGroupStyle>),
 }
 
 impl RadioGroupAppearance {
@@ -165,8 +165,9 @@ impl RadioGroupAppearance {
 ///
 /// The caller owns the authoritative `selected` index; clicking an enabled option or
 /// navigating via keyboard emits the newly chosen option index through [`Self::on_change`].
+#[derive(Clone)]
 pub struct RadioGroup {
-    options: Vec<RadioOption>,
+    labels: Vec<RadioLabel>,
     selected: Option<usize>,
     axis: Axis,
     disabled: bool,
@@ -174,23 +175,6 @@ pub struct RadioGroup {
     on_change: Option<SharedCallback<usize>>,
     key: Option<u64>,
     label: Option<String>,
-    label_slots: OnceLock<Vec<RadioLabel>>,
-}
-
-impl Clone for RadioGroup {
-    fn clone(&self) -> Self {
-        Self {
-            options: self.options.clone(),
-            selected: self.selected,
-            axis: self.axis,
-            disabled: self.disabled,
-            appearance: self.appearance.clone(),
-            on_change: self.on_change.clone(),
-            key: self.key,
-            label: self.label.clone(),
-            label_slots: OnceLock::new(),
-        }
-    }
 }
 
 impl RadioGroup {
@@ -198,7 +182,15 @@ impl RadioGroup {
     #[must_use]
     pub fn new(options: impl Into<Vec<RadioOption>>, selected: Option<usize>) -> Self {
         Self {
-            options: options.into(),
+            labels: options
+                .into()
+                .into_iter()
+                .map(|option| RadioLabel {
+                    option,
+                    group_disabled: false,
+                    appearance: RadioGroupAppearance::Inherited,
+                })
+                .collect(),
             selected,
             axis: Axis::Vertical,
             disabled: false,
@@ -206,7 +198,6 @@ impl RadioGroup {
             on_change: None,
             key: None,
             label: None,
-            label_slots: OnceLock::new(),
         }
     }
 
@@ -220,16 +211,20 @@ impl RadioGroup {
     /// Disables pointer and keyboard interaction for the entire group.
     #[must_use]
     pub fn disabled(mut self, disabled: bool) -> Self {
-        let _ = self.label_slots.take();
         self.disabled = disabled;
+        for label in &mut self.labels {
+            label.group_disabled = disabled;
+        }
         self
     }
 
     /// Replaces the [`RadioGroupStyle`].
     #[must_use]
     pub fn style(mut self, style: RadioGroupStyle) -> Self {
-        let _ = self.label_slots.take();
-        self.appearance = RadioGroupAppearance::Explicit(Box::new(style));
+        self.appearance = RadioGroupAppearance::Explicit(Arc::new(style));
+        for label in &mut self.labels {
+            label.appearance = self.appearance.clone();
+        }
         self
     }
 
@@ -272,7 +267,7 @@ fn resolve_option_text_style(style: &RadioGroupStyle, disabled: bool) -> TextSty
 impl fmt::Debug for RadioGroup {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RadioGroup")
-            .field("option_count", &self.options.len())
+            .field("option_count", &self.labels.len())
             .field("selected", &self.selected)
             .field("axis", &self.axis)
             .field("disabled", &self.disabled)
@@ -296,7 +291,8 @@ impl View for RadioGroup {
     }
 
     fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        let option_disabled: Vec<bool> = self.options.iter().map(|e| e.disabled).collect();
+        let option_disabled: Vec<bool> =
+            self.labels.iter().map(|label| label.option.disabled).collect();
         let active_index = self
             .selected
             .filter(|&i| option_disabled.get(i).is_some_and(|&d| !d));
@@ -320,9 +316,15 @@ impl View for RadioGroup {
 
 #[derive(Debug, Clone, PartialEq)]
 struct RadioLabel {
-    text: String,
-    disabled: bool,
+    option: RadioOption,
+    group_disabled: bool,
     appearance: RadioGroupAppearance,
+}
+
+impl RadioLabel {
+    fn disabled(&self) -> bool {
+        self.group_disabled || self.option.disabled
+    }
 }
 
 impl View for RadioLabel {
@@ -334,8 +336,8 @@ impl View for RadioLabel {
             .resource::<TextEngine>()
             .map(|engine| engine.version());
         RadioLabelWidget {
-            text: self.text.clone(),
-            disabled: self.disabled,
+            text: self.option.label.clone(),
+            disabled: self.disabled(),
             appearance: self.appearance.clone(),
             font_version: Mutex::new(initial_version),
         }
@@ -374,13 +376,13 @@ impl Widget for RadioLabelWidget {
 
     fn update(&mut self, view: &Self::V, ctx: &mut Context<'_>) -> Dirty {
         let font_changed = self.check_font_generation(ctx);
-        let text_changed = self.text != view.text;
+        let text_changed = self.text != view.option.label;
         let layout_style_changed =
             self.appearance.layout_style().text_style != view.appearance.layout_style().text_style;
         let visual_changed =
-            self.appearance != view.appearance || self.disabled != view.disabled;
-        self.text.clone_from(&view.text);
-        self.disabled = view.disabled;
+            self.appearance != view.appearance || self.disabled != view.disabled();
+        self.text.clone_from(&view.option.label);
+        self.disabled = view.disabled();
         self.appearance = view.appearance.clone();
 
         if font_changed || text_changed || layout_style_changed {
@@ -898,23 +900,14 @@ impl Widget for RadioGroupWidget {
     type V = RadioGroup;
 
     fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-        let slots = view.label_slots.get_or_init(|| {
-            view.options
-                .iter()
-                .map(|opt| RadioLabel {
-                    text: opt.label.clone(),
-                    disabled: view.disabled || opt.disabled,
-                    appearance: view.appearance.clone(),
-                })
-                .collect()
-        });
-        for slot in slots {
-            children.child(slot);
+        for label in &view.labels {
+            children.child(label);
         }
     }
 
     fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-        let next_disabled: Vec<bool> = view.options.iter().map(|e| e.disabled).collect();
+        let next_disabled: Vec<bool> =
+            view.labels.iter().map(|label| label.option.disabled).collect();
         let prev_layout = self.appearance.layout_style();
         let next_layout = view.appearance.layout_style();
         let layout_changed = self.axis != view.axis
@@ -1477,6 +1470,14 @@ mod tests {
         assert_eq!(View::key(&group), Some(11));
         assert_eq!(View::label(&group), Some("size-radio"));
         assert!(format!("{group:?}").contains("RadioGroup"));
+
+        let muted = group.clone().disabled(true).palette(&ControlPalette::light());
+        assert!(muted.labels.iter().all(|label| label.disabled()));
+        assert!(muted.labels.iter().all(|label| label.appearance == muted.appearance));
+        let restored = muted.disabled(false);
+        assert!(!restored.labels[0].disabled());
+        assert!(restored.labels[1].disabled());
+        assert!(!group.labels[0].disabled());
 
         let (mut ui, env) = setup_ui(&group, Bounds::xy(200.0, 120.0));
         let mut device = DeviceEventState::default();

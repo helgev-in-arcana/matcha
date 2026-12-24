@@ -52,6 +52,16 @@ impl<V: View> Overlay<V> {
         }
     }
 
+    /// Borrow the declaration presented in this overlay.
+    pub fn view(&self) -> &V {
+        &self.view
+    }
+
+    /// Edit the declaration used by the next reconciliation.
+    pub fn view_mut(&mut self) -> &mut V {
+        &mut self.view
+    }
+
     pub fn with_label(mut self, label: impl Into<String>) -> Self {
         self.label = Some(label.into());
         self

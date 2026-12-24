@@ -132,13 +132,23 @@ impl AnchorPlacement {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct AnchoredConfig {
-    placement: AnchorPlacement,
+pub(crate) struct AnchoredConfig {
+    pub placement: AnchorPlacement,
     offset: f32,
     viewport_margin: f32,
     flip: bool,
     clamp: bool,
-    match_anchor_width: bool,
+    pub match_anchor_width: bool,
+}
+
+impl AnchoredConfig {
+    pub fn set_offset(&mut self, offset: f32) {
+        self.offset = sanitize_finite(offset, 0.0);
+    }
+
+    pub fn set_viewport_margin(&mut self, margin: f32) {
+        self.viewport_margin = sanitize_non_negative(margin);
+    }
 }
 
 impl Default for AnchoredConfig {
@@ -308,6 +318,14 @@ pub struct Anchored<V: View> {
 }
 
 impl<V: View> Anchored<V> {
+    pub(crate) fn parts(&self) -> (&AnchoredConfig, &V) {
+        (&self.config, &self.child)
+    }
+
+    pub(crate) fn parts_mut(&mut self) -> (&mut AnchoredConfig, &mut V) {
+        (&mut self.config, &mut self.child)
+    }
+
     /// Creates an `Anchored` wrapper with default settings:
     /// `AnchorPlacement::Bottom`, `offset = 0.0`, `viewport_margin = 0.0`,
     /// `flip = true`, `clamp = true`, and `match_anchor_width = false`.
@@ -331,14 +349,14 @@ impl<V: View> Anchored<V> {
     /// Sets the gap along the primary placement axis in logical pixels (non-finite falls back to `0.0`).
     #[must_use]
     pub fn offset(mut self, offset: f32) -> Self {
-        self.config.offset = sanitize_finite(offset, 0.0);
+        self.config.set_offset(offset);
         self
     }
 
     /// Sets the inset margin from the viewport edges in logical pixels (clamped to finite `>= 0.0`).
     #[must_use]
     pub fn viewport_margin(mut self, margin: f32) -> Self {
-        self.config.viewport_margin = sanitize_non_negative(margin);
+        self.config.set_viewport_margin(margin);
         self
     }
 

@@ -7,9 +7,6 @@
 //! with [`super::Field`] when a form label, required indicator, or helper/error caption is
 //! needed.
 
-use std::fmt;
-use std::sync::{Arc, OnceLock};
-
 use matcha_better_tree::context::{BuildContext, Context};
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::tree::reconcile::DeclContext;
@@ -19,7 +16,7 @@ use matcha_better_tree::widget::{
 };
 use nalgebra::{Matrix4, Vector3};
 
-use crate::function::{SharedCallback, TextInput, TextState};
+use crate::function::{TextInput, TextState};
 use crate::metrics::{EdgeInsets, sanitize_measured, sanitize_non_negative};
 use crate::model::{Color, CornerRadius, PaintSink, ShapeStyle, TextStyle, Visual};
 
@@ -92,13 +89,6 @@ impl Default for TextFieldStyle {
     }
 }
 
-#[derive(Debug, Clone)]
-enum TextFieldSource {
-    Initial(String),
-    Controlled(String),
-    Shared(TextState),
-}
-
 #[derive(Debug, Clone, PartialEq)]
 enum TextFieldAppearance {
     Inherited,
@@ -106,6 +96,37 @@ enum TextFieldAppearance {
 }
 
 impl TextFieldAppearance {
+    fn configure(&self, input: TextInput) -> TextInput {
+        let style = match self {
+            Self::Inherited => &TextFieldStyle::default(),
+            Self::Explicit(style) => style.as_ref(),
+        };
+        let text = if input.is_disabled() {
+            style.text_style.clone().color(style.disabled_text_color)
+        } else {
+            style.text_style.clone()
+        };
+        input
+            .style(text)
+            .placeholder_color(style.placeholder_color)
+            .selection_color(style.selection_color)
+            .caret_color(style.caret_color)
+            .color_resolver(match self {
+                Self::Explicit(_) => None,
+                Self::Inherited => Some(|ctx, disabled, colors| {
+                    let palette = ctx.inherited::<ControlPalette>().copied().unwrap_or_default();
+                    let style = TextFieldStyle::from_palette(&palette);
+                    colors.text = if disabled {
+                        style.disabled_text_color
+                    } else {
+                        style.text_style.text_color()
+                    };
+                    colors.placeholder = style.placeholder_color;
+                    colors.selection = style.selection_color;
+                    colors.caret = style.caret_color;
+                }),
+            })
+    }
     #[must_use]
     fn layout_padding(&self) -> EdgeInsets {
         match self {
@@ -140,56 +161,13 @@ impl TextFieldAppearance {
 ///
 /// Supports uncontrolled ([`Self::new`] / [`Self::initial_value`]), controlled
 /// ([`Self::value`]), and shared single-source-of-truth ([`Self::with_state`]) modes.
+#[derive(Debug, Clone)]
 pub struct TextField {
-    source: TextFieldSource,
-    placeholder: String,
-    multiline: bool,
-    disabled: bool,
-    read_only: bool,
+    input: TextInput,
     invalid: bool,
     appearance: TextFieldAppearance,
-    on_change: Option<SharedCallback<String>>,
-    on_submit: Option<SharedCallback<String>>,
     key: Option<u64>,
     label: Option<String>,
-    input: OnceLock<TextInput>,
-}
-
-impl Clone for TextField {
-    fn clone(&self) -> Self {
-        Self {
-            source: self.source.clone(),
-            placeholder: self.placeholder.clone(),
-            multiline: self.multiline,
-            disabled: self.disabled,
-            read_only: self.read_only,
-            invalid: self.invalid,
-            appearance: self.appearance.clone(),
-            on_change: self.on_change.clone(),
-            on_submit: self.on_submit.clone(),
-            key: self.key,
-            label: self.label.clone(),
-            input: OnceLock::new(),
-        }
-    }
-}
-
-impl fmt::Debug for TextField {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("TextField")
-            .field("source", &self.source)
-            .field("placeholder", &self.placeholder)
-            .field("multiline", &self.multiline)
-            .field("disabled", &self.disabled)
-            .field("read_only", &self.read_only)
-            .field("invalid", &self.invalid)
-            .field("appearance", &self.appearance)
-            .field("has_on_change", &self.on_change.is_some())
-            .field("has_on_submit", &self.on_submit.is_some())
-            .field("key", &self.key)
-            .field("label", &self.label)
-            .finish()
-    }
 }
 
 impl Default for TextField {
@@ -205,78 +183,66 @@ impl TextField {
     /// with [`Self::on_change`] for controlled synchronization.
     #[must_use]
     pub fn new() -> Self {
-        Self::from_source(TextFieldSource::Initial(String::new()))
+        Self::from_input(TextInput::new(""))
     }
 
     /// Creates a `TextField` bound to a shared [`TextState`] single source of truth.
     #[must_use]
     pub fn with_state(state: TextState) -> Self {
-        Self::from_source(TextFieldSource::Shared(state))
+        Self::from_input(TextInput::with_state(state))
     }
 
     #[must_use]
-    fn from_source(source: TextFieldSource) -> Self {
+    fn from_input(input: TextInput) -> Self {
+        let appearance = TextFieldAppearance::Inherited;
         Self {
-            source,
-            placeholder: String::new(),
-            multiline: false,
-            disabled: false,
-            read_only: false,
+            input: appearance.configure(input),
             invalid: false,
-            appearance: TextFieldAppearance::Inherited,
-            on_change: None,
-            on_submit: None,
+            appearance,
             key: None,
             label: None,
-            input: OnceLock::new(),
         }
     }
 
     /// Configures declarative controlled value synchronization on every view update.
     #[must_use]
     pub fn value(mut self, value: impl Into<String>) -> Self {
-        let _ = self.input.take();
-        self.source = TextFieldSource::Controlled(value.into());
+        self.input = self.input.value(value);
         self
     }
 
     /// Configures uncontrolled editing starting with `value` on initial widget build.
     #[must_use]
     pub fn initial_value(mut self, value: impl Into<String>) -> Self {
-        let _ = self.input.take();
-        self.source = TextFieldSource::Initial(value.into());
+        self.input = self.input.initial_value(value);
         self
     }
 
     /// Sets placeholder text rendered when both the buffer and IME preedit are empty.
     #[must_use]
     pub fn placeholder(mut self, placeholder: impl Into<String>) -> Self {
-        let _ = self.input.take();
-        self.placeholder = placeholder.into();
+        self.input = self.input.placeholder(placeholder);
         self
     }
 
     /// Enables or disables multiline editing and soft line wrapping (default `false`).
     #[must_use]
     pub fn multiline(mut self, multiline: bool) -> Self {
-        let _ = self.input.take();
-        self.multiline = multiline;
+        self.input = self.input.multiline(multiline);
         self
     }
 
     /// Disables focus participation, pointer/keyboard editing, and IME (default `false`).
     #[must_use]
     pub fn disabled(mut self, disabled: bool) -> Self {
-        let _ = self.input.take();
-        self.disabled = disabled;
+        self.input = self.appearance.configure(self.input.disabled(disabled));
         self
     }
 
     /// Enables or disables read-only mode (default `false`).
     #[must_use]
     pub fn read_only(mut self, read_only: bool) -> Self {
-        let _ = self.input.take();
-        self.read_only = read_only;
+        self.input = self.input.read_only(read_only);
         self
     }
 
@@ -284,7 +250,6 @@ impl TextField {
     /// when enabled (default `false`).
     #[must_use]
     pub fn invalid(mut self, invalid: bool) -> Self {
-        let _ = self.input.take();
         self.invalid = invalid;
         self
     }
@@ -292,8 +257,8 @@ impl TextField {
     /// Replaces the [`TextFieldStyle`].
     #[must_use]
     pub fn style(mut self, style: TextFieldStyle) -> Self {
-        let _ = self.input.take();
         self.appearance = TextFieldAppearance::Explicit(Box::new(style));
+        self.input = self.appearance.configure(self.input);
         self
     }
 
@@ -309,8 +274,7 @@ impl TextField {
         mut self,
         callback: impl Fn(String) + utils::MaybeSendSync + 'static,
     ) -> Self {
-        let _ = self.input.take();
-        self.on_change = Some(Arc::new(callback));
+        self.input = self.input.on_change(callback);
         self
     }
 
@@ -320,8 +284,7 @@ impl TextField {
         mut self,
         callback: impl Fn(String) + utils::MaybeSendSync + 'static,
     ) -> Self {
-        let _ = self.input.take();
-        self.on_submit = Some(Arc::new(callback));
+        self.input = self.input.on_submit(callback);
         self
     }
 
@@ -337,83 +300,6 @@ impl TextField {
     pub fn label(mut self, label: impl Into<String>) -> Self {
         self.label = Some(label.into());
         self
-    }
-
-    #[must_use]
-    fn build_input(&self) -> TextInput {
-        let mut input = match &self.source {
-            TextFieldSource::Initial(initial) => TextInput::new(initial.clone()),
-            TextFieldSource::Controlled(value) => TextInput::new("").value(value.clone()),
-            TextFieldSource::Shared(state) => TextInput::with_state(state.clone()),
-        };
-
-        input = input
-            .multiline(self.multiline)
-            .disabled(self.disabled)
-            .read_only(self.read_only)
-            .placeholder(self.placeholder.clone());
-
-        match &self.appearance {
-            TextFieldAppearance::Inherited => {
-                let base = TextFieldStyle::default();
-                let text_style = if self.disabled {
-                    base.text_style.color(base.disabled_text_color)
-                } else {
-                    base.text_style
-                };
-                input = input
-                    .style(text_style)
-                    .placeholder_color(base.placeholder_color)
-                    .selection_color(base.selection_color)
-                    .caret_color(base.caret_color)
-                    .color_resolver(if self.disabled {
-                        |ctx, colors| {
-                            let palette = ctx
-                                .inherited::<ControlPalette>()
-                                .map_or_else(ControlPalette::default, |p| *p);
-                            let style = TextFieldStyle::from_palette(&palette);
-                            colors.text = style.disabled_text_color;
-                            colors.placeholder = style.placeholder_color;
-                            colors.selection = style.selection_color;
-                            colors.caret = style.caret_color;
-                        }
-                    } else {
-                        |ctx, colors| {
-                            let palette = ctx
-                                .inherited::<ControlPalette>()
-                                .map_or_else(ControlPalette::default, |p| *p);
-                            let style = TextFieldStyle::from_palette(&palette);
-                            colors.text = style.text_style.text_color();
-                            colors.placeholder = style.placeholder_color;
-                            colors.selection = style.selection_color;
-                            colors.caret = style.caret_color;
-                        }
-                    });
-            }
-            TextFieldAppearance::Explicit(style) => {
-                let text_style = if self.disabled {
-                    style.text_style.clone().color(style.disabled_text_color)
-                } else {
-                    style.text_style.clone()
-                };
-                input = input
-                    .placeholder_color(style.placeholder_color)
-                    .style(text_style)
-                    .selection_color(style.selection_color)
-                    .caret_color(style.caret_color);
-            }
-        }
-
-        if let Some(cb) = &self.on_change {
-            let cb = Arc::clone(cb);
-            input = input.on_change(move |text| cb(text));
-        }
-        if let Some(cb) = &self.on_submit {
-            let cb = Arc::clone(cb);
-            input = input.on_submit(move |text| cb(text));
-        }
-
-        input
     }
 }
 
@@ -431,7 +317,7 @@ impl View for TextField {
     fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
         TextFieldWidget {
             appearance: self.appearance.clone(),
-            disabled: self.disabled,
+            disabled: self.input.is_disabled(),
             invalid: self.invalid,
             hovered: false,
             focused: false,
@@ -517,17 +403,16 @@ impl Widget for TextFieldWidget {
     type V = TextField;
 
     fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-        let input = view.input.get_or_init(|| view.build_input());
-        children.child(input);
+        children.child(&view.input);
     }
 
     fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
         let padding_changed = self.appearance.layout_padding() != view.appearance.layout_padding();
         let render_changed = self.appearance != view.appearance
-            || self.disabled != view.disabled
+            || self.disabled != view.input.is_disabled()
             || self.invalid != view.invalid;
         self.appearance = view.appearance.clone();
-        self.disabled = view.disabled;
+        self.disabled = view.input.is_disabled();
         self.invalid = view.invalid;
 
         let mut dirty = Dirty::empty();
@@ -656,7 +541,7 @@ impl Widget for TextFieldWidget {
 mod tests {
     use super::*;
     use std::path::Path;
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
 
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
@@ -972,7 +857,7 @@ mod tests {
     }
 
     #[test]
-    fn builder_mutation_after_mount_invalidates_cache_and_palette_dims_disabled() {
+    fn reconfiguring_a_mounted_field_updates_border_and_disabled_text_color() {
         let light = ControlPalette::light();
         let expected_style = TextFieldStyle::from_palette(&light);
         let themed = TextField::new().value("hello").palette(&light);
@@ -999,7 +884,11 @@ mod tests {
 
         // Disabling applies disabled_text_color to the inner TextInput cleanly.
         let disabled = invalid.disabled(true);
-        let disabled_chrome = BoxChrome::from_style(&expected_style, disabled.disabled, disabled.invalid);
+        let disabled_chrome = BoxChrome::from_style(
+            &expected_style,
+            disabled.input.is_disabled(),
+            disabled.invalid,
+        );
         assert!(disabled_chrome.disabled);
         assert_eq!(disabled_chrome.disabled_background, light.disabled_bg);
         ui.update(&disabled, env);
