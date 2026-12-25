@@ -281,6 +281,10 @@ impl<'a, P> DeclContext<'a, P> {
 
 impl<'a> DeclContext<'a> {
     /// Declare a child of a parent whose child properties are unit.
+    ///
+    /// The same unkeyed view may be borrowed multiple times. Each occurrence
+    /// mounts its own widget and matches by type and occurrence on update.
+    /// Explicit keys must be unique among siblings.
     pub fn child(&mut self, view: &'a dyn AnyView) {
         self.child_with(view, ());
     }

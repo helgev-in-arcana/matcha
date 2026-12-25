@@ -618,6 +618,58 @@ fn retiring_sibling_stays_anchored_before_type_replaced_successor() {
 }
 
 #[test]
+fn borrowing_one_view_twice_retains_two_distinct_siblings() {
+    struct Twice(ProbeView);
+    struct TwiceWidget;
+
+    impl View for Twice {
+        type ChildData = ();
+
+        fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
+            TwiceWidget
+        }
+    }
+
+    impl Widget for TwiceWidget {
+        type V = Twice;
+
+        fn children<'a>(&'a self, view: &'a Twice, ctx: &mut DeclContext<'a>) {
+            ctx.child(&view.0);
+            ctx.child(&view.0);
+        }
+
+        fn update(&mut self, _: &Twice, _: &mut Context) -> Dirty {
+            Dirty::empty()
+        }
+
+        fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
+            Measured::default()
+        }
+
+        fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutEffect {
+            LayoutEffect::Unchanged
+        }
+
+        fn render(&self, _: Bounds, _: &mut Context) -> Draw {
+            Draw::default()
+        }
+    }
+
+    let mut ui = StandaloneUi::new();
+    let view = Twice(ProbeView(Arc::default()));
+    let env = FrameEnv::default();
+    ui.update(&view, env);
+    let root = ui.tree.root().expect("mounted pair");
+    let first = child_at(&ui.tree, root, 0);
+    let second = child_at(&ui.tree, root, 1);
+    assert_ne!(first, second);
+
+    ui.update(&view, env);
+    assert_eq!(child_at(&ui.tree, root, 0), first);
+    assert_eq!(child_at(&ui.tree, root, 1), second);
+}
+
+#[test]
 fn unkeyed_siblings_follow_type_order_and_cannot_revive_a_retiring_instance() {
     let mut ui = StandaloneUi::new();
     let a = Arc::default();
