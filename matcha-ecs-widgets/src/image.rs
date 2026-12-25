@@ -265,7 +265,7 @@ fn image_render_item(image_ctx: ImageCtx, source: ImageSource, fit: ObjectFit) -
             }
         }
         let region = TextureSource::new(
-            TextureDescriptor::new([w, h], wgpu::TextureFormat::Rgba8UnormSrgb),
+            TextureDescriptor::fixed([w, h], wgpu::TextureFormat::Rgba8UnormSrgb),
             move |mut c| upload_texture(&mut c.gpu, &c.target, &bytes),
         )
         .with_output_layout(render_interface::PrepareOutputLayout::AnyRegion);
@@ -296,7 +296,7 @@ mod source_identity_tests {
         let source = ImageSource::Bytes(bytes.clone());
         let key = ImageCacheKey::new(&source, [1, 1], ObjectFit::Contain);
         let texture = TextureSource::new(
-            TextureDescriptor::new([1, 1], wgpu::TextureFormat::Rgba8Unorm),
+            TextureDescriptor::fixed([1, 1], wgpu::TextureFormat::Rgba8Unorm),
             |_| Ok(()),
         );
         cache.0.lock().insert(

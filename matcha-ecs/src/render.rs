@@ -105,7 +105,11 @@ pub struct GuiRenderer {
 }
 impl GuiRenderer {
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
-        let mut desc = MaskDescriptor::new([1, 1], wgpu::TextureFormat::R8Unorm);
+        Self::with_backend(PlainRenderer::new(device, queue))
+    }
+
+    pub(crate) fn with_backend(backend: PlainRenderer) -> Self {
+        let mut desc = MaskDescriptor::fixed([1, 1], wgpu::TextureFormat::R8Unorm);
         desc.usages = wgpu::TextureUsages::RENDER_ATTACHMENT;
         let clip = MaskSource::new(desc, |mut c| {
             let _pass = c.target.region.begin_render_pass(
@@ -120,7 +124,7 @@ impl GuiRenderer {
         .with_output_layout(render_interface::PrepareOutputLayout::AnyRegion);
         Self {
             frame: crate::scene::Frame::default(),
-            backend: PlainRenderer::new(device, queue),
+            backend,
             quad: crate::scene::unit_quad(),
             clip,
         }

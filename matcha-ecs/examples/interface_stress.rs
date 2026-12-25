@@ -87,7 +87,7 @@ fn rect(w: f32, h: f32) -> Matrix4<f32> {
     Matrix4::new_nonuniform_scaling(&nalgebra::Vector3::new(w, h, 1.))
 }
 fn white() -> TextureSource {
-    let mut desc = TextureDescriptor::new([1, 1], wgpu::TextureFormat::Rgba8Unorm);
+    let mut desc = TextureDescriptor::fixed([1, 1], wgpu::TextureFormat::Rgba8Unorm);
     desc.usages = wgpu::TextureUsages::RENDER_ATTACHMENT;
     TextureSource::new(desc, |mut c| {
         let _pass = c.target.region.begin_render_pass(
@@ -112,7 +112,8 @@ struct EffectParams {
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct EffectRegions {
-    input: [u32; 4],
+    input_uv_scale_bias: [f32; 4],
+    input_uv_clamp: [f32; 4],
     output: [u32; 4],
 }
 struct Program {
@@ -156,8 +157,6 @@ fn effect(
             contents: bytemuck::bytes_of(&params),
             usage: wgpu::BufferUsages::UNIFORM,
         });
-    let [ix, iy] = gpu.snapshot.color.origin();
-    let [iw, ih] = gpu.snapshot.color.size();
     let [ox, oy] = target.region.origin();
     let [ow, oh] = target.region.size();
     let regions = gpu
@@ -165,18 +164,25 @@ fn effect(
         .create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("physical image regions"),
             contents: bytemuck::bytes_of(&EffectRegions {
-                input: [ix, iy, iw, ih],
+                input_uv_scale_bias: gpu.snapshot.uv_scale_bias(),
+                input_uv_clamp: gpu.snapshot.uv_clamp(),
                 output: [ox, oy, ow, oh],
             }),
             usage: wgpu::BufferUsages::UNIFORM,
         });
+    let sampler = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
+        label: Some("snapshot nearest sampler"),
+        mag_filter: wgpu::FilterMode::Nearest,
+        min_filter: wgpu::FilterMode::Nearest,
+        ..Default::default()
+    });
     let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: None,
         layout: &program.pipeline.get_bind_group_layout(0),
         entries: &[
             wgpu::BindGroupEntry {
                 binding: 0,
-                resource: wgpu::BindingResource::TextureView(gpu.snapshot.color.view()),
+                resource: wgpu::BindingResource::TextureView(gpu.snapshot.view()),
             },
             wgpu::BindGroupEntry {
                 binding: 1,
@@ -190,20 +196,20 @@ fn effect(
                 binding: 3,
                 resource: regions.as_entire_binding(),
             },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: wgpu::BindingResource::Sampler(&sampler),
+            },
         ],
     });
     let mut pass = gpu.encoder.begin_compute_pass(&Default::default());
     pass.set_pipeline(&program.pipeline);
     pass.set_bind_group(0, &group, &[]);
-    pass.dispatch_workgroups(
-        target.desc.size[0].div_ceil(8),
-        target.desc.size[1].div_ceil(8),
-        1,
-    );
+    pass.dispatch_workgroups(ow.div_ceil(8), oh.div_ceil(8), 1);
     Ok(())
 }
 fn descriptor(size: [u32; 2]) -> TextureDescriptor {
-    let mut desc = TextureDescriptor::new(size, wgpu::TextureFormat::Rgba8Unorm);
+    let mut desc = TextureDescriptor::fixed(size, wgpu::TextureFormat::Rgba8Unorm);
     desc.usages = wgpu::TextureUsages::STORAGE_BINDING;
     desc
 }
@@ -214,7 +220,7 @@ fn verify_framework_order(device: &wgpu::Device, queue: &wgpu::Queue, directory:
     use matcha_ecs::{clip::ClipArena, render::RenderItemSnapshot};
     let color = |rgba: [u8; 4]| {
         TextureSource::new(
-            TextureDescriptor::new([1, 1], wgpu::TextureFormat::Rgba8Unorm),
+            TextureDescriptor::fixed([1, 1], wgpu::TextureFormat::Rgba8Unorm),
             move |mut c| upload_texture(&mut c.gpu, &c.target, &rgba),
         )
     };

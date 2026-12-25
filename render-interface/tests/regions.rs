@@ -156,9 +156,11 @@ fn partial_clear_and_subsequent_draw_preserve_guard_texels_and_local_viewport() 
     let mut gpu = GpuPrepareContext {
         device: &device,
         encoder: &mut encoder,
-        snapshot: RenderSnapshot {
-            color: TextureRegion::whole(&snapshot_view, snapshot.format()).expect("snapshot"),
-        },
+        snapshot: RenderSnapshot::new(
+            TextureRegion::whole(&snapshot_view, snapshot.format()).expect("snapshot"),
+            [1.0, 1.0],
+        )
+        .expect("snapshot"),
         render_pass_cache: &mut cache,
     };
     let whole = TextureRegion::whole(&view, output.format()).expect("whole");
@@ -239,9 +241,11 @@ fn partial_clear_matches_native_clear_for_linear_srgb_mask_and_float_formats() {
         let mut gpu = GpuPrepareContext {
             device: &device,
             encoder: &mut encoder,
-            snapshot: RenderSnapshot {
-                color: TextureRegion::whole(&snapshot_view, snapshot.format()).expect("snapshot"),
-            },
+            snapshot: RenderSnapshot::new(
+                TextureRegion::whole(&snapshot_view, snapshot.format()).expect("snapshot"),
+                [1.0, 1.0],
+            )
+            .expect("snapshot"),
             render_pass_cache: &mut cache,
         };
         let color = wgpu::Color {
@@ -324,9 +328,11 @@ fn texture_and_buffer_uploads_and_cropped_copy_respect_physical_offsets() {
     let mut gpu = GpuPrepareContext {
         device: &device,
         encoder: &mut encoder,
-        snapshot: RenderSnapshot {
-            color: TextureRegion::whole(&snapshot_view, snapshot.format()).expect("snapshot"),
-        },
+        snapshot: RenderSnapshot::new(
+            TextureRegion::whole(&snapshot_view, snapshot.format()).expect("snapshot"),
+            [1.0, 1.0],
+        )
+        .expect("snapshot"),
         render_pass_cache: &mut cache,
     };
     let source_region =
@@ -340,7 +346,7 @@ fn texture_and_buffer_uploads_and_cropped_copy_respect_physical_offsets() {
     upload_texture(
         &mut gpu,
         &TextureTarget {
-            desc: &TextureDescriptor::new([10, 8], source.format()),
+            desc: &TextureDescriptor::fixed([10, 8], source.format()),
             region: TextureRegion::whole(&source_view, source.format()).expect("whole source"),
         },
         &expected_source,
@@ -350,7 +356,7 @@ fn texture_and_buffer_uploads_and_cropped_copy_respect_physical_offsets() {
     upload_texture(
         &mut gpu,
         &TextureTarget {
-            desc: &TextureDescriptor::new([12, 9], destination.format()),
+            desc: &TextureDescriptor::fixed([12, 9], destination.format()),
             region: TextureRegion::whole(&destination_view, destination.format())
                 .expect("whole destination"),
         },
@@ -360,7 +366,7 @@ fn texture_and_buffer_uploads_and_cropped_copy_respect_physical_offsets() {
     let bytes: Vec<u8> = (0..4)
         .flat_map(|y| (0..5).flat_map(move |x| [x * 31, y * 53, 91, 255]))
         .collect();
-    let desc = TextureDescriptor::new([5, 4], source.format());
+    let desc = TextureDescriptor::fixed([5, 4], source.format());
     upload_texture(
         &mut gpu,
         &TextureTarget {
@@ -370,7 +376,17 @@ fn texture_and_buffer_uploads_and_cropped_copy_respect_physical_offsets() {
         &bytes,
     )
     .expect("offset upload");
-    let wrong_size = TextureDescriptor::new([4, 5], source.format());
+    let scalable_desc = TextureDescriptor::scalable([2.5, 2.0], source.format());
+    upload_texture(
+        &mut gpu,
+        &TextureTarget {
+            desc: &scalable_desc,
+            region: source_region,
+        },
+        &bytes,
+    )
+    .expect("scalable upload uses assigned region pixel size");
+    let wrong_size = TextureDescriptor::fixed([4, 5], source.format());
     assert!(
         upload_texture(
             &mut gpu,
@@ -382,7 +398,7 @@ fn texture_and_buffer_uploads_and_cropped_copy_respect_physical_offsets() {
         )
         .is_err()
     );
-    let wrong_format = TextureDescriptor::new([5, 4], wgpu::TextureFormat::Rgba8UnormSrgb);
+    let wrong_format = TextureDescriptor::fixed([5, 4], wgpu::TextureFormat::Rgba8UnormSrgb);
     assert!(
         upload_texture(
             &mut gpu,
@@ -442,4 +458,36 @@ fn texture_and_buffer_uploads_and_cropped_copy_respect_physical_offsets() {
         .is_err()
     );
     assert!(futures::executor::block_on(validation.pop()).is_none());
+}
+
+#[test]
+fn render_snapshot_validates_logical_size_and_maps_logical_uvs() {
+    let (device, _queue) = device();
+    let backing = texture(&device, [16, 12], wgpu::TextureFormat::Rgba16Float);
+    let view = backing.create_view(&Default::default());
+    let region = TextureRegion::new(&view, backing.format(), [2, 1], [8, 6]).expect("region");
+
+    for bad in [
+        [0.0, 1.0],
+        [1.0, 0.0],
+        [-2.0, 3.0],
+        [f32::NAN, 3.0],
+        [4.0, f32::INFINITY],
+    ] {
+        assert!(RenderSnapshot::new(region, bad).is_err(), "bad size {bad:?}");
+    }
+
+    let snapshot = RenderSnapshot::new(region, [4.0, 3.0]).expect("valid logical snapshot");
+    assert_eq!(snapshot.view_format(), wgpu::TextureFormat::Rgba16Float);
+    assert_eq!(snapshot.view().texture(), &backing);
+    assert_eq!(snapshot.logical_size(), [4.0, 3.0]);
+    assert_eq!(snapshot.uv_scale_bias(), [0.5, 0.5, 0.125, 1.0 / 12.0]);
+    assert_eq!(
+        snapshot.logical_to_uv_scale_bias(),
+        [0.125, 1.0 / 6.0, 0.125, 1.0 / 12.0]
+    );
+    assert_eq!(
+        snapshot.uv_clamp(),
+        [2.5 / 16.0, 1.5 / 12.0, 9.5 / 16.0, 6.5 / 12.0]
+    );
 }

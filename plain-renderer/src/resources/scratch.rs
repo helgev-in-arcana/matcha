@@ -327,7 +327,7 @@ mod tests {
     }
 
     fn image_desc() -> TextureDescriptor {
-        TextureDescriptor::new([4, 4], wgpu::TextureFormat::Rgba8Unorm)
+        TextureDescriptor::fixed([4, 4], wgpu::TextureFormat::Rgba8Unorm)
     }
 
     #[test]
@@ -423,7 +423,7 @@ mod tests {
 
         let newer_image = pool.take_image(
             &device,
-            TextureDescriptor::new([2, 8], wgpu::TextureFormat::Rgba8Unorm),
+            TextureDescriptor::fixed([2, 8], wgpu::TextureFormat::Rgba8Unorm),
         );
         let newer_handle = newer_image.texture.clone();
         assert!(pool.return_image(newer_image));
@@ -528,7 +528,7 @@ mod tests {
         assert!(pool.return_buffer(retained_buffer));
         let abandoned_image = pool.take_image(
             &device,
-            TextureDescriptor::new([8, 8], wgpu::TextureFormat::Rgba8Unorm),
+            TextureDescriptor::fixed([8, 8], wgpu::TextureFormat::Rgba8Unorm),
         );
         let abandoned_buffer = pool.take_buffer(&device, 64, wgpu::BufferUsages::VERTEX);
         assert_eq!(pool.stats().pooled_bytes, 96);
@@ -588,7 +588,7 @@ mod tests {
         let device = device();
         let mut pool = ScratchPool::new();
         let mut image = pool.take_image(&device, image_desc());
-        image.desc.size = [2, 2];
+        image.desc.size = render_interface::TextureExtent::Fixed([2, 2]);
         assert!(!pool.return_image(image));
         assert_eq!(pool.stats().checked_out_bytes, 0);
         assert_eq!(pool.stats().pooled_bytes, 0);

@@ -107,7 +107,7 @@ fn rect(x: f32, y: f32, width: f32, height: f32) -> Matrix4<f32> {
 fn rgba(size: [u32; 2], value: [u8; 4], calls: &Arc<AtomicUsize>) -> TextureSource {
     let calls = calls.clone();
     TextureSource::new(
-        TextureDescriptor::new(size, wgpu::TextureFormat::Rgba8Unorm),
+        TextureDescriptor::fixed(size, wgpu::TextureFormat::Rgba8Unorm),
         move |mut ctx| {
             calls.fetch_add(1, Ordering::SeqCst);
             upload_texture(
@@ -122,7 +122,7 @@ fn rgba(size: [u32; 2], value: [u8; 4], calls: &Arc<AtomicUsize>) -> TextureSour
 fn coverage(value: u8, calls: &Arc<AtomicUsize>) -> MaskSource {
     let calls = calls.clone();
     MaskSource::new(
-        MaskDescriptor::new([1, 1], wgpu::TextureFormat::R8Unorm),
+        MaskDescriptor::fixed([1, 1], wgpu::TextureFormat::R8Unorm),
         move |mut ctx| {
             calls.fetch_add(1, Ordering::SeqCst);
             upload_texture(&mut ctx.gpu, &ctx.target, &[value])
@@ -255,7 +255,7 @@ fn shared_and_dedicated_placements_have_identical_pixels_and_lazy_regeneration()
     scene
         .resources
         .insert_texture(TextureSource::new(
-            TextureDescriptor::new([1, 1], wgpu::TextureFormat::Rgba8Unorm),
+            TextureDescriptor::fixed([1, 1], wgpu::TextureFormat::Rgba8Unorm),
             |_| panic!("registered but unreferenced source stays lazy"),
         ))
         .expect("unused definition");
@@ -436,7 +436,7 @@ fn rollback_proof(force_new_pages: bool, layout: PrepareOutputLayout) {
         .resources
         .insert_texture(
             TextureSource::new(
-                TextureDescriptor::new([1, 1], wgpu::TextureFormat::Rgba8Unorm),
+                TextureDescriptor::fixed([1, 1], wgpu::TextureFormat::Rgba8Unorm),
                 move |mut ctx| {
                     upload_texture(&mut ctx.gpu, &ctx.target, &[0, 0, 255, 255])?;
                     if attempt_counter.fetch_add(1, Ordering::SeqCst) == 0 {

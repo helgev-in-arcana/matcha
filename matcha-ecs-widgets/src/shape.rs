@@ -129,7 +129,7 @@ impl ShapeCtx {
             return Some(cached.clone());
         }
 
-        let mut desc = MaskDescriptor::new([key.w, key.h], wgpu::TextureFormat::R8Unorm);
+        let mut desc = MaskDescriptor::fixed([key.w, key.h], wgpu::TextureFormat::R8Unorm);
         desc.usages = wgpu::TextureUsages::RENDER_ATTACHMENT;
         let programs = self.0.gpu.clone();
         let region = MaskSource::new(desc, move |c| {

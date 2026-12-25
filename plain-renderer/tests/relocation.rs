@@ -107,7 +107,7 @@ fn counted_scene(rgba: [u8; 4], calls: &Arc<AtomicUsize>) -> Scene {
     let texture = scene
         .resources
         .insert_texture(TextureSource::new(
-            TextureDescriptor::new([8, 8], wgpu::TextureFormat::Rgba8Unorm),
+            TextureDescriptor::fixed([8, 8], wgpu::TextureFormat::Rgba8Unorm),
             move |mut ctx| {
                 counter.fetch_add(1, Ordering::SeqCst);
                 upload_texture(&mut ctx.gpu, &ctx.target, &rgba.repeat(64))
@@ -118,7 +118,7 @@ fn counted_scene(rgba: [u8; 4], calls: &Arc<AtomicUsize>) -> Scene {
     let mask = scene
         .resources
         .insert_mask(MaskSource::new(
-            MaskDescriptor::new([1, 1], wgpu::TextureFormat::R8Unorm),
+            MaskDescriptor::fixed([1, 1], wgpu::TextureFormat::R8Unorm),
             move |mut ctx| {
                 counter.fetch_add(1, Ordering::SeqCst);
                 upload_texture(&mut ctx.gpu, &ctx.target, &[255])
@@ -199,22 +199,14 @@ fn relocation_limit_is_atomic_and_exact_budget_moves_snapshot_dependent_content(
             .objects
             .push(Object::new(triangle, color, full_transform()));
         let counter = snapshot_calls.clone();
+        let mut copy_desc = TextureDescriptor::fixed([64, 64], wgpu::TextureFormat::Rgba16Float);
+        copy_desc.usages = wgpu::TextureUsages::RENDER_ATTACHMENT;
         let snapshot = scene
             .resources
-            .insert_texture(TextureSource::new(
-                TextureDescriptor::new([64, 64], wgpu::TextureFormat::Rgba16Float),
-                move |ctx| {
-                    counter.fetch_add(1, Ordering::SeqCst);
-                    ctx.gpu.snapshot.color.copy_to(
-                        ctx.gpu.encoder,
-                        &ctx.target.region,
-                        [0, 0],
-                        [0, 0],
-                        ctx.target.desc.size,
-                    )?;
-                    Ok(())
-                },
-            ))
+            .insert_texture(TextureSource::new(copy_desc, move |mut ctx| {
+                counter.fetch_add(1, Ordering::SeqCst);
+                sources::copy_snapshot(&mut ctx.gpu, &ctx.target)
+            }))
             .expect("phase-dependent snapshot source");
         scene.phases.push(Phase {
             objects: vec![Object::new(quad, snapshot, full_transform())],

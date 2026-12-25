@@ -4,7 +4,7 @@
 use render_interface::*;
 use wgpu::util::DeviceExt;
 pub fn cube(size: [u32; 2], angle: f32) -> TextureSource {
-    let mut desc = TextureDescriptor::new(size, wgpu::TextureFormat::Rgba8Unorm);
+    let mut desc = TextureDescriptor::fixed(size, wgpu::TextureFormat::Rgba8Unorm);
     desc.usages = wgpu::TextureUsages::RENDER_ATTACHMENT;
     TextureSource::new(desc, move |mut ctx| {
         let corners = [

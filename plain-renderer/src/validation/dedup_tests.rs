@@ -12,14 +12,14 @@ fn repeated_scene() -> (Scene, MeshId) {
     let texture = scene
         .resources
         .insert_texture(TextureSource::new(
-            TextureDescriptor::new([1, 1], wgpu::TextureFormat::Rgba8Unorm),
+            TextureDescriptor::fixed([1, 1], wgpu::TextureFormat::Rgba8Unorm),
             |_| panic!("validation must not prepare a texture"),
         ))
         .expect("fresh texture");
     let coverage = scene
         .resources
         .insert_mask(MaskSource::new(
-            TextureDescriptor::new([1, 1], wgpu::TextureFormat::R8Unorm),
+            TextureDescriptor::fixed([1, 1], wgpu::TextureFormat::R8Unorm),
             |_| panic!("validation must not prepare coverage"),
         ))
         .expect("fresh coverage");
@@ -144,7 +144,7 @@ fn unused_mask_nodes_still_require_valid_definitions() {
     let invalid = scene
         .resources
         .insert_mask(MaskSource::new(
-            TextureDescriptor::new([0, 1], wgpu::TextureFormat::R8Unorm),
+            TextureDescriptor::fixed([0, 1], wgpu::TextureFormat::R8Unorm),
             |_| panic!("unused invalid mask must not run"),
         ))
         .expect("fresh invalid coverage definition");

@@ -250,11 +250,9 @@ impl AnyWindowWidgetInstance for WindowWidgetInstance {
         let format = self.window.render_format();
 
         let device = &ctx.shared.gpu_device;
-        let queue = &ctx.shared.gpu_queue;
-
         let renderer = self
             .renderer
-            .get_or_insert_with(|| PlainRenderer::new(device, queue));
+            .get_or_insert_with(|| ctx.shared.renderer_factory.create_renderer());
         // Presentation belongs to the framework. A failed prepare leaves the
         // acquired texture untouched, so discard it instead of presenting it.
         let result = self

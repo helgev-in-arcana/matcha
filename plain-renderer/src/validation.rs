@@ -128,10 +128,10 @@ fn validate_scene(
     };
     let check_image = |d: &TextureDescriptor| -> Result<(), PlainError> {
         validate_texture_usages(d.usages)?;
-        if d.size
-            .iter()
-            .any(|v| *v == 0 || *v > limits.max_texture_dimension_2d)
-        {
+        let Some(size) = crate::resources::resolved_texture_size(d.size) else {
+            return Err(invalid("texture size is invalid or zero"));
+        };
+        if size.iter().any(|v| *v > limits.max_texture_dimension_2d) {
             return Err(invalid("texture size exceeds device limits or is zero"));
         }
         if !matches!(
@@ -195,13 +195,17 @@ fn validate_scene(
             check_mesh(o.mesh)?;
         }
         if scratch.textures.insert(o.texture) {
-            let d = scene
+            let source = scene
                 .resources
                 .texture(o.texture)
-                .ok_or_else(|| invalid("missing texture definition"))?
-                .descriptor();
+                .ok_or_else(|| invalid("missing texture definition"))?;
+            let d = source.descriptor();
             check_image(d)?;
-            if textures.get(&o.texture).is_some_and(|e| e.value.desc != *d) {
+            if source.is_per_object() {
+                if textures.contains_key(&o.texture) {
+                    return Err(invalid("cached shared texture ID switched to per-object"));
+                }
+            } else if textures.get(&o.texture).is_some_and(|e| e.value.desc != *d) {
                 return Err(invalid("cached texture ID changed descriptor"));
             }
         }

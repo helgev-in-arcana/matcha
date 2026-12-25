@@ -245,14 +245,14 @@ mod tests {
         let texture = scene
             .resources
             .insert_texture(TextureSource::new(
-                TextureDescriptor::new([1, 1], wgpu::TextureFormat::Rgba8Unorm),
+                TextureDescriptor::fixed([1, 1], wgpu::TextureFormat::Rgba8Unorm),
                 |_| panic!("CPU planning must not prepare textures"),
             ))
             .expect("fresh texture");
         let coverage = scene
             .resources
             .insert_mask(MaskSource::new(
-                TextureDescriptor::new([1, 1], wgpu::TextureFormat::R8Unorm),
+                TextureDescriptor::fixed([1, 1], wgpu::TextureFormat::R8Unorm),
                 |_| panic!("CPU planning must not prepare coverage"),
             ))
             .expect("fresh coverage");

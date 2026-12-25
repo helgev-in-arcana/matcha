@@ -18,31 +18,61 @@ impl From<PlainError> for FrameFailure {
 }
 pub(crate) struct Surfaces {
     pub(crate) size: [u32; 2],
-    pub(crate) color: Image,
-    pub(crate) masks: [Image; 6],
+    pub(crate) working_bytes: u64,
+    resolved_color: wgpu::TextureView,
+    multisampled_color: Option<wgpu::TextureView>,
+    masks: [wgpu::TextureView; 6],
 }
 impl Surfaces {
-    pub(crate) fn new(device: &wgpu::Device, size: [u32; 2]) -> Self {
+    pub(crate) fn new(device: &wgpu::Device, size: [u32; 2], sample_count: u32) -> Self {
+        use wgpu::TextureUsages as Usage;
+        let pixels = u64::from(size[0]) * u64::from(size[1]);
+        let mut working_bytes = 0;
+        let mut attachment = |label, format: wgpu::TextureFormat, sample_count, usage| {
+            let bytes = format
+                .block_copy_size(None)
+                .expect("uncompressed color format");
+            working_bytes += pixels * u64::from(sample_count) * u64::from(bytes);
+            device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some(label),
+                    size: extent(size),
+                    mip_level_count: 1,
+                    sample_count,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage: Usage::RENDER_ATTACHMENT | usage,
+                    view_formats: &[],
+                })
+                .create_view(&Default::default())
+        };
         Self {
             size,
-            color: attachment(device, size, COLOR),
-            masks: std::array::from_fn(|_| attachment(device, size, COVERAGE)),
+            resolved_color: attachment(
+                "plain renderer snapshot",
+                COLOR,
+                1,
+                Usage::TEXTURE_BINDING | Usage::COPY_SRC,
+            ),
+            multisampled_color: (sample_count > 1).then(|| {
+                attachment(
+                    "plain renderer MSAA color",
+                    COLOR,
+                    sample_count,
+                    Usage::empty(),
+                )
+            }),
+            masks: std::array::from_fn(|_| {
+                attachment(
+                    "plain renderer screen mask",
+                    COVERAGE,
+                    sample_count,
+                    Usage::TEXTURE_BINDING,
+                )
+            }),
+            working_bytes,
         }
     }
-}
-pub(crate) fn attachment(
-    device: &wgpu::Device,
-    size: [u32; 2],
-    format: wgpu::TextureFormat,
-) -> Image {
-    make_image(
-        device,
-        TextureDescriptor {
-            size,
-            format,
-            usages: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-        },
-    )
 }
 #[allow(clippy::too_many_arguments)] // Explicitly borrowed, separately owned subsystems.
 pub(crate) fn encode(
@@ -176,22 +206,39 @@ fn record_operations(
     stats: &mut RenderStats,
     frame: &mut DrawFrame,
 ) -> Result<(), PlainError> {
-    let color_region = s.color.target().region;
-    let mask_regions = s.masks.each_ref().map(|mask| mask.target().region);
-    clear(&mut frame.encoder, &s.color.view, target.clear);
+    let color_region = TextureRegion::whole(&s.resolved_color, COLOR)
+        .expect("the resolved accumulation image is single-sampled");
+    let color_view = s.multisampled_color.as_ref().unwrap_or(&s.resolved_color);
+    let resolve = s.multisampled_color.as_ref().map(|_| &s.resolved_color);
+    let color_target = PassTarget::whole(color_view, s.size);
+    let mask_targets = s
+        .masks
+        .each_ref()
+        .map(|view| PassTarget::whole(view, s.size));
+    clear(
+        &mut frame.encoder,
+        color_view,
+        if target.initial.is_none() {
+            resolve
+        } else {
+            None
+        },
+        target.clear,
+    );
     let full = Matrix4::new_nonuniform_scaling(&nalgebra::Vector3::new(
         target.logical_size[0],
         target.logical_size[1],
         1.,
     ));
+    let view_proj = scene_to_clip(target.logical_size);
     if let Some(initial) = target.initial {
         compositor.draw(
             frame,
-            color_region,
+            &color_target,
             &compositor.color_pipeline,
             &compositor.quad,
             initial.into(),
-            &compositor.white.view,
+            None,
             Params {
                 transform: full,
                 viewport: target.logical_size,
@@ -201,18 +248,17 @@ fn record_operations(
             None,
             None,
         );
+        flush_resolving(frame, resolve);
     }
     for ((phase, preparation), operations) in
         scene.phases.iter().zip(&plan.phases).zip(&draw_plan.phases)
     {
-        flush(frame);
         // Every generator records its reads before any draw in this phase.
         // Therefore queue/encoder order freezes the accumulated image for
         // those reads; no full-image snapshot copy is necessary. Source
         // output textures are separate from this input and cannot mutate it.
-        let snapshot = RenderSnapshot {
-            color: color_region,
-        };
+        let snapshot = RenderSnapshot::new(color_region, target.logical_size)
+            .map_err(|e| PlainError::Invalid(e.to_string()))?;
         // Prepare all resources before drawing any object of this phase.
         for id in &preparation.meshes {
             resources.prepare_mesh(scene, *id, &mut frame.encoder, snapshot)?;
@@ -223,16 +269,35 @@ fn record_operations(
         for id in &preparation.masks {
             resources.prepare_mask(scene, *id, &mut frame.encoder, snapshot)?;
         }
+        let mut object_textures: Vec<Option<Image>> = if preparation.object_textures.is_empty() {
+            Vec::new()
+        } else {
+            std::iter::repeat_with(|| None)
+                .take(phase.objects.len())
+                .collect()
+        };
+        for &object_index in &preparation.object_textures {
+            let object = &phase.objects[object_index];
+            let object_to_clip = view_proj * object.transform;
+            let image = resources.prepare_object_texture(
+                scene,
+                object.texture,
+                object_to_clip,
+                &mut frame.encoder,
+                snapshot,
+            )?;
+            object_textures[object_index] = Some(image);
+        }
         for operation in operations {
             match *operation {
                 DrawOp::ClearMask { slot, scissor } => {
                     compositor.draw(
                         frame,
-                        mask_regions[slot],
+                        &mask_targets[slot],
                         &compositor.clear_pipeline,
                         &compositor.quad,
                         (&compositor.white).into(),
-                        &compositor.white.view,
+                        None,
                         Params {
                             transform: full,
                             viewport: target.logical_size,
@@ -250,15 +315,13 @@ fn record_operations(
                     scissor,
                 } => {
                     let node = &scene.pixel_masks[index];
-                    let parent_view =
-                        parent.map_or(&compositor.white.view, |slot| &s.masks[slot].view);
                     compositor.draw(
                         frame,
-                        mask_regions[slot],
+                        &mask_targets[slot],
                         &compositor.mask_pipeline,
                         &resources.meshes[&node.mesh].value,
                         (&resources.masks[&node.texture].value).into(),
-                        parent_view,
+                        parent.map(|slot| &s.masks[slot]),
                         Params {
                             transform: node.transform,
                             viewport: target.logical_size,
@@ -280,15 +343,23 @@ fn record_operations(
                     let local_mask = local_mask.map(|index| {
                         ImageRef::from(&resources.masks[&scene.pixel_masks[index].texture].value)
                     });
-                    let coverage =
-                        screen_mask.map_or(&compositor.white.view, |slot| &s.masks[slot].view);
+                    let image_ref: ImageRef<'_> = object_textures
+                        .get(index)
+                        .and_then(Option::as_ref)
+                        .unwrap_or_else(|| &resources.textures[&object.texture].value)
+                        .into();
+                    let pipeline = if screen_mask.is_some() {
+                        &compositor.masked_color_pipeline
+                    } else {
+                        &compositor.color_pipeline
+                    };
                     compositor.draw(
                         frame,
-                        color_region,
-                        &compositor.color_pipeline,
+                        &color_target,
+                        pipeline,
                         &resources.meshes[&object.mesh].value,
-                        (&resources.textures[&object.texture].value).into(),
-                        coverage,
+                        image_ref,
+                        screen_mask.map(|slot| &s.masks[slot]),
                         Params {
                             transform: object.transform,
                             viewport: target.logical_size,
@@ -303,6 +374,13 @@ fn record_operations(
                 }
             }
         }
+        // Every mask operation precedes its object, so a nonempty phase ends in
+        // a color pass. Resolve it for the next reader, keeping the individual
+        // color samples for subsequent drawing. Empty phases have nothing to flush.
+        flush_resolving(frame, resolve);
+        for image in object_textures.into_iter().flatten() {
+            resources.return_transient_texture(image);
+        }
     }
     let format = target.region.view_format();
     let output = compositor
@@ -316,20 +394,20 @@ fn record_operations(
                 format,
                 "color",
                 None,
+                1,
             )
         })
         .clone();
     // The cleared accumulation image defines every pixel, even for an empty
     // scene. Replace exactly the destination region and Load the attachment to
     // preserve its other pixels; an attachment-wide clear would destroy them.
-    flush(frame);
     compositor.draw(
         frame,
-        target.region,
+        &PassTarget::from(target.region),
         &output,
         &compositor.quad,
-        (&s.color).into(),
-        &compositor.white.view,
+        color_region.into(),
+        None,
         Params {
             transform: full,
             viewport: target.logical_size,
@@ -343,4 +421,25 @@ fn record_operations(
     stats.draw_batches = frame.batches;
     stats.bind_groups = frame.storage.bind_groups_created;
     Ok(())
+}
+
+fn scene_to_clip(logical_size: [f32; 2]) -> Matrix4<f32> {
+    Matrix4::new(
+        2.0 / logical_size[0],
+        0.0,
+        0.0,
+        -1.0,
+        0.0,
+        -2.0 / logical_size[1],
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+    )
 }

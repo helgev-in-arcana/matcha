@@ -1,0 +1,289 @@
+//! Node identity, placement, phase, and cache invariants.
+
+use std::any::TypeId;
+
+use nalgebra::Matrix4;
+
+use super::caches::{CompactDraw, NodeCaches};
+use super::mount::AnyWidget;
+use crate::arena::Id as NodeId;
+use crate::env::{PositionBits, ReadDeps};
+use crate::layer::DetachedLayer;
+use crate::metrics::{Bounds, Position};
+use crate::provide::ProvidedValue;
+use crate::widget::MouseRay;
+use crate::widget::draw::Draw;
+use crate::widget::lifecycle::{PollInfo, Dirty, WidgetPhase};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NodeKind {
+    Widget,
+    Window,
+    Layer(DetachedLayer),
+}
+
+/// Identity of a node among its siblings, used to match a new view against the old children.
+///
+/// - `Key`: the view returned an explicit key. Matched by key alone, regardless of type; if the
+///   type changed, the slot is rebuilt with an incremented generation (a new `NodeId`) and keeps
+///   the candidates for its own children.
+/// - `Type`: no explicit key. Matched by type, in order of appearance among same-typed siblings.
+///
+/// The two variants never collide, so keyed and unkeyed siblings are matched independently.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum UiKey {
+    Key(u64),
+    Type(TypeId),
+}
+
+#[derive(Clone, Copy)]
+pub struct Placement {
+    position: Position,
+    // Parent-local -> child-local. None means the relative affine is singular.
+    affine_inverse: Option<Matrix4<f32>>,
+}
+
+impl Placement {
+    pub fn new(position: Position, previous: Option<Self>) -> Self {
+        let affine_inverse = match previous {
+            Some(old) if old.position.affine == position.affine => old.affine_inverse,
+            _ => position.affine.try_inverse(),
+        };
+        Self {
+            position,
+            affine_inverse,
+        }
+    }
+
+    pub fn bounds(self) -> Bounds {
+        self.position.bounds
+    }
+
+    pub fn affine(self) -> Matrix4<f32> {
+        self.position.affine
+    }
+
+    pub fn local_ray(&self, ray: MouseRay) -> Option<MouseRay> {
+        ray.transformed(self.affine_inverse()?)
+    }
+
+    pub fn affine_inverse(&self) -> Option<&Matrix4<f32>> {
+        self.affine_inverse.as_ref()
+    }
+}
+
+pub struct UiNode {
+    // identity
+    label: Option<String>,
+    key: UiKey,
+
+    // tree
+    parent: Option<NodeId>,
+    kind: NodeKind,
+    phase: WidgetPhase,
+    active_children_changed: bool,
+
+    // Current placement assigned by the parent, independent of layout cache validity.
+    placement: Option<Placement>,
+
+    caches: NodeCaches,
+
+    // Taken during recursive callbacks to borrow the child links independently of the arena.
+    body: Option<Box<dyn AnyWidget>>,
+}
+
+impl UiNode {
+    pub fn new(
+        label: Option<String>,
+        key: UiKey,
+        parent: Option<NodeId>,
+        kind: NodeKind,
+        phase: WidgetPhase,
+        body: Box<dyn AnyWidget>,
+    ) -> Self {
+        Self {
+            label,
+            key,
+            parent,
+            kind,
+            phase,
+            active_children_changed: false,
+            placement: None,
+            caches: NodeCaches::default(),
+            body: Some(body),
+        }
+    }
+
+    pub fn key(&self) -> UiKey {
+        self.key
+    }
+
+    pub fn parent(&self) -> Option<NodeId> {
+        self.parent
+    }
+
+    pub fn reparent(&mut self, parent: NodeId) {
+        self.parent = Some(parent);
+    }
+
+    pub fn is_window(&self) -> bool {
+        self.kind == NodeKind::Window
+    }
+
+    pub fn detached_layer(&self) -> Option<DetachedLayer> {
+        match self.kind {
+            NodeKind::Layer(layer) => Some(layer),
+            NodeKind::Widget | NodeKind::Window => None,
+        }
+    }
+
+    pub fn is_detached_layer(&self) -> bool {
+        matches!(self.kind, NodeKind::Layer(_))
+    }
+
+    /// Whether this node participates in its logical parent's `MeasureChildren` / `Children`.
+    pub fn participates_in_parent_layout(&self) -> bool {
+        self.is_participating() && !self.is_detached_layer()
+    }
+
+    #[cfg(test)]
+    pub fn phase(&self) -> WidgetPhase {
+        self.phase
+    }
+
+    pub fn is_participating(&self) -> bool {
+        self.phase.is_participating()
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.phase.accepts_input()
+    }
+
+    pub fn is_exiting(&self) -> bool {
+        self.phase == WidgetPhase::Exiting
+    }
+
+    pub fn set_identity(&mut self, label: Option<&str>, key: UiKey) {
+        if self.label.as_deref() != label {
+            self.label = label.map(str::to_owned);
+        }
+        self.key = key;
+    }
+
+    pub fn revive_if_needed(&mut self, can_poll: bool) {
+        // A Window -> ordinary host replacement may preserve its children's identities.
+        // Outside a poll driver there is no callback that could finish a pending entry.
+        if self.phase == WidgetPhase::Exiting || !can_poll {
+            self.phase = WidgetPhase::Active;
+        }
+    }
+
+    pub fn mark_exiting(&mut self) -> bool {
+        if self.phase == WidgetPhase::Exiting {
+            return false;
+        }
+        self.phase = WidgetPhase::Exiting;
+        true
+    }
+
+    pub fn enter(&mut self) -> bool {
+        if self.phase != WidgetPhase::PendingEnter {
+            return false;
+        }
+        self.phase = WidgetPhase::Active;
+        true
+    }
+
+    pub fn mark_active_children_changed(&mut self) {
+        self.active_children_changed = true;
+    }
+
+    pub fn take_poll_info(&mut self, membership_changed: bool) -> PollInfo {
+        PollInfo {
+            phase: self.phase,
+            active_children_changed: std::mem::take(&mut self.active_children_changed)
+                || membership_changed,
+        }
+    }
+
+    pub fn placement(&self) -> Option<Placement> {
+        self.placement
+    }
+
+    pub fn set_placement(&mut self, position: Position) {
+        if self
+            .placement
+            .is_none_or(|old| old.bounds() != position.bounds)
+        {
+            self.caches.invalidate(Dirty::RENDER);
+        }
+        self.placement = Some(Placement::new(position, self.placement));
+    }
+
+    pub fn current_placement(&self) -> Option<Placement> {
+        self.placement
+            .filter(|placement| self.caches.has_layout_for(placement.bounds()))
+    }
+
+    pub fn caches(&self) -> &NodeCaches {
+        &self.caches
+    }
+
+    pub fn caches_mut(&mut self) -> &mut NodeCaches {
+        &mut self.caches
+    }
+
+    pub fn provided_value(&self) -> Option<ProvidedValue> {
+        self.body.as_deref().and_then(AnyWidget::provided_value)
+    }
+
+    pub fn body(&self) -> &dyn AnyWidget {
+        self.body.as_deref().expect("live node has a mounted body")
+    }
+
+    pub fn body_mut(&mut self) -> &mut dyn AnyWidget {
+        self.body
+            .as_deref_mut()
+            .expect("live node has a mounted body")
+    }
+
+    pub fn take_body(&mut self) -> Box<dyn AnyWidget> {
+        self.body
+            .take()
+            .expect("body must be restored after callbacks")
+    }
+
+    pub fn restore_body(&mut self, body: Box<dyn AnyWidget>) {
+        debug_assert!(self.body.is_none());
+        self.body = Some(body);
+    }
+
+    pub fn cached_or_render<E>(
+        &mut self,
+        bounds: Bounds,
+        anchor_bits: Option<PositionBits>,
+        render: impl FnOnce(&dyn AnyWidget, Bounds) -> Result<(Draw, ReadDeps), E>,
+    ) -> Result<&CompactDraw, E> {
+        let body = self.body.as_deref().expect("live node has a mounted body");
+        self.caches
+            .cached_or_render(anchor_bits, || render(body, bounds))
+    }
+
+    #[cfg(test)]
+    pub fn label(&self) -> Option<&str> {
+        self.label.as_deref()
+    }
+
+    #[cfg(test)]
+    pub fn explicit_key(&self) -> Option<u64> {
+        match self.key {
+            UiKey::Key(key) => Some(key),
+            UiKey::Type(_) => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn has_key(&self, key: u64) -> bool {
+        self.key == UiKey::Key(key)
+    }
+}

@@ -1,0 +1,84 @@
+//! Standard styled UI controls built on `matcha-better-tree-widgets`.
+//!
+//! `control` provides ready-to-use interactive, structural, navigation, feedback, overlay,
+//! and data display controls—including [`Button`], [`ToggleButton`], [`Card`], [`Checkbox`],
+//! [`Switch`], [`RadioGroup`], [`SegmentedControl`], [`ListBox`], [`Select`], [`Slider`],
+//! [`RangeSlider`], [`NumberInput`], [`Field`], [`TextField`], [`SplitPane`], [`ScrollArea`],
+//! [`Scrollbar`], [`Separator`], [`Tabs`], [`Collapsible`], [`Accordion`], [`Meter`],
+//! [`Spinner`], [`Badge`], [`Alert`], [`Tooltip`], [`Popover`], [`Dialog`], [`Table`], and
+//! [`TreeView`]—themed consistently from a single [`ControlPalette`]
+//! (with built-in [`ControlPalette::dark`] and [`ControlPalette::light`] presets) and
+//! per-control `*Style` descriptors.
+//!
+//! # Layering & Dependencies
+//!
+//! `control` sits strictly **above** the lower widget layers with a **one-way dependency**
+//! on [`metrics`](crate::metrics), [`layout`](crate::layout), [`model`](crate::model), and
+//! [`function`](crate::function): none of those foundational modules ever import `control`.
+//! Each control keeps its retained `Widget` implementation private behind
+//! [`View::build`](matcha_better_tree::widget::View::build)
+//! and preserves single-source-of-truth state ownership (controlled values, shared
+//! [`ScrollState`](crate::function::ScrollState), or shared
+//! [`TextState`](crate::function::TextState)).
+
+mod accordion;
+mod alert;
+mod badge;
+mod button;
+mod card;
+mod checkbox;
+mod collapsible;
+mod dialog;
+mod field;
+mod list_box;
+mod meter;
+mod number_input;
+mod popover;
+mod radio_group;
+mod range_slider;
+mod scrollbar;
+mod segmented_control;
+mod select;
+mod separator;
+mod slider;
+mod spinner;
+mod split_pane;
+mod style;
+mod switch;
+mod table;
+mod tabs;
+mod text_field;
+mod toggle_button;
+mod tooltip;
+mod tree_view;
+
+pub use accordion::{Accordion, AccordionItem, AccordionStyle};
+pub use alert::{Alert, AlertStyle, AlertVariant};
+pub use badge::{Badge, BadgeStyle, BadgeVariant};
+pub use button::{Button, ButtonStyle, ButtonVariant};
+pub use card::{Card, CardStyle};
+pub use checkbox::{CheckState, Checkbox, CheckboxStyle};
+pub use collapsible::{Collapsible, CollapsibleStyle};
+pub use dialog::{Dialog, DialogStyle};
+pub use field::{Field, FieldStyle};
+pub use list_box::{ListBox, ListBoxItem, ListBoxStyle};
+pub use meter::{Meter, MeterStyle, MeterVariant};
+pub use number_input::{NumberInput, NumberInputStyle};
+pub use popover::{Popover, PopoverStyle};
+pub use radio_group::{RadioGroup, RadioGroupStyle, RadioOption};
+pub use range_slider::{RangeSlider, RangeSliderStyle};
+pub use scrollbar::{ScrollArea, Scrollbar, ScrollbarStyle};
+pub use segmented_control::{SegmentOption, SegmentedControl, SegmentedControlStyle};
+pub use select::{Select, SelectOption, SelectStyle};
+pub use separator::{Separator, SeparatorStyle};
+pub use slider::{Slider, SliderStyle};
+pub use spinner::{Spinner, SpinnerStyle};
+pub use split_pane::{SplitPane, SplitPaneStyle};
+pub use style::ControlPalette;
+pub use switch::{Switch, SwitchStyle};
+pub use table::{SortDirection, Table, TableColumn, TableRow, TableStyle};
+pub use tabs::{TabItem, Tabs, TabsStyle};
+pub use text_field::{TextField, TextFieldStyle};
+pub use toggle_button::{ToggleButton, ToggleButtonStyle};
+pub use tooltip::{Tooltip, TooltipStyle};
+pub use tree_view::{TreeNode, TreeView, TreeViewStyle};

@@ -13,7 +13,7 @@ struct Observed {
 
 fn color(value: wgpu::Color, seen: &Arc<Mutex<Observed>>) -> TextureSource {
     let seen = seen.clone();
-    let mut desc = TextureDescriptor::new([4, 4], wgpu::TextureFormat::Rgba8Unorm);
+    let mut desc = TextureDescriptor::fixed([4, 4], wgpu::TextureFormat::Rgba8Unorm);
     desc.usages = wgpu::TextureUsages::RENDER_ATTACHMENT;
     TextureSource::new(desc, move |mut c| {
         seen.lock()

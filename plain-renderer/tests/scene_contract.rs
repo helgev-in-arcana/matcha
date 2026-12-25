@@ -5,7 +5,7 @@
 //! the fixed contract. They document those boundaries; they do not make invalid
 //! GPU commands or stale content IDs supported renderer inputs.
 use gpu_utils::gpu::{Gpu, GpuDescriptor};
-use plain_renderer::{PlainRenderer, PlainTarget};
+use plain_renderer::{PlainRenderer, PlainRendererConfig, PlainTarget};
 use render_interface::*;
 use std::sync::{
     Arc, Mutex, MutexGuard,
@@ -13,6 +13,8 @@ use std::sync::{
 };
 #[path = "../examples/support/effects.rs"]
 mod effects;
+#[path = "scene_contract/msaa.rs"]
+mod msaa;
 #[path = "../examples/support/private_3d.rs"]
 mod private_3d;
 #[path = "../examples/support/sources.rs"]
@@ -48,7 +50,7 @@ fn color(scene: &mut Scene, rgba: [u8; 4]) -> TextureId {
     scene
         .resources
         .insert_texture(TextureSource::new(
-            TextureDescriptor::new([1, 1], wgpu::TextureFormat::Rgba8Unorm),
+            TextureDescriptor::fixed([1, 1], wgpu::TextureFormat::Rgba8Unorm),
             move |mut c| upload_texture(&mut c.gpu, &c.target, &rgba),
         ))
         .expect("fresh ID")
@@ -57,7 +59,7 @@ fn coverage(scene: &mut Scene, value: u8) -> MaskId {
     scene
         .resources
         .insert_mask(MaskSource::new(
-            TextureDescriptor::new([1, 1], wgpu::TextureFormat::R8Unorm),
+            TextureDescriptor::fixed([1, 1], wgpu::TextureFormat::R8Unorm),
             move |mut c| upload_texture(&mut c.gpu, &c.target, &[value]),
         ))
         .expect("fresh ID")
@@ -147,12 +149,30 @@ fn render(
 
 #[test]
 fn real_gpu_scene_contract() {
+    check_scene_contract(1);
+}
+
+#[test]
+fn multisampled_scene_contract() {
+    check_scene_contract(4);
+}
+
+fn check_scene_contract(sample_count: u32) {
     let _serial = gpu_test_lock();
     let gpu = futures::executor::block_on(Gpu::new(gpu_descriptor())).expect("real GPU required");
     eprintln!("Scene contract adapter: {:?}", gpu.adapter().get_info());
     let (device, queue) = gpu.context().expect("initialized GPU");
     let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
-    let mut renderer = PlainRenderer::new(&device, &queue);
+    let bind =
+        |sample_count| PlainRendererConfig { sample_count }.bind(gpu.adapter(), &device, &queue);
+    assert!(bind(3).is_err());
+    assert!(
+        bind(8).is_err(),
+        "native sample counts require a feature enabled on the device"
+    );
+    let mut renderer = bind(sample_count)
+        .expect("portable sample count")
+        .create_renderer();
     let target = output(&device);
     let mut scene = Scene::default();
     let quad = scene
@@ -257,31 +277,34 @@ fn real_gpu_scene_contract() {
         pixels(&device, &queue, &target),
         "mask mesh silhouette equals drawable mesh silhouette"
     );
+    // Coincident binary clips cover exactly the original samples, even at a diagonal.
+    scene.pixel_masks.push(PixelMask {
+        parent: Some(PixelMaskIndex(0)),
+        ..scene.pixel_masks[0].clone()
+    });
+    scene.phases[0].objects[0] = Object {
+        mask: Some(PixelMaskIndex(1)),
+        ..Object::new(triangle, red, rect(0., 0., 64., 64.))
+    };
+    render(&mut renderer, &scene, &target, [64., 64.]);
+    assert_eq!(triangle_pixels, pixels(&device, &queue, &target));
 
     // CPU generator counts, pool-only definitions, phase snapshot and first-use.
     let calls = Arc::new(AtomicUsize::new(0));
     let count = calls.clone();
+    let mut copy_desc = TextureDescriptor::fixed([64, 64], wgpu::TextureFormat::Rgba16Float);
+    copy_desc.usages = wgpu::TextureUsages::RENDER_ATTACHMENT;
     let copy = scene
         .resources
-        .insert_texture(TextureSource::new(
-            TextureDescriptor::new([64, 64], wgpu::TextureFormat::Rgba16Float),
-            move |c| {
-                count.fetch_add(1, Ordering::SeqCst);
-                c.gpu.snapshot.color.copy_to(
-                    c.gpu.encoder,
-                    &c.target.region,
-                    [0, 0],
-                    [0, 0],
-                    c.target.desc.size,
-                )?;
-                Ok(())
-            },
-        ))
+        .insert_texture(TextureSource::new(copy_desc, move |mut c| {
+            count.fetch_add(1, Ordering::SeqCst);
+            sources::copy_snapshot(&mut c.gpu, &c.target)
+        }))
         .expect("fresh snapshot copy");
     let unused = scene
         .resources
         .insert_texture(TextureSource::new(
-            TextureDescriptor::new([1, 1], wgpu::TextureFormat::Rgba8Unorm),
+            TextureDescriptor::fixed([1, 1], wgpu::TextureFormat::Rgba8Unorm),
             |_| panic!("unused pool entry must never generate"),
         ))
         .expect("fresh unused source");
@@ -344,7 +367,7 @@ fn real_gpu_scene_contract() {
     let fail = failing
         .resources
         .insert_texture(TextureSource::new(
-            TextureDescriptor::new([1, 1], wgpu::TextureFormat::Rgba8Unorm),
+            TextureDescriptor::fixed([1, 1], wgpu::TextureFormat::Rgba8Unorm),
             move |mut c| {
                 if a.fetch_add(1, Ordering::SeqCst) == 0 {
                     return Err("intentional callback failure".into());
@@ -560,7 +583,7 @@ fn real_gpu_scene_contract() {
         .resources
         .insert_mesh(sources::unit_quad())
         .expect("quad");
-    let mut desc = TextureDescriptor::new([4, 4], wgpu::TextureFormat::Rgba8Unorm);
+    let mut desc = TextureDescriptor::fixed([4, 4], wgpu::TextureFormat::Rgba8Unorm);
     desc.usages = wgpu::TextureUsages::RENDER_ATTACHMENT;
     let generated = initial_scene
         .resources
@@ -674,7 +697,7 @@ fn atlas_pages_relocation_reuse_and_regeneration_preserve_content_ids() {
         let texture = scene
             .resources
             .insert_texture(TextureSource::new(
-                TextureDescriptor::new(size, wgpu::TextureFormat::Rgba8Unorm),
+                TextureDescriptor::fixed(size, wgpu::TextureFormat::Rgba8Unorm),
                 move |mut c| {
                     count.fetch_add(1, Ordering::SeqCst);
                     let mut bytes = Vec::new();
@@ -700,28 +723,20 @@ fn atlas_pages_relocation_reuse_and_regeneration_preserve_content_ids() {
     scene
         .resources
         .insert_texture(TextureSource::new(
-            TextureDescriptor::new([8, 8], wgpu::TextureFormat::Rgba8Unorm),
+            TextureDescriptor::fixed([8, 8], wgpu::TextureFormat::Rgba8Unorm),
             |_| panic!("pool-only source must remain lazy"),
         ))
         .expect("unused candidate");
     let snapshot_calls = Arc::new(AtomicUsize::new(0));
     let calls = snapshot_calls.clone();
+    let mut copy_desc = TextureDescriptor::fixed([64, 64], wgpu::TextureFormat::Rgba16Float);
+    copy_desc.usages = wgpu::TextureUsages::RENDER_ATTACHMENT;
     let copy = scene
         .resources
-        .insert_texture(TextureSource::new(
-            TextureDescriptor::new([64, 64], wgpu::TextureFormat::Rgba16Float),
-            move |c| {
-                calls.fetch_add(1, Ordering::SeqCst);
-                c.gpu.snapshot.color.copy_to(
-                    c.gpu.encoder,
-                    &c.target.region,
-                    [0, 0],
-                    [0, 0],
-                    c.target.desc.size,
-                )?;
-                Ok(())
-            },
-        ))
+        .insert_texture(TextureSource::new(copy_desc, move |mut c| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            sources::copy_snapshot(&mut c.gpu, &c.target)
+        }))
         .expect("snapshot source");
     let quad = scene.phases[0].objects[0].mesh;
     scene.phases.push(Phase {
@@ -779,7 +794,7 @@ fn atlas_pages_relocation_reuse_and_regeneration_preserve_content_ids() {
         let texture = scene
             .resources
             .insert_texture(TextureSource::new(
-                TextureDescriptor::new([4, 3], wgpu::TextureFormat::Rgba8Unorm),
+                TextureDescriptor::fixed([4, 3], wgpu::TextureFormat::Rgba8Unorm),
                 move |mut c| upload_texture(&mut c.gpu, &c.target, &rgba.repeat(12)),
             ))
             .expect("fresh refill");
@@ -826,19 +841,11 @@ fn diagnostic_snapshot_content_identity_must_be_updated_by_the_caller() {
     let red = color(&mut scene, [255, 0, 0, 255]);
     let blue = color(&mut scene, [0, 0, 255, 255]);
     let copy = || {
-        TextureSource::new(
-            TextureDescriptor::new([64, 64], wgpu::TextureFormat::Rgba16Float),
-            |c| {
-                c.gpu.snapshot.color.copy_to(
-                    c.gpu.encoder,
-                    &c.target.region,
-                    [0, 0],
-                    [0, 0],
-                    c.target.desc.size,
-                )?;
-                Ok(())
-            },
-        )
+        let mut copy_desc = TextureDescriptor::fixed([64, 64], wgpu::TextureFormat::Rgba16Float);
+        copy_desc.usages = wgpu::TextureUsages::RENDER_ATTACHMENT;
+        TextureSource::new(copy_desc, |mut c| {
+            sources::copy_snapshot(&mut c.gpu, &c.target)
+        })
     };
     let texture = scene
         .resources
@@ -948,12 +955,12 @@ fn diagnostic_gpu_validation_is_distinct_from_prepare_result() {
     let texture = scene
         .resources
         .insert_texture(TextureSource::new(
-            TextureDescriptor::new([64, 64], wgpu::TextureFormat::Rgba8Unorm),
+            TextureDescriptor::fixed([64, 64], wgpu::TextureFormat::Rgba8Unorm),
             |c| {
                 // Invalid format conversion via Copy (RGBA16Float -> RGBA8Unorm).
                 // A valid conversion must use Render/Compute, not this copy command.
                 c.gpu.encoder.copy_texture_to_texture(
-                    c.gpu.snapshot.color.texture().as_image_copy(),
+                    c.gpu.snapshot.view().texture().as_image_copy(),
                     c.target.region.texture().as_image_copy(),
                     c.target.region.texture().size(),
                 );
@@ -1169,7 +1176,7 @@ fn diagnostic_pixel_art_needs_extra_geometry_with_the_fixed_linear_sampler() {
     let texture = scene
         .resources
         .insert_texture(TextureSource::new(
-            TextureDescriptor::new([2, 1], wgpu::TextureFormat::Rgba8Unorm),
+            TextureDescriptor::fixed([2, 1], wgpu::TextureFormat::Rgba8Unorm),
             |mut c| upload_texture(&mut c.gpu, &c.target, &[255, 0, 0, 255, 0, 0, 255, 255]),
         ))
         .expect("two texels");
@@ -1236,4 +1243,190 @@ fn diagnostic_pixel_art_needs_extra_geometry_with_the_fixed_linear_sampler() {
     eprintln!(
         "Design diagnostic: pixel art is expressible with texel geometry, but efficient nearest-vs-linear sampling needs an explicit drawing-semantic decision."
     );
+}
+
+#[test]
+fn per_object_backdrop_texture_samples_snapshot_via_object_to_clip_even_when_shared() {
+    use wgpu::util::DeviceExt;
+
+    #[repr(C)]
+    #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+    struct Uniforms {
+        object_to_clip: [[f32; 4]; 4],
+        ndc_to_uv: [f32; 4],
+        uv_clamp: [f32; 4],
+    }
+
+    let _serial = gpu_test_lock();
+    let gpu = futures::executor::block_on(Gpu::new(gpu_descriptor())).expect("real GPU");
+    let (device, queue) = gpu.context().expect("GPU");
+    let mut backend = PlainRenderer::new(&device, &queue);
+    let target = output(&device);
+
+    let mut desc = TextureDescriptor::scalable([24.0, 48.0], wgpu::TextureFormat::Rgba8Unorm);
+    desc.usages = wgpu::TextureUsages::RENDER_ATTACHMENT;
+    let backdrop = TextureSource::per_object(desc, |mut c| {
+        let uniforms = Uniforms {
+            object_to_clip: c.object_to_clip.into(),
+            ndc_to_uv: c.gpu.snapshot.ndc_to_uv_scale_bias(),
+            uv_clamp: c.gpu.snapshot.uv_clamp(),
+        };
+        let shader = c
+            .gpu
+            .device
+            .create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("per-object backdrop"),
+                source: wgpu::ShaderSource::Wgsl(
+                    r#"
+struct Uniforms {
+    object_to_clip: mat4x4<f32>,
+    ndc_to_uv: vec4<f32>,
+    uv_clamp: vec4<f32>,
+};
+@group(0) @binding(0) var<uniform> u: Uniforms;
+@group(0) @binding(1) var snap: texture_2d<f32>;
+@group(0) @binding(2) var samp: sampler;
+struct VsOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+@vertex fn vs(@builtin(vertex_index) i: u32) -> VsOut {
+    let p = array<vec2<f32>, 3>(vec2(-1.0, -1.0), vec2(3.0, -1.0), vec2(-1.0, 3.0));
+    let pos = p[i];
+    let uv = vec2(pos.x * 0.5 + 0.5, 0.5 - pos.y * 0.5);
+    return VsOut(vec4(pos, 0.0, 1.0), uv);
+}
+@fragment fn fs(in: VsOut) -> @location(0) vec4<f32> {
+    let clip = u.object_to_clip * vec4(in.uv, 0.0, 1.0);
+    let ndc = clip.xy / clip.w;
+    let snap_uv = clamp(ndc * u.ndc_to_uv.xy + u.ndc_to_uv.zw, u.uv_clamp.xy, u.uv_clamp.zw);
+    let s = textureSample(snap, samp, snap_uv);
+    return vec4(1.0 - s.rgb, 1.0);
+}
+"#
+                    .into(),
+                ),
+            });
+        let pipeline = c
+            .gpu
+            .device
+            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("per-object backdrop"),
+                layout: None,
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: c.target.region.view_format(),
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                multiview_mask: None,
+                cache: None,
+            });
+        let buffer = c
+            .gpu
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("per-object backdrop uniforms"),
+                contents: bytemuck::bytes_of(&uniforms),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+        let sampler = c.gpu.device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("per-object backdrop sampler"),
+            mag_filter: wgpu::FilterMode::Nearest,
+            min_filter: wgpu::FilterMode::Nearest,
+            ..Default::default()
+        });
+        let group = c.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("per-object backdrop"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(c.gpu.snapshot.view()),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&sampler),
+                },
+            ],
+        });
+        let mut pass = c.target.region.begin_render_pass(
+            &mut c.gpu,
+            RegionRenderPassDescriptor {
+                load: wgpu::LoadOp::Load,
+                store: wgpu::StoreOp::Store,
+                ..Default::default()
+            },
+        )?;
+        pass.set_pipeline(&pipeline);
+        pass.set_bind_group(0, &group, &[]);
+        pass.draw(0..3, 0..1);
+        Ok(())
+    });
+
+    let mut scene = Scene::default();
+    let quad = scene
+        .resources
+        .insert_mesh(sources::unit_quad())
+        .expect("quad");
+    let red = color(&mut scene, [255, 0, 0, 255]);
+    let blue = color(&mut scene, [0, 0, 255, 255]);
+    let backdrop_id = scene
+        .resources
+        .insert_texture(backdrop)
+        .expect("per-object backdrop");
+
+    scene.phases = vec![
+        Phase {
+            objects: vec![
+                Object::new(quad, red, rect(0.0, 0.0, 32.0, 64.0)),
+                Object::new(quad, blue, rect(32.0, 0.0, 32.0, 64.0)),
+            ],
+        },
+        Phase {
+            objects: vec![
+                Object::new(quad, backdrop_id, rect(4.0, 8.0, 24.0, 48.0)),
+                Object::new(quad, backdrop_id, rect(36.0, 8.0, 24.0, 48.0)),
+            ],
+        },
+    ];
+
+    let assert_pixels = |bytes: &[u8]| {
+        close(pixel(bytes, 16, 32), [0, 255, 255, 255]);
+        close(pixel(bytes, 48, 32), [255, 255, 0, 255]);
+        close(pixel(bytes, 2, 2), [255, 0, 0, 255]);
+        close(pixel(bytes, 62, 2), [0, 0, 255, 255]);
+    };
+
+    render(&mut backend, &scene, &target, [64.0, 64.0]);
+    let cache_after_first = backend.stats().cache_bytes;
+    assert_pixels(&pixels(&device, &queue, &target));
+
+    render(&mut backend, &scene, &target, [64.0, 64.0]);
+    let frame2_stats = backend.stats();
+    assert_eq!(frame2_stats.cache_bytes, cache_after_first);
+    assert!(frame2_stats.scratch_reuses >= 2);
+    assert_eq!(frame2_stats.output_texture_allocations, 0);
+    assert_pixels(&pixels(&device, &queue, &target));
+
+    backend.set_placement_mode(plain_renderer::PlacementMode::Dedicated);
+    render(&mut backend, &scene, &target, [64.0, 64.0]);
+    assert_pixels(&pixels(&device, &queue, &target));
 }

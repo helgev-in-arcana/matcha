@@ -1,0 +1,441 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use render_interface::{
+    MaskDescriptor, MaskSource, MeshDescriptor, MeshSource, PixelMaskIndex, PrepareOutputLayout,
+    TextureDescriptor, TextureSource,
+};
+
+use super::*;
+
+#[derive(Clone)]
+struct RenderTestView {
+    key: u64,
+    draw: Draw,
+    children: Vec<(RenderTestView, Matrix4<f32>)>,
+    render_calls: Arc<AtomicUsize>,
+}
+
+impl RenderTestView {
+    fn new(key: u64, draw: Draw) -> Self {
+        Self {
+            key,
+            draw,
+            children: Vec::new(),
+            render_calls: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+
+    fn with_child(mut self, child: RenderTestView, affine: Matrix4<f32>) -> Self {
+        self.children.push((child, affine));
+        self
+    }
+}
+
+struct RenderTestWidget {
+    draw: Draw,
+    render_calls: Arc<AtomicUsize>,
+}
+
+impl View for RenderTestView {
+    type ChildData = Matrix4<f32>;
+
+    fn key(&self) -> Option<u64> {
+        Some(self.key)
+    }
+
+    fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
+        RenderTestWidget {
+            draw: self.draw.clone(),
+            render_calls: Arc::clone(&self.render_calls),
+        }
+    }
+}
+
+impl Widget for RenderTestWidget {
+    type V = RenderTestView;
+
+    fn children<'a>(&'a self, view: &'a Self::V, ctx: &mut DeclContext<'a, Matrix4<f32>>) {
+        for (child, affine) in &view.children {
+            ctx.child_with(child, *affine);
+        }
+    }
+
+    fn update(&mut self, view: &Self::V, _: &mut Context) -> Dirty {
+        self.draw = view.draw.clone();
+        Dirty::RENDER
+    }
+
+    fn measure(
+        &self,
+        _: Constraints,
+        mut children: MeasureChildren<'_, Matrix4<f32>>,
+        ctx: &mut Context,
+    ) -> Measured {
+        children.for_each(|_, mut child| {
+            child.measure(Constraints::default(), ctx);
+        });
+        Measured::exact(bounds())
+    }
+
+    fn layout(
+        &mut self,
+        _: Bounds,
+        mut children: Children<'_, Matrix4<f32>>,
+        ctx: &mut Context,
+    ) -> LayoutEffect {
+        children.for_each(|affine, mut child| {
+            child.layout(position(*affine), ctx);
+        });
+        LayoutEffect::Unchanged
+    }
+
+    fn render(&self, _: Bounds, _: &mut Context) -> Draw {
+        self.render_calls.fetch_add(1, Ordering::Relaxed);
+        self.draw.clone()
+    }
+}
+
+fn laid_out_ui(view: &RenderTestView, env: FrameEnv) -> StandaloneUi {
+    let mut ui = StandaloneUi::new();
+    ui.update(view, env);
+    ui.layout(bounds(), env);
+    ui
+}
+
+fn dummy_mesh() -> MeshSource {
+    MeshSource::new(MeshDescriptor::triangles(3, 0), |_| Ok(()))
+}
+
+fn dummy_texture() -> TextureSource {
+    TextureSource::new(
+        TextureDescriptor::fixed([1, 1], wgpu::TextureFormat::Rgba8Unorm),
+        |_| Ok(()),
+    )
+}
+
+fn dummy_mask() -> MaskSource {
+    MaskSource::new(
+        MaskDescriptor::fixed([4, 4], wgpu::TextureFormat::R8Unorm),
+        |_| Ok(()),
+    )
+}
+
+fn make_color(
+    mesh: MeshSource,
+    texture: TextureSource,
+    mask: Option<Mask>,
+    opacity: f32,
+    reads_backdrop: bool,
+) -> Paint {
+    Paint {
+        mesh,
+        texture,
+        transform: Matrix4::identity(),
+        opacity,
+        mask,
+        reads_backdrop,
+    }
+}
+
+#[test]
+fn per_color_masks_compose_under_draw_mask_without_leaking_to_siblings_or_children() {
+    let mesh = dummy_mesh();
+    let texture = dummy_texture();
+
+    let parent_subtree_mask = Mask {
+        mesh: mesh.clone(),
+        mask: dummy_mask(),
+        transform: translation(1.0, 0.0, 0.0),
+    };
+    let parent_color_mask = Mask {
+        mesh: mesh.clone(),
+        mask: dummy_mask(),
+        transform: translation(2.0, 0.0, 0.0),
+    };
+    let child_color_mask = Mask {
+        mesh: mesh.clone(),
+        mask: dummy_mask(),
+        transform: translation(3.0, 4.0, 0.0),
+    };
+
+    let parent_draw = Draw {
+        color: vec![
+            make_color(
+                mesh.clone(),
+                texture.clone(),
+                Some(parent_color_mask),
+                0.1,
+                false,
+            ),
+            make_color(mesh.clone(), texture.clone(), None, 0.2, false),
+        ]
+        .into(),
+        mask: Some(parent_subtree_mask),
+    };
+    let child_draw = Draw {
+        color: vec![
+            make_color(
+                mesh.clone(),
+                texture.clone(),
+                Some(child_color_mask),
+                0.3,
+                false,
+            ),
+            make_color(mesh, texture, None, 0.4, false),
+        ]
+        .into(),
+        mask: None,
+    };
+
+    let child_affine = translation(10.0, 20.0, 0.0);
+    let view = RenderTestView::new(1, parent_draw)
+        .with_child(RenderTestView::new(2, child_draw), child_affine);
+
+    let env = FrameEnv::default();
+    let mut ui = laid_out_ui(&view, env);
+    let scene = ui.render(env).unwrap();
+
+    // Expected pixel_masks order:
+    // [0] parent Draw::mask (parent: None)
+    // [1] parent color[0].mask (parent: Some(0))
+    // [2] child color[0].mask (parent: Some(0))
+    assert_eq!(scene.pixel_masks.len(), 3);
+    assert_eq!(scene.pixel_masks[0].parent, None);
+    assert_eq!(scene.pixel_masks[0].transform, translation(1.0, 0.0, 0.0));
+    assert_eq!(scene.pixel_masks[1].parent, Some(PixelMaskIndex(0)));
+    assert_eq!(scene.pixel_masks[1].transform, translation(2.0, 0.0, 0.0));
+    assert_eq!(scene.pixel_masks[2].parent, Some(PixelMaskIndex(0)));
+    assert_eq!(
+        scene.pixel_masks[2].transform,
+        child_affine * translation(3.0, 4.0, 0.0)
+    );
+
+    let objects = &scene.phases[0].objects;
+    assert_eq!(objects.len(), 4);
+    assert_eq!(objects[0].mask, Some(PixelMaskIndex(1)));
+    assert_eq!(objects[1].mask, Some(PixelMaskIndex(0)));
+    assert_eq!(objects[2].mask, Some(PixelMaskIndex(2)));
+    assert_eq!(objects[3].mask, Some(PixelMaskIndex(0)));
+}
+
+#[test]
+fn shared_mask_source_across_colors_reuses_managed_mask_id_in_scene() {
+    let mesh = dummy_mesh();
+    let texture = dummy_texture();
+    let shared_mask = dummy_mask();
+
+    let draw = Draw {
+        color: vec![
+            make_color(
+                mesh.clone(),
+                texture.clone(),
+                Some(Mask {
+                    mesh: mesh.clone(),
+                    mask: shared_mask.clone(),
+                    transform: translation(5.0, 0.0, 0.0),
+                }),
+                0.5,
+                false,
+            ),
+            make_color(
+                mesh.clone(),
+                texture,
+                Some(Mask {
+                    mesh,
+                    mask: shared_mask.clone(),
+                    transform: translation(12.0, 8.0, 0.0),
+                }),
+                0.75,
+                false,
+            ),
+        ]
+        .into(),
+        mask: None,
+    };
+
+    let view = RenderTestView::new(1, draw);
+    let env = FrameEnv::default();
+    let mut ui = laid_out_ui(&view, env);
+    let scene = ui.render(env).unwrap();
+
+    assert_eq!(scene.pixel_masks.len(), 2);
+    assert_ne!(scene.pixel_masks[0].texture, shared_mask.id());
+    assert_eq!(scene.pixel_masks[0].texture, scene.pixel_masks[1].texture);
+    assert_eq!(scene.pixel_masks[0].transform, translation(5.0, 0.0, 0.0));
+    assert_eq!(scene.pixel_masks[1].transform, translation(12.0, 8.0, 0.0));
+    assert_eq!(scene.phases[0].objects[0].mask, Some(PixelMaskIndex(0)));
+    assert_eq!(scene.phases[0].objects[1].mask, Some(PixelMaskIndex(1)));
+}
+
+#[test]
+fn reads_backdrop_splits_phases_mid_widget_and_reuses_empty_leading_phase() {
+    let mesh = dummy_mesh();
+    let texture = dummy_texture();
+    let env = FrameEnv::default();
+
+    // Leading backdrop color reuses empty phase 0 instead of leaving an empty leading phase.
+    let leading_view = RenderTestView::new(
+        1,
+        Draw {
+            color: vec![
+                make_color(mesh.clone(), texture.clone(), None, 0.1, true),
+                make_color(mesh.clone(), texture.clone(), None, 0.2, false),
+            ]
+            .into(),
+            mask: None,
+        },
+    );
+    let mut leading_ui = laid_out_ui(&leading_view, env);
+    let leading_scene = leading_ui.render(env).unwrap();
+    let leading_phases: Vec<Vec<f32>> = leading_scene
+        .phases
+        .iter()
+        .map(|p| p.objects.iter().map(|o| o.opacity).collect())
+        .collect();
+    assert_eq!(leading_phases, vec![vec![0.1, 0.2]]);
+
+    // Mid-widget [pure, backdrop, pure, backdrop] yields 3 phases: [pure], [backdrop, pure], [backdrop].
+    let mid_view = RenderTestView::new(
+        2,
+        Draw {
+            color: vec![
+                make_color(mesh.clone(), texture.clone(), None, 0.1, false),
+                make_color(mesh.clone(), texture.clone(), None, 0.2, true),
+                make_color(mesh.clone(), texture.clone(), None, 0.3, false),
+                make_color(mesh, texture, None, 0.4, true),
+            ]
+            .into(),
+            mask: None,
+        },
+    );
+    let mut mid_ui = laid_out_ui(&mid_view, env);
+    let mid_scene = mid_ui.render(env).unwrap();
+    let mid_phases: Vec<Vec<f32>> = mid_scene
+        .phases
+        .iter()
+        .map(|p| p.objects.iter().map(|o| o.opacity).collect())
+        .collect();
+    assert_eq!(mid_phases, vec![vec![0.1], vec![0.2, 0.3], vec![0.4]]);
+}
+
+#[test]
+fn reads_backdrop_refreshes_texture_id_per_scene_while_keeping_draw_and_child_caches() {
+    let mesh = dummy_mesh();
+    let pure_tex = dummy_texture();
+    let backdrop_desc = TextureDescriptor::scalable([32.0, 24.0], wgpu::TextureFormat::Rgba8Unorm);
+    let backdrop_tex = TextureSource::new(backdrop_desc, |_| Ok(()))
+        .with_output_layout(PrepareOutputLayout::AnyRegion);
+    let backdrop_mask = dummy_mask();
+    let child_tex = dummy_texture();
+
+    let parent_draw = Draw {
+        color: vec![
+            make_color(mesh.clone(), pure_tex, None, 1.0, false),
+            make_color(
+                mesh.clone(),
+                backdrop_tex,
+                Some(Mask {
+                    mesh: mesh.clone(),
+                    mask: backdrop_mask,
+                    transform: Matrix4::identity(),
+                }),
+                0.8,
+                true,
+            ),
+        ]
+        .into(),
+        mask: None,
+    };
+    let child_draw = Draw {
+        color: vec![make_color(mesh, child_tex, None, 0.5, false)].into(),
+        mask: None,
+    };
+
+    let child_view = RenderTestView::new(2, child_draw);
+    let child_calls = Arc::clone(&child_view.render_calls);
+    let parent_view =
+        RenderTestView::new(1, parent_draw).with_child(child_view, Matrix4::identity());
+    let parent_calls = Arc::clone(&parent_view.render_calls);
+
+    let env = FrameEnv::default();
+    let mut ui = laid_out_ui(&parent_view, env);
+
+    let scene1 = ui.render(env).unwrap();
+    let scene2 = ui.render(env).unwrap();
+
+    // Cached Draw is retained across repeated renders on both parent and pure child.
+    assert_eq!(parent_calls.load(Ordering::Relaxed), 1);
+    assert_eq!(child_calls.load(Ordering::Relaxed), 1);
+
+    // Phases: [parent pure], [parent backdrop, child pure] — pure child stays in phase 1.
+    assert_eq!(scene1.phases.len(), 2);
+    assert_eq!(scene2.phases.len(), 2);
+    assert_eq!(scene1.phases[0].objects.len(), 1);
+    assert_eq!(scene1.phases[1].objects.len(), 2);
+    assert_eq!(scene2.phases[0].objects.len(), 1);
+    assert_eq!(scene2.phases[1].objects.len(), 2);
+
+    let p1_pure = &scene1.phases[0].objects[0];
+    let p2_pure = &scene2.phases[0].objects[0];
+    assert_eq!(p1_pure.mesh, p2_pure.mesh);
+    assert_eq!(p1_pure.texture, p2_pure.texture);
+
+    let p1_bd = &scene1.phases[1].objects[0];
+    let p2_bd = &scene2.phases[1].objects[0];
+    assert_eq!(p1_bd.mesh, p2_bd.mesh);
+    let m1 = scene1.pixel_masks[p1_bd.mask.unwrap().0 as usize].texture;
+    let m2 = scene2.pixel_masks[p2_bd.mask.unwrap().0 as usize].texture;
+    assert_eq!(m1, m2);
+    assert_ne!(p1_bd.texture, p2_bd.texture);
+
+    let src1 = scene1.resources.texture(p1_bd.texture).unwrap();
+    let src2 = scene2.resources.texture(p2_bd.texture).unwrap();
+    assert_eq!(*src1.descriptor(), backdrop_desc);
+    assert_eq!(*src2.descriptor(), backdrop_desc);
+    assert_eq!(src1.output_layout(), PrepareOutputLayout::AnyRegion);
+    assert_eq!(src2.output_layout(), PrepareOutputLayout::AnyRegion);
+
+    let c1 = &scene1.phases[1].objects[1];
+    let c2 = &scene2.phases[1].objects[1];
+    assert_eq!(c1.mesh, c2.mesh);
+    assert_eq!(c1.texture, c2.texture);
+}
+
+#[test]
+fn per_object_backdrop_texture_splits_phase_without_per_scene_id_churn() {
+    let mesh = dummy_mesh();
+    let pure_tex = dummy_texture();
+    let backdrop_desc = TextureDescriptor::scalable([32.0, 24.0], wgpu::TextureFormat::Rgba8Unorm);
+    let backdrop_tex = TextureSource::per_object(backdrop_desc, |_| Ok(()))
+        .with_output_layout(PrepareOutputLayout::AnyRegion);
+
+    let draw = Draw {
+        color: vec![
+            make_color(mesh.clone(), pure_tex, None, 1.0, false),
+            make_color(mesh, backdrop_tex, None, 0.9, true),
+        ]
+        .into(),
+        mask: None,
+    };
+    let view = RenderTestView::new(1, draw);
+    let calls = Arc::clone(&view.render_calls);
+
+    let env = FrameEnv::default();
+    let mut ui = laid_out_ui(&view, env);
+
+    let scene1 = ui.render(env).unwrap();
+    let scene2 = ui.render(env).unwrap();
+
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    assert_eq!(scene1.phases.len(), 2);
+    assert_eq!(scene2.phases.len(), 2);
+
+    let obj1 = &scene1.phases[1].objects[0];
+    let obj2 = &scene2.phases[1].objects[0];
+    assert_eq!(obj1.texture, obj2.texture);
+    let src = scene1.resources.texture(obj1.texture).unwrap();
+    assert!(src.is_per_object());
+    assert_eq!(*src.descriptor(), backdrop_desc);
+    assert_eq!(src.output_layout(), PrepareOutputLayout::AnyRegion);
+}

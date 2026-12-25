@@ -1,0 +1,169 @@
+//! Run with `cargo run -p matcha-better-tree --example delayed_presence`.
+//! Drive a notice through entry, a cancelled exit, and a completed exit using
+//! explicit frame times, so the example needs neither a window nor a timer.
+use std::time::Duration;
+
+use matcha_better_tree::StandaloneUi;
+use matcha_better_tree::context::{BuildContext, Context};
+use matcha_better_tree::env::FrameEnv;
+use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
+use matcha_better_tree::tree::reconcile::DeclContext;
+use matcha_better_tree::widget::{
+    Children, Dirty, Draw, LayoutEffect, MeasureChildren, NextPoll, PollEffect, PollInfo, View,
+    Widget, WidgetPhase,
+};
+use web_time::Instant;
+
+const DELAY: Duration = Duration::from_millis(300);
+
+struct Notice;
+struct NoticeWidget {
+    enter_at: Instant,
+    exit_at: Option<Instant>,
+}
+
+impl View for Notice {
+    type ChildData = ();
+
+    fn label(&self) -> Option<&str> {
+        Some("notice")
+    }
+
+    fn key(&self) -> Option<u64> {
+        Some(1)
+    }
+
+    fn build(&self, ctx: &mut BuildContext) -> impl Widget<V = Self> {
+        ctx.start_inactive();
+        NoticeWidget {
+            enter_at: ctx.context().frame_time() + DELAY,
+            exit_at: None,
+        }
+    }
+}
+
+impl Widget for NoticeWidget {
+    type V = Notice;
+
+    fn update(&mut self, _: &Notice, _: &mut Context) -> Dirty {
+        // Re-declaration cancels any previous exit, even if no poll runs before the next omission.
+        self.exit_at = None;
+        Dirty::empty()
+    }
+
+    fn poll(&mut self, info: PollInfo, ctx: &mut Context) -> PollEffect {
+        let now = ctx.frame_time();
+        let deadline = match info.phase {
+            WidgetPhase::PendingEnter => self.enter_at,
+            WidgetPhase::Active => return info.phase.default_effect(),
+            WidgetPhase::Exiting => *self.exit_at.get_or_insert_with(|| now + DELAY),
+        };
+        if now < deadline {
+            PollEffect::Keep {
+                next_poll: NextPoll::WaitUntil(deadline),
+                dirty: Dirty::empty(),
+            }
+        } else {
+            info.phase.default_effect()
+        }
+    }
+
+    fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
+        Measured::default()
+    }
+    fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutEffect {
+        LayoutEffect::Unchanged
+    }
+    fn render(&self, _: Bounds, _: &mut Context) -> Draw {
+        println!("  paint notice");
+        Draw::default()
+    }
+}
+
+struct Page(Option<Notice>);
+struct PageWidget;
+
+impl View for Page {
+    type ChildData = ();
+
+    fn label(&self) -> Option<&str> {
+        Some("page")
+    }
+
+    fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
+        PageWidget
+    }
+}
+
+impl Widget for PageWidget {
+    type V = Page;
+
+    fn children<'a>(&'a self, view: &'a Self::V, ctx: &mut DeclContext<'a>) {
+        if let Some(notice) = &view.0 {
+            ctx.child(notice);
+        }
+    }
+
+    fn update(&mut self, _: &Page, _: &mut Context) -> Dirty {
+        Dirty::empty()
+    }
+    fn poll(&mut self, info: PollInfo, _: &mut Context) -> PollEffect {
+        if info.active_children_changed {
+            println!("  page: active children changed");
+        }
+        info.phase.default_effect()
+    }
+    fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
+        Measured::default()
+    }
+    fn layout(
+        &mut self,
+        bounds: Bounds,
+        mut children: Children<'_>,
+        ctx: &mut Context,
+    ) -> LayoutEffect {
+        println!("  layout: {} active children", children.len());
+        children.for_each(|_, mut child| {
+            child.layout(
+                Position {
+                    bounds,
+                    ..Position::default()
+                },
+                ctx,
+            )
+        });
+        LayoutEffect::Unchanged
+    }
+    fn render(&self, _: Bounds, _: &mut Context) -> Draw {
+        Draw::default()
+    }
+}
+
+fn main() {
+    let start = Instant::now();
+    let mut ui = StandaloneUi::new();
+    let mut frame = |millis, declaration: Option<Page>| {
+        println!("{millis} ms");
+        let env = FrameEnv::default().with_frame_time(start + Duration::from_millis(millis));
+        if let Some(page) = declaration {
+            ui.update(&page, env);
+        }
+        let next = ui.poll(env).next_poll;
+        match next {
+            NextPoll::WaitUntil(t) => println!("  next wake: {} ms", (t - start).as_millis()),
+            other => println!("  next wake: {other:?}"),
+        }
+        ui.layout(Bounds::default(), env);
+        ui.render(env)
+            .expect("example layout completes before rendering");
+    };
+
+    frame(0, Some(Page(Some(Notice))));
+    frame(100, None); // Early poll keeps the 300 ms deadline.
+    frame(300, None); // The notice joins layout.
+    frame(400, Some(Page(None))); // Exit requested. Still present until 700 ms.
+    frame(500, Some(Page(Some(Notice)))); // Same key and type: cancel exit without rebuilding.
+    frame(700, None); // The cancelled deadline cannot remove the notice.
+    frame(800, Some(Page(None))); // A new exit sets a new deadline.
+    frame(1100, None); // Finally release the notice.
+}

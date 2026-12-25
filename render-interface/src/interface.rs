@@ -7,6 +7,7 @@ pub use wgpu;
 use std::{
     collections::HashMap,
     error::Error,
+    hash::{Hash, Hasher},
     sync::atomic::{AtomicU64, Ordering},
 };
 
@@ -310,6 +311,15 @@ macro_rules! source {
             pub fn output_layout(&self) -> PrepareOutputLayout {
                 self.output_layout
             }
+            /// Copy this definition under a new content ID, sharing the preparation
+            /// callback. Use `clone` to keep the original ID.
+            #[must_use]
+            pub fn with_fresh_id(&self) -> Self {
+                Self {
+                    id: $id::new(),
+                    ..self.clone()
+                }
+            }
             pub fn id(&self) -> $id {
                 self.id
             }
@@ -350,13 +360,135 @@ source!(
     MeshPrepare
 );
 
-source!(
-    TextureSource,
-    TextureId,
-    TextureDescriptor,
-    TexturePrepareContext,
-    TexturePrepare
-);
+pub type TexturePrepare =
+    dyn for<'a> Fn(TexturePrepareContext<'a>) -> PrepareResult + Send + Sync + 'static;
+pub type ObjectTexturePrepare =
+    dyn for<'a> Fn(ObjectTexturePrepareContext<'a>) -> PrepareResult + Send + Sync + 'static;
+
+#[derive(Clone)]
+enum TextureGenerator {
+    Shared(std::sync::Arc<TexturePrepare>),
+    PerObject(std::sync::Arc<ObjectTexturePrepare>),
+}
+
+/// Logical 2D texture definition: either a content-addressed shared texture or a
+/// placement-dependent per-object generator ([`TextureSource::per_object`]).
+#[derive(Clone)]
+pub struct TextureSource {
+    id: TextureId,
+    desc: TextureDescriptor,
+    output_layout: PrepareOutputLayout,
+    generator: TextureGenerator,
+}
+
+impl TextureSource {
+    pub fn new(
+        desc: TextureDescriptor,
+        prepare: impl for<'a> Fn(TexturePrepareContext<'a>) -> PrepareResult + Send + Sync + 'static,
+    ) -> Self {
+        Self::with_id(TextureId::new(), desc, prepare)
+    }
+
+    /// Re-submit an existing immutable shared texture definition. Caller guarantees
+    /// the descriptor and generated content are identical for this ID.
+    pub fn with_id(
+        id: TextureId,
+        desc: TextureDescriptor,
+        prepare: impl for<'a> Fn(TexturePrepareContext<'a>) -> PrepareResult + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            id,
+            desc,
+            output_layout: PrepareOutputLayout::WholeResource,
+            generator: TextureGenerator::Shared(std::sync::Arc::new(prepare)),
+        }
+    }
+
+    /// Define a placement-dependent (e.g. backdrop-sampling) texture generator
+    /// receiving each referencing `Object`'s `object_to_clip` matrix into transient
+    /// output storage rather than resident ID-cached storage.
+    pub fn per_object(
+        desc: TextureDescriptor,
+        prepare: impl for<'a> Fn(ObjectTexturePrepareContext<'a>) -> PrepareResult
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
+        Self::per_object_with_id(TextureId::new(), desc, prepare)
+    }
+
+    pub fn per_object_with_id(
+        id: TextureId,
+        desc: TextureDescriptor,
+        prepare: impl for<'a> Fn(ObjectTexturePrepareContext<'a>) -> PrepareResult
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
+        Self {
+            id,
+            desc,
+            output_layout: PrepareOutputLayout::WholeResource,
+            generator: TextureGenerator::PerObject(std::sync::Arc::new(prepare)),
+        }
+    }
+
+    /// Declare which physical output placements this generator accepts.
+    /// This changes preparation requirements, not logical content or ID.
+    pub fn with_output_layout(mut self, layout: PrepareOutputLayout) -> Self {
+        self.output_layout = layout;
+        self
+    }
+
+    pub fn output_layout(&self) -> PrepareOutputLayout {
+        self.output_layout
+    }
+
+    /// Copy this definition under a new content ID, sharing the preparation
+    /// callback and preserving per-object behavior. Use `clone` to keep the original ID.
+    #[must_use]
+    pub fn with_fresh_id(&self) -> Self {
+        Self {
+            id: TextureId::new(),
+            ..self.clone()
+        }
+    }
+
+    pub fn id(&self) -> TextureId {
+        self.id
+    }
+
+    pub fn descriptor(&self) -> &TextureDescriptor {
+        &self.desc
+    }
+
+    pub fn is_per_object(&self) -> bool {
+        matches!(self.generator, TextureGenerator::PerObject(_))
+    }
+
+    pub fn prepare(&self, ctx: TexturePrepareContext<'_>) -> PrepareResult {
+        match &self.generator {
+            TextureGenerator::Shared(prepare) => prepare(ctx),
+            TextureGenerator::PerObject(_) => {
+                Err("per-object texture source requires prepare_for_object".into())
+            }
+        }
+    }
+
+    pub fn prepare_for_object(&self, ctx: ObjectTexturePrepareContext<'_>) -> PrepareResult {
+        match &self.generator {
+            TextureGenerator::PerObject(prepare) => prepare(ctx),
+            TextureGenerator::Shared(_) => Err("shared texture source requires prepare".into()),
+        }
+    }
+
+    fn same_definition(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.desc == other.desc
+            && self.output_layout == other.output_layout
+            && self.is_per_object() == other.is_per_object()
+    }
+}
 
 source!(
     MaskSource,
@@ -416,10 +548,63 @@ pub struct Vertex {
     pub uv: [f32; 2],
 }
 
+fn canonical_f32_bits(value: f32) -> u32 {
+    if value == 0.0 {
+        0.0_f32.to_bits()
+    } else if value.is_nan() {
+        f32::NAN.to_bits()
+    } else {
+        value.to_bits()
+    }
+}
+
+/// Requested extent of a texture or mask definition.
+#[derive(Debug, Clone, Copy)]
+pub enum TextureExtent {
+    /// Exact physical pixel dimensions (e.g. a 1x1 solid color or decoded image).
+    /// The renderer allocates a region of this exact pixel size.
+    Fixed([u32; 2]),
+    /// Logical Scene extent. The renderer decides the physical pixel dimensions
+    /// supplied through [`TextureTarget::region`]. A generator must produce
+    /// logically identical content at any physical resolution assigned for this ID.
+    Scalable([f32; 2]),
+}
+
+impl PartialEq for TextureExtent {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Fixed(a), Self::Fixed(b)) => a == b,
+            (Self::Scalable(a), Self::Scalable(b)) => {
+                canonical_f32_bits(a[0]) == canonical_f32_bits(b[0])
+                    && canonical_f32_bits(a[1]) == canonical_f32_bits(b[1])
+            }
+            _ => false,
+        }
+    }
+}
+
+impl Eq for TextureExtent {}
+
+impl Hash for TextureExtent {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        std::mem::discriminant(self).hash(state);
+        match *self {
+            Self::Fixed(size) => size.hash(state),
+            Self::Scalable(size) => {
+                canonical_f32_bits(size[0]).hash(state);
+                canonical_f32_bits(size[1]).hash(state);
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TextureDescriptor {
-    /// Nonzero logical extent; exactly one 2D layer, mip and sample.
-    pub size: [u32; 2],
+    /// Nonzero extent; exactly one 2D layer, mip and sample.
+    /// `Fixed` promises exact region pixel dimensions; `Scalable` lets the
+    /// renderer choose the physical pixel dimensions and prepare the same ID at
+    /// different resolutions with logically identical content.
+    pub size: TextureExtent,
     /// Colour is premultiplied in linear space. sRGB formats encode those
     /// premultiplied RGB values; linear formats store them directly.
     /// Supported formats are backend capabilities, not arbitrary format
@@ -431,9 +616,17 @@ pub struct TextureDescriptor {
 }
 
 impl TextureDescriptor {
-    pub fn new(size: [u32; 2], format: wgpu::TextureFormat) -> Self {
+    pub fn fixed(size: [u32; 2], format: wgpu::TextureFormat) -> Self {
         Self {
-            size,
+            size: TextureExtent::Fixed(size),
+            format,
+            usages: wgpu::TextureUsages::empty(),
+        }
+    }
+
+    pub fn scalable(logical_size: [f32; 2], format: wgpu::TextureFormat) -> Self {
+        Self {
+            size: TextureExtent::Scalable(logical_size),
             format,
             usages: wgpu::TextureUsages::empty(),
         }
@@ -664,13 +857,76 @@ fn crop_copy(
     Some(result)
 }
 
-/// Read-only logical image at the start of the first referenced phase. Its
-/// region may occupy part of a larger texture, regardless of output layout.
-/// Supports TEXTURE_BINDING and COPY_SRC; no writable usage is promised.
+/// Read-only phase-start image addressed in logical Scene coordinates.
+///
+/// The backing texture and physical region are renderer-owned; generators read
+/// via [`RenderSnapshot::view`] with [`RenderSnapshot::uv_scale_bias`],
+/// [`RenderSnapshot::logical_to_uv_scale_bias`], and [`RenderSnapshot::uv_clamp`].
+/// Supports TEXTURE_BINDING; no writable usage is promised.
 /// A renderer may alias accumulation when all reads precede phase drawing.
 #[derive(Clone, Copy)]
 pub struct RenderSnapshot<'a> {
-    pub color: TextureRegion<'a>,
+    color: TextureRegion<'a>,
+    logical_size: [f32; 2],
+}
+
+impl<'a> RenderSnapshot<'a> {
+    pub fn new(color: TextureRegion<'a>, logical_size: [f32; 2]) -> Result<Self, PrepareError> {
+        if !logical_size.iter().all(|v| v.is_finite() && *v > 0.0) {
+            return Err("snapshot logical size must be finite and positive".into());
+        }
+        Ok(Self {
+            color,
+            logical_size,
+        })
+    }
+
+    pub fn view(&self) -> &'a wgpu::TextureView {
+        self.color.view()
+    }
+
+    pub fn view_format(&self) -> wgpu::TextureFormat {
+        self.color.view_format()
+    }
+
+    pub fn logical_size(&self) -> [f32; 2] {
+        self.logical_size
+    }
+
+    pub fn physical_size(&self) -> [u32; 2] {
+        self.color.size()
+    }
+
+    /// `[scale_x, scale_y, bias_x, bias_y]` mapping normalized snapshot UV
+    /// (`[0, 1] x [0, 1]`) to physical texture UV.
+    pub fn uv_scale_bias(&self) -> [f32; 4] {
+        self.color.uv_scale_bias()
+    }
+
+    /// `[scale_x, scale_y, bias_x, bias_y]` mapping logical Scene coordinates
+    /// (`[0, logical_size[0]] x [0, logical_size[1]]`) directly to physical texture UV.
+    pub fn logical_to_uv_scale_bias(&self) -> [f32; 4] {
+        let [sx, sy, bx, by] = self.color.uv_scale_bias();
+        [sx / self.logical_size[0], sy / self.logical_size[1], bx, by]
+    }
+
+    /// `[scale_x, scale_y, bias_x, bias_y]` mapping WebGPU NDC
+    /// (`x in [-1, 1]` left-to-right, `y in [-1, 1]` bottom-to-top) directly to
+    /// physical snapshot texture UV: `physical_uv = ndc * scale + bias`.
+    pub fn ndc_to_uv_scale_bias(&self) -> [f32; 4] {
+        ndc_to_uv_from_region(self.color.uv_scale_bias())
+    }
+
+    /// `[min_u, min_v, max_u, max_v]`, inset by half a physical texel for
+    /// linear sampling without filtering outside the snapshot region.
+    pub fn uv_clamp(&self) -> [f32; 4] {
+        self.color.uv_clamp()
+    }
+}
+
+fn ndc_to_uv_from_region(uv_scale_bias: [f32; 4]) -> [f32; 4] {
+    let [sx, sy, bx, by] = uv_scale_bias;
+    [0.5 * sx, -0.5 * sy, 0.5 * sx + bx, 0.5 * sy + by]
 }
 
 /// Borrowed recording access for a resource generator.
@@ -904,7 +1160,11 @@ pub struct MeshTarget<'a> {
     pub indices: Option<wgpu::BufferSlice<'a>>,
 }
 
-/// Logical 2D image matching `desc`; `region.size()` equals `desc.size` and
+/// 2D output target matching `desc`. When `desc.size` is [`TextureExtent::Fixed`],
+/// `region.size()` equals that exact pixel size; when `desc.size` is
+/// [`TextureExtent::Scalable`], the renderer chooses `region.size()`, may invoke
+/// preparation multiple times at different resolutions for the same ID, and the
+/// generator must produce logically identical content at any assigned resolution.
 /// `region.view_format()` equals `desc.format`. The enclosing texture may be larger.
 /// Its usages include TEXTURE_BINDING | COPY_SRC | COPY_DST and descriptor additions.
 pub struct TextureTarget<'a> {
@@ -918,6 +1178,16 @@ pub struct MeshPrepareContext<'a> {
 pub struct TexturePrepareContext<'a> {
     pub gpu: GpuPrepareContext<'a>,
     pub target: TextureTarget<'a>,
+}
+/// Preparation context for per-object (placement-dependent, e.g. backdrop)
+/// textures. Prepared once per referencing `Object` in its `Phase` into
+/// transient storage, never cached across objects or frames by `TextureId`.
+pub struct ObjectTexturePrepareContext<'a> {
+    pub gpu: GpuPrepareContext<'a>,
+    pub target: TextureTarget<'a>,
+    /// Matrix mapping object-local homogeneous coordinates to WebGPU clip
+    /// space (`ndc = clip.xy / clip.w`, `x` left-to-right, `y` bottom-to-top).
+    pub object_to_clip: Matrix4<f32>,
 }
 pub struct MaskPrepareContext<'a> {
     pub gpu: GpuPrepareContext<'a>,
@@ -976,13 +1246,12 @@ pub fn upload_texture(
     bytes: &[u8],
 ) -> PrepareResult {
     use wgpu::util::DeviceExt;
-    let layout = texture_upload_layout(
-        target.desc,
-        bytes.len(),
-        gpu.device.limits().max_buffer_size,
-    )?;
-    let [w, h] = target.desc.size;
-    if target.region.size() != target.desc.size
+    let [w, h] = target.region.size();
+    let fixed_size_matches = match target.desc.size {
+        TextureExtent::Fixed(expected) => [w, h] == expected,
+        TextureExtent::Scalable(_) => true,
+    };
+    if !fixed_size_matches
         || target.region.view_format() != target.desc.format
         || !target
             .region
@@ -992,6 +1261,12 @@ pub fn upload_texture(
     {
         return Err("texture upload target does not match its descriptor or lacks COPY_DST".into());
     }
+    let layout = texture_upload_layout(
+        [w, h],
+        target.desc.format,
+        bytes.len(),
+        gpu.device.limits().max_buffer_size,
+    )?;
     let data = padded_texture_data(bytes, &layout)?;
     let staging = gpu
         .device
@@ -1041,17 +1316,17 @@ struct TextureUploadLayout {
 }
 
 fn texture_upload_layout(
-    desc: &TextureDescriptor,
+    [w, h]: [u32; 2],
+    format: wgpu::TextureFormat,
     byte_len: usize,
     max_buffer_size: u64,
 ) -> Result<TextureUploadLayout, PrepareError> {
-    let bpp = match desc.format {
+    let bpp = match format {
         wgpu::TextureFormat::R8Unorm => 1,
         wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Rgba8UnormSrgb => 4,
         wgpu::TextureFormat::Rgba16Float => 8,
         _ => return Err("unsupported upload format".into()),
     };
-    let [w, h] = desc.size;
     if w == 0 || h == 0 {
         return Err("texture upload dimensions must be nonzero".into());
     }
@@ -1159,7 +1434,7 @@ mod tests {
 
     #[test]
     fn layout_requirements_are_immutable_definition_metadata_not_content_ids() {
-        let desc = TextureDescriptor::new([1, 1], wgpu::TextureFormat::R8Unorm);
+        let desc = TextureDescriptor::fixed([1, 1], wgpu::TextureFormat::R8Unorm);
         let source = TextureSource::new(desc, |_| Ok(()));
         assert_eq!(source.output_layout(), PrepareOutputLayout::WholeResource);
         let region_source = source
@@ -1203,9 +1478,8 @@ mod tests {
 
     #[test]
     fn texture_rows_preserve_pixels_and_zero_the_padding() {
-        let desc = TextureDescriptor::new([3, 2], wgpu::TextureFormat::Rgba8Unorm);
         let bytes: Vec<u8> = (0..24).collect();
-        let layout = texture_upload_layout(&desc, bytes.len(), 512)
+        let layout = texture_upload_layout([3, 2], wgpu::TextureFormat::Rgba8Unorm, bytes.len(), 512)
             .expect("two short rows fit the staging buffer");
         let padded = padded_texture_data(&bytes, &layout).expect("small CPU allocation succeeds");
         assert_eq!(padded.len(), 512);
@@ -1223,9 +1497,8 @@ mod tests {
             (wgpu::TextureFormat::Rgba8UnormSrgb, 64),
             (wgpu::TextureFormat::Rgba16Float, 32),
         ] {
-            let desc = TextureDescriptor::new([width, 2], format);
             let bytes = vec![19; 512];
-            let layout = texture_upload_layout(&desc, bytes.len(), 512)
+            let layout = texture_upload_layout([width, 2], format, bytes.len(), 512)
                 .expect("aligned rows occupy exactly their packed byte count");
             assert_eq!(
                 padded_texture_data(&bytes, &layout).expect("small CPU allocation succeeds"),
@@ -1237,26 +1510,27 @@ mod tests {
     #[test]
     fn empty_extents_bad_lengths_and_unsupported_formats_fail_on_cpu() {
         for size in [[0, 1], [1, 0], [0, 0]] {
-            let desc = TextureDescriptor::new(size, wgpu::TextureFormat::R8Unorm);
-            assert!(texture_upload_layout(&desc, 0, 1024).is_err());
+            assert!(texture_upload_layout(size, wgpu::TextureFormat::R8Unorm, 0, 1024).is_err());
         }
-        let desc = TextureDescriptor::new([2, 2], wgpu::TextureFormat::R8Unorm);
-        assert!(texture_upload_layout(&desc, 3, 1024).is_err());
-        assert!(texture_upload_layout(&desc, 5, 1024).is_err());
-        let unsupported = TextureDescriptor::new([1, 1], wgpu::TextureFormat::Depth32Float);
-        assert!(texture_upload_layout(&unsupported, 4, 1024).is_err());
+        assert!(texture_upload_layout([2, 2], wgpu::TextureFormat::R8Unorm, 3, 1024).is_err());
+        assert!(texture_upload_layout([2, 2], wgpu::TextureFormat::R8Unorm, 5, 1024).is_err());
+        assert!(
+            texture_upload_layout([1, 1], wgpu::TextureFormat::Depth32Float, 4, 1024).is_err()
+        );
     }
 
     #[test]
     fn row_overflow_and_padded_device_limit_fail_without_allocating() {
-        let large = TextureDescriptor::new([u32::MAX, 1], wgpu::TextureFormat::Rgba16Float);
-        assert!(texture_upload_layout(&large, 0, u64::MAX).is_err());
-        let padding = TextureDescriptor::new([u32::MAX, 1], wgpu::TextureFormat::R8Unorm);
-        assert!(texture_upload_layout(&padding, 0, u64::MAX).is_err());
-        let tiny = TextureDescriptor::new([1, 2], wgpu::TextureFormat::R8Unorm);
+        assert!(
+            texture_upload_layout([u32::MAX, 1], wgpu::TextureFormat::Rgba16Float, 0, u64::MAX)
+                .is_err()
+        );
+        assert!(
+            texture_upload_layout([u32::MAX, 1], wgpu::TextureFormat::R8Unorm, 0, u64::MAX).is_err()
+        );
         // Two one-byte source rows require two 256-byte staging rows.
-        assert!(texture_upload_layout(&tiny, 2, 511).is_err());
-        assert!(texture_upload_layout(&tiny, 2, 512).is_ok());
+        assert!(texture_upload_layout([1, 2], wgpu::TextureFormat::R8Unorm, 2, 511).is_err());
+        assert!(texture_upload_layout([1, 2], wgpu::TextureFormat::R8Unorm, 2, 512).is_ok());
     }
 
     #[test]
@@ -1269,10 +1543,9 @@ mod tests {
         } else {
             [0x8000_0100, u32::MAX]
         };
-        let desc = TextureDescriptor::new(size, wgpu::TextureFormat::R8Unorm);
         let byte_len = usize::try_from(u64::from(size[0]) * u64::from(size[1]))
             .expect("the declared packed byte count fits this architecture");
-        let error = texture_upload_layout(&desc, byte_len, u64::MAX)
+        let error = texture_upload_layout(size, wgpu::TextureFormat::R8Unorm, byte_len, u64::MAX)
             .err()
             .expect("oversized CPU staging must be rejected before allocation");
         assert!(error.to_string().contains("allocation size overflow"));
@@ -1281,11 +1554,11 @@ mod tests {
     #[test]
     fn duplicate_registration_is_rejected_without_replacing_original() {
         let mut pool = ResourcePool::default();
-        let desc = TextureDescriptor::new([1, 1], wgpu::TextureFormat::Rgba8Unorm);
+        let desc = TextureDescriptor::fixed([1, 1], wgpu::TextureFormat::Rgba8Unorm);
         let first = TextureSource::new(desc, |_| Ok(()));
         let id = first.id();
         pool.insert_texture(first).expect("first definition");
-        let different = TextureDescriptor::new([2, 2], wgpu::TextureFormat::Rgba8Unorm);
+        let different = TextureDescriptor::fixed([2, 2], wgpu::TextureFormat::Rgba8Unorm);
         assert!(
             pool.insert_texture(TextureSource::with_id(id, different, |_| Ok(())))
                 .is_err()
@@ -1295,6 +1568,38 @@ mod tests {
             desc
         );
         assert_eq!(pool.len(), 1);
+    }
+
+    #[test]
+    fn fresh_ids_share_generators_and_preserve_their_output_contracts() {
+        use std::sync::Arc;
+
+        use TextureGenerator::{PerObject, Shared};
+
+        let mesh = MeshSource::new(MeshDescriptor::triangles(3, 0), |_| Ok(()))
+            .with_output_layout(PrepareOutputLayout::AnyRegion);
+        let fresh = mesh.with_fresh_id();
+        assert_ne!(fresh.id(), mesh.id());
+        assert_eq!(fresh.descriptor(), mesh.descriptor());
+        assert_eq!(fresh.output_layout(), mesh.output_layout());
+        assert!(Arc::ptr_eq(&fresh.prepare, &mesh.prepare));
+
+        let desc = TextureDescriptor::fixed([4, 4], wgpu::TextureFormat::Rgba8Unorm);
+        for texture in [
+            TextureSource::new(desc, |_| Ok(())),
+            TextureSource::per_object(desc, |_| Ok(())),
+        ] {
+            let texture = texture.with_output_layout(PrepareOutputLayout::AnyRegion);
+            let fresh = texture.with_fresh_id();
+            assert_ne!(fresh.id(), texture.id());
+            assert_eq!(fresh.descriptor(), texture.descriptor());
+            assert_eq!(fresh.output_layout(), texture.output_layout());
+            match (&texture.generator, &fresh.generator) {
+                (Shared(a), Shared(b)) => assert!(Arc::ptr_eq(a, b)),
+                (PerObject(a), PerObject(b)) => assert!(Arc::ptr_eq(a, b)),
+                _ => panic!("generator kind changed"),
+            }
+        }
     }
 
     #[test]
@@ -1323,7 +1628,7 @@ mod tests {
 
     #[test]
     fn composing_definitions_uses_content_identity_not_closure_pointer_identity() {
-        let desc = TextureDescriptor::new([1, 1], wgpu::TextureFormat::Rgba8Unorm);
+        let desc = TextureDescriptor::fixed([1, 1], wgpu::TextureFormat::Rgba8Unorm);
         let id = TextureId::new();
         let mut a = ResourcePool::default();
         let mut b = ResourcePool::default();
@@ -1345,14 +1650,14 @@ mod tests {
     fn conflicting_import_leaves_all_resource_types_unchanged() {
         let mut destination = ResourcePool::default();
         let mut incoming = ResourcePool::default();
-        let desc = TextureDescriptor::new([1, 1], wgpu::TextureFormat::R8Unorm);
+        let desc = TextureDescriptor::fixed([1, 1], wgpu::TextureFormat::R8Unorm);
         let mask = MaskSource::new(desc, |_| panic!("registration must not prepare resources"));
         let mask_id = mask.id();
         destination.insert_mask(mask).expect("original mask");
         incoming
             .insert_mask(MaskSource::with_id(
                 mask_id,
-                TextureDescriptor::new([2, 2], desc.format),
+                TextureDescriptor::fixed([2, 2], desc.format),
                 |_| panic!("registration must not prepare resources"),
             ))
             .expect("conflicting definition in a separate pool");
@@ -1375,6 +1680,45 @@ mod tests {
     }
 
     #[test]
+    fn texture_extent_canonical_equality_hashing_and_conflict_detection() {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+
+        let hash_of = |extent: TextureExtent| {
+            let mut hasher = DefaultHasher::new();
+            extent.hash(&mut hasher);
+            hasher.finish()
+        };
+
+        let pos_zero = TextureExtent::Scalable([0.0, 12.5]);
+        let neg_zero = TextureExtent::Scalable([-0.0, 12.5]);
+        assert_eq!(pos_zero, neg_zero);
+        assert_eq!(hash_of(pos_zero), hash_of(neg_zero));
+
+        let nan_a = TextureExtent::Scalable([f32::NAN, 1.0]);
+        let nan_b = TextureExtent::Scalable([f32::from_bits(0x7fc0_1234), 1.0]);
+        assert_eq!(nan_a, nan_b);
+        assert_eq!(hash_of(nan_a), hash_of(nan_b));
+
+        assert_ne!(
+            TextureExtent::Fixed([10, 20]),
+            TextureExtent::Scalable([10.0, 20.0])
+        );
+
+        let mut pool = ResourcePool::default();
+        let scalable = TextureSource::new(
+            TextureDescriptor::scalable([16.0, 8.0], wgpu::TextureFormat::Rgba8Unorm),
+            |_| Ok(()),
+        );
+        let id = pool.insert_texture(scalable).expect("first scalable texture");
+        let conflicting = TextureSource::with_id(
+            id,
+            TextureDescriptor::scalable([16.5, 8.0], wgpu::TextureFormat::Rgba8Unorm),
+            |_| Ok(()),
+        );
+        assert!(pool.insert_texture(conflicting).is_err());
+    }
+
+    #[test]
     fn sharing_and_retention_do_not_prepare_or_invalidate_provider_definitions() {
         let source = MeshSource::new(MeshDescriptor::triangles(3, 0), |_| {
             panic!("pool operations must not prepare resources")
@@ -1388,5 +1732,39 @@ mod tests {
         pool.share_mesh(&source)
             .expect("provider definition remains reusable");
         assert_eq!(pool.len(), 1);
+    }
+
+    #[test]
+    fn per_object_texture_source_distinguishes_kind_and_rejects_pool_conflict() {
+        let desc = TextureDescriptor::fixed([4, 4], wgpu::TextureFormat::Rgba8Unorm);
+        let per_object = TextureSource::per_object(desc, |_| Ok(()));
+        assert!(per_object.is_per_object());
+
+        let same_per_object =
+            TextureSource::per_object_with_id(per_object.id(), desc, |_| Ok(()));
+        assert!(same_per_object.is_per_object());
+
+        let conflicting_shared = TextureSource::with_id(per_object.id(), desc, |_| Ok(()));
+        assert!(!conflicting_shared.is_per_object());
+
+        let mut pool = ResourcePool::default();
+        assert_eq!(pool.share_texture(&per_object).unwrap(), per_object.id());
+        assert_eq!(
+            pool.share_texture(&same_per_object).unwrap(),
+            per_object.id()
+        );
+        assert!(pool.share_texture(&conflicting_shared).is_err());
+    }
+
+    #[test]
+    fn render_snapshot_ndc_to_uv_maps_corners_and_center_for_subregion() {
+        // Region occupies u in [0.25, 0.75] (scale 0.5, bias 0.25),
+        // v in [0.2, 0.6] (scale 0.4, bias 0.2).
+        let [sx, sy, bx, by] = ndc_to_uv_from_region([0.5, 0.4, 0.25, 0.2]);
+        let map = |ndc_x: f32, ndc_y: f32| [ndc_x * sx + bx, ndc_y * sy + by];
+
+        assert_eq!(map(-1.0, 1.0), [0.25, 0.2]);
+        assert_eq!(map(1.0, -1.0), [0.75, 0.6]);
+        assert_eq!(map(0.0, 0.0), [0.5, 0.4]);
     }
 }

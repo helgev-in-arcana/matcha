@@ -175,7 +175,7 @@ pub(crate) fn draw(
     if vertices.is_empty() {
         return Ok(());
     }
-    let size = context.target.desc.size;
+    let size = context.target.region.size();
     let mut vertices = vertices.to_vec();
     for v in &mut vertices {
         let [x, y, _, w] = v.position;
@@ -195,7 +195,7 @@ pub(crate) fn draw(
             usage: wgpu::BufferUsages::VERTEX,
         });
     let image_view = if let Some(data) = image {
-        let desc = TextureDescriptor::new(data.size, wgpu::TextureFormat::Rgba8UnormSrgb);
+        let desc = TextureDescriptor::fixed(data.size, wgpu::TextureFormat::Rgba8UnormSrgb);
         let texture = context.gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("private image upload"),
             size: wgpu::Extent3d {

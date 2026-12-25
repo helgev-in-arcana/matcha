@@ -114,6 +114,7 @@ impl<'a> AppContext<'a> {
 /// Adding new resources here does not change `UiContext`'s stack size.
 pub(super) struct SharedCtx<'a> {
     pub(super) runtime_handle: RuntimeHandle,
+    pub(super) renderer_factory: &'a plain_renderer::PlainRendererFactory,
     pub(super) event_sender: &'a EventSender,
     pub(super) window_registry: &'a DashMap<WindowId, Weak<Mutex<dyn AnyWindowWidgetInstance>>>,
     pub(super) gpu_instance: &'a wgpu::Instance,
@@ -191,6 +192,7 @@ pub fn with_offscreen_context<R>(
     let registry = DashMap::new();
     let shared = SharedCtx {
         runtime_handle,
+        renderer_factory: &plain_renderer::PlainRendererFactory::new(device, queue),
         event_sender: &sender,
         window_registry: &registry,
         gpu_instance: instance,

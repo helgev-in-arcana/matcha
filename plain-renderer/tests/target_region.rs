@@ -153,7 +153,7 @@ fn transform(x: f32, y: f32, w: f32, h: f32) -> Matrix4<f32> {
 }
 fn color(value: [u8; 4]) -> TextureSource {
     TextureSource::new(
-        TextureDescriptor::new([1, 1], wgpu::TextureFormat::Rgba8Unorm),
+        TextureDescriptor::fixed([1, 1], wgpu::TextureFormat::Rgba8Unorm),
         move |mut c| upload_texture(&mut c.gpu, &c.target, &value),
     )
     .with_output_layout(PrepareOutputLayout::AnyRegion)
@@ -164,6 +164,15 @@ fn region(view: &wgpu::TextureView, origin: [u32; 2], size: [u32; 2]) -> Texture
 
 #[test]
 fn moving_resizing_masked_targets_and_failed_preparations_preserve_neighbors() {
+    check_masked_regions(1, 14);
+}
+
+#[test]
+fn multisampled_regions_preserve_neighbors() {
+    check_masked_regions(4, 64);
+}
+
+fn check_masked_regions(sample_count: u32, bytes_per_pixel: u64) {
     let _serial = GPU_LOCK.lock().expect("GPU lock");
     let gpu = gpu();
     let (device, queue) = gpu.context().expect("device");
@@ -188,7 +197,7 @@ fn moving_resizing_masked_targets_and_failed_preparations_preserve_neighbors() {
         .resources
         .insert_mask(
             MaskSource::new(
-                TextureDescriptor::new([1, 1], wgpu::TextureFormat::R8Unorm),
+                TextureDescriptor::fixed([1, 1], wgpu::TextureFormat::R8Unorm),
                 |mut c| upload_texture(&mut c.gpu, &c.target, &[255]),
             )
             .with_output_layout(PrepareOutputLayout::AnyRegion),
@@ -211,39 +220,31 @@ fn moving_resizing_masked_targets_and_failed_preparations_preserve_neighbors() {
     });
     let snapshot_calls = Arc::new(AtomicUsize::new(0));
     let calls = snapshot_calls.clone();
+    let mut copy_desc = TextureDescriptor::fixed([8, 6], wgpu::TextureFormat::Rgba16Float);
+    copy_desc.usages = wgpu::TextureUsages::RENDER_ATTACHMENT;
     let copied = scene
         .resources
         .insert_texture(
-            TextureSource::new(
-                TextureDescriptor::new([8, 6], wgpu::TextureFormat::Rgba16Float),
-                move |c| {
-                    calls.fetch_add(1, Ordering::SeqCst);
-                    assert_eq!(c.gpu.snapshot.color.origin(), [0, 0]);
-                    assert_eq!(
-                        c.gpu.snapshot.color.size(),
-                        [8, 6],
-                        "snapshot uses logical region pixels, not the enclosing target"
-                    );
-                    assert_eq!(
-                        c.gpu.snapshot.color.copy_to(
-                            c.gpu.encoder,
-                            &c.target.region,
-                            [0, 0],
-                            [0, 0],
-                            [8, 6]
-                        )?,
-                        [8, 6]
-                    );
-                    Ok(())
-                },
-            )
+            TextureSource::new(copy_desc, move |mut c| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                assert_eq!(c.gpu.snapshot.logical_size(), [4.0, 3.0]);
+                assert_eq!(
+                    c.gpu.snapshot.uv_scale_bias(),
+                    [1.0, 1.0, 0.0, 0.0],
+                    "snapshot uses logical region coordinates, not the enclosing target"
+                );
+                sources::copy_snapshot(&mut c.gpu, &c.target)
+            })
             .with_output_layout(PrepareOutputLayout::AnyRegion),
         )
         .expect("snapshot copy");
     scene.phases.push(Phase {
         objects: vec![Object::new(mesh, copied, transform(0., 0., 4., 3.))],
     });
-    let mut renderer = PlainRenderer::new(&device, &queue);
+    let mut renderer = plain_renderer::PlainRendererConfig { sample_count }
+        .bind(gpu.adapter(), &device, &queue)
+        .expect("portable sample count")
+        .create_renderer();
     for origin in [[2, 3], [15, 11]] {
         renderer
             .render(
@@ -264,7 +265,7 @@ fn moving_resizing_masked_targets_and_failed_preparations_preserve_neighbors() {
             }
         });
         assert_eq!(pixels(&device, &queue, &target), expected);
-        assert_eq!(renderer.stats().working_bytes, 8 * 6 * 14);
+        assert_eq!(renderer.stats().working_bytes, 8 * 6 * bytes_per_pixel);
         if origin == [15, 11] {
             assert_eq!(
                 renderer.stats().prepared,
@@ -310,7 +311,7 @@ fn moving_resizing_masked_targets_and_failed_preparations_preserve_neighbors() {
         [32, 64, 128, 128]
     });
     assert_eq!(pixels(&device, &queue, &target), expected);
-    assert_eq!(renderer.stats().working_bytes, 3 * 2 * 14);
+    assert_eq!(renderer.stats().working_bytes, 3 * 2 * bytes_per_pixel);
 
     let fail = Arc::new(AtomicBool::new(true));
     let flag = fail.clone();
@@ -320,9 +321,9 @@ fn moving_resizing_masked_targets_and_failed_preparations_preserve_neighbors() {
         .resources
         .insert_texture(
             TextureSource::new(
-                TextureDescriptor::new([1, 1], wgpu::TextureFormat::Rgba8Unorm),
+                TextureDescriptor::fixed([1, 1], wgpu::TextureFormat::Rgba8Unorm),
                 move |mut c| {
-                    assert_eq!(c.gpu.snapshot.color.size(), [3, 2]);
+                    assert_eq!(c.gpu.snapshot.logical_size(), [6.0, 4.0]);
                     upload_texture(&mut c.gpu, &c.target, &[0, 0, 255, 255])?;
                     if flag.swap(false, Ordering::SeqCst) {
                         Err("abort regional frame after recording an upload".into())
@@ -441,7 +442,7 @@ fn initial_regions_have_independent_parent_sizes_and_uvs_and_validate_before_pre
     let texture = scene
         .resources
         .insert_texture(TextureSource::new(
-            TextureDescriptor::new([1, 1], wgpu::TextureFormat::Rgba8Unorm),
+            TextureDescriptor::fixed([1, 1], wgpu::TextureFormat::Rgba8Unorm),
             move |_| {
                 count.fetch_add(1, Ordering::SeqCst);
                 Ok(())
