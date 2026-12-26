@@ -50,18 +50,26 @@ impl Presentation {
         window.surface().reconfigure(&self.device);
     }
 
+    /// Acquire before changing the tree. Headless backends intentionally have no surface.
+    pub fn acquire(&self, window: &Window) -> Result<Option<Frame>, Box<dyn std::error::Error>> {
+        if !window.has_surface() {
+            return Ok(Some(Frame::Headless));
+        }
+        Ok(window
+            .surface()
+            .get_surface_texture(&self.device)?
+            .map(Frame::Surface))
+    }
+
     pub fn present(
         &mut self,
         window: &Window,
+        frame: Frame,
         scene: &Scene,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        if window.inner_size().contains(&0) {
-            return Ok(());
-        }
-        let Some(frame) = window.surface().get_surface_texture(&self.device)? else {
+        let Frame::Surface(frame) = frame else {
             return Ok(());
         };
-
         let view = window.surface().create_render_view(&frame.texture);
         let region = TextureRegion::whole(&view, window.render_format())?;
         let logical_size = crate::dpi::logical_size_from_physical(
@@ -80,4 +88,9 @@ impl Presentation {
         frame.present();
         Ok(())
     }
+}
+
+pub(super) enum Frame {
+    Headless,
+    Surface(wgpu::SurfaceTexture),
 }

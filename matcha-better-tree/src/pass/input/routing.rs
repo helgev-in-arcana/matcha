@@ -33,7 +33,7 @@ pub(super) fn collect_active_portals(tree: &Tree, root: NodeId) -> ActivePortals
                 DetachedLayer::Overlay => out.overlay.push(id),
             }
         }
-        for child in node.body().child_ids() {
+        for child in node.body().branch().child_ids() {
             visit(tree, child, out);
         }
     }
@@ -119,15 +119,17 @@ fn hit_path_from_leaf(
     let placement = node.placement()?;
     let ray = placement.local_ray(ray)?;
     let body = node.body();
-    let policy = body.hit_policy();
+    let widget = body.widget();
+    let branch = body.branch();
+    let policy = widget.hit_policy();
 
-    if policy.clips_children() && !body.hit_test(placement.bounds(), ray, &mut scoped) {
+    if policy.clips_children() && !widget.hit_test(placement.bounds(), ray, &mut scoped) {
         return None;
     }
 
-    let hit = scoped.with_child_scope(body.provided_value(), |ctx| {
-        (0..body.child_count()).rev().find_map(|index| {
-            let child = body.child_id_at_z_order_index(index);
+    let hit = scoped.with_child_scope(branch.provided_value(), |ctx| {
+        (0..branch.child_count()).rev().find_map(|index| {
+            let child = branch.child_id_at_z_order_index(index);
             hit_path_from_leaf(tree, child, ray, ctx)
         })
     });
@@ -138,7 +140,7 @@ fn hit_path_from_leaf(
 
     // A clipping widget already tested this point before visiting its children.
     (policy.hits_self()
-        && (policy.clips_children() || body.hit_test(placement.bounds(), ray, &mut scoped)))
+        && (policy.clips_children() || widget.hit_test(placement.bounds(), ray, &mut scoped)))
     .then(|| vec![id])
 }
 
@@ -154,7 +156,7 @@ fn hit_test_portal_list(
         };
         let inherited = InheritedScope::resolve_ancestors(tree, portal_id);
         let mut portal_ctx = ctx.unobserved().with_inherited(inherited);
-        for content_id in portal.body().child_ids().rev() {
+        for content_id in portal.body().branch().child_ids().rev() {
             if let Some(mut path) = hit_path_from_leaf(tree, content_id, ray, &mut portal_ctx) {
                 path.reverse();
                 return Some(path);
@@ -209,7 +211,7 @@ pub(super) fn notify_if_present(
         return Dirty::empty();
     };
     let mut node_ctx = ctx.for_focus_node(id).with_inherited(inherited);
-    let flags = node.body_mut().notify(event, &mut node_ctx);
+    let flags = node.body_mut().widget_mut().notify(event, &mut node_ctx);
     if !flags.is_empty() {
         tree.invalidate_node(id, flags);
     }
@@ -280,6 +282,7 @@ pub(super) fn deliver_direct(
     let response = tree
         .node_ref_mut(id)?
         .body_mut()
+        .widget_mut()
         .input(bounds, &local_event, &mut node_ctx);
     if !response.dirty.is_empty() {
         tree.invalidate_node(id, response.dirty);
@@ -331,7 +334,8 @@ pub(super) fn dispatch_normal_path(
         let widget = tree
             .node_ref_mut(*id)
             .expect("input callbacks cannot remove nodes")
-            .body_mut();
+            .body_mut()
+            .widget_mut();
         let mut node_ctx = ctx.for_focus_node(*id).with_inherited(node_scope.clone());
         let response = match phase {
             InputPhase::Preview => widget.preview_input(*bounds, event, &mut node_ctx),

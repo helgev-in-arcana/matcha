@@ -520,7 +520,7 @@ impl LogicalFocus {
         let (bounds, world) = compose_path_affine(tree, path)?;
         let inherited = InheritedScope::resolve_ancestors(tree, target);
         let mut ime_ctx = ctx.unobserved().with_inherited(inherited);
-        let config = tree.node_ref(target)?.body().ime(bounds, &mut ime_ctx)?;
+        let config = tree.node_ref(target)?.body().widget().ime(bounds, &mut ime_ctx)?;
         transform_rect_aabb(&world, config)
     }
 }
@@ -528,7 +528,7 @@ impl LogicalFocus {
 fn valid_focus_path(tree: &Tree, root: NodeId, id: NodeId) -> Option<Vec<NodeId>> {
     if !tree
         .node_ref(id)
-        .is_some_and(|node| node.body().focus_policy().is_focusable())
+        .is_some_and(|node| node.body().widget().focus_policy().is_focusable())
     {
         return None;
     }
@@ -543,7 +543,7 @@ fn path_still_matches(tree: &Tree, root: NodeId, path: &[NodeId]) -> bool {
     };
     if !tree
         .node_ref(target)
-        .is_some_and(|node| node.body().focus_policy().is_focusable())
+        .is_some_and(|node| node.body().widget().focus_policy().is_focusable())
     {
         return false;
     }
@@ -604,7 +604,7 @@ fn resolve_surviving_focus_within(
 
 fn is_restore_scope_enabled(tree: &Tree, id: NodeId) -> bool {
     tree.node_ref(id)
-        .is_some_and(|node| node.body().focus_scope().restore_focus)
+        .is_some_and(|node| node.body().widget().focus_scope().restore_focus)
 }
 
 fn is_active_restore_scope(tree: &Tree, root: NodeId, id: NodeId) -> bool {
@@ -636,14 +636,14 @@ fn first_focusable_descendant(tree: &Tree, container: NodeId) -> Option<NodeId> 
         if !node.is_active() || node.is_window() || node.is_detached_layer() {
             return None;
         }
-        match node.body().focus_policy() {
+        match node.body().widget().focus_policy() {
             FocusPolicy::TabStop => return Some(id),
             FocusPolicy::Focusable => {
                 first_focusable.get_or_insert(id);
             }
             FocusPolicy::None | FocusPolicy::Delegate => {}
         }
-        for child in node.body().child_ids() {
+        for child in node.body().branch().child_ids() {
             if let Some(tab_stop) = visit(tree, child, first_focusable) {
                 return Some(tab_stop);
             }
@@ -656,7 +656,7 @@ fn first_focusable_descendant(tree: &Tree, container: NodeId) -> Option<NodeId> 
         return None;
     }
     let mut first_focusable = None;
-    for child in container_node.body().child_ids() {
+    for child in container_node.body().branch().child_ids() {
         if let Some(tab_stop) = visit(tree, child, &mut first_focusable) {
             return Some(tab_stop);
         }
@@ -670,7 +670,7 @@ fn resolve_focus_target_or_delegate(
     id: NodeId,
 ) -> Option<Vec<NodeId>> {
     let node = tree.node_ref(id)?;
-    match node.body().focus_policy() {
+    match node.body().widget().focus_policy() {
         FocusPolicy::Focusable | FocusPolicy::TabStop => active_visual_path(tree, root, id),
         FocusPolicy::Delegate => {
             let target = first_focusable_descendant(tree, id)?;
@@ -693,10 +693,10 @@ fn find_node_by_handle(tree: &Tree, root: NodeId, handle: FocusHandle) -> Option
         if !node.is_active() || node.is_window() {
             return None;
         }
-        if node.body().focus_handle() == Some(handle) {
+        if node.body().widget().focus_handle() == Some(handle) {
             return Some(id);
         }
-        for child in node.body().child_ids() {
+        for child in node.body().branch().child_ids() {
             if let Some(found) = visit(tree, child, handle) {
                 return Some(found);
             }
@@ -729,7 +729,7 @@ fn resolve_focus_from_hit_path(
         let Some(node) = tree.node_ref(id) else {
             continue;
         };
-        match node.body().focus_policy() {
+        match node.body().widget().focus_policy() {
             FocusPolicy::Focusable | FocusPolicy::TabStop => {
                 return Some(hit_path[..=idx].to_vec());
             }
@@ -750,7 +750,7 @@ fn nearest_trap_ancestor(tree: &Tree, root: NodeId, target: NodeId) -> Option<No
     for id in active_ancestors(tree, target) {
         if tree
             .node_ref(id)
-            .is_some_and(|node| node.body().focus_scope().trap)
+            .is_some_and(|node| node.body().widget().focus_scope().trap)
         {
             return Some(id);
         }
@@ -767,13 +767,14 @@ fn find_frontmost_trap_in_visual_subtree(tree: &Tree, id: NodeId) -> Option<Node
         return None;
     }
     let body = node.body();
-    for index in (0..body.child_count()).rev() {
-        let child = body.child_id_at_z_order_index(index);
+    let branch = body.branch();
+    for index in (0..branch.child_count()).rev() {
+        let child = branch.child_id_at_z_order_index(index);
         if let Some(found) = find_frontmost_trap_in_visual_subtree(tree, child) {
             return Some(found);
         }
     }
-    body.focus_scope().trap.then_some(id)
+    body.widget().focus_scope().trap.then_some(id)
 }
 
 /// Find the frontmost active `FocusScope { trap: true, .. }` in reverse paint order
@@ -782,7 +783,7 @@ fn frontmost_trap_scope(tree: &Tree, root: NodeId) -> Option<NodeId> {
     let portals = collect_active_portals(tree, root);
     for &portal_id in portals.overlay.iter().rev() {
         if let Some(portal) = tree.node_ref(portal_id) {
-            for content_id in portal.body().child_ids().rev() {
+            for content_id in portal.body().branch().child_ids().rev() {
                 if let Some(found) = find_frontmost_trap_in_visual_subtree(tree, content_id) {
                     return Some(found);
                 }
@@ -794,7 +795,7 @@ fn frontmost_trap_scope(tree: &Tree, root: NodeId) -> Option<NodeId> {
     }
     for &portal_id in portals.background.iter().rev() {
         if let Some(portal) = tree.node_ref(portal_id) {
-            for content_id in portal.body().child_ids().rev() {
+            for content_id in portal.body().branch().child_ids().rev() {
                 if let Some(found) = find_frontmost_trap_in_visual_subtree(tree, content_id) {
                     return Some(found);
                 }
@@ -848,10 +849,10 @@ fn collect_tab_stops(tree: &Tree, root: NodeId) -> Vec<NodeId> {
         if !node.is_active() || node.is_window() {
             return;
         }
-        if node.body().focus_policy().is_tab_stop() {
+        if node.body().widget().focus_policy().is_tab_stop() {
             out.push(id);
         }
-        for child in node.body().child_ids() {
+        for child in node.body().branch().child_ids() {
             visit(tree, child, out);
         }
     }

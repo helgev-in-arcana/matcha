@@ -3,11 +3,10 @@
 //! Resize the window while it moves to trigger extra polls between deadlines.
 use std::time::Duration;
 
-use matcha_better_tree::app::model::{Model, ModelContext};
-use matcha_better_tree::context::{BuildContext, Context};
+use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
-    Children, Paint, Dirty, Draw, LayoutEffect, PollEffect, MeasureChildren, NextPoll, PollInfo,
+    Children, Dirty, Draw, LayoutEffect, MeasureChildren, NextPoll, Paint, PollEffect, TreeContext,
     View, Widget, WidgetPhase,
 };
 use matcha_better_tree::window::Window;
@@ -19,34 +18,38 @@ use web_time::Instant;
 const FRAME: Duration = Duration::from_millis(40);
 const LAST_FRAME: u32 = 100;
 
-struct Demo;
-
-impl Model for Demo {
-    fn view(&mut self, _: &ModelContext<'_>) -> impl View {
-        Window::new(MovingSquare)
-            .with_config(WindowConfig {
-                title: "Matcha · poll animation".into(),
-                inner_size: Some(Apply::Init([640, 200].into())),
-                ..Default::default()
-            })
-            .on_close_requested(|| std::process::exit(0))
-    }
+fn demo() -> Window<MovingSquare> {
+    Window::new(MovingSquare)
+        .with_config(WindowConfig {
+            title: "Matcha · poll animation".into(),
+            inner_size: Some(Apply::Init([640, 200].into())),
+            ..Default::default()
+        })
+        .on_close_requested(|| std::process::exit(0))
 }
 
 struct MovingSquare;
 
 impl View for MovingSquare {
+    type W = Square;
     type ChildData = ();
 
     fn label(&self) -> Option<&str> {
         Some("moving square")
     }
 
-    fn build(&self, ctx: &mut BuildContext) -> impl Widget<V = Self> {
-        Square {
-            start: ctx.context().frame_time(),
-            frame: 0,
-        }
+    fn apply(
+        &self,
+        widget: Option<Box<Self::W>>,
+        mut ctx: TreeContext<'_>,
+    ) -> (Box<Self::W>, Dirty) {
+        let widget = widget.unwrap_or_else(|| {
+            Box::new(Square {
+                start: ctx.context().frame_time(),
+                frame: 0,
+            })
+        });
+        (widget, Dirty::empty())
     }
 }
 
@@ -58,13 +61,10 @@ struct Square {
 impl Widget for Square {
     type V = MovingSquare;
 
-    fn update(&mut self, _: &MovingSquare, _: &mut Context) -> Dirty {
-        Dirty::empty()
-    }
-
-    fn poll(&mut self, info: PollInfo, ctx: &mut Context) -> PollEffect {
-        if info.phase != WidgetPhase::Active {
-            return info.phase.default_effect();
+    fn poll(&mut self, phase: WidgetPhase, mut pass: TreeContext<'_>) -> PollEffect {
+        let ctx = &mut pass.context();
+        if phase != WidgetPhase::Active {
+            return phase.default_effect();
         }
         let elapsed = ctx.frame_time().duration_since(self.start);
         let frame = (elapsed.as_millis() / FRAME.as_millis()).min(LAST_FRAME.into()) as u32;
@@ -81,7 +81,10 @@ impl Widget for Square {
         } else {
             NextPoll::Wait
         };
-        PollEffect::Keep { dirty: update, next_poll }
+        PollEffect::Keep {
+            dirty: update,
+            next_poll,
+        }
     }
 
     fn measure(
@@ -132,7 +135,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     use matcha_window::adapter::Adapter;
 
     let gpu = futures::executor::block_on(Gpu::new(GpuDescriptor::standard()))?;
-    Adapter::new(App::new(Demo, gpu)).run()?;
+    Adapter::new(App::new(demo(), gpu)).run()?;
     Ok(())
 }
 

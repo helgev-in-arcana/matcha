@@ -8,12 +8,11 @@ use nalgebra::Matrix4;
 use smallvec::SmallVec;
 
 use crate::arena::Id as NodeId;
-use crate::context::{BuildContext, Context};
+use crate::context::Context;
 use crate::metrics::{Bounds, Constraints, Measured, Position};
 use crate::tree::Tree;
-use crate::tree::reconcile::DeclContext;
 use crate::widget::{
-    Children, Dirty, Draw, HitPolicy, LayoutEffect, MeasureChildren, View, Widget,
+    Children, Dirty, Draw, HitPolicy, LayoutEffect, MeasureChildren, TreeContext, View, Widget,
 };
 
 #[cfg(not(web))]
@@ -174,6 +173,7 @@ impl<T: PartialEq + utils::MaybeSendSync + 'static, V: View> Provide<T, V> {
 }
 
 impl<T: PartialEq + utils::MaybeSendSync + 'static, V: View> View for Provide<T, V> {
+    type W = ProvideWidget<T, V>;
     type ChildData = ();
 
     fn label(&self) -> Option<&str> {
@@ -184,25 +184,21 @@ impl<T: PartialEq + utils::MaybeSendSync + 'static, V: View> View for Provide<T,
         self.key
     }
 
-    fn build(&self, _: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        ProvideWidget::<T, V>(PhantomData)
+    fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        let widget = widget.unwrap_or_else(|| Box::new(ProvideWidget::<T, V>(PhantomData)));
+        ctx.children(|children| {
+            children.declare_provided(ProvidedValue::new(Arc::clone(&self.value)), &self.child);
+        });
+        (widget, Dirty::empty())
     }
 }
 
-struct ProvideWidget<T: PartialEq + utils::MaybeSendSync + 'static, V: View>(
+pub struct ProvideWidget<T: PartialEq + utils::MaybeSendSync + 'static, V: View>(
     PhantomData<fn() -> (T, V)>,
 );
 
 impl<T: PartialEq + utils::MaybeSendSync + 'static, V: View> Widget for ProvideWidget<T, V> {
     type V = Provide<T, V>;
-
-    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-        children.declare_provided(ProvidedValue::new(Arc::clone(&view.value)), &view.child);
-    }
-
-    fn update(&mut self, _: &Self::V, _: &mut Context<'_>) -> Dirty {
-        Dirty::empty()
-    }
 
     fn hit_policy(&self) -> HitPolicy {
         HitPolicy::PASSTHROUGH

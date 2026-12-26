@@ -1,4 +1,5 @@
 use std::any::{Any, TypeId};
+use std::future::Future;
 use std::sync::Arc;
 
 use matcha_window::clipboard::Clipboard;
@@ -10,35 +11,7 @@ use crate::env::{EnvMask, FrameEnv, GeometryEnvironment, PositionBits, ReadRecor
 use crate::metrics::Position;
 use crate::provide::{InheritedScope, ProvidedValue};
 use crate::services::{PlatformState, SharedServices};
-use crate::widget::{FocusHandle, ImeConfig, UiId, WidgetPhase};
-
-/// Services and initial participation for a newly built widget.
-pub struct BuildContext<'a> {
-    context: Context<'a>,
-    initial_phase: Option<&'a mut WidgetPhase>,
-}
-
-impl<'a> BuildContext<'a> {
-    pub(crate) fn new(context: Context<'a>, initial_phase: Option<&'a mut WidgetPhase>) -> Self {
-        Self {
-            context,
-            initial_phase,
-        }
-    }
-
-    pub fn context(&mut self) -> &mut Context<'a> {
-        &mut self.context
-    }
-
-    /// Start in `PendingEnter` until this widget's poll returns
-    /// [`PollEffect::Enter`](crate::widget::PollEffect::Enter).
-    /// Applies inside a window or a standalone tree, where the host polls widgets.
-    pub fn start_inactive(&mut self) {
-        if let Some(phase) = self.initial_phase.as_deref_mut() {
-            *phase = WidgetPhase::PendingEnter;
-        }
-    }
-}
+use crate::widget::{FocusHandle, ImeConfig, UiId};
 
 /// Programmatic focus request recorded via [`Context`] focus methods.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,6 +70,28 @@ impl<'a> Context<'a> {
             focus_node: None,
             focused_node: None,
         }
+    }
+
+    /// Schedule the enclosing window (or the app root) without invalidating a cache.
+    /// Capture this in `apply`, `poll`, `input`, `notify`, or `lifecycle`. A standalone host
+    /// observes requests via [`StandaloneUi::take_redraw_requested`](crate::StandaloneUi::take_redraw_requested).
+    /// Passes without node identity return an inert handle.
+    pub fn redraw_handle(&self) -> crate::app::RedrawHandle {
+        match self.focus_node {
+            Some(node) => crate::app::RedrawHandle::for_node(self.services.redraw_queue(), node),
+            None => crate::app::RedrawHandle::default(),
+        }
+    }
+
+    pub fn request_redraw(&self) {
+        self.redraw_handle().request();
+    }
+
+    /// Spawn a detached task on the app's Tokio runtime (native) or the browser's
+    /// microtask queue (Web). Native futures must be `Send`. Dropping the app
+    /// shuts down its native runtime. Browser tasks may outlive the app.
+    pub fn spawn(&self, future: impl Future<Output = ()> + utils::MaybeSend + 'static) {
+        self.services.runtime().spawn(future);
     }
 
     pub(crate) fn with_inherited(mut self, inherited: InheritedScope) -> Self {
@@ -300,7 +295,7 @@ impl Context<'_> {
     ///
     /// If this widget has [`FocusPolicy::Delegate`](crate::widget::FocusPolicy::Delegate),
     /// focus is delegated to its first focusable descendant.
-    /// Takes effect when called during `build`, `update`, `poll`, `input`, `preview_input`,
+    /// Takes effect when called during `apply`, `poll`, `input`, `preview_input`,
     /// or `notify` inside a window (or standalone tree). Calling this during `measure`,
     /// `layout`, `render`, or outside any window is a no-op. Last request wins within a pass.
     pub fn request_focus(&mut self) {
@@ -337,7 +332,7 @@ impl Context<'_> {
     /// Release keyboard focus if the currently executing widget holds direct or descendant focus.
     ///
     /// Silent no-op if focus is held outside this widget's subtree.
-    /// Takes effect when called during `build`, `update`, `poll`, `input`, `preview_input`,
+    /// Takes effect when called during `apply`, `poll`, `input`, `preview_input`,
     /// or `notify` inside a window (or standalone tree). Calling this during `measure`,
     /// `layout`, `render`, or outside any window is a no-op. Last request wins within a pass.
     pub fn release_focus(&mut self) {

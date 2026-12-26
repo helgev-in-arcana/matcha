@@ -515,15 +515,20 @@ fn paint_order_key(
             break;
         };
         if let Some(layer) = parent.detached_layer() {
-            if let Some(rank) = parent.body().child_ids().position(|child| child == current) {
+            if let Some(rank) = parent
+                .body()
+                .branch()
+                .child_ids()
+                .position(|child| child == current)
+            {
                 local_path.push(rank);
             }
             enclosing_portal = Some((layer, parent_id));
             break;
         }
-        let parent_body = parent.body();
-        if let Some(rank) = (0..parent_body.child_count())
-            .find(|&idx| parent_body.child_id_at_z_order_index(idx) == current)
+        let parent_branch = parent.body().branch();
+        if let Some(rank) = (0..parent_branch.child_count())
+            .find(|&idx| parent_branch.child_id_at_z_order_index(idx) == current)
         {
             local_path.push(rank);
         }
@@ -594,7 +599,7 @@ fn query_cursor_along_path(
     mapped.into_iter().rev().find_map(|(id, bounds, ray, node_scope)| {
         let node = tree.node_ref(id)?;
         let mut scoped = ctx.unobserved().with_inherited(node_scope);
-        node.body().cursor(bounds, ray, &mut scoped)
+        node.body().widget().cursor(bounds, ray, &mut scoped)
     })
 }
 
@@ -612,5 +617,5 @@ fn query_cursor_for_node(
     }
     let inherited = InheritedScope::resolve_ancestors(tree, id);
     let mut scoped = ctx.unobserved().with_inherited(inherited);
-    tree.node_ref(id)?.body().cursor(bounds, ray, &mut scoped)
+    tree.node_ref(id)?.body().widget().cursor(bounds, ray, &mut scoped)
 }

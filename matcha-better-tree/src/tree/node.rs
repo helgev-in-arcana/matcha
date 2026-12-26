@@ -5,7 +5,7 @@ use std::any::TypeId;
 use nalgebra::Matrix4;
 
 use super::caches::{CompactDraw, NodeCaches};
-use super::mount::AnyWidget;
+use super::mount::{AnyWidget, NodeBody};
 use crate::arena::Id as NodeId;
 use crate::env::{PositionBits, ReadDeps};
 use crate::layer::DetachedLayer;
@@ -13,7 +13,7 @@ use crate::metrics::{Bounds, Position};
 use crate::provide::ProvidedValue;
 use crate::widget::MouseRay;
 use crate::widget::draw::Draw;
-use crate::widget::lifecycle::{PollInfo, Dirty, WidgetPhase};
+use crate::widget::lifecycle::{Dirty, WidgetPhase};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NodeKind {
@@ -81,7 +81,7 @@ pub struct UiNode {
     parent: Option<NodeId>,
     kind: NodeKind,
     phase: WidgetPhase,
-    active_children_changed: bool,
+    window: Option<matcha_window::window::WindowId>,
 
     // Current placement assigned by the parent, independent of layout cache validity.
     placement: Option<Placement>,
@@ -89,7 +89,7 @@ pub struct UiNode {
     caches: NodeCaches,
 
     // Taken during recursive callbacks to borrow the child links independently of the arena.
-    body: Option<Box<dyn AnyWidget>>,
+    body: Option<NodeBody>,
 }
 
 impl UiNode {
@@ -99,7 +99,7 @@ impl UiNode {
         parent: Option<NodeId>,
         kind: NodeKind,
         phase: WidgetPhase,
-        body: Box<dyn AnyWidget>,
+        body: NodeBody,
     ) -> Self {
         Self {
             label,
@@ -107,7 +107,7 @@ impl UiNode {
             parent,
             kind,
             phase,
-            active_children_changed: false,
+            window: None,
             placement: None,
             caches: NodeCaches::default(),
             body: Some(body),
@@ -124,6 +124,17 @@ impl UiNode {
 
     pub fn reparent(&mut self, parent: NodeId) {
         self.parent = Some(parent);
+    }
+
+    pub fn window(&self) -> Option<matcha_window::window::WindowId> {
+        self.window
+    }
+
+    /// Update the enclosing native window and return whether it changed.
+    pub fn set_window(&mut self, window: Option<matcha_window::window::WindowId>) -> bool {
+        let changed = self.window != window;
+        self.window = window;
+        changed
     }
 
     pub fn is_window(&self) -> bool {
@@ -146,7 +157,6 @@ impl UiNode {
         self.is_participating() && !self.is_detached_layer()
     }
 
-    #[cfg(test)]
     pub fn phase(&self) -> WidgetPhase {
         self.phase
     }
@@ -170,10 +180,10 @@ impl UiNode {
         self.key = key;
     }
 
-    pub fn revive_if_needed(&mut self, can_poll: bool) {
+    pub fn revive_if_needed(&mut self, allow_transitions: bool) {
         // A Window -> ordinary host replacement may preserve its children's identities.
-        // Outside a poll driver there is no callback that could finish a pending entry.
-        if self.phase == WidgetPhase::Exiting || !can_poll {
+        // Outside a visual scope, entry and exit are immediate.
+        if self.phase == WidgetPhase::Exiting || !allow_transitions {
             self.phase = WidgetPhase::Active;
         }
     }
@@ -192,18 +202,6 @@ impl UiNode {
         }
         self.phase = WidgetPhase::Active;
         true
-    }
-
-    pub fn mark_active_children_changed(&mut self) {
-        self.active_children_changed = true;
-    }
-
-    pub fn take_poll_info(&mut self, membership_changed: bool) -> PollInfo {
-        PollInfo {
-            phase: self.phase,
-            active_children_changed: std::mem::take(&mut self.active_children_changed)
-                || membership_changed,
-        }
     }
 
     pub fn placement(&self) -> Option<Placement> {
@@ -234,26 +232,26 @@ impl UiNode {
     }
 
     pub fn provided_value(&self) -> Option<ProvidedValue> {
-        self.body.as_deref().and_then(AnyWidget::provided_value)
-    }
-
-    pub fn body(&self) -> &dyn AnyWidget {
-        self.body.as_deref().expect("live node has a mounted body")
-    }
-
-    pub fn body_mut(&mut self) -> &mut dyn AnyWidget {
         self.body
-            .as_deref_mut()
-            .expect("live node has a mounted body")
+            .as_ref()
+            .and_then(|body| body.branch().provided_value())
     }
 
-    pub fn take_body(&mut self) -> Box<dyn AnyWidget> {
+    pub fn body(&self) -> &NodeBody {
+        self.body.as_ref().expect("live node has a mounted body")
+    }
+
+    pub fn body_mut(&mut self) -> &mut NodeBody {
+        self.body.as_mut().expect("live node has a mounted body")
+    }
+
+    pub fn take_body(&mut self) -> NodeBody {
         self.body
             .take()
             .expect("body must be restored after callbacks")
     }
 
-    pub fn restore_body(&mut self, body: Box<dyn AnyWidget>) {
+    pub fn restore_body(&mut self, body: NodeBody) {
         debug_assert!(self.body.is_none());
         self.body = Some(body);
     }
@@ -264,9 +262,13 @@ impl UiNode {
         anchor_bits: Option<PositionBits>,
         render: impl FnOnce(&dyn AnyWidget, Bounds) -> Result<(Draw, ReadDeps), E>,
     ) -> Result<&CompactDraw, E> {
-        let body = self.body.as_deref().expect("live node has a mounted body");
+        let widget = self
+            .body
+            .as_ref()
+            .expect("live node has a mounted body")
+            .widget();
         self.caches
-            .cached_or_render(anchor_bits, || render(body, bounds))
+            .cached_or_render(anchor_bits, || render(widget, bounds))
     }
 
     #[cfg(test)]

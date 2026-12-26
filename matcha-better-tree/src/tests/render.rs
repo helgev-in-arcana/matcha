@@ -38,33 +38,41 @@ struct RenderTestWidget {
 }
 
 impl View for RenderTestView {
+    type W = RenderTestWidget;
     type ChildData = Matrix4<f32>;
 
     fn key(&self) -> Option<u64> {
         Some(self.key)
     }
 
-    fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
-        RenderTestWidget {
-            draw: self.draw.clone(),
-            render_calls: Arc::clone(&self.render_calls),
-        }
+    fn apply(
+        &self,
+        widget: Option<Box<Self::W>>,
+        ctx: TreeContext<'_, Matrix4<f32>>,
+    ) -> (Box<Self::W>, Dirty) {
+        let (widget, dirty) = if let Some(mut widget) = widget {
+            widget.draw = self.draw.clone();
+            (widget, Dirty::RENDER)
+        } else {
+            (
+                Box::new(RenderTestWidget {
+                    draw: self.draw.clone(),
+                    render_calls: Arc::clone(&self.render_calls),
+                }),
+                Dirty::empty(),
+            )
+        };
+        ctx.children(|ctx| {
+            for (child, affine) in &self.children {
+                ctx.child_with(child, *affine);
+            }
+        });
+        (widget, dirty)
     }
 }
 
 impl Widget for RenderTestWidget {
     type V = RenderTestView;
-
-    fn children<'a>(&'a self, view: &'a Self::V, ctx: &mut DeclContext<'a, Matrix4<f32>>) {
-        for (child, affine) in &view.children {
-            ctx.child_with(child, *affine);
-        }
-    }
-
-    fn update(&mut self, view: &Self::V, _: &mut Context) -> Dirty {
-        self.draw = view.draw.clone();
-        Dirty::RENDER
-    }
 
     fn measure(
         &self,
@@ -101,6 +109,25 @@ fn laid_out_ui(view: &RenderTestView, env: FrameEnv) -> StandaloneUi {
     ui.update(view, env);
     ui.layout(bounds(), env);
     ui
+}
+
+#[test]
+fn apply_combines_local_render_changes_with_child_layout_changes() {
+    let env = FrameEnv::default();
+    let view = RenderTestView::new(1, Draw::default());
+    let mut ui = laid_out_ui(&view, env);
+    ui.render(env).unwrap();
+    let root = ui.tree.root().unwrap();
+    let caches = ui.tree.node_ref(root).unwrap().caches();
+    assert!(caches.has_layout());
+    assert!(caches.has_render());
+
+    // The parent reports only RENDER. Adding the child also requires LAYOUT.
+    let view = view.with_child(RenderTestView::new(2, Draw::default()), Matrix4::identity());
+    ui.update(&view, env);
+    let caches = ui.tree.node_ref(root).unwrap().caches();
+    assert!(!caches.has_layout());
+    assert!(!caches.has_render());
 }
 
 fn dummy_mesh() -> MeshSource {

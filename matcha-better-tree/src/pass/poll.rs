@@ -1,14 +1,12 @@
 //! Mutable widget work before measurement, layout, and rendering.
 
 use crate::arena::Id as NodeId;
-use crate::context::Context;
 use crate::env::{EnvMask, FrameEnv};
-use crate::pass::input::InputState;
 use crate::provide::InheritedScope;
-use crate::services::{PlatformState, SharedServices};
 use crate::tree::Tree;
 use crate::tree::caches::InvalidatedCaches;
-use crate::widget::lifecycle::{Dirty, PollEffect, NextPoll};
+use crate::tree::reconcile::host::{ReconcileCtx, ReconcileHost};
+use crate::widget::lifecycle::{Dirty, NextPoll, PollEffect, WidgetPhase};
 
 /// Cache invalidation and wake requests remaining after a full tree or Window poll.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -23,16 +21,11 @@ pub(crate) fn poll_subtree(
     root: NodeId,
     env: FrameEnv,
     changed: EnvMask,
-    platform: &PlatformState,
-    services: &mut SharedServices,
-    input: &mut InputState,
+    can_exit: bool,
+    host: &mut dyn ReconcileHost,
 ) -> PollSummary {
-    let focused = input.focused_node();
     let inherited = InheritedScope::resolve_ancestors(tree, root);
-    let mut ctx = Context::new(env, Some(platform), services)
-        .with_inherited(inherited)
-        .with_focus_slot(input.pending_focus_mut())
-        .with_focused_node(focused);
+    let mut ctx = ReconcileCtx::with_inherited(host, env, can_exit, inherited);
     let mut root_poll =
         poll_node(tree, root, &mut ctx, changed).expect("poll roots cannot be retiring children");
     if root_poll.parent_layout_dirty {
@@ -57,13 +50,13 @@ struct PolledNode {
 fn poll_node(
     tree: &mut Tree,
     id: NodeId,
-    ctx: &mut Context,
+    ctx: &mut ReconcileCtx<'_>,
     changed: EnvMask,
 ) -> Option<PolledNode> {
     let mut polled = PolledNode::default();
-    let (is_window, is_detached) = {
+    let (is_window, is_detached, phase) = {
         let node = tree.node_ref(id).expect("live poll tree");
-        (node.is_window(), node.is_detached_layer())
+        (node.is_window(), node.is_detached_layer(), node.phase())
     };
     if is_window {
         return Some(polled);
@@ -71,12 +64,19 @@ fn poll_node(
 
     let mut children_changed = false;
     let mut child_layout_dirty = false;
-    let response = tree.with_body_mut(id, |tree, body| {
-        let mut child_ctx = match body.provided_value() {
-            Some(provided) => ctx.reborrow().with_provided(provided),
-            None => ctx.reborrow(),
-        };
-        body.retain_children(&mut |child| {
+    let (response, update) = tree.with_body_mut(id, |tree, body| body.poll(phase, tree, id, ctx));
+    if let Some(ty) = update.changed_provider {
+        tree.invalidate_inherited_from(id, ty);
+    }
+    if response == PollEffect::FinishExit && phase == WidgetPhase::Exiting {
+        return None;
+    }
+    tree.with_body_mut(id, |tree, body| {
+        let mut child_ctx = ctx.reborrow();
+        if let Some(value) = body.branch().provided_value() {
+            child_ctx.provide(value);
+        }
+        body.branch_mut().retain_children(&mut |child| {
             let child_is_detached = tree
                 .node_ref(child)
                 .expect("live child")
@@ -93,9 +93,7 @@ fn poll_node(
                 }
                 true
             } else {
-                tree.remove_subtree(child, &mut |_| {
-                    debug_assert!(false, "exiting subtree must not contain windows");
-                });
+                tree.remove_subtree(child, &mut |id| child_ctx.host().remove_window(id));
                 if child_is_detached {
                     polled.work.dirty |= Dirty::RENDER;
                 } else {
@@ -104,24 +102,24 @@ fn poll_node(
                 false
             }
         });
-        drop(child_ctx);
-        let info = tree
-            .node_ref_mut(id)
-            .expect("children cannot remove their parent")
-            .take_poll_info(children_changed);
-        body.poll(info, &mut ctx.for_focus_node(id))
     });
 
     let node = tree.node_ref_mut(id).expect("live poll node");
     let (local_update, local_poll) = match response {
-        PollEffect::Keep { dirty: update, next_poll } => (update, next_poll),
-        PollEffect::Enter { dirty: update, next_poll } => {
+        PollEffect::Keep {
+            dirty: update,
+            next_poll,
+        } => (update, next_poll),
+        PollEffect::Enter {
+            dirty: update,
+            next_poll,
+        } => {
             polled.entered = node.enter();
             (update, next_poll)
         }
-        PollEffect::FinishExit if node.is_exiting() => return None,
         PollEffect::FinishExit => (Dirty::empty(), NextPoll::Wait),
     };
+    let local_update = local_update | update.dirty;
     let local_layout_dirty = children_changed
         || polled.entered
         || child_layout_dirty

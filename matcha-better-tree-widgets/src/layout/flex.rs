@@ -1,14 +1,12 @@
 //! Linear multi-child container (`Row` / `Column`) using [`Axis`](crate::metrics::Axis).
 //!
-//! The internal `Widget` state (`FlexWidget`) is kept private behind [`View::build`]
-//! returning `impl Widget<V = Self>` so callers construct only declarative [`Flex`] views
-//! and cannot bypass `matcha-better-tree` reconciliation, cache invalidation, or retained
-//! child-link ownership.
+//! Each [`Flex`] mount retains its own [`FlexWidget`].
 
-use matcha_better_tree::context::{BuildContext, Context};
+use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
-use matcha_better_tree::tree::reconcile::DeclContext;
-use matcha_better_tree::widget::{AnyView, Children, Dirty, Draw, LayoutEffect, MeasureChildren, View, Widget};
+use matcha_better_tree::widget::{
+    AnyView, Children, Dirty, Draw, LayoutEffect, MeasureChildren, TreeContext, View, Widget,
+};
 use nalgebra::{Matrix4, Vector3};
 
 use crate::metrics::{
@@ -252,6 +250,7 @@ pub fn column() -> Flex {
 }
 
 impl View for Flex {
+    type W = FlexWidget;
     type ChildData = FlexItem;
 
     fn label(&self) -> Option<&str> {
@@ -262,17 +261,36 @@ impl View for Flex {
         self.key
     }
 
-    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        FlexWidget {
+    fn apply(
+        &self,
+        widget: Option<Box<Self::W>>,
+        ctx: TreeContext<'_, FlexItem>,
+    ) -> (Box<Self::W>, Dirty) {
+        let next = FlexWidget {
             axis: self.axis,
             gap: self.gap,
             main_align: self.main_align,
             cross_align: self.cross_align,
-        }
+        };
+        let (widget, dirty) = match widget {
+            None => (Box::new(next), Dirty::empty()),
+            Some(w) if *w == next => (w, Dirty::empty()),
+            Some(mut w) => {
+                *w = next;
+                (w, Dirty::LAYOUT)
+            }
+        };
+        ctx.children(|children| {
+            for child in &self.children {
+                children.child_with_z_index(&*child.view, child.item, child.z_index);
+            }
+        });
+        (widget, dirty)
     }
 }
 
-struct FlexWidget {
+#[derive(Clone, Copy, PartialEq)]
+pub struct FlexWidget {
     axis: Axis,
     gap: f32,
     main_align: MainAlign,
@@ -402,28 +420,6 @@ fn allocate_main(available_main: f32, passes: &mut [ChildPass]) {
 
 impl Widget for FlexWidget {
     type V = Flex;
-
-    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a, FlexItem>) {
-        for child in &view.children {
-            children.child_with_z_index(&*child.view, child.item, child.z_index);
-        }
-    }
-
-    fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-        let changed = self.axis != view.axis
-            || self.gap != view.gap
-            || self.main_align != view.main_align
-            || self.cross_align != view.cross_align;
-        self.axis = view.axis;
-        self.gap = view.gap;
-        self.main_align = view.main_align;
-        self.cross_align = view.cross_align;
-        if changed {
-            Dirty::LAYOUT
-        } else {
-            Dirty::empty()
-        }
-    }
 
     fn measure(
         &self,
@@ -689,7 +685,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use matcha_better_tree::StandaloneUi;
-    use matcha_better_tree::context::{BuildContext, Context};
+    use matcha_better_tree::context::Context;
     use matcha_better_tree::env::FrameEnv;
     use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
     use matcha_better_tree::widget::{Children, Dirty, Draw, LayoutEffect, MeasureChildren, Paint, View, Widget};
@@ -767,34 +763,48 @@ mod tests {
     }
 
     impl View for BoxLeaf {
+        type W = BoxLeafWidget;
         type ChildData = ();
 
         fn key(&self) -> Option<u64> {
             Some(self.key)
         }
 
-        fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-            BoxLeafWidget { view: self.clone() }
+        fn apply(
+            &self,
+            widget: Option<Box<Self::W>>,
+            _: TreeContext<'_>,
+        ) -> (Box<Self::W>, Dirty) {
+            if let Some(mut widget) = widget {
+                let changed = widget.view.min != self.min
+                    || widget.view.preferred != self.preferred
+                    || widget.view.max != self.max
+                    || widget.view.height_for_width != self.height_for_width;
+                widget.view = self.clone();
+                let dirty = if changed {
+                    Dirty::LAYOUT | Dirty::RENDER
+                } else {
+                    Dirty::empty()
+                };
+                (widget, dirty)
+            } else {
+                (
+                    Box::new(BoxLeafWidget { view: self.clone() }),
+                    Dirty::empty(),
+                )
+            }
         }
     }
 
     impl Widget for BoxLeafWidget {
         type V = BoxLeaf;
 
-        fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-            let changed = self.view.min != view.min
-                || self.view.preferred != view.preferred
-                || self.view.max != view.max
-                || self.view.height_for_width != view.height_for_width;
-            self.view = view.clone();
-            if changed {
-                Dirty::LAYOUT | Dirty::RENDER
-            } else {
-                Dirty::empty()
-            }
-        }
-
-        fn measure(&self, c: Constraints, _children: MeasureChildren<'_>, _ctx: &mut Context) -> Measured {
+        fn measure(
+            &self,
+            c: Constraints,
+            _children: MeasureChildren<'_>,
+            _ctx: &mut Context,
+        ) -> Measured {
             self.view.log.lock().expect("lock").measures.push(c);
             if self.view.height_for_width {
                 // Models area-preserving wrapped text: area = 2000 when width is bounded.
@@ -851,28 +861,36 @@ mod tests {
     }
 
     impl View for MeasureProbeParent {
+        type W = MeasureProbeWidget;
         type ChildData = ();
 
-        fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-            MeasureProbeWidget {
-                constraints: self.constraints,
-                measured_out: Arc::clone(&self.measured_out),
-            }
+        fn apply(
+            &self,
+            widget: Option<Box<Self::W>>,
+            ctx: TreeContext<'_>,
+        ) -> (Box<Self::W>, Dirty) {
+            let (widget, dirty) = if let Some(mut widget) = widget {
+                widget.constraints = self.constraints;
+                widget.measured_out = Arc::clone(&self.measured_out);
+                (widget, Dirty::LAYOUT)
+            } else {
+                (
+                    Box::new(MeasureProbeWidget {
+                        constraints: self.constraints,
+                        measured_out: Arc::clone(&self.measured_out),
+                    }),
+                    Dirty::empty(),
+                )
+            };
+            ctx.children(|children| {
+                children.child(&self.child);
+            });
+            (widget, dirty)
         }
     }
 
     impl Widget for MeasureProbeWidget {
         type V = MeasureProbeParent;
-
-        fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-            children.child(&view.child);
-        }
-
-        fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-            self.constraints = view.constraints;
-            self.measured_out = Arc::clone(&view.measured_out);
-            Dirty::LAYOUT
-        }
 
         fn measure(
             &self,
@@ -1416,17 +1434,24 @@ mod tests {
             layouts: Arc<Mutex<Vec<Bounds>>>,
         }
         impl View for WidthDependentZLeaf {
+            type W = Self;
             type ChildData = ();
-            fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-                self.clone()
+            fn apply(
+                &self,
+                widget: Option<Box<Self::W>>,
+                _: TreeContext<'_>,
+            ) -> (Box<Self::W>, Dirty) {
+                let widget = if let Some(mut widget) = widget {
+                    widget.layouts = Arc::clone(&self.layouts);
+                    widget
+                } else {
+                    Box::new(self.clone())
+                };
+                (widget, Dirty::empty())
             }
         }
         impl Widget for WidthDependentZLeaf {
             type V = Self;
-            fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-                self.layouts = Arc::clone(&view.layouts);
-                Dirty::empty()
-            }
             fn measure(
                 &self,
                 constraints: Constraints,

@@ -108,7 +108,7 @@ fn validate_layout_and_collect_portals(
             DetachedLayer::Overlay => out.overlay.push(entry),
         }
         // Portal content starts at window identity; nested portals compose from there.
-        for child in node.body().child_ids() {
+        for child in node.body().branch().child_ids() {
             validate_layout_and_collect_portals(tree, child, None, inherited, out)?;
         }
         return Ok(());
@@ -116,7 +116,7 @@ fn validate_layout_and_collect_portals(
     let placement = node
         .current_placement()
         .ok_or(RenderError::LayoutRequired)?;
-    let children = node.body().child_ids();
+    let children = node.body().branch().child_ids();
     if children.len() == 0 {
         return Ok(());
     }
@@ -146,11 +146,11 @@ fn render_portal(
         .with_inherited(inherited.clone());
     let child_count = tree
         .node_ref(portal_id)
-        .map_or(0, |node| node.body().child_count());
+        .map_or(0, |node| node.body().branch().child_count());
     for index in 0..child_count {
         let Some(child) = tree
             .node_ref(portal_id)
-            .map(|node| node.body().child_id(index))
+            .map(|node| node.body().branch().child_id(index))
         else {
             break;
         };
@@ -181,7 +181,7 @@ fn render_node(
         }
         let placement = node.placement().expect("layout validated before rendering");
         let world = parent_transform * placement.affine();
-        let child_count = node.body().child_count();
+        let child_count = node.body().branch().child_count();
         let provided = node.provided_value();
         let anchor_bits = ctx.anchor_bits();
 
@@ -201,6 +201,7 @@ fn render_node(
                 .node_ref(id)
                 .expect("live render tree")
                 .body()
+                .branch()
                 .child_id_at_z_order_index(index);
             render_node(tree, child, world, subtree_mask, ctx, scene)?;
         }

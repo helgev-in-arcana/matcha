@@ -129,6 +129,7 @@ struct InputWidget {
 }
 
 impl View for InputView {
+    type W = InputWidget;
     type ChildData = Position;
     fn label(&self) -> Option<&str> {
         None
@@ -137,11 +138,29 @@ impl View for InputView {
         Some(self.key)
     }
 
-    fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
-        InputWidget {
-            view: self.clone(),
-            width: 10.0,
-        }
+    fn apply(
+        &self,
+        widget: Option<Box<Self::W>>,
+        ctx: TreeContext<'_, Position>,
+    ) -> (Box<Self::W>, Dirty) {
+        let widget = if let Some(mut widget) = widget {
+            widget.view = self.clone();
+            widget
+        } else {
+            Box::new(InputWidget {
+                view: self.clone(),
+                width: 10.0,
+            })
+        };
+        ctx.children(|ctx| {
+            for child in &self.children {
+                match child.z_index {
+                    Some(z) => ctx.child_with_z_index(child, child.placement, z),
+                    None => ctx.child_with(child, child.placement),
+                }
+            }
+        });
+        (widget, Dirty::empty())
     }
 }
 
@@ -169,23 +188,11 @@ impl InputWidget {
 impl Widget for InputWidget {
     type V = InputView;
 
-    fn children<'a>(&'a self, view: &'a Self::V, ctx: &mut DeclContext<'a, Position>) {
-        for child in &view.children {
-            match child.z_index {
-                Some(z) => ctx.child_with_z_index(child, child.placement, z),
-                None => ctx.child_with(child, child.placement),
-            }
-        }
-    }
-    fn update(&mut self, view: &Self::V, _: &mut Context) -> Dirty {
-        self.view = view.clone();
-        Dirty::empty()
-    }
-    fn poll(&mut self, info: PollInfo, _: &mut Context) -> PollEffect {
-        if info.phase == WidgetPhase::Exiting && self.view.retain_on_exit {
+    fn poll(&mut self, phase: WidgetPhase, _: TreeContext<'_, Position>) -> PollEffect {
+        if phase == WidgetPhase::Exiting && self.view.retain_on_exit {
             PollEffect::default()
         } else {
-            info.phase.default_effect()
+            phase.default_effect()
         }
     }
     fn preview_input(&mut self, _: Bounds, event: &DeviceEvent, ctx: &mut Context) -> InputEffect {
@@ -495,16 +502,19 @@ fn a_widget_can_hit_a_custom_3d_surface_and_keep_its_local_ray_during_capture() 
     struct SideFace(Arc<Mutex<Vec<MouseRay>>>);
 
     impl View for SideFace {
+        type W = Self;
         type ChildData = ();
-        fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
-            self.clone()
+        fn apply(
+            &self,
+            widget: Option<Box<Self::W>>,
+            _: TreeContext<'_>,
+        ) -> (Box<Self::W>, Dirty) {
+            let widget = widget.unwrap_or_else(|| Box::new(self.clone()));
+            (widget, Dirty::empty())
         }
     }
     impl Widget for SideFace {
         type V = Self;
-        fn update(&mut self, _: &Self, _: &mut Context) -> Dirty {
-            Dirty::empty()
-        }
         fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
             Measured::exact(bounds())
         }
@@ -844,17 +854,20 @@ fn widget_default_input_is_passthrough_and_continues_without_requesting_work() {
     struct BareWidget;
 
     impl View for BareWidget {
+        type W = Self;
         type ChildData = ();
-        fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
-            BareWidget
+        fn apply(
+            &self,
+            widget: Option<Box<Self::W>>,
+            _: TreeContext<'_>,
+        ) -> (Box<Self::W>, Dirty) {
+            let widget = widget.unwrap_or_else(|| Box::new(BareWidget));
+            (widget, Dirty::empty())
         }
     }
 
     impl Widget for BareWidget {
         type V = Self;
-        fn update(&mut self, _: &Self::V, _: &mut Context) -> Dirty {
-            Dirty::empty()
-        }
         fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
             Measured::exact(bounds())
         }
@@ -1596,19 +1609,22 @@ fn capture_lifecycle_handles_exiting_removal_type_replacement_and_focus_loss() {
     struct AltView(Arc<Mutex<Vec<WidgetEvent>>>);
     struct AltWidget(Arc<Mutex<Vec<WidgetEvent>>>);
     impl View for AltView {
+        type W = AltWidget;
         type ChildData = ();
         fn key(&self) -> Option<u64> {
             Some(99)
         }
-        fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
-            AltWidget(Arc::clone(&self.0))
+        fn apply(
+            &self,
+            widget: Option<Box<Self::W>>,
+            _: TreeContext<'_>,
+        ) -> (Box<Self::W>, Dirty) {
+            let widget = widget.unwrap_or_else(|| Box::new(AltWidget(Arc::clone(&self.0))));
+            (widget, Dirty::empty())
         }
     }
     impl Widget for AltWidget {
         type V = AltView;
-        fn update(&mut self, _: &Self::V, _: &mut Context) -> Dirty {
-            Dirty::empty()
-        }
         fn notify(&mut self, event: WidgetEvent, _: &mut Context) -> Dirty {
             self.0.lock().unwrap().push(event);
             Dirty::empty()
@@ -1932,33 +1948,41 @@ fn context_focus_requests_work_in_input_poll_update_and_are_noop_in_layout_rende
         view: ReqView,
     }
     impl View for ReqView {
+        type W = ReqWidget;
         type ChildData = ();
         fn key(&self) -> Option<u64> {
             Some(self.key)
         }
-        fn build(&self, ctx: &mut BuildContext) -> impl Widget<V = Self> {
-            if self.phase == PhaseCall::BuildRequest {
-                ctx.context().request_focus();
+        fn apply(
+            &self,
+            widget: Option<Box<Self::W>>,
+            mut ctx: TreeContext<'_>,
+        ) -> (Box<Self::W>, Dirty) {
+            if let Some(mut widget) = widget {
+                let cx = &mut ctx.context();
+                widget.view = self.clone();
+                match widget.view.phase {
+                    PhaseCall::UpdateRequest => cx.request_focus(),
+                    PhaseCall::UpdateRelease => cx.release_focus(),
+                    _ => {}
+                }
+                (widget, Dirty::LAYOUT | Dirty::RENDER)
+            } else {
+                if self.phase == PhaseCall::BuildRequest {
+                    ctx.context().request_focus();
+                }
+                (Box::new(ReqWidget { view: self.clone() }), Dirty::empty())
             }
-            ReqWidget { view: self.clone() }
         }
     }
     impl Widget for ReqWidget {
         type V = ReqView;
-        fn update(&mut self, view: &Self::V, ctx: &mut Context) -> Dirty {
-            self.view = view.clone();
-            match self.view.phase {
-                PhaseCall::UpdateRequest => ctx.request_focus(),
-                PhaseCall::UpdateRelease => ctx.release_focus(),
-                _ => {}
-            }
-            Dirty::LAYOUT | Dirty::RENDER
-        }
-        fn poll(&mut self, info: PollInfo, ctx: &mut Context) -> PollEffect {
+        fn poll(&mut self, phase: WidgetPhase, mut pass: TreeContext<'_>) -> PollEffect {
+            let ctx = &mut pass.context();
             if self.view.phase == PhaseCall::PollRequest {
                 ctx.request_focus();
             }
-            info.phase.default_effect()
+            phase.default_effect()
         }
         fn focus_policy(&self) -> FocusPolicy {
             FocusPolicy::Focusable
@@ -1999,7 +2023,7 @@ fn context_focus_requests_work_in_input_poll_update_and_are_noop_in_layout_rende
     let mut ui = StandaloneUi::new();
     let env = FrameEnv::default();
 
-    // Calling request_focus on initial mount (View::build) takes effect on sync_input_state.
+    // Calling request_focus on initial mount (View::apply) takes effect on sync_input_state.
     let build_notes = Arc::default();
     let mut build_ui = StandaloneUi::new();
     build_ui.update(
@@ -2133,20 +2157,26 @@ fn reentrant_focus_requests_in_notify_drain_cleanly_and_respect_cycle_bound() {
     }
 
     impl View for ReentrantView {
+        type W = ReentrantWidget;
         type ChildData = ();
 
-        fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
-            ReentrantWidget { view: self.clone() }
+        fn apply(
+            &self,
+            widget: Option<Box<Self::W>>,
+            _: TreeContext<'_>,
+        ) -> (Box<Self::W>, Dirty) {
+            let widget = if let Some(mut widget) = widget {
+                widget.view = self.clone();
+                widget
+            } else {
+                Box::new(ReentrantWidget { view: self.clone() })
+            };
+            (widget, Dirty::empty())
         }
     }
 
     impl Widget for ReentrantWidget {
         type V = ReentrantView;
-
-        fn update(&mut self, view: &Self::V, _: &mut Context) -> Dirty {
-            self.view = view.clone();
-            Dirty::empty()
-        }
 
         fn focus_policy(&self) -> FocusPolicy {
             FocusPolicy::Focusable
@@ -2305,24 +2335,28 @@ fn focus_falls_back_to_parent_on_exit_removal_or_replacement_and_survives_ancest
     struct WrapperWidget<const MARK: u64>(Arc<Mutex<Vec<(u64, WidgetEvent)>>>);
 
     impl<const MARK: u64> View for Wrapper<MARK> {
+        type W = WrapperWidget<MARK>;
         type ChildData = ();
         fn key(&self) -> Option<u64> {
             Some(10)
         }
 
-        fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
-            WrapperWidget::<MARK>(Arc::clone(&self.notes))
+        fn apply(
+            &self,
+            widget: Option<Box<Self::W>>,
+            ctx: TreeContext<'_>,
+        ) -> (Box<Self::W>, Dirty) {
+            let widget =
+                widget.unwrap_or_else(|| Box::new(WrapperWidget::<MARK>(Arc::clone(&self.notes))));
+            ctx.children(|ctx| {
+                ctx.child(&self.child);
+            });
+            (widget, Dirty::empty())
         }
     }
     impl<const MARK: u64> Widget for WrapperWidget<MARK> {
         type V = Wrapper<MARK>;
 
-        fn children<'a>(&'a self, view: &'a Self::V, ctx: &mut DeclContext<'a>) {
-            ctx.child(&view.child);
-        }
-        fn update(&mut self, _: &Self::V, _: &mut Context) -> Dirty {
-            Dirty::empty()
-        }
         fn notify(&mut self, event: WidgetEvent, _: &mut Context) -> Dirty {
             self.0.lock().unwrap().push((MARK, event));
             Dirty::empty()

@@ -70,7 +70,7 @@ fn key_press(key: Key) -> DeviceEvent {
     }))
 }
 
-/// Wrapper that owns its `Overlay` / `Background` children for `Widget::children` to borrow.
+/// Wrapper that owns its `Overlay` / `Background` children for `View::apply` to borrow.
 struct LayeredHostView {
     key: u64,
     pos: Position,
@@ -95,7 +95,7 @@ struct LayeredHostView {
     seen_child_counts: Arc<Mutex<Vec<(usize, usize)>>>,
     layout_calls: Arc<AtomicUsize>,
     render_calls: Arc<AtomicUsize>,
-    poll_events: Arc<Mutex<Vec<(WidgetPhase, bool)>>>,
+    poll_events: Arc<Mutex<Vec<WidgetPhase>>>,
     notifications: Arc<Mutex<Vec<(u64, WidgetEvent)>>>,
 }
 
@@ -244,92 +244,92 @@ struct LayeredHostWidget {
     seen_child_counts: Arc<Mutex<Vec<(usize, usize)>>>,
     layout_calls: Arc<AtomicUsize>,
     render_calls: Arc<AtomicUsize>,
-    poll_events: Arc<Mutex<Vec<(WidgetPhase, bool)>>>,
+    poll_events: Arc<Mutex<Vec<WidgetPhase>>>,
     notifications: Arc<Mutex<Vec<(u64, WidgetEvent)>>>,
 }
 
 impl View for LayeredHostView {
+    type W = LayeredHostWidget;
     type ChildData = Position;
 
     fn key(&self) -> Option<u64> {
         Some(self.key)
     }
 
-    fn build(&self, _: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        LayeredHostWidget {
-            key: self.key,
-            draw: self.draw.clone(),
-            hit_policy: self.hit_policy,
-            focus_policy: self.focus_policy,
-            cursor: self.cursor,
-            ime: self.ime,
-            read_anchor_in_layout: self.read_anchor_in_layout,
-            read_anchor_in_render: self.read_anchor_in_render,
-            place_child_at_anchor: self.place_child_at_anchor,
-            retain_on_exit: self.retain_on_exit,
-            exit_duration: self.exit_duration,
-            exit_deadline: None,
-            on_input: self.on_input.clone(),
-            log: Arc::clone(&self.log),
-            seen_anchors: Arc::clone(&self.seen_anchors),
-            seen_child_counts: Arc::clone(&self.seen_child_counts),
-            layout_calls: Arc::clone(&self.layout_calls),
-            render_calls: Arc::clone(&self.render_calls),
-            poll_events: Arc::clone(&self.poll_events),
-            notifications: Arc::clone(&self.notifications),
-        }
+    fn apply(
+        &self,
+        widget: Option<Box<Self::W>>,
+        ctx: TreeContext<'_, Position>,
+    ) -> (Box<Self::W>, Dirty) {
+        let widget = if let Some(mut widget) = widget {
+            widget.exit_deadline = None;
+            widget.hit_policy = self.hit_policy;
+            widget.focus_policy = self.focus_policy;
+            widget.cursor = self.cursor;
+            widget.ime = self.ime;
+            widget.read_anchor_in_layout = self.read_anchor_in_layout;
+            widget.read_anchor_in_render = self.read_anchor_in_render;
+            widget.place_child_at_anchor = self.place_child_at_anchor;
+            widget.retain_on_exit = self.retain_on_exit;
+            widget.exit_duration = self.exit_duration;
+            widget.on_input = self.on_input.clone();
+            widget.log = Arc::clone(&self.log);
+            widget.seen_anchors = Arc::clone(&self.seen_anchors);
+            widget.seen_child_counts = Arc::clone(&self.seen_child_counts);
+            widget.layout_calls = Arc::clone(&self.layout_calls);
+            widget.render_calls = Arc::clone(&self.render_calls);
+            widget.poll_events = Arc::clone(&self.poll_events);
+            widget.notifications = Arc::clone(&self.notifications);
+            widget
+        } else {
+            Box::new(LayeredHostWidget {
+                key: self.key,
+                draw: self.draw.clone(),
+                hit_policy: self.hit_policy,
+                focus_policy: self.focus_policy,
+                cursor: self.cursor,
+                ime: self.ime,
+                read_anchor_in_layout: self.read_anchor_in_layout,
+                read_anchor_in_render: self.read_anchor_in_render,
+                place_child_at_anchor: self.place_child_at_anchor,
+                retain_on_exit: self.retain_on_exit,
+                exit_duration: self.exit_duration,
+                exit_deadline: None,
+                on_input: self.on_input.clone(),
+                log: Arc::clone(&self.log),
+                seen_anchors: Arc::clone(&self.seen_anchors),
+                seen_child_counts: Arc::clone(&self.seen_child_counts),
+                layout_calls: Arc::clone(&self.layout_calls),
+                render_calls: Arc::clone(&self.render_calls),
+                poll_events: Arc::clone(&self.poll_events),
+                notifications: Arc::clone(&self.notifications),
+            })
+        };
+        ctx.children(|ctx| {
+            for &(kind, idx) in &self.order {
+                match kind {
+                    0 => {
+                        let (child, z) = &self.normal_children[idx];
+                        ctx.child_with_z_index(child, child.pos, *z);
+                    }
+                    1 => {
+                        ctx.child_with(&self.overlays[idx], Position::default());
+                    }
+                    2 => {
+                        ctx.child_with(&self.backgrounds[idx], Position::default());
+                    }
+                    _ => unreachable!(),
+                }
+            }
+        });
+        (widget, Dirty::empty())
     }
 }
 
 impl Widget for LayeredHostWidget {
     type V = LayeredHostView;
 
-    fn children<'a>(&'a self, view: &'a Self::V, ctx: &mut DeclContext<'a, Position>) {
-        for &(kind, idx) in &view.order {
-            match kind {
-                0 => {
-                    let (child, z) = &view.normal_children[idx];
-                    ctx.child_with_z_index(child, child.pos, *z);
-                }
-                1 => {
-                    ctx.child_with(&view.overlays[idx], Position::default());
-                }
-                2 => {
-                    ctx.child_with(&view.backgrounds[idx], Position::default());
-                }
-                _ => unreachable!(),
-            }
-        }
-    }
-
-    fn update(&mut self, view: &Self::V, _: &mut Context<'_>) -> Dirty {
-        self.exit_deadline = None;
-        self.hit_policy = view.hit_policy;
-        self.focus_policy = view.focus_policy;
-        self.cursor = view.cursor;
-        self.ime = view.ime;
-        self.read_anchor_in_layout = view.read_anchor_in_layout;
-        self.read_anchor_in_render = view.read_anchor_in_render;
-        self.place_child_at_anchor = view.place_child_at_anchor;
-        self.retain_on_exit = view.retain_on_exit;
-        self.exit_duration = view.exit_duration;
-        self.on_input = view.on_input.clone();
-        self.log = Arc::clone(&view.log);
-        self.seen_anchors = Arc::clone(&view.seen_anchors);
-        self.seen_child_counts = Arc::clone(&view.seen_child_counts);
-        self.layout_calls = Arc::clone(&view.layout_calls);
-        self.render_calls = Arc::clone(&view.render_calls);
-        self.poll_events = Arc::clone(&view.poll_events);
-        self.notifications = Arc::clone(&view.notifications);
-        Dirty::empty()
-    }
-
-    fn preview_input(
-        &mut self,
-        _: Bounds,
-        event: &DeviceEvent,
-        _: &mut Context,
-    ) -> InputEffect {
+    fn preview_input(&mut self, _: Bounds, event: &DeviceEvent, _: &mut Context) -> InputEffect {
         self.log
             .lock()
             .unwrap()
@@ -370,12 +370,10 @@ impl Widget for LayeredHostWidget {
         self.ime
     }
 
-    fn poll(&mut self, info: PollInfo, ctx: &mut Context) -> PollEffect {
-        self.poll_events
-            .lock()
-            .unwrap()
-            .push((info.phase, info.active_children_changed));
-        if info.phase == WidgetPhase::Exiting && self.retain_on_exit {
+    fn poll(&mut self, phase: WidgetPhase, mut pass: TreeContext<'_, Position>) -> PollEffect {
+        let ctx = &mut pass.context();
+        self.poll_events.lock().unwrap().push(phase);
+        if phase == WidgetPhase::Exiting && self.retain_on_exit {
             let now = ctx.frame_time();
             let deadline = *self.exit_deadline.get_or_insert(now + self.exit_duration);
             if deadline <= now {
@@ -386,7 +384,7 @@ impl Widget for LayeredHostWidget {
                 next_poll: NextPoll::WaitUntil(deadline),
             };
         }
-        info.phase.default_effect()
+        phase.default_effect()
     }
 
     fn measure(
@@ -593,7 +591,7 @@ fn detached_portals_are_excluded_from_parent_layout_children_and_cache_invalidat
     assert_eq!(*counts.lock().unwrap(), vec![(2, 2)]);
     assert_eq!(root_layouts.load(Ordering::Relaxed), 1);
 
-    // Add a second overlay: parent's layout cache stays valid and active_children_changed is false!
+    // Add a second overlay: parent's layout cache stays valid.
     let extra_overlay = LayeredHostView::new(11).with_bounds(30.0, 30.0);
     let root_with_extra = LayeredHostView {
         seen_child_counts: Arc::clone(&counts),
@@ -613,7 +611,7 @@ fn detached_portals_are_excluded_from_parent_layout_children_and_cache_invalidat
     assert!(matches!(ui.render(env), Err(RenderError::LayoutRequired)));
     assert_eq!(root.render_calls.load(Ordering::Relaxed), 1);
     let _ = ui.poll(env);
-    assert_eq!(root_polls.lock().unwrap().last(), Some(&(WidgetPhase::Active, false)));
+    assert_eq!(root_polls.lock().unwrap().last(), Some(&WidgetPhase::Active));
 
     ui.layout(Bounds::xy(200.0, 200.0), env);
     ui.render(env).unwrap();

@@ -1,7 +1,5 @@
 //! Host hooks and window-scope context supplied during tree reconciliation.
 
-use web_time::Instant;
-
 use crate::arena::Id as NodeId;
 use crate::context::Context;
 use crate::env::FrameEnv;
@@ -12,17 +10,11 @@ use crate::window::config::WindowSpec;
 /// Host hooks supplied during reconciliation to handle window scopes and services.
 pub(crate) trait ReconcileHost {
     fn widget_context(&mut self, env: FrameEnv) -> Context<'_>;
+    fn window_id(&self) -> Option<matcha_window::window::WindowId> {
+        None
+    }
 
-    /// Enter a window declaration's scope, returning its child environment when live.
-    /// When returning `None`, `leave_window` will not be called for this node.
-    fn enter_window(
-        &mut self,
-        node: NodeId,
-        spec: &WindowSpec,
-        frame_time: Instant,
-    ) -> Option<FrameEnv>;
-
-    fn leave_window(&mut self);
+    fn declare_window(&mut self, node: NodeId, spec: &WindowSpec);
 
     fn remove_window(&mut self, node: NodeId);
 }
@@ -30,25 +22,25 @@ pub(crate) trait ReconcileHost {
 pub(crate) struct ReconcileCtx<'a> {
     host: &'a mut dyn ReconcileHost,
     env: FrameEnv,
-    can_poll: bool,
+    allow_transitions: bool,
     inherited: InheritedScope,
 }
 
 impl<'a> ReconcileCtx<'a> {
-    pub fn new(host: &'a mut dyn ReconcileHost, env: FrameEnv, can_poll: bool) -> Self {
-        Self::with_inherited(host, env, can_poll, InheritedScope::empty())
+    pub fn new(host: &'a mut dyn ReconcileHost, env: FrameEnv, allow_transitions: bool) -> Self {
+        Self::with_inherited(host, env, allow_transitions, InheritedScope::empty())
     }
 
-    fn with_inherited(
+    pub(crate) fn with_inherited(
         host: &'a mut dyn ReconcileHost,
         env: FrameEnv,
-        can_poll: bool,
+        allow_transitions: bool,
         inherited: InheritedScope,
     ) -> Self {
         Self {
             host,
             env,
-            can_poll,
+            allow_transitions,
             inherited,
         }
     }
@@ -64,48 +56,21 @@ impl<'a> ReconcileCtx<'a> {
             .with_inherited(self.inherited.clone())
     }
 
-    pub fn with_provided(&mut self, provided: ProvidedValue) -> ReconcileCtx<'_> {
-        ReconcileCtx {
-            host: self.host,
-            env: self.env,
-            can_poll: self.can_poll,
-            inherited: self.inherited.push(provided),
-        }
+    pub(crate) fn reborrow(&mut self) -> ReconcileCtx<'_> {
+        ReconcileCtx::with_inherited(
+            self.host,
+            self.env,
+            self.allow_transitions,
+            self.inherited.clone(),
+        )
     }
 
-    pub fn can_poll(&self) -> bool {
-        self.can_poll
+    pub(crate) fn provide(&mut self, value: ProvidedValue) {
+        self.inherited = self.inherited.push(value);
     }
 
-    pub(super) fn enter_window(
-        &mut self,
-        node: NodeId,
-        spec: &WindowSpec,
-    ) -> Option<WindowScope<'_>> {
-        let env = self.host.enter_window(node, spec, self.env.frame_time)?;
-        Some(WindowScope {
-            host: self.host,
-            env,
-            inherited: self.inherited.clone(),
-        })
-    }
-}
-
-pub(super) struct WindowScope<'a> {
-    host: &'a mut dyn ReconcileHost,
-    env: FrameEnv,
-    inherited: InheritedScope,
-}
-
-impl WindowScope<'_> {
-    pub fn context(&mut self) -> ReconcileCtx<'_> {
-        ReconcileCtx::with_inherited(self.host, self.env, true, self.inherited.clone())
-    }
-}
-
-impl Drop for WindowScope<'_> {
-    fn drop(&mut self) {
-        self.host.leave_window();
+    pub fn allow_transitions(&self) -> bool {
+        self.allow_transitions
     }
 }
 
@@ -118,12 +83,8 @@ impl ReconcileHost for Services {
             .with_focused_node(focused)
     }
 
-    fn enter_window(&mut self, _: NodeId, _: &WindowSpec, _: Instant) -> Option<FrameEnv> {
+    fn declare_window(&mut self, _: NodeId, _: &WindowSpec) {
         log::error!("Opening declared windows requires an App host");
-        None
     }
-
-    fn leave_window(&mut self) {}
-
     fn remove_window(&mut self, _: NodeId) {}
 }

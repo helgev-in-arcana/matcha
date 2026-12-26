@@ -242,84 +242,93 @@ struct FocusWidget {
 }
 
 impl View for FocusNode {
+    type W = FocusWidget;
     type ChildData = Position;
 
     fn key(&self) -> Option<u64> {
         Some(self.key)
     }
 
-    fn build(&self, ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        let c = ctx.context();
-        if self.record_ids {
-            self.log
-                .lock()
-                .unwrap()
-                .node_ids
-                .push((self.key, "build", c.node_id(), c.focused_id()));
-        }
-        if let Some(f) = &self.on_build {
-            f(c);
-        }
-        FocusWidget {
-            key: self.key,
-            hit_policy: self.hit_policy,
-            focus_policy: self.focus_policy,
-            focus_scope: self.focus_scope,
-            focus_handle: self.focus_handle,
-            retain_on_exit: self.retain_on_exit,
-            on_update: self.on_update.clone(),
-            on_layout: self.on_layout.clone(),
-            on_render: self.on_render.clone(),
-            on_hit_test: self.on_hit_test.clone(),
-            log: Arc::clone(&self.log),
-            record_ids: self.record_ids,
-        }
+    fn apply(
+        &self,
+        widget: Option<Box<Self::W>>,
+        mut ctx: TreeContext<'_, Position>,
+    ) -> (Box<Self::W>, Dirty) {
+        let widget = if let Some(mut widget) = widget {
+            let cx = &mut ctx.context();
+            widget.hit_policy = self.hit_policy;
+            widget.focus_policy = self.focus_policy;
+            widget.focus_scope = self.focus_scope;
+            widget.focus_handle = self.focus_handle;
+            widget.retain_on_exit = self.retain_on_exit;
+            widget.on_update = self.on_update.clone();
+            widget.on_layout = self.on_layout.clone();
+            widget.on_render = self.on_render.clone();
+            widget.on_hit_test = self.on_hit_test.clone();
+            widget.log = Arc::clone(&self.log);
+            widget.record_ids = self.record_ids;
+            if widget.record_ids {
+                widget.log.lock().unwrap().node_ids.push((
+                    widget.key,
+                    "update",
+                    cx.node_id(),
+                    cx.focused_id(),
+                ));
+            }
+            if let Some(f) = &widget.on_update {
+                f(cx);
+            }
+            widget
+        } else {
+            let c = &mut ctx.context();
+            if self.record_ids {
+                self.log.lock().unwrap().node_ids.push((
+                    self.key,
+                    "build",
+                    c.node_id(),
+                    c.focused_id(),
+                ));
+            }
+            if let Some(f) = &self.on_build {
+                f(c);
+            }
+            Box::new(FocusWidget {
+                key: self.key,
+                hit_policy: self.hit_policy,
+                focus_policy: self.focus_policy,
+                focus_scope: self.focus_scope,
+                focus_handle: self.focus_handle,
+                retain_on_exit: self.retain_on_exit,
+                on_update: self.on_update.clone(),
+                on_layout: self.on_layout.clone(),
+                on_render: self.on_render.clone(),
+                on_hit_test: self.on_hit_test.clone(),
+                log: Arc::clone(&self.log),
+                record_ids: self.record_ids,
+            })
+        };
+        ctx.children(|ctx| {
+            for &(kind, idx) in &self.order {
+                match kind {
+                    0 => {
+                        let (child, z) = &self.children[idx];
+                        ctx.child_with_z_index(child, child.pos, *z);
+                    }
+                    1 => ctx.child_with(&self.overlays[idx], Position::default()),
+                    2 => ctx.child_with(&self.backgrounds[idx], Position::default()),
+                    _ => unreachable!(),
+                }
+            }
+        });
+        (widget, Dirty::empty())
     }
 }
 
 impl Widget for FocusWidget {
     type V = FocusNode;
 
-    fn children<'a>(&'a self, view: &'a Self::V, ctx: &mut DeclContext<'a, Position>) {
-        for &(kind, idx) in &view.order {
-            match kind {
-                0 => {
-                    let (child, z) = &view.children[idx];
-                    ctx.child_with_z_index(child, child.pos, *z);
-                }
-                1 => ctx.child_with(&view.overlays[idx], Position::default()),
-                2 => ctx.child_with(&view.backgrounds[idx], Position::default()),
-                _ => unreachable!(),
-            }
-        }
-    }
-
-    fn update(&mut self, view: &Self::V, ctx: &mut Context<'_>) -> Dirty {
-        self.hit_policy = view.hit_policy;
-        self.focus_policy = view.focus_policy;
-        self.focus_scope = view.focus_scope;
-        self.focus_handle = view.focus_handle;
-        self.retain_on_exit = view.retain_on_exit;
-        self.on_update = view.on_update.clone();
-        self.on_layout = view.on_layout.clone();
-        self.on_render = view.on_render.clone();
-        self.on_hit_test = view.on_hit_test.clone();
-        self.log = Arc::clone(&view.log);
-        self.record_ids = view.record_ids;
-        if self.record_ids {
-            self.log
-                .lock()
-                .unwrap()
-                .node_ids
-                .push((self.key, "update", ctx.node_id(), ctx.focused_id()));
-        }
-        if let Some(f) = &self.on_update {
-            f(ctx);
-        }
-        Dirty::empty()
-    }
-
-    fn poll(&mut self, info: PollInfo, ctx: &mut Context) -> PollEffect {
+    fn poll(&mut self, phase: WidgetPhase, mut pass: TreeContext<'_, Position>) -> PollEffect {
+        let ctx = &mut pass.context();
         if self.record_ids {
             self.log
                 .lock()
@@ -327,10 +336,10 @@ impl Widget for FocusWidget {
                 .node_ids
                 .push((self.key, "poll", ctx.node_id(), ctx.focused_id()));
         }
-        if info.phase == WidgetPhase::Exiting && self.retain_on_exit {
+        if phase == WidgetPhase::Exiting && self.retain_on_exit {
             PollEffect::default()
         } else {
-            info.phase.default_effect()
+            phase.default_effect()
         }
     }
 

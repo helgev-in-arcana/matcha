@@ -7,7 +7,7 @@ pub(crate) type CloseHandler = dyn Fn() + Send + Sync;
 #[cfg(web)]
 pub(crate) type CloseHandler = dyn Fn();
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct WindowSpec {
     pub config: WindowConfig,
     pub on_close_requested: Option<Arc<CloseHandler>>,
@@ -156,7 +156,10 @@ fn physical_size(size: Size, dpi: f64) -> [u32; 2] {
         Size::Physical { width, height } => [width, height],
         Size::Logical { width, height } => {
             let scale = crate::dpi::normalize_scale_factor(dpi);
-            [(width * scale).round() as u32, (height * scale).round() as u32]
+            [
+                (width * scale).round() as u32,
+                (height * scale).round() as u32,
+            ]
         }
     }
 }

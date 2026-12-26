@@ -29,26 +29,27 @@ enum TwoPass {
 }
 
 impl View for TwoPass {
+    type W = Self;
     type ChildData = ();
 
-    fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
-        self.clone()
+    fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        let (widget, dirty) = if let Some(mut widget) = widget {
+            (*widget).clone_from(self);
+            (widget, Dirty::LAYOUT)
+        } else {
+            (Box::new(self.clone()), Dirty::empty())
+        };
+        ctx.children(|ctx| {
+            if let Self::Parent(child) = self {
+                ctx.child(child.as_ref());
+            }
+        });
+        (widget, dirty)
     }
 }
 
 impl Widget for TwoPass {
     type V = Self;
-
-    fn children<'a>(&'a self, view: &'a Self::V, ctx: &mut DeclContext<'a>) {
-        if let Self::Parent(child) = view {
-            ctx.child(child.as_ref());
-        }
-    }
-
-    fn update(&mut self, view: &Self, _: &mut Context) -> Dirty {
-        self.clone_from(view);
-        Dirty::LAYOUT
-    }
 
     fn measure(
         &self,

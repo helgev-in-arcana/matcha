@@ -4,12 +4,11 @@
 use std::time::Duration;
 
 use matcha_better_tree::StandaloneUi;
-use matcha_better_tree::context::{BuildContext, Context};
+use matcha_better_tree::context::Context;
 use matcha_better_tree::env::FrameEnv;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
-use matcha_better_tree::tree::reconcile::DeclContext;
 use matcha_better_tree::widget::{
-    Children, Dirty, Draw, LayoutEffect, MeasureChildren, NextPoll, PollEffect, PollInfo, View,
+    Children, Dirty, Draw, LayoutEffect, MeasureChildren, NextPoll, PollEffect, TreeContext, View,
     Widget, WidgetPhase,
 };
 use web_time::Instant;
@@ -23,6 +22,7 @@ struct NoticeWidget {
 }
 
 impl View for Notice {
+    type W = NoticeWidget;
     type ChildData = ();
 
     fn label(&self) -> Option<&str> {
@@ -33,29 +33,38 @@ impl View for Notice {
         Some(1)
     }
 
-    fn build(&self, ctx: &mut BuildContext) -> impl Widget<V = Self> {
-        ctx.start_inactive();
-        NoticeWidget {
-            enter_at: ctx.context().frame_time() + DELAY,
-            exit_at: None,
-        }
+    fn starts_inactive(&self) -> bool {
+        true
+    }
+
+    fn apply(
+        &self,
+        widget: Option<Box<Self::W>>,
+        mut ctx: TreeContext<'_>,
+    ) -> (Box<Self::W>, Dirty) {
+        let widget = if let Some(mut widget) = widget {
+            // Re-declaration cancels any previous exit, even if no poll runs before the next omission.
+            widget.exit_at = None;
+            widget
+        } else {
+            Box::new(NoticeWidget {
+                enter_at: ctx.context().frame_time() + DELAY,
+                exit_at: None,
+            })
+        };
+        (widget, Dirty::empty())
     }
 }
 
 impl Widget for NoticeWidget {
     type V = Notice;
 
-    fn update(&mut self, _: &Notice, _: &mut Context) -> Dirty {
-        // Re-declaration cancels any previous exit, even if no poll runs before the next omission.
-        self.exit_at = None;
-        Dirty::empty()
-    }
-
-    fn poll(&mut self, info: PollInfo, ctx: &mut Context) -> PollEffect {
+    fn poll(&mut self, phase: WidgetPhase, mut pass: TreeContext<'_>) -> PollEffect {
+        let ctx = &mut pass.context();
         let now = ctx.frame_time();
-        let deadline = match info.phase {
+        let deadline = match phase {
             WidgetPhase::PendingEnter => self.enter_at,
-            WidgetPhase::Active => return info.phase.default_effect(),
+            WidgetPhase::Active => return phase.default_effect(),
             WidgetPhase::Exiting => *self.exit_at.get_or_insert_with(|| now + DELAY),
         };
         if now < deadline {
@@ -64,7 +73,7 @@ impl Widget for NoticeWidget {
                 dirty: Dirty::empty(),
             }
         } else {
-            info.phase.default_effect()
+            phase.default_effect()
         }
     }
 
@@ -84,35 +93,27 @@ struct Page(Option<Notice>);
 struct PageWidget;
 
 impl View for Page {
+    type W = PageWidget;
     type ChildData = ();
 
     fn label(&self) -> Option<&str> {
         Some("page")
     }
 
-    fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
-        PageWidget
+    fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        let widget = widget.unwrap_or_else(|| Box::new(PageWidget));
+        ctx.children(|ctx| {
+            if let Some(notice) = &self.0 {
+                ctx.child(notice);
+            }
+        });
+        (widget, Dirty::empty())
     }
 }
 
 impl Widget for PageWidget {
     type V = Page;
 
-    fn children<'a>(&'a self, view: &'a Self::V, ctx: &mut DeclContext<'a>) {
-        if let Some(notice) = &view.0 {
-            ctx.child(notice);
-        }
-    }
-
-    fn update(&mut self, _: &Page, _: &mut Context) -> Dirty {
-        Dirty::empty()
-    }
-    fn poll(&mut self, info: PollInfo, _: &mut Context) -> PollEffect {
-        if info.active_children_changed {
-            println!("  page: active children changed");
-        }
-        info.phase.default_effect()
-    }
     fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
         Measured::default()
     }

@@ -82,14 +82,15 @@ impl WidgetPhase {
     }
 }
 
-/// Tree state observed after polling this widget's children.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PollInfo {
-    pub phase: WidgetPhase,
-    /// A direct child joined, left, or changed position in the active child list since
-    /// mounting or the previous poll. Multiple changes are reported once. Descendant
-    /// cache changes and updates to a child's properties alone do not set this flag.
-    pub active_children_changed: bool,
+/// Application lifecycle transition delivered to [`super::Widget::lifecycle`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AppLifecycle {
+    /// The application resumed (before the host creates or reattaches surfaces).
+    Resumed,
+    /// The application was suspended.
+    Suspended,
+    /// The application is exiting, delivered before the widget tree is cleared.
+    Exiting,
 }
 
 /// This widget's requested action. Only the cache and timing requests are aggregated;
@@ -98,16 +99,10 @@ pub struct PollInfo {
 #[must_use]
 pub enum PollEffect {
     /// Keep the current phase. In particular, `NextPoll::Wait` does not remove a widget.
-    Keep {
-        dirty: Dirty,
-        next_poll: NextPoll,
-    },
+    Keep { dirty: Dirty, next_poll: NextPoll },
     /// Join the active children. The tree handles relayout. In any other phase
     /// this behaves like `Keep` with the same work.
-    Enter {
-        dirty: Dirty,
-        next_poll: NextPoll,
-    },
+    Enter { dirty: Dirty, next_poll: NextPoll },
     /// Release this subtree, including its wake requests. In any phase other than
     /// `Exiting`, this has no effect.
     FinishExit,

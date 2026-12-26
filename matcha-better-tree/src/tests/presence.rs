@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use super::*;
 use crate::app::window_ui::WindowedUi;
-use crate::widget::{PollEffect, NextPoll, PollInfo, WidgetPhase};
+use crate::widget::{NextPoll, PollEffect, WidgetPhase};
 use crate::window::Window;
 use web_time::Instant;
 
@@ -16,7 +16,7 @@ struct Slot(u16);
 struct Trace {
     builds: usize,
     drops: usize,
-    polls: Vec<(WidgetPhase, bool)>,
+    polls: Vec<WidgetPhase>,
     layouts: Vec<Vec<u16>>,
     measures: usize,
     renders: usize,
@@ -54,24 +54,42 @@ struct ItemWidget {
 }
 
 impl View for Item {
+    type W = ItemWidget;
     type ChildData = Slot;
 
     fn key(&self) -> Option<u64> {
         Some(self.key)
     }
 
-    fn build(&self, ctx: &mut BuildContext) -> impl Widget<V = Self> {
-        self.trace.lock().unwrap().builds += 1;
-        if self.enter_at.is_some() {
-            ctx.start_inactive();
-        }
-        ItemWidget {
-            trace: self.trace.clone(),
-            enter_at: self.enter_at,
-            exit_at: None,
-            retain: self.retain,
-            wake: self.wake,
-        }
+    fn starts_inactive(&self) -> bool {
+        self.enter_at.is_some()
+    }
+
+    fn apply(
+        &self,
+        widget: Option<Box<Self::W>>,
+        ctx: TreeContext<'_, Slot>,
+    ) -> (Box<Self::W>, Dirty) {
+        let widget = if let Some(mut widget) = widget {
+            // A declaration revives an exiting item even if no Active poll runs before its next exit.
+            widget.exit_at = None;
+            widget
+        } else {
+            self.trace.lock().unwrap().builds += 1;
+            Box::new(ItemWidget {
+                trace: self.trace.clone(),
+                enter_at: self.enter_at,
+                exit_at: None,
+                retain: self.retain,
+                wake: self.wake,
+            })
+        };
+        ctx.children(|ctx| {
+            for (offset, child) in &self.children {
+                ctx.child_with(child, Slot(*offset));
+            }
+        });
+        (widget, Dirty::empty())
     }
 }
 
@@ -84,25 +102,10 @@ impl Drop for ItemWidget {
 impl Widget for ItemWidget {
     type V = Item;
 
-    fn children<'a>(&'a self, view: &'a Self::V, ctx: &mut DeclContext<'a, Slot>) {
-        for (offset, child) in &view.children {
-            ctx.child_with(child, Slot(*offset));
-        }
-    }
-
-    fn update(&mut self, _: &Item, _: &mut Context) -> Dirty {
-        // A declaration revives an exiting item even if no Active poll runs before its next exit.
-        self.exit_at = None;
-        Dirty::empty()
-    }
-
-    fn poll(&mut self, info: PollInfo, ctx: &mut Context) -> PollEffect {
-        self.trace
-            .lock()
-            .unwrap()
-            .polls
-            .push((info.phase, info.active_children_changed));
-        let wake = match info.phase {
+    fn poll(&mut self, phase: WidgetPhase, mut pass: TreeContext<'_, Slot>) -> PollEffect {
+        let ctx = &mut pass.context();
+        self.trace.lock().unwrap().polls.push(phase);
+        let wake = match phase {
             WidgetPhase::PendingEnter => {
                 let deadline = self.enter_at.unwrap();
                 if deadline <= ctx.frame_time() {
@@ -208,7 +211,7 @@ fn pending_subtree_enters_before_parent_poll_and_only_then_participates() {
     assert_eq!(result.next_poll, NextPoll::Wait);
     assert_eq!(
         root.trace.lock().unwrap().polls.last(),
-        Some(&(WidgetPhase::Active, true))
+        Some(&WidgetPhase::Active)
     );
     ui.layout(bounds(), due);
     ui.render(due).unwrap();
@@ -223,7 +226,7 @@ fn pending_subtree_enters_before_parent_poll_and_only_then_participates() {
     assert_eq!(ui.poll(due), PollSummary::default());
     assert_eq!(
         root.trace.lock().unwrap().polls.last(),
-        Some(&(WidgetPhase::Active, false))
+        Some(&WidgetPhase::Active)
     );
 }
 
@@ -256,7 +259,7 @@ fn retirement_keeps_slot_and_order_blocks_subtree_input_and_discards_subtree_wak
     assert_eq!(ui.poll(early).next_poll, NextPoll::WaitUntil(now + DELAY));
     assert_eq!(
         root.trace.lock().unwrap().polls.last(),
-        Some(&(WidgetPhase::Active, false))
+        Some(&WidgetPhase::Active)
     );
     let resized = Bounds { x: 80., ..bounds() };
     ui.layout(resized, early);
@@ -281,7 +284,7 @@ fn retirement_keeps_slot_and_order_blocks_subtree_input_and_discards_subtree_wak
     assert_eq!(leaf.lock().unwrap().drops, 1);
     assert_eq!(
         root.trace.lock().unwrap().polls.last(),
-        Some(&(WidgetPhase::Active, true))
+        Some(&WidgetPhase::Active)
     );
     ui.layout(resized, due);
     assert_eq!(
@@ -312,7 +315,7 @@ fn redeclaring_same_key_revives_original_widget_and_cancels_its_old_deadline() {
     let _ = ui.input(&mouse_event(25., 5.), past_exit);
     let item = item.lock().unwrap();
     assert_eq!((item.builds, item.drops, item.inputs), (1, 0, 1));
-    assert_eq!(item.polls.last().unwrap().0, WidgetPhase::Active);
+    assert_eq!(*item.polls.last().unwrap(), WidgetPhase::Active);
     assert_eq!(root.trace.lock().unwrap().layouts.last(), Some(&vec![20]));
 }
 
@@ -332,7 +335,7 @@ fn redeclaration_before_first_exit_poll_keeps_the_keyed_instance() {
     let _ = ui.poll(env);
     let trace = trace.lock().unwrap();
     assert_eq!((trace.builds, trace.drops), (1, 0));
-    assert_eq!(trace.polls, [(WidgetPhase::Active, false)]);
+    assert_eq!(trace.polls, [WidgetPhase::Active]);
 }
 
 #[test]
@@ -384,11 +387,11 @@ fn cancelling_pending_child_neither_requests_exit_nor_changes_active_children() 
     assert_eq!(ui.poll(env), PollSummary::default());
     assert_eq!(
         root.trace.lock().unwrap().polls.last(),
-        Some(&(WidgetPhase::Active, false))
+        Some(&WidgetPhase::Active)
     );
     let item = item.lock().unwrap();
     assert_eq!(item.drops, 1);
-    assert_eq!(item.polls, [(WidgetPhase::PendingEnter, false)]);
+    assert_eq!(item.polls, [WidgetPhase::PendingEnter]);
 }
 
 #[test]
@@ -414,7 +417,8 @@ fn finishing_parent_discards_its_retained_descendants_and_their_wake() {
     assert_eq!(ui.poll(env).next_poll, NextPoll::Wait);
     let trace = trace.lock().unwrap();
     assert_eq!(trace.drops, 1);
-    assert_eq!(trace.polls, [(WidgetPhase::Exiting, false); 2]);
+    // Once the parent finishes its exit, descendants are dropped without a final poll.
+    assert_eq!(trace.polls, [WidgetPhase::Exiting]);
 }
 
 #[test]
@@ -435,7 +439,7 @@ fn reordering_siblings_keeps_the_retiring_link_before_its_old_successor() {
     ui.layout(bounds(), env);
     {
         let trace = root.trace.lock().unwrap();
-        assert_eq!(trace.polls.last(), Some(&(WidgetPhase::Active, true)));
+        assert_eq!(trace.polls.last(), Some(&WidgetPhase::Active));
         assert_eq!(trace.layouts.last(), Some(&vec![20, 30, 10]));
     }
 
@@ -445,7 +449,7 @@ fn reordering_siblings_keeps_the_retiring_link_before_its_old_successor() {
     let _ = ui.poll(env);
     ui.layout(bounds(), env);
     let trace = root.trace.lock().unwrap();
-    assert_eq!(trace.polls.last(), Some(&(WidgetPhase::Active, false)));
+    assert_eq!(trace.polls.last(), Some(&WidgetPhase::Active));
     assert_eq!(trace.layouts.last(), Some(&vec![20, 31, 10]));
 }
 

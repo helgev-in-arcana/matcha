@@ -51,6 +51,7 @@ fn measure_content(ui: &mut WindowedUi, window: NodeId, now: Instant) -> Bounds 
         .node_ref(window)
         .unwrap()
         .body()
+        .branch()
         .child_ids()
         .next()
         .unwrap();
@@ -308,7 +309,7 @@ fn keyed_windows_reorder_without_recreation_and_removal_invalidates_old_ids() {
     assert_eq!(event_loop.created_window_ids().len(), 2);
     let root = ui.tree().node_ref(ui.tree().root().unwrap()).unwrap();
     assert_eq!(
-        root.body().child_ids().collect::<Vec<_>>(),
+        root.body().branch().child_ids().collect::<Vec<_>>(),
         [second_location, first_location]
     );
     ui.try_update(&view(&[2, 3]), now, &mut open).unwrap();
@@ -327,11 +328,29 @@ fn platform_getters_default_outside_window_scope_and_reflect_declarative_ime() {
     }
 
     impl View for ImeProbe {
+        type W = ImeProbeWidget;
         type ChildData = ();
 
-        fn build(&self, ctx: &mut BuildContext) -> impl Widget<V = Self> {
-            (self.inspect)(ctx.context());
-            ImeProbeWidget { ime: self.ime }
+        fn apply(
+            &self,
+            widget: Option<Box<Self::W>>,
+            mut ctx: TreeContext<'_>,
+        ) -> (Box<Self::W>, Dirty) {
+            let widget = if let Some(mut widget) = widget {
+                let cx = &mut ctx.context();
+                widget.ime = self.ime;
+                (self.inspect)(cx);
+                widget
+            } else {
+                (self.inspect)(&mut ctx.context());
+                Box::new(ImeProbeWidget { ime: self.ime })
+            };
+            ctx.children(|ctx| {
+                for window in &self.windows {
+                    ctx.child(window);
+                }
+            });
+            (widget, Dirty::empty())
         }
     }
 
@@ -341,17 +360,6 @@ fn platform_getters_default_outside_window_scope_and_reflect_declarative_ime() {
     impl Widget for ImeProbeWidget {
         type V = ImeProbe;
 
-        fn children<'a>(&'a self, view: &'a Self::V, ctx: &mut DeclContext<'a>) {
-            for window in &view.windows {
-                ctx.child(window);
-            }
-        }
-
-        fn update(&mut self, view: &Self::V, ctx: &mut Context) -> Dirty {
-            self.ime = view.ime;
-            (view.inspect)(ctx);
-            Dirty::empty()
-        }
         fn hit_policy(&self) -> HitPolicy {
             HitPolicy::OPAQUE
         }
@@ -431,20 +439,25 @@ fn platform_getters_default_outside_window_scope_and_reflect_declarative_ime() {
 fn nested_windows_share_application_resources() {
     struct ServiceProbe(std::sync::mpsc::Sender<Arc<String>>);
     impl View for ServiceProbe {
+        type W = ServiceWidget;
         type ChildData = ();
-        fn build(&self, ctx: &mut BuildContext) -> impl Widget<V = Self> {
-            self.0
-                .send(ctx.context().resource::<String>().unwrap())
-                .unwrap();
-            ServiceWidget
+        fn apply(
+            &self,
+            widget: Option<Box<Self::W>>,
+            mut ctx: TreeContext<'_>,
+        ) -> (Box<Self::W>, Dirty) {
+            let widget = widget.unwrap_or_else(|| {
+                self.0
+                    .send(ctx.context().resource::<String>().unwrap())
+                    .unwrap();
+                Box::new(ServiceWidget)
+            });
+            (widget, Dirty::empty())
         }
     }
     struct ServiceWidget;
     impl Widget for ServiceWidget {
         type V = ServiceProbe;
-        fn update(&mut self, _: &Self::V, _: &mut Context) -> Dirty {
-            Dirty::empty()
-        }
         fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
             Measured::default()
         }
@@ -541,6 +554,7 @@ fn native_events_refresh_only_the_target_window_and_selected_caches() {
         .node_ref(ui.tree().root().unwrap())
         .unwrap()
         .body()
+        .branch()
         .child_ids()
         .collect::<Vec<_>>();
     let native_a = native_id(&ui, nodes[0]);
@@ -866,17 +880,24 @@ fn declarative_cursor_resolution_is_isolated_per_window() {
         icon: Option<CursorIcon>,
     }
     impl View for CursorView {
+        type W = CursorWidget;
         type ChildData = ();
-        fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
-            CursorWidget { icon: self.icon }
+        fn apply(
+            &self,
+            widget: Option<Box<Self::W>>,
+            _: TreeContext<'_>,
+        ) -> (Box<Self::W>, Dirty) {
+            let widget = if let Some(mut widget) = widget {
+                widget.icon = self.icon;
+                widget
+            } else {
+                Box::new(CursorWidget { icon: self.icon })
+            };
+            (widget, Dirty::empty())
         }
     }
     impl Widget for CursorWidget {
         type V = CursorView;
-        fn update(&mut self, view: &Self::V, _: &mut Context) -> Dirty {
-            self.icon = view.icon;
-            Dirty::empty()
-        }
         fn hit_policy(&self) -> HitPolicy {
             HitPolicy::OPAQUE
         }
@@ -959,20 +980,27 @@ fn window_focus_loss_releases_capture_and_resets_cursor_for_that_window_only() {
         events: Arc<Mutex<Vec<WidgetEvent>>>,
     }
     impl View for CaptureView {
+        type W = CaptureWidget;
         type ChildData = ();
-        fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
-            CaptureWidget {
-                icon: self.icon,
-                events: Arc::clone(&self.events),
-            }
+        fn apply(
+            &self,
+            widget: Option<Box<Self::W>>,
+            _: TreeContext<'_>,
+        ) -> (Box<Self::W>, Dirty) {
+            let widget = if let Some(mut widget) = widget {
+                widget.icon = self.icon;
+                widget
+            } else {
+                Box::new(CaptureWidget {
+                    icon: self.icon,
+                    events: Arc::clone(&self.events),
+                })
+            };
+            (widget, Dirty::empty())
         }
     }
     impl Widget for CaptureWidget {
         type V = CaptureView;
-        fn update(&mut self, view: &Self::V, _: &mut Context) -> Dirty {
-            self.icon = view.icon;
-            Dirty::empty()
-        }
         fn hit_policy(&self) -> HitPolicy {
             HitPolicy::OPAQUE
         }
@@ -1048,18 +1076,23 @@ fn window_focus_events_retain_and_restore_widget_focus() {
         events: Arc<Mutex<Vec<WidgetEvent>>>,
     }
     impl View for FocusView {
+        type W = FocusWidget;
         type ChildData = ();
-        fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
-            FocusWidget {
-                events: Arc::clone(&self.events),
-            }
+        fn apply(
+            &self,
+            widget: Option<Box<Self::W>>,
+            _: TreeContext<'_>,
+        ) -> (Box<Self::W>, Dirty) {
+            let widget = widget.unwrap_or_else(|| {
+                Box::new(FocusWidget {
+                    events: Arc::clone(&self.events),
+                })
+            });
+            (widget, Dirty::empty())
         }
     }
     impl Widget for FocusWidget {
         type V = FocusView;
-        fn update(&mut self, _: &Self::V, _: &mut Context) -> Dirty {
-            Dirty::empty()
-        }
         fn hit_policy(&self) -> HitPolicy {
             HitPolicy::OPAQUE
         }

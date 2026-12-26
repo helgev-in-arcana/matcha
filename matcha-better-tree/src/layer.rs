@@ -2,11 +2,10 @@
 
 use std::marker::PhantomData;
 
-use crate::context::{BuildContext, Context};
+use crate::context::Context;
 use crate::metrics::{Bounds, Constraints, Measured};
-use crate::tree::reconcile::DeclContext;
 use crate::widget::{
-    AnyView, Children, Dirty, Draw, LayoutEffect, MeasureChildren, MouseRay, View, Widget,
+    Children, Dirty, Draw, LayoutEffect, MeasureChildren, MouseRay, TreeContext, View, Widget,
 };
 
 /// Window-global stacking layer.
@@ -74,6 +73,7 @@ impl<V: View> Overlay<V> {
 }
 
 impl<V: View> View for Overlay<V> {
+    type W = LayerPortalWidget<Self>;
     type ChildData = ();
 
     fn label(&self) -> Option<&str> {
@@ -84,8 +84,10 @@ impl<V: View> View for Overlay<V> {
         self.key
     }
 
-    fn build(&self, _: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        LayerPortalWidget::<Self>(PhantomData)
+    fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        let widget = widget.unwrap_or_else(|| Box::new(LayerPortalWidget::<Self>(PhantomData)));
+        ctx.children(|c| c.declare_layer(DetachedLayer::Overlay, &self.view));
+        (widget, Dirty::empty())
     }
 }
 
@@ -123,6 +125,7 @@ impl<V: View> Background<V> {
 }
 
 impl<V: View> View for Background<V> {
+    type W = LayerPortalWidget<Self>;
     type ChildData = ();
 
     fn label(&self) -> Option<&str> {
@@ -133,40 +136,17 @@ impl<V: View> View for Background<V> {
         self.key
     }
 
-    fn build(&self, _: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        LayerPortalWidget::<Self>(PhantomData)
+    fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        let widget = widget.unwrap_or_else(|| Box::new(LayerPortalWidget::<Self>(PhantomData)));
+        ctx.children(|c| c.declare_layer(DetachedLayer::Background, &self.view));
+        (widget, Dirty::empty())
     }
 }
 
-trait Portal: View<ChildData = ()> {
-    fn content(&self) -> (DetachedLayer, &dyn AnyView);
-}
+pub struct LayerPortalWidget<V: View>(PhantomData<fn() -> V>);
 
-impl<V: View> Portal for Overlay<V> {
-    fn content(&self) -> (DetachedLayer, &dyn AnyView) {
-        (DetachedLayer::Overlay, &self.view)
-    }
-}
-
-impl<V: View> Portal for Background<V> {
-    fn content(&self) -> (DetachedLayer, &dyn AnyView) {
-        (DetachedLayer::Background, &self.view)
-    }
-}
-
-struct LayerPortalWidget<V: View>(PhantomData<fn() -> V>);
-
-impl<V: Portal> Widget for LayerPortalWidget<V> {
+impl<V: View<W = Self, ChildData = ()>> Widget for LayerPortalWidget<V> {
     type V = V;
-
-    fn children<'a>(&'a self, view: &'a V, children: &mut DeclContext<'a>) {
-        let (layer, child) = view.content();
-        children.declare_layer(layer, child);
-    }
-
-    fn update(&mut self, _: &Self::V, _: &mut Context<'_>) -> Dirty {
-        Dirty::empty()
-    }
 
     fn hit_test(&self, _: Bounds, _: MouseRay, _: &mut Context) -> bool {
         false

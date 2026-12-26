@@ -43,10 +43,6 @@ impl InputState {
         &mut self.pending_focus
     }
 
-    pub fn has_pending_focus(&self) -> bool {
-        self.pending_focus.is_some()
-    }
-
     pub fn focused_node(&self) -> Option<NodeId> {
         self.focus.logical_target()
     }

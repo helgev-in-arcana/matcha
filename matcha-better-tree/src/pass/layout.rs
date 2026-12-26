@@ -55,7 +55,7 @@ impl ChildGeometry {
         }
 
         let (measured, reads) = tree.with_body(id, |tree, body| {
-            Self::observe(ctx, body.provided_value(), |geometry, ctx| {
+            Self::observe(ctx, body.branch().provided_value(), |geometry, ctx| {
                 body.measure(constraints, tree, geometry, ctx)
             })
         });
@@ -89,8 +89,11 @@ impl ChildGeometry {
         }
         let placement = node.placement()?;
         let local_ray = placement.local_ray(ray)?;
-        let (hit, reads) =
-            ctx.observe_reads(|ctx| node.body().hit_test(placement.bounds(), local_ray, ctx));
+        let (hit, reads) = ctx.observe_reads(|ctx| {
+            node.body()
+                .widget()
+                .hit_test(placement.bounds(), local_ray, ctx)
+        });
         self.dependencies.merge_recorder(&reads);
         Some(hit)
     }
@@ -177,7 +180,7 @@ fn collect_direct_portals(
         });
         return;
     }
-    let children = node.body().child_ids();
+    let children = node.body().branch().child_ids();
     if children.len() == 0 {
         return;
     }
@@ -208,11 +211,11 @@ fn layout_portal_node(
 ) {
     let content_count = tree
         .node_ref(portal_id)
-        .map_or(0, |node| node.body().child_count());
+        .map_or(0, |node| node.body().branch().child_count());
     for index in 0..content_count {
         let Some(content_id) = tree
             .node_ref(portal_id)
-            .map(|node| node.body().child_id(index))
+            .map(|node| node.body().branch().child_id(index))
         else {
             break;
         };
@@ -271,7 +274,7 @@ fn layout_node(
     }
 
     let (result, reads) = tree.with_body_mut(id, |tree, body| {
-        ChildGeometry::observe(ctx, body.provided_value(), |geometry, ctx| {
+        ChildGeometry::observe(ctx, body.branch().provided_value(), |geometry, ctx| {
             body.layout(position.bounds, tree, geometry, ctx)
         })
     });

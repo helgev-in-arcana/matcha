@@ -11,23 +11,20 @@ struct LocalViewportParent(ViewportWidthView);
 struct LocalViewportParentWidget;
 
 impl View for LocalViewportParent {
+    type W = LocalViewportParentWidget;
     type ChildData = ();
 
-    fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
-        LocalViewportParentWidget
+    fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        let widget = widget.unwrap_or_else(|| Box::new(LocalViewportParentWidget));
+        ctx.children(|ctx| {
+            ctx.child(&self.0);
+        });
+        (widget, Dirty::empty())
     }
 }
 
 impl Widget for LocalViewportParentWidget {
     type V = LocalViewportParent;
-
-    fn children<'a>(&'a self, view: &'a Self::V, ctx: &mut DeclContext<'a>) {
-        ctx.child(&view.0);
-    }
-
-    fn update(&mut self, _: &Self::V, _: &mut Context) -> Dirty {
-        Dirty::empty()
-    }
 
     fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
         Measured::default()

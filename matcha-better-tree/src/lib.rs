@@ -1,11 +1,11 @@
 //! Retained UI tree, independent UI passes, and matcha-window application host.
 //!
-//! [`Widget::children`](widget::Widget::children) declares children after each build or update.
+//! [`View::apply`](widget::View::apply) constructs or updates a widget and declares or keeps its children.
 //! The tree retains widget state across declarations by explicit sibling key
 //! or, for unkeyed siblings, by occurrence within the same view type. A change of view
 //! type replaces the widget; its children can still match the new declarations.
 //!
-//! [Polling](StandaloneUi::poll) visits children before parents and drives entry, exit, and the
+//! [Polling](StandaloneUi::poll) visits parents before their updated children and drives entry, exit, and the
 //! next wake time. Pending children can wake the host before they participate in layout.
 //! Exiting children still participate in layout and drawing and are excluded from hit testing.
 //!
@@ -29,10 +29,10 @@
 //! input response determines its capture request.
 //!
 //! [StandaloneUi] groups a tree with its resources and input state for a caller-driven host.
-//! [`App`](app::App) also drives the model and its declared windows. Windows share
+//! [`App`](app::App) drives a root view and its declared windows. Windows share
 //! application resources and independently own their viewport, input state, and
-//! poll requests. [Component pods](component::ComponentPod) process the messages
-//! queued at the start of each evaluation in FIFO order.
+//! poll requests. [Component views](component::ComponentView) process the messages
+//! queued at the start of their own poll in FIFO order.
 
 pub mod app;
 mod arena;
@@ -45,6 +45,7 @@ pub mod metrics;
 pub mod pass;
 pub mod provide;
 pub mod services;
+mod shared;
 mod standalone;
 pub mod tree;
 pub mod widget;
