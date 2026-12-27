@@ -6,10 +6,13 @@ use matcha_window::window::{Window as OsWindow, WindowId};
 use web_time::Instant;
 
 use crate::arena::Id as NodeId;
+use crate::context::Context;
 use crate::dpi::{logical_size_from_physical, window_scale_factor};
 use crate::env::{EnvMask, FrameEnv};
-use crate::pass::input::InputState;
-use crate::services::PlatformState;
+use crate::pass::input::{InputEnv, InputPass, InputState};
+use crate::provide::InheritedScope;
+use crate::services::{PlatformState, SharedServices};
+use crate::tree::Tree;
 use crate::window::config::WindowSpec;
 
 pub struct WindowEntry {
@@ -21,7 +24,7 @@ pub struct WindowEntry {
     // Logical viewport that the tree last applied to this window's caches.
     applied_viewport: [f32; 2],
     pending_changes: EnvMask,
-    presented_scale: Option<f64>,
+    presented: Option<InputEnv>,
     occluded: bool,
 }
 
@@ -76,8 +79,13 @@ impl WindowEntry {
         (env, changes)
     }
 
-    pub fn platform_and_input_mut(&mut self) -> (&mut PlatformState, &mut InputState) {
-        (&mut self.platform, &mut self.input)
+    pub fn widget_context<'a>(
+        &'a mut self,
+        env: FrameEnv,
+        shared: &'a mut SharedServices,
+    ) -> Context<'a> {
+        self.input
+            .widget_context(Context::new(env, Some(&self.platform), shared))
     }
 
     pub fn sync_platform(&mut self) {
@@ -88,8 +96,9 @@ impl WindowEntry {
         &self.platform
     }
 
-    pub fn is_drawable(&self) -> bool {
-        !self.occluded && !self.window.inner_size().contains(&0)
+    pub fn drawable(&mut self) -> Option<&mut OsWindow> {
+        let drawable = !self.occluded && !self.window.inner_size().contains(&0);
+        drawable.then_some(&mut self.window)
     }
 
     pub fn set_occluded(&mut self, occluded: bool) {
@@ -100,20 +109,47 @@ impl WindowEntry {
     }
 
     pub fn has_frame(&self) -> bool {
-        self.presented_scale.is_some()
+        self.presented.is_some()
     }
 
     pub fn begin_frame(&mut self) {
-        self.presented_scale = None;
+        self.presented = None;
     }
 
-    pub fn end_frame(&mut self) {
-        self.presented_scale = Some(window_scale_factor(&self.window));
+    pub fn end_frame(&mut self, env: InputEnv) {
+        self.presented = Some(env);
     }
 
-    pub fn input_scale_factor(&self) -> f64 {
-        self.presented_scale
-            .unwrap_or_else(|| window_scale_factor(&self.window))
+    pub fn snapshot(&self, tree: &Tree, frame: FrameEnv) -> InputEnv {
+        InputEnv {
+            scale: window_scale_factor(&self.window),
+            frame,
+            inherited: InheritedScope::resolve_ancestors(tree, self.node),
+        }
+    }
+
+    pub fn input_pass<'a>(
+        &'a mut self,
+        tree: &'a mut Tree,
+        services: &'a mut SharedServices,
+        now: Instant,
+    ) -> InputPass<'a> {
+        // Focus events and low-level passes can precede the first presentation.
+        let mut env = self
+            .presented
+            .clone()
+            .unwrap_or_else(|| self.snapshot(tree, self.frame_env(now)));
+        env.frame.frame_time = now;
+        InputPass {
+            root: tree
+                .node_ref(self.node)
+                .and_then(|node| node.body().branch().child_ids().next()),
+            tree,
+            env,
+            platform: &mut self.platform,
+            services,
+            state: &mut self.input,
+        }
     }
 }
 
@@ -143,7 +179,7 @@ impl WindowManager {
                 input: InputState::default(),
                 applied_viewport,
                 pending_changes: EnvMask::empty(),
-                presented_scale: None,
+                presented: None,
                 occluded: false,
             })
             .into_mut()
@@ -155,8 +191,9 @@ impl WindowManager {
             .map(|entry| (entry.node, entry.spec))
     }
 
-    pub fn remove_node(&mut self, node: NodeId) {
-        self.entries.retain(|_, entry| entry.node != node);
+    pub fn remove_node(&mut self, node: NodeId) -> Option<WindowSpec> {
+        let id = self.entry_for_node_mut(node)?.window().id();
+        self.entries.remove(&id).map(|entry| entry.spec)
     }
 
     pub fn entry(&self, id: WindowId) -> Option<&WindowEntry> {
@@ -180,9 +217,16 @@ impl WindowManager {
         self.entries.get(&id).map(|entry| &entry.window)
     }
 
-    pub fn for_each_window_mut(&mut self, mut f: impl FnMut(&mut OsWindow)) {
+    pub fn for_each_window(&self, mut f: impl FnMut(&OsWindow)) {
+        for entry in self.entries.values() {
+            f(&entry.window);
+        }
+    }
+
+    pub fn destroy_surfaces(&mut self) {
         for entry in self.entries.values_mut() {
-            f(&mut entry.window);
+            entry.window.destroy_surface();
+            entry.begin_frame();
         }
     }
 

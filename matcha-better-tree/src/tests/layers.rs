@@ -1328,7 +1328,7 @@ fn windowed_ui_supports_three_layers_anchors_and_resize() {
     let id = ui.window_ids()[0];
     let _ = ui.poll_window(id, now);
     assert!(ui.layout_window(id, now));
-    let scene = ui.render_window(id, now).unwrap().unwrap();
+    let scene = ui.render_window(id, now).unwrap().unwrap().scene;
     assert_eq!(scene_opacities(&scene), vec![0.1, 0.5, 0.9]);
     assert_eq!(
         *anchors.lock().unwrap(),
@@ -1359,6 +1359,6 @@ fn windowed_ui_supports_three_layers_anchors_and_resize() {
         Err(RenderError::LayoutRequired)
     ));
     assert!(ui.layout_window(id, now));
-    let scene = ui.render_window(id, now).unwrap().unwrap();
+    let scene = ui.render_window(id, now).unwrap().unwrap().scene;
     assert_eq!(scene_opacities(&scene), vec![0.1, 0.5, 0.9]);
 }

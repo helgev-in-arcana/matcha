@@ -42,10 +42,10 @@ pub(crate) fn render_subtree(
     tree: &mut Tree,
     root: NodeId,
     env: FrameEnv,
+    root_inherited: InheritedScope,
     platform: &PlatformState,
     services: &mut SharedServices,
 ) -> Result<Scene, RenderError> {
-    let root_inherited = InheritedScope::resolve_ancestors(tree, root);
     let mut portals = RenderPortals::default();
     validate_layout_and_collect_portals(tree, root, None, &root_inherited, &mut portals)?;
 

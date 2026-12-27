@@ -9,6 +9,7 @@ use web_time::Instant;
 // Reuse the same container inside and outside a Window: each one would request a
 // delayed exit if asked. Only the branch inside the Window has a polling driver.
 struct Branch<V> {
+    key: Option<u64>,
     child: Option<V>,
     enter_at: Option<Instant>,
     exit_at: Instant,
@@ -18,6 +19,10 @@ struct Branch<V> {
 impl<V: View> View for Branch<V> {
     type W = BranchWidget<V>;
     type ChildData = ();
+
+    fn key(&self) -> Option<u64> {
+        self.key
+    }
 
     fn starts_inactive(&self) -> bool {
         self.enter_at.is_some()
@@ -154,24 +159,28 @@ impl Component for Demo {
 
     fn view(&mut self, _: &mut Context, _: EventSender<DemoMsg>) -> impl View {
         let leaf = Branch::<Button> {
+            key: None,
             child: None,
             enter_at: Some(self.enter),
             exit_at: self.exit,
             layout_counts: None,
         };
         let window = Window::new(Branch {
+            key: None,
             child: self.show_item.then_some(leaf),
             enter_at: None,
             exit_at: self.exit,
             layout_counts: Some(self.layout_counts.clone()),
         });
         let host = Branch {
+            key: None,
             child: Some(window),
             enter_at: None,
             exit_at: self.exit,
             layout_counts: None,
         };
         Branch {
+            key: None,
             child: self.show_host.then_some(host),
             enter_at: None,
             exit_at: self.exit,
@@ -267,6 +276,7 @@ fn a_default_exit_keeps_the_presented_widget_alive_until_redraw() {
 
         fn view(&mut self, _: &mut Context, _: EventSender<()>) -> impl View {
             Window::new(Branch {
+                key: None,
                 child: self.button.clone(),
                 enter_at: None,
                 exit_at: Instant::now(),
@@ -314,6 +324,82 @@ fn a_default_exit_keeps_the_presented_widget_alive_until_redraw() {
 }
 
 #[test]
+fn a_retiring_ancestor_defers_new_window_declarations_until_keyed_revival() {
+    use crate::app::window_ui::WindowedUi;
+
+    struct Child(mpsc::Sender<EventSender<()>>, u64);
+    impl Component for Child {
+        type Props = mpsc::Sender<EventSender<()>>;
+        type Message = ();
+        fn new(tx: &Self::Props) -> Self {
+            Self(tx.clone(), 0)
+        }
+        fn update(&mut self, _: (), _: &mut Context, _: &EventSender<()>) {
+            self.1 += 1;
+        }
+        fn view(&mut self, _: &mut Context, events: EventSender<()>) -> impl View {
+            self.0.send(events).unwrap();
+            Window::new(WindowList::<Button>(vec![])).with_key(self.1)
+        }
+    }
+    let events = HeadlessEventLoop::new();
+    let mut open = crate::tests::headless_factory(&events);
+    let (tx, rx) = mpsc::channel();
+    let now = Instant::now();
+    let view = |show: bool| {
+        Window::new(Branch {
+            key: None,
+            child: show.then(|| Branch {
+                key: Some(1),
+                child: Some(ComponentView::<Child>::new(tx.clone())),
+                enter_at: None,
+                exit_at: now + Duration::from_secs(1),
+                layout_counts: None,
+            }),
+            enter_at: None,
+            exit_at: now,
+            layout_counts: None,
+        })
+    };
+    let mut ui = WindowedUi::new();
+    ui.try_update(&view(true), now, &mut open).unwrap();
+    let outer = ui.window_ids()[0];
+    let _ = ui.poll_window(outer, now);
+    let child = rx.try_recv().unwrap();
+    let inner = ui.flush_windows(&mut open).0.into_iter().next().unwrap();
+    let _ = ui.poll_window(inner, now);
+
+    ui.try_update(&view(false), now, &mut open).unwrap();
+    child.try_emit(()).unwrap();
+    let _ = ui.poll_window(outer, now);
+    rx.try_recv().unwrap();
+    assert_eq!(ui.window_ids(), [outer]);
+    assert!(!ui.has_pending_windows());
+    // An unrelated dispatch must also skip the deferred declaration.
+    assert!(ui.flush_windows(&mut open).0.is_empty());
+    child.try_emit(()).unwrap();
+    let _ = ui.poll_window(outer, now);
+    rx.try_recv().unwrap();
+    assert!(!ui.has_pending_windows());
+
+    ui.try_update(&view(true), now, &mut open).unwrap();
+    let _ = ui.poll_window(outer, now);
+    assert!(rx.try_recv().is_err(), "retained child should skip view");
+    let ready = ui.flush_windows(&mut open).0;
+    assert_eq!(ready.len(), 1);
+    assert!(!ready.contains(&inner));
+    assert_eq!(events.created_window_ids().len(), 3);
+
+    // On a completed exit there is no declaration to revive.
+    ui.try_update(&view(false), now, &mut open).unwrap();
+    let _ = ui.poll_window(outer, now);
+    let _ = ui.poll_window(outer, now + Duration::from_secs(1));
+    assert!(child.try_emit(()).is_err());
+    assert!(!ui.has_pending_windows());
+    assert_eq!(ui.window_ids(), [outer]);
+}
+
+#[test]
 fn retiring_an_ordinary_branch_closes_its_nested_os_window_on_omission() {
     struct NestedProps {
         inner_wake: Instant,
@@ -354,18 +440,21 @@ fn retiring_an_ordinary_branch_closes_its_nested_os_window_on_omission() {
 
         fn view(&mut self, _: &mut Context, _: EventSender<()>) -> impl View {
             let inner = Window::new(Branch::<Button> {
+                key: None,
                 child: None,
                 enter_at: Some(self.inner_wake),
                 exit_at: self.exit,
                 layout_counts: None,
             });
             let retiring = Branch {
+                key: None,
                 child: Some(inner),
                 enter_at: None,
                 exit_at: self.exit,
                 layout_counts: Some(self.counts.clone()),
             };
             Window::new(Branch {
+                key: None,
                 child: self.show_branch.then_some(retiring),
                 enter_at: None,
                 exit_at: self.exit,

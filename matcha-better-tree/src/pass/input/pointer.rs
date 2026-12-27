@@ -15,11 +15,8 @@ use super::routing::{
 };
 use crate::arena::Id as NodeId;
 use crate::context::Context;
-use crate::env::FrameEnv;
 use crate::layer::{DetachedLayer, Layer};
 use crate::metrics::Bounds;
-use crate::provide::InheritedScope;
-use crate::services::{PlatformState, SharedServices};
 use crate::tree::Tree;
 use crate::tree::node::UiNode;
 use crate::widget::input::{InputEffect, PointerCapture, WidgetEvent};
@@ -458,43 +455,33 @@ impl PointerState {
         update
     }
 
-    pub fn resolve_cursor(
-        &self,
-        tree: &Tree,
-        root: NodeId,
-        env: FrameEnv,
-        platform: &mut PlatformState,
-        services: &mut SharedServices,
-    ) {
-        let icon = {
-            let mut ctx = Context::new(env, Some(&*platform), services);
-            match &self.capture {
-                CaptureState::Exclusive(cap_id) => self
+    pub fn resolve_cursor(&self, tree: &Tree, root: NodeId, ctx: &mut Context) -> CursorIcon {
+        match &self.capture {
+            CaptureState::Exclusive(cap_id) => self
+                .position
+                .last_known()
+                .and_then(|pos| {
+                    let path = active_visual_path(tree, root, *cap_id)?;
+                    query_cursor_along_path(tree, &path, pos, ctx)
+                })
+                .unwrap_or(CursorIcon::Default),
+            CaptureState::Shared(holders) => {
+                let hover_icon = self
                     .position
-                    .last_known()
-                    .and_then(|pos| {
-                        let path = active_visual_path(tree, root, *cap_id)?;
-                        query_cursor_along_path(tree, &path, pos, &mut ctx)
+                    .inside()
+                    .and_then(|pos| query_cursor_along_path(tree, &self.hover_path, pos, ctx));
+                hover_icon
+                    .or_else(|| {
+                        let pos = self.position.last_known()?;
+                        let mut shared = holders.clone();
+                        sort_reverse_paint_order(tree, root, &mut shared);
+                        shared
+                            .into_iter()
+                            .find_map(|cap_id| query_cursor_for_node(tree, root, cap_id, pos, ctx))
                     })
-                    .unwrap_or(CursorIcon::Default),
-                CaptureState::Shared(holders) => {
-                    let hover_icon = self.position.inside().and_then(|pos| {
-                        query_cursor_along_path(tree, &self.hover_path, pos, &mut ctx)
-                    });
-                    hover_icon
-                        .or_else(|| {
-                            let pos = self.position.last_known()?;
-                            let mut shared = holders.clone();
-                            sort_reverse_paint_order(tree, root, &mut shared);
-                            shared.into_iter().find_map(|cap_id| {
-                                query_cursor_for_node(tree, root, cap_id, pos, &mut ctx)
-                            })
-                        })
-                        .unwrap_or(CursorIcon::Default)
-                }
+                    .unwrap_or(CursorIcon::Default)
             }
-        };
-        platform.set_cursor_icon(icon);
+        }
     }
 }
 
@@ -587,7 +574,7 @@ fn query_cursor_along_path(
     ctx: &mut Context,
 ) -> Option<CursorIcon> {
     let &first = nodes.first()?;
-    let mut scope = InheritedScope::resolve_ancestors(tree, first);
+    let mut scope = ctx.inherited_scope().resolve_in_window(tree, first);
     let mut mapped = Vec::with_capacity(nodes.len());
     for (id, bounds, ray) in local_rays_along_path(tree, nodes, root_ray) {
         let node_scope = scope.clone();
@@ -596,11 +583,14 @@ fn query_cursor_along_path(
         }
         mapped.push((id, bounds, ray, node_scope));
     }
-    mapped.into_iter().rev().find_map(|(id, bounds, ray, node_scope)| {
-        let node = tree.node_ref(id)?;
-        let mut scoped = ctx.unobserved().with_inherited(node_scope);
-        node.body().widget().cursor(bounds, ray, &mut scoped)
-    })
+    mapped
+        .into_iter()
+        .rev()
+        .find_map(|(id, bounds, ray, node_scope)| {
+            let node = tree.node_ref(id)?;
+            let mut scoped = ctx.unobserved().with_inherited(node_scope);
+            node.body().widget().cursor(bounds, ray, &mut scoped)
+        })
 }
 
 fn query_cursor_for_node(
@@ -615,7 +605,10 @@ fn query_cursor_for_node(
     if mapped != id {
         return None;
     }
-    let inherited = InheritedScope::resolve_ancestors(tree, id);
+    let inherited = ctx.inherited_scope().resolve_in_window(tree, id);
     let mut scoped = ctx.unobserved().with_inherited(inherited);
-    tree.node_ref(id)?.body().widget().cursor(bounds, ray, &mut scoped)
+    tree.node_ref(id)?
+        .body()
+        .widget()
+        .cursor(bounds, ray, &mut scoped)
 }

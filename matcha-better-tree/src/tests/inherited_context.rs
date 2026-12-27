@@ -1502,6 +1502,94 @@ fn provide_inside_overlay_invalidates_overlay_without_reopening_outer_layout() {
 }
 
 #[test]
+fn nested_window_input_keeps_its_own_presented_scope_through_local_providers() {
+    let events = HeadlessEventLoop::new();
+    let mut open = super::windows::headless_factory(&events);
+    let now = Instant::now();
+    let mut ui = WindowedUi::new();
+    let log = Arc::new(Mutex::new(ProbeLog::default()));
+    let view = |token| {
+        Window::new(Provide::new(
+            NonCloneToken(token),
+            Window::new(Provide::new(
+                OtherToken(3),
+                Overlay::new(FullProbeView::new(log.clone())),
+            ))
+            .with_key(2),
+        ))
+        .with_key(1)
+    };
+    ui.try_update(&view(1), now, &mut open).unwrap();
+    let outer = super::windows::native_id(&ui, find_by_key(ui.tree(), 1));
+    let inner = super::windows::native_id(&ui, find_by_key(ui.tree(), 2));
+    super::windows::present(&mut ui, outer, now);
+    super::windows::present(&mut ui, inner, now);
+    ui.declare(&view(2), now);
+    assert_eq!(ui.flush_windows(&mut open).0, [outer].into());
+    super::windows::present(&mut ui, outer, now);
+    assert_eq!(ui.flush_windows(&mut open).0, [inner].into());
+    for expected in [1, 2] {
+        log.lock().unwrap().stages.clear();
+        let _ = ui.input_window(inner, &mouse_event(5.0, 5.0), now);
+        assert!(
+            log.lock()
+                .unwrap()
+                .stages
+                .contains(&("input", Some(expected)))
+        );
+        if expected == 1 {
+            super::windows::present(&mut ui, inner, now);
+        }
+    }
+}
+
+#[test]
+fn inherited_invalidations_wake_only_retained_windows_with_observers() {
+    use crate::component::{Component, ComponentView, EventSender};
+
+    struct Retained;
+    impl Component for Retained {
+        type Props = ();
+        type Message = ();
+        fn new(_: &()) -> Self {
+            Self
+        }
+        fn update(&mut self, _: (), _: &mut Context, _: &EventSender<()>) {}
+        fn view(&mut self, _: &mut Context, _: EventSender<()>) -> impl View {
+            let probe = || FullProbeView::new(Arc::default());
+            ThreeWindows(
+                Window::new(Overlay::new(probe())).with_key(1),
+                Window::new(probe().reading(false, false, false)).with_key(2),
+                Window::new(Provide::new(NonCloneToken(99), probe())).with_key(3),
+            )
+        }
+    }
+    let events = HeadlessEventLoop::new();
+    let mut open = super::windows::headless_factory(&events);
+    let now = Instant::now();
+    let mut ui = WindowedUi::new();
+    let root = |value| Provide::new(NonCloneToken(value), ComponentView::<Retained>::default());
+    ui.declare(&root(1), now);
+    let _ = ui.poll_root(now);
+    let (ready, error) = ui.flush_windows(&mut open);
+    assert!(error.is_none());
+    assert_eq!(ready.len(), 3);
+    for id in ready {
+        let _ = ui.poll_window(id, now);
+        ui.layout_window(id, now);
+        ui.render_window(id, now).unwrap();
+    }
+    let observed = super::windows::native_id(&ui, find_by_key(ui.tree(), 1));
+    ui.declare(&root(1), now);
+    let _ = ui.poll_root(now);
+    assert!(!ui.has_pending_windows());
+    ui.declare(&root(2), now);
+    let _ = ui.poll_root(now);
+    assert_eq!(ui.flush_windows(&mut open).0, [observed].into());
+    assert!(!ui.has_pending_windows());
+}
+
+#[test]
 fn app_root_provide_updates_window_descendants_end_to_end() {
     use gpu_utils::gpu::{Gpu, GpuDescriptor};
     use matcha_window::adapter::Adapter;
@@ -1619,8 +1707,52 @@ fn app_root_provide_updates_window_descendants_end_to_end() {
         adapter.ui_command(&event_loop, cmd);
     }
     assert_eq!(redraws(), before + 1);
+    // The new root value is already live, but input still targets the old presentation.
+    let raw = |event| {
+        DeviceEvent::stateless(DeviceEventData::MouseInput {
+            dragging_from_primary: None,
+            dragging_from_secondary: None,
+            dragging_from_middle: None,
+            event: Some(event),
+        })
+    };
+    adapter.device_event(
+        &event_loop,
+        win_id,
+        raw(MouseInput::Moved { position: [5.0; 2] }),
+    );
+    adapter.device_event(
+        &event_loop,
+        win_id,
+        raw(MouseInput::ButtonInput {
+            button: PhysicalMouseButton::Left,
+            state: ElementState::Pressed(0),
+        }),
+    );
+    for stage in [
+        "input",
+        "preview_input",
+        "hit_test",
+        "cursor",
+        "ime",
+        "notify",
+    ] {
+        let log = log.lock().unwrap();
+        assert!(
+            log.stages.contains(&(stage, Some(1))),
+            "{stage}: {:?}",
+            log.stages
+        );
+        assert!(!log.stages.contains(&(stage, Some(2))));
+    }
     adapter.render(win_id);
     assert_eq!(log.lock().unwrap().layout_calls, 2);
+    adapter.device_event(
+        &event_loop,
+        win_id,
+        raw(MouseInput::Moved { position: [6.0; 2] }),
+    );
+    assert!(log.lock().unwrap().stages.contains(&("input", Some(2))));
     assert_eq!(log.lock().unwrap().render_calls, 2);
     assert!(
         log.lock()

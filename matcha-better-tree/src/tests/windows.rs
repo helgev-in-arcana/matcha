@@ -14,7 +14,7 @@ use crate::app::window_ui::WindowedUi;
 use crate::window::Window;
 use crate::window::config::{Apply, WindowConfig};
 
-pub(super) fn headless_factory(
+pub(crate) fn headless_factory(
     event_loop: &HeadlessEventLoop,
 ) -> impl FnMut(&WindowConfig) -> Result<OsWindow, WindowError> + '_ {
     |declaration| {
@@ -530,6 +530,40 @@ fn parent_passes_do_not_visit_window_content_even_with_existing_placement() {
     assert!(ui.window(native).is_none());
     assert_eq!(child_at(ui.tree(), window, 0), child);
     assert_content_skipped(&mut ui);
+}
+
+pub(super) fn present(ui: &mut WindowedUi, id: WindowId, now: Instant) {
+    ui.begin_frame(id);
+    let _ = ui.poll_window(id, now);
+    ui.layout_window(id, now);
+    let frame = ui.render_window(id, now).unwrap().unwrap();
+    ui.end_frame(id, frame.env);
+}
+
+#[test]
+fn input_keeps_the_presented_viewport_until_the_next_successful_frame() {
+    let events = HeadlessEventLoop::new();
+    let log = Arc::new(Mutex::new(Observations::default()));
+    let view = Window::new(ProbeView(log.clone()))
+        .with_config(config("viewport", Some(Apply::Init([100, 80].into()))));
+    let mut ui = WindowedUi::new();
+    let now = Instant::now();
+    ui.try_update(&view, now, &mut headless_factory(&events))
+        .unwrap();
+    let id = ui.window_ids()[0];
+    present(&mut ui, id, now);
+    ui.window(id).unwrap().request_inner_size(200, 160);
+    let _ = ui.input_window(id, &mouse_event(2.0, 2.0), now);
+    present(&mut ui, id, now);
+    let _ = ui.input_window(id, &mouse_event(3.0, 3.0), now);
+    let inputs: Vec<_> = log
+        .lock()
+        .unwrap()
+        .scopes
+        .iter()
+        .filter_map(|(stage, size)| (*stage == "input").then_some(*size))
+        .collect();
+    assert_eq!(inputs, [[100.0, 80.0], [200.0, 160.0]]);
 }
 
 #[test]

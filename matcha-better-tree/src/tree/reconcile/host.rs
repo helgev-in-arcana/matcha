@@ -16,6 +16,9 @@ pub(crate) trait ReconcileHost {
 
     fn declare_window(&mut self, node: NodeId, spec: &WindowSpec);
 
+    fn defer_window(&mut self, _node: NodeId) {}
+    fn redraw_window(&mut self, _id: matcha_window::window::WindowId) {}
+
     fn remove_window(&mut self, node: NodeId);
 }
 
@@ -77,10 +80,7 @@ impl<'a> ReconcileCtx<'a> {
 impl ReconcileHost for Services {
     fn widget_context(&mut self, env: FrameEnv) -> Context<'_> {
         let (platform, shared, input) = self.input_parts_mut();
-        let focused = input.focused_node();
-        Context::new(env, Some(platform), shared)
-            .with_focus_slot(input.pending_focus_mut())
-            .with_focused_node(focused)
+        input.widget_context(Context::new(env, Some(platform), shared))
     }
 
     fn declare_window(&mut self, _: NodeId, _: &WindowSpec) {

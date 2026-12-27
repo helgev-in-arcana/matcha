@@ -12,10 +12,7 @@ use super::routing::{
 };
 use crate::arena::Id as NodeId;
 use crate::context::{Context, PendingFocusRequest};
-use crate::env::FrameEnv;
 use crate::metrics::Bounds;
-use crate::provide::InheritedScope;
-use crate::services::{PlatformState, SharedServices};
 use crate::tree::Tree;
 use crate::tree::node::UiNode;
 use crate::widget::input::{
@@ -485,25 +482,17 @@ impl FocusState {
         update
     }
 
-    /// Synchronize OS IME enablement and logical cursor area from the currently focused widget's
-    /// declarative [`Widget::ime`](crate::widget::Widget::ime) into `platform`.
+    /// Resolve the focused widget's IME area in window coordinates.
     pub fn resolve_ime(
         &self,
         tree: &Tree,
         root: NodeId,
-        env: FrameEnv,
-        platform: &mut PlatformState,
-        services: &mut SharedServices,
-    ) {
-        let resolved = self
-            .logical
+        ctx: &mut Context,
+    ) -> Option<ImeConfig> {
+        self.logical
             .as_ref()
             .filter(|_| self.window_focused)
-            .and_then(|focus| {
-                let mut ctx = Context::new(env, Some(platform), services);
-                focus.window_ime(tree, root, &mut ctx)
-            });
-        platform.set_ime(resolved);
+            .and_then(|focus| focus.window_ime(tree, root, ctx))
     }
 }
 
@@ -518,9 +507,13 @@ impl LogicalFocus {
             &rebuilt
         };
         let (bounds, world) = compose_path_affine(tree, path)?;
-        let inherited = InheritedScope::resolve_ancestors(tree, target);
+        let inherited = ctx.inherited_scope().resolve_in_window(tree, target);
         let mut ime_ctx = ctx.unobserved().with_inherited(inherited);
-        let config = tree.node_ref(target)?.body().widget().ime(bounds, &mut ime_ctx)?;
+        let config = tree
+            .node_ref(target)?
+            .body()
+            .widget()
+            .ime(bounds, &mut ime_ctx)?;
         transform_rect_aabb(&world, config)
     }
 }

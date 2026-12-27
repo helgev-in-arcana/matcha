@@ -182,18 +182,20 @@ impl UiNode {
 
     pub fn revive_if_needed(&mut self, allow_transitions: bool) {
         // A Window -> ordinary host replacement may preserve its children's identities.
-        // Outside a visual scope, entry and exit are immediate.
-        if self.phase == WidgetPhase::Exiting || !allow_transitions {
+        // Outside a visual scope, entry and exit are immediate. A deferred window
+        // stays pending until poll confirms that all its ancestors have revived.
+        if self.phase == WidgetPhase::Exiting || (!allow_transitions && !self.is_window()) {
             self.phase = WidgetPhase::Active;
         }
     }
 
-    pub fn mark_exiting(&mut self) -> bool {
-        if self.phase == WidgetPhase::Exiting {
-            return false;
-        }
+    pub fn mark_exiting(&mut self) {
         self.phase = WidgetPhase::Exiting;
-        true
+    }
+
+    pub fn defer_window(&mut self) {
+        debug_assert!(self.is_window());
+        self.phase = WidgetPhase::PendingEnter;
     }
 
     pub fn enter(&mut self) -> bool {

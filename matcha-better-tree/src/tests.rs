@@ -37,6 +37,7 @@ mod presence;
 mod render_tests;
 mod updates;
 mod windows;
+pub(crate) use windows::headless_factory;
 
 #[derive(Default)]
 struct Observations {

@@ -5,7 +5,7 @@ pub(crate) mod host;
 use std::collections::HashMap;
 
 use super::Tree;
-use super::mount::{AnyView, ChildLink, Mount};
+use super::mount::{AnyView, BodyUpdate, ChildChanges, ChildLink, Mount};
 use super::node::{NodeKind, UiKey, UiNode};
 use crate::arena::Id as NodeId;
 use crate::env::FrameEnv;
@@ -48,7 +48,7 @@ pub(crate) struct Candidate {
 
 struct Reconciled {
     node: NodeId,
-    layout_changed: bool,
+    changes: ChildChanges,
 }
 
 enum DeclaredView<'a> {
@@ -106,7 +106,7 @@ impl<'a, P: PartialEq> DeclContext<'a, P> {
         rec: &mut ReconcileCtx<'_>,
     ) -> Vec<ChildLink<P>> {
         let mut links = Vec::new();
-        self.finish(tree, rec, &mut links);
+        self.reconcile_children(tree, rec, &mut links, &mut BodyUpdate::default());
         links
     }
 
@@ -115,27 +115,13 @@ impl<'a, P: PartialEq> DeclContext<'a, P> {
         tree: &mut Tree,
         rec: &mut ReconcileCtx<'_>,
         links: &mut Vec<ChildLink<P>>,
-    ) -> bool {
+        update: &mut BodyUpdate,
+    ) {
         let previous_active: Vec<_> = tree.parent_layout_ids(links).collect();
-        let layout_changed = self.finish(tree, rec, links);
-        let membership_changed = tree.parent_layout_ids(links).ne(previous_active);
-        layout_changed || membership_changed
-    }
-
-    /// Only participating children affect the parent's layout, even though every retained
-    /// child receives its declaration updates.
-    fn finish(
-        self,
-        tree: &mut Tree,
-        rec: &mut ReconcileCtx<'_>,
-        links: &mut Vec<ChildLink<P>>,
-    ) -> bool {
-        // Retirees need their old parent properties. A newly built or replaced parent
-        // has no links of its own, even when it inherits matching candidates.
-        let can_exit = !links.is_empty()
-            && rec.allow_transitions()
-            && !tree.node_ref(self.current).is_some_and(UiNode::is_window);
-        self.reconcile_children(tree, rec, links, can_exit)
+        self.reconcile_children(tree, rec, links, update);
+        if tree.parent_layout_ids(links).ne(previous_active) {
+            update.dirty |= Dirty::LAYOUT;
+        }
     }
 
     fn reconcile_children(
@@ -143,10 +129,14 @@ impl<'a, P: PartialEq> DeclContext<'a, P> {
         tree: &mut Tree,
         rec: &mut ReconcileCtx<'_>,
         links: &mut Vec<ChildLink<P>>,
-        can_exit: bool,
-    ) -> bool {
+        update: &mut BodyUpdate,
+    ) {
+        // Retirees need their old parent properties. A newly built or replaced parent
+        // has no links of its own, even when it inherits matching candidates.
+        let can_exit = !links.is_empty()
+            && rec.allow_transitions()
+            && !tree.node_ref(self.current).is_some_and(UiNode::is_window);
         let mut retained_exits = false;
-        let mut layout_changed = false;
         for old in self.old_children {
             let node = tree.node_ref_mut(old.node).expect("live omitted child");
             if !can_exit || node.is_window() || !node.is_participating() {
@@ -154,9 +144,7 @@ impl<'a, P: PartialEq> DeclContext<'a, P> {
                 continue;
             }
             retained_exits = true;
-            if node.mark_exiting() {
-                layout_changed |= tree.remove_nested_windows(old.node, rec.host());
-            }
+            node.mark_exiting();
         }
 
         let mut declared = Vec::with_capacity(self.queued.len());
@@ -169,13 +157,28 @@ impl<'a, P: PartialEq> DeclContext<'a, P> {
                     // replaced. A newly built parent inherits candidates but has no old links.
                     if let Some(link) = links.get_mut(old.index) {
                         link.node = change.node;
-                        if tree.participates_in_parent_layout(change.node) {
-                            layout_changed |= change.layout_changed || link.data != child.data;
+                        let node = tree.node_ref(change.node).expect("updated child");
+                        update.include_child(change.changes);
+                        if node.participates_in_parent_layout() && link.data != child.data {
+                            update.dirty |= Dirty::LAYOUT;
+                        }
+                        if node.is_participating()
+                            && !node.is_window()
+                            && (link.z_index != child.z_index
+                                || (node.is_detached_layer() && old.index != declared.len()))
+                        {
+                            update.subtree_dirty |= Dirty::RENDER;
                         }
                     }
                     change.node
                 }
-                None => tree.mount_node(Some(self.current), view, Vec::new(), rec),
+                None => {
+                    let id = tree.mount_node(Some(self.current), view, Vec::new(), rec);
+                    if tree.node_ref(id).is_some_and(UiNode::is_detached_layer) {
+                        update.subtree_dirty |= Dirty::RENDER;
+                    }
+                    id
+                }
             };
             declared.push(ChildLink {
                 node,
@@ -188,7 +191,6 @@ impl<'a, P: PartialEq> DeclContext<'a, P> {
         } else {
             *links = declared;
         }
-        layout_changed
     }
 
     // Anchor each run of retirees before its nearest surviving old successor, or at the
@@ -373,26 +375,23 @@ impl Tree {
         let was_window = node.is_window();
         let was_detached_layer = node.is_detached_layer();
         let (body, update) = node.take_body().try_update(view, self, id, rec);
-        if let Some(result) = update {
+        if let Some(mut result) = update {
             let node = self.node_ref_mut(id).expect("live update node");
             node.revive_if_needed(rec.allow_transitions());
             let owner = rec.host().window_id();
             let moved = node.set_window(owner);
             node.set_identity(view.label(), view.ui_key());
             node.restore_body(body);
-            node.caches_mut().invalidate(result.dirty);
             if moved && !was_window {
                 self.bind_window_content(id, owner);
             }
             if let Some(ty) = result.changed_provider {
-                self.invalidate_inherited_from(id, ty);
+                result.subtree_dirty |= self.invalidate_inherited_from(id, ty, rec.host());
             }
-            // A native window's or detached layer portal's content cannot affect its logical parent's size.
+            let node = self.node_ref_mut(id).expect("updated node");
             Reconciled {
                 node: id,
-                layout_changed: result.dirty.contains(Dirty::LAYOUT)
-                    && !was_window
-                    && !was_detached_layer,
+                changes: result.finish(node),
             }
         } else {
             if was_window {
@@ -422,26 +421,29 @@ impl Tree {
                 .parent();
             let new_id = self.mount_node(parent, view, old_children, rec);
             let new_provided = self.node_ref(new_id).and_then(UiNode::provided_value);
+            let mut invalidate = |ty| {
+                let _ = self.invalidate_inherited_from(new_id, ty, rec.host());
+            };
             match (old_provided, new_provided) {
-                (Some(old), Some(new)) => {
-                    if old.type_id() == new.type_id() {
-                        if !old.same_value(&new) {
-                            self.invalidate_inherited_from(new_id, new.type_id());
-                        }
-                    } else {
-                        self.invalidate_inherited_from(new_id, old.type_id());
-                        self.invalidate_inherited_from(new_id, new.type_id());
+                (Some(old), Some(new)) if old.type_id() == new.type_id() => {
+                    if !old.same_value(&new) {
+                        invalidate(new.type_id());
                     }
                 }
-                (Some(old), None) => {
-                    self.invalidate_inherited_from(new_id, old.type_id());
+                (Some(old), Some(new)) => {
+                    invalidate(old.type_id());
+                    invalidate(new.type_id());
                 }
-                (None, Some(new)) if had_old_children => {
-                    self.invalidate_inherited_from(new_id, new.type_id());
-                }
-                (None, Some(_)) | (None, None) => {}
+                (Some(old), None) => invalidate(old.type_id()),
+                (None, Some(new)) if had_old_children => invalidate(new.type_id()),
+                (None, _) => {}
             }
             let replacement = self.node_ref(new_id).expect("mounted replacement");
+            let mut changes = ChildChanges::default();
+            if replacement.is_participating() && !replacement.is_window() {
+                changes.subtree_dirty = Dirty::RENDER;
+            }
+            // The new ID already changes layout membership for ordinary children.
             if was_window
                 || replacement.is_window()
                 || was_detached_layer
@@ -451,33 +453,8 @@ impl Tree {
             }
             Reconciled {
                 node: new_id,
-                layout_changed: true,
+                changes,
             }
         }
-    }
-
-    // A native window has its own input, polling, and drawing lifetime. Close it when
-    // its declaration disappears, even if an ordinary ancestor stays for its exit.
-    fn remove_nested_windows(&mut self, id: NodeId, host: &mut dyn ReconcileHost) -> bool {
-        let mut child_removed = false;
-        let mut layout_changed = false;
-        self.with_body_mut(id, |tree, body| {
-            body.branch_mut().retain_children(&mut |child| {
-                if tree.node_ref(child).expect("live child").is_window() {
-                    tree.remove_subtree(child, &mut |id| host.remove_window(id));
-                    child_removed = true;
-                    false
-                } else {
-                    layout_changed |= tree.remove_nested_windows(child, host);
-                    true
-                }
-            });
-        });
-        let node = self.node_ref_mut(id).expect("live retiree");
-        if child_removed || layout_changed {
-            node.caches_mut().invalidate(Dirty::LAYOUT);
-            return node.is_participating();
-        }
-        false
     }
 }

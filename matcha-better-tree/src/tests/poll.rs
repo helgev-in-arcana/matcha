@@ -20,6 +20,7 @@ struct PollState {
 
 struct PollView {
     name: &'static str,
+    apply_dirty: Dirty,
     z_index: i32,
     children: Vec<PollView>,
     state: Arc<Mutex<PollState>>,
@@ -30,6 +31,7 @@ impl PollView {
     fn new(name: &'static str, children: Vec<Self>, order: &Arc<Mutex<Vec<&'static str>>>) -> Self {
         Self {
             name,
+            apply_dirty: Dirty::empty(),
             z_index: 0,
             children,
             state: Arc::new(Mutex::new(PollState {
@@ -70,7 +72,7 @@ impl View for PollView {
                 ctx.child_with_z_index(child, (), child.z_index);
             }
         });
-        (widget, Dirty::empty())
+        (widget, self.apply_dirty)
     }
 }
 
@@ -92,7 +94,7 @@ impl Widget for PollWidget {
         if let Some(children) = replace {
             pass.children(|c| {
                 for child in &children {
-                    c.child(child);
+                    c.child_with_z_index(child, (), child.z_index);
                 }
             });
         }
@@ -149,6 +151,40 @@ fn tree_view(order: &Arc<Mutex<Vec<&'static str>>>) -> PollView {
         ],
         order,
     )
+}
+
+#[test]
+fn poll_reports_descendant_apply_and_stacking_changes_without_invalidating_parent_draws() {
+    let order = Arc::default();
+    let root = PollView::new("root", vec![tree_view(&order)], &order);
+    let mut ui = StandaloneUi::new();
+    let env = FrameEnv::default();
+    ui.update(&root, env);
+    ui.layout(bounds(), env);
+    ui.render(env).unwrap();
+
+    let mut updated = tree_view(&order);
+    updated.children[0].apply_dirty = Dirty::RENDER;
+    root.state.lock().unwrap().replace = Some(vec![updated]);
+    assert_eq!(ui.poll(env).dirty, Dirty::RENDER);
+    ui.render(env).unwrap();
+
+    let mut reordered = tree_view(&order);
+    reordered.children[0].z_index = 1;
+    root.state.lock().unwrap().replace = Some(vec![reordered]);
+    assert_eq!(ui.poll(env).dirty, Dirty::RENDER);
+    ui.render(env).unwrap();
+    let parent = &root.children[0];
+    for (view, renders) in [
+        (&root, 1),
+        (parent, 1),
+        (&parent.children[0], 2),
+        (&parent.children[1], 1),
+    ] {
+        let state = view.state.lock().unwrap();
+        assert_eq!((state.layouts, state.renders), (1, renders));
+    }
+    assert_eq!(ui.poll(env).dirty, Dirty::empty());
 }
 
 #[test]

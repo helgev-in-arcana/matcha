@@ -443,6 +443,33 @@ fn suspension_and_window_removal_discard_requests_and_resume_rediscovers_them() 
 }
 
 #[test]
+fn failed_attachment_retries_before_consuming_the_declaration_or_accepting_input() {
+    let state = State::new(NextPoll::Wait);
+    let (mut app, events, _) = setup(std::slice::from_ref(&state));
+    let id = events.created_window_ids()[0];
+    let now = Instant::now();
+    app.presentation.fail_next_attach = true;
+    app.render_at(id, now);
+    app.device_event(&events, id, movement());
+    assert!(!app.ui.has_frame(id));
+    assert!(state.lock().unwrap().polls.is_empty());
+    assert!(state.lock().unwrap().layouts_at_input.is_empty());
+    let retry = now + crate::app::FRAME_RETRY_DELAY;
+    app.about_to_wait(&events);
+    assert_eq!(events.control_flow(), ControlFlow::WaitUntil(retry));
+    app.poll_ready(&events, retry);
+    assert_eq!(events.redraw_request_count(id), Some(2));
+    app.render_at(id, retry);
+    assert_eq!(state.lock().unwrap().polls, [retry]);
+    assert!(app.ui.has_frame(id));
+    app.destroy_surface(&events);
+    app.create_surface(&events);
+    assert!(!app.ui.has_frame(id));
+    app.render(id);
+    assert!(app.ui.has_frame(id));
+}
+
+#[test]
 fn hidden_and_zero_size_windows_wait_for_a_drawable_frame() {
     let state = State::new(NextPoll::Wait);
     let (mut app, events, _) = setup(&[state.clone()]);

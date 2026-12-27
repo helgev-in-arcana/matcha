@@ -1,5 +1,7 @@
 //! Pairs the retained Tree with OS windows and persistent application services.
 
+use std::collections::HashSet;
+
 use matcha_window::event::device_event::DeviceEvent;
 use matcha_window::event::window_event::WindowEvent;
 use matcha_window::window::{Window as OsWindow, WindowError, WindowId};
@@ -11,9 +13,8 @@ use super::runtime::Runtime;
 use super::window_manager::{WindowEntry, WindowManager};
 use crate::arena::Id as NodeId;
 use crate::context::Context;
-use crate::dpi::scale_device_event_to_logical;
 use crate::env::{EnvMask, FrameEnv};
-use crate::pass::input::{input_subtree, sync_input_state_subtree, window_focus_changed_subtree};
+use crate::pass::input::InputEnv;
 use crate::pass::layout::layout_subtree;
 use crate::pass::poll::{PollSummary, poll_subtree};
 use crate::pass::render::{RenderError, render_subtree};
@@ -25,33 +26,49 @@ use crate::tree::reconcile::host::{ReconcileCtx, ReconcileHost};
 use crate::widget::{AnyView, AppLifecycle, Dirty, InputEffect};
 use crate::window::config::{WindowConfig, WindowSpec};
 
+pub struct WindowFrame {
+    pub scene: Scene,
+    pub env: InputEnv,
+}
+
 #[derive(Default)]
 pub struct WindowedUi {
     tree: Tree,
     windows: WindowManager,
     shared: SharedServices,
+    changes: WindowChanges,
+}
+
+#[derive(Default)]
+struct WindowChanges {
+    // One latest declaration per node. Its tree phase decides when it can open.
     pending: Vec<(NodeId, WindowSpec)>,
+    redraw: HashSet<WindowId>,
+}
+
+impl WindowChanges {
+    /// A newer declaration takes precedence over the last native settings.
+    fn reopen(&mut self, node: NodeId, spec: WindowSpec) {
+        if !self.pending.iter().any(|(id, _)| *id == node) {
+            self.pending.push((node, spec));
+        }
+    }
 }
 
 struct WindowedReconcile<'a> {
     windows: &'a mut WindowManager,
     shared: &'a mut SharedServices,
     window: Option<WindowId>,
-    pending: &'a mut Vec<(NodeId, WindowSpec)>,
+    changes: &'a mut WindowChanges,
 }
 
 impl ReconcileHost for WindowedReconcile<'_> {
     fn widget_context(&mut self, env: FrameEnv) -> Context<'_> {
         if let Some(id) = self.window {
-            let (platform, input) = self
-                .windows
+            self.windows
                 .entry_mut(id)
                 .expect("active window scope must be registered")
-                .platform_and_input_mut();
-            let focused = input.focused_node();
-            Context::new(env, Some(platform), self.shared)
-                .with_focus_slot(input.pending_focus_mut())
-                .with_focused_node(focused)
+                .widget_context(env, self.shared)
         } else {
             Context::new(env, None, self.shared)
         }
@@ -63,15 +80,25 @@ impl ReconcileHost for WindowedReconcile<'_> {
 
     fn declare_window(&mut self, node: NodeId, spec: &WindowSpec) {
         // A render callback has no event loop. Open native windows on the next dispatch.
-        if let Some((_, previous)) = self.pending.iter_mut().find(|(id, _)| *id == node) {
+        if let Some((_, previous)) = self.changes.pending.iter_mut().find(|(id, _)| *id == node) {
             *previous = spec.clone();
         } else {
-            self.pending.push((node, spec.clone()));
+            self.changes.pending.push((node, spec.clone()));
         }
     }
 
+    fn defer_window(&mut self, node: NodeId) {
+        if let Some(spec) = self.windows.remove_node(node) {
+            self.changes.reopen(node, spec);
+        }
+    }
+
+    fn redraw_window(&mut self, id: WindowId) {
+        self.changes.redraw.insert(id);
+    }
+
     fn remove_window(&mut self, node: NodeId) {
-        self.pending.retain(|(id, _)| *id != node);
+        self.changes.pending.retain(|(id, _)| *id != node);
         self.windows.remove_node(node);
     }
 }
@@ -94,12 +121,10 @@ impl WindowedUi {
         let shared = &mut self.shared;
         self.tree
             .visit_all_widgets_mut(|widget, id, window, inherited| {
-                let (env, platform) = window
-                    .and_then(|wid| windows.entry(wid))
-                    .map_or_else(
-                        || (FrameEnv::default().with_frame_time(now), None),
-                        |entry| (entry.frame_env(now), Some(entry.platform())),
-                    );
+                let (env, platform) = window.and_then(|wid| windows.entry(wid)).map_or_else(
+                    || (FrameEnv::default().with_frame_time(now), None),
+                    |entry| (entry.frame_env(now), Some(entry.platform())),
+                );
                 let mut ctx = Context::new(env, platform, shared)
                     .with_focus_node(id)
                     .with_inherited(inherited.clone());
@@ -114,7 +139,7 @@ impl WindowedUi {
                 windows: &mut self.windows,
                 shared: &mut self.shared,
                 window,
-                pending: &mut self.pending,
+                changes: &mut self.changes,
             },
         )
     }
@@ -145,42 +170,67 @@ impl WindowedUi {
     }
 
     pub fn has_pending_windows(&self) -> bool {
-        !self.pending.is_empty()
+        !self.changes.redraw.is_empty()
+            || self
+                .changes
+                .pending
+                .iter()
+                .any(|(id, _)| self.tree.node_ref(*id).is_some_and(|node| node.is_active()))
     }
 
     pub fn flush_windows(
         &mut self,
         open: &mut dyn FnMut(&WindowConfig) -> Result<OsWindow, WindowError>,
-    ) -> (Vec<WindowId>, Option<WindowError>) {
-        let mut ready = Vec::new();
+    ) -> (HashSet<WindowId>, Option<WindowError>) {
         let mut error = None;
-        for (node, spec) in std::mem::take(&mut self.pending) {
-            if self.tree.node_ref(node).is_none() {
+        for (node, spec) in std::mem::take(&mut self.changes.pending) {
+            let Some(declaration) = self.tree.node_ref(node) else {
+                continue;
+            };
+            if !declaration.is_active() {
+                self.changes.pending.push((node, spec));
                 continue;
             }
-            if let Some(entry) = self.windows.entry_for_node_mut(node) {
+            let entry = if let Some(entry) = self.windows.entry_for_node_mut(node) {
                 entry.update(spec);
-                ready.push(entry.window().id());
+                entry
             } else {
-                match open(&spec.config) {
-                    Ok(window) => {
-                        let id = window.id();
-                        self.windows.register(node, window, spec);
-                        self.tree.bind_window_content(node, Some(id));
-                        ready.push(id);
-                    }
+                let window = match open(&spec.config) {
+                    Ok(window) => window,
                     Err(e) => {
                         error.get_or_insert(e);
-                        self.pending.push((node, spec));
+                        self.changes.pending.push((node, spec));
+                        continue;
                     }
-                }
-            }
+                };
+                let entry = self.windows.register(node, window, spec);
+                self.tree
+                    .bind_window_content(node, Some(entry.window().id()));
+                entry
+            };
+            self.changes.redraw.insert(entry.window().id());
         }
-        (ready, error)
+        (self.take_redraws(), error)
     }
 
-    pub fn owner(&self, node: NodeId) -> Option<Option<WindowId>> {
-        self.tree.node_ref(node).map(|node| node.window())
+    /// Resolve each live handle once. Windowless nodes need a root poll.
+    pub fn queue_redraws(&mut self, nodes: HashSet<NodeId>) -> bool {
+        let mut root = false;
+        for id in nodes {
+            let Some(node) = self.tree.node_ref(id) else {
+                continue;
+            };
+            if let Some(window) = node.window() {
+                self.changes.redraw.insert(window);
+            } else {
+                root = true;
+            }
+        }
+        root
+    }
+
+    pub fn take_redraws(&mut self) -> HashSet<WindowId> {
+        std::mem::take(&mut self.changes.redraw)
     }
 
     // A Window owns the deferred declaration. Run only its own callback here,
@@ -219,13 +269,18 @@ impl WindowedUi {
     }
 
     pub fn clear(&mut self) {
-        self.pending.clear();
-        self.tree.clear_with(|id| self.windows.remove_node(id));
+        self.changes = WindowChanges::default();
+        self.tree.clear_with(|id| {
+            self.windows.remove_node(id);
+        });
     }
 
-    pub fn drawable(&self, id: WindowId) -> Option<&OsWindow> {
-        let entry = self.windows.entry(id)?;
-        entry.is_drawable().then(|| entry.window())
+    pub fn drawable(&mut self, id: WindowId) -> Option<&mut OsWindow> {
+        self.windows.entry_mut(id)?.drawable()
+    }
+
+    pub fn destroy_surfaces(&mut self) {
+        self.windows.destroy_surfaces();
     }
 
     pub fn has_frame(&self, id: WindowId) -> bool {
@@ -238,9 +293,9 @@ impl WindowedUi {
         }
     }
 
-    pub fn end_frame(&mut self, id: WindowId) {
+    pub fn end_frame(&mut self, id: WindowId, env: InputEnv) {
         if let Some(entry) = self.windows.entry_mut(id) {
-            entry.end_frame();
+            entry.end_frame(env);
         }
     }
 
@@ -253,8 +308,12 @@ impl WindowedUi {
         self.windows.window(id)
     }
 
-    pub fn for_each_window_mut(&mut self, f: impl FnMut(&mut OsWindow)) {
-        self.windows.for_each_window_mut(f);
+    pub fn queue_unattached_windows(&mut self) {
+        self.windows.for_each_window(|window| {
+            if !window.has_surface() {
+                self.changes.redraw.insert(window.id());
+            }
+        });
     }
 
     pub fn sync_all_platforms(&mut self) {
@@ -288,31 +347,9 @@ impl WindowedUi {
                 return Some(Dirty::RENDER);
             }
             WindowEvent::Focus(focused) => {
-                let Some(content) = self
-                    .tree
-                    .node_ref(node_id)?
-                    .body()
-                    .branch()
-                    .child_ids()
-                    .next()
-                else {
-                    entry
-                        .platform_and_input_mut()
-                        .1
-                        .set_empty_window_focus(*focused);
-                    return Some(Dirty::empty());
-                };
-                let env = entry.frame_env(Instant::now());
-                let (platform, input) = entry.platform_and_input_mut();
-                let flags = window_focus_changed_subtree(
-                    &mut self.tree,
-                    content,
-                    *focused,
-                    env,
-                    platform,
-                    &mut self.shared,
-                    input,
-                );
+                let flags = entry
+                    .input_pass(&mut self.tree, &mut self.shared, Instant::now())
+                    .window_focus(*focused);
                 if !flags.is_empty() {
                     entry.window().request_redraw();
                 }
@@ -325,14 +362,12 @@ impl WindowedUi {
         Some(flags)
     }
 
-    /// Release the destroyed OS window. The next declaration supplies fresh creation settings.
+    /// Reopen with the latest pending declaration or the destroyed window's settings.
     pub fn window_destroyed(&mut self, id: WindowId) -> bool {
         let Some((node_id, spec)) = self.windows.unregister(id) else {
             return false;
         };
-        if !self.pending.iter().any(|(n, _)| *n == node_id) {
-            self.pending.push((node_id, spec));
-        }
+        self.changes.reopen(node_id, spec);
         self.tree
             .invalidate_caches_from(node_id, Dirty::LAYOUT | Dirty::RENDER);
         true
@@ -375,7 +410,7 @@ impl WindowedUi {
         &mut self,
         id: WindowId,
         frame_time: Instant,
-    ) -> Result<Option<Scene>, RenderError> {
+    ) -> Result<Option<WindowFrame>, RenderError> {
         let Some(entry) = self.windows.entry_mut(id) else {
             return Ok(None);
         };
@@ -383,14 +418,19 @@ impl WindowedUi {
         if self.tree.is_subtree_resized(content, env.bounds()) {
             return Err(RenderError::LayoutRequired);
         }
+        let snapshot = entry.snapshot(&self.tree, env);
         let scene = render_subtree(
             &mut self.tree,
             content,
             env,
+            snapshot.inherited.clone(),
             entry.platform(),
             &mut self.shared,
         )?;
-        Ok(Some(scene))
+        Ok(Some(WindowFrame {
+            scene,
+            env: snapshot,
+        }))
     }
 
     /// Dispatch input inside one native window; bubbling ends at its content root.
@@ -403,26 +443,9 @@ impl WindowedUi {
         let Some(entry) = self.windows.entry_mut(id) else {
             return InputEffect::default();
         };
-        let scale_factor = entry.input_scale_factor();
-        let logical_event = scale_device_event_to_logical(event, scale_factor);
-        let Some(content) = self
-            .tree
-            .node_ref(entry.node())
-            .and_then(|n| n.body().branch().child_ids().next())
-        else {
-            return InputEffect::default();
-        };
-        let env = entry.frame_env(frame_time);
-        let (platform, input) = entry.platform_and_input_mut();
-        input_subtree(
-            &mut self.tree,
-            content,
-            &logical_event,
-            env,
-            platform,
-            &mut self.shared,
-            input,
-        )
+        entry
+            .input_pass(&mut self.tree, &mut self.shared, frame_time)
+            .dispatch(event)
     }
 
     /// Re-synchronize pointer hover/active/capture state, validate and flush focus, and
@@ -431,16 +454,9 @@ impl WindowedUi {
         let Some(entry) = self.windows.entry_mut(id) else {
             return Dirty::empty();
         };
-        let (content, env) = prepare_content(&mut self.tree, entry, frame_time);
-        let (platform, input) = entry.platform_and_input_mut();
-        sync_input_state_subtree(
-            &mut self.tree,
-            content,
-            env,
-            platform,
-            &mut self.shared,
-            input,
-        )
+        entry
+            .input_pass(&mut self.tree, &mut self.shared, frame_time)
+            .sync()
     }
 
     /// Input routing already drained focus. Never repeat the post-frame hover pass.

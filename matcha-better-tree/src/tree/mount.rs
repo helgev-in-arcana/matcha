@@ -6,7 +6,7 @@ use matcha_window::event::device_event::DeviceEvent;
 use matcha_window::window::CursorIcon;
 
 use super::Tree;
-use super::node::{NodeKind, UiKey};
+use super::node::{NodeKind, UiKey, UiNode};
 use super::reconcile::host::ReconcileCtx;
 use super::reconcile::{Candidate, DeclContext};
 use crate::arena::Id as NodeId;
@@ -285,7 +285,36 @@ pub struct BuiltBody {
 #[derive(Default)]
 pub(crate) struct BodyUpdate {
     pub dirty: Dirty,
+    pub subtree_dirty: Dirty,
     pub changed_provider: Option<TypeId>,
+}
+
+/// The part of a child's update visible to its parent. Drawing stays local,
+/// while a detached layer reports work without changing the parent's layout.
+#[derive(Default)]
+pub(crate) struct ChildChanges {
+    pub parent_layout: bool,
+    pub subtree_dirty: Dirty,
+}
+
+impl BodyUpdate {
+    pub fn include_child(&mut self, changes: ChildChanges) {
+        if changes.parent_layout {
+            self.dirty |= Dirty::LAYOUT;
+        }
+        self.subtree_dirty |= changes.subtree_dirty;
+    }
+
+    pub fn finish(self, node: &mut UiNode) -> ChildChanges {
+        node.caches_mut().invalidate(self.dirty);
+        if !node.is_participating() || node.is_window() {
+            return ChildChanges::default();
+        }
+        ChildChanges {
+            parent_layout: self.dirty.contains(Dirty::LAYOUT) && !node.is_detached_layer(),
+            subtree_dirty: self.dirty | self.subtree_dirty,
+        }
+    }
 }
 
 pub trait AnyView: Any + utils::MaybeSendSync {
@@ -421,9 +450,7 @@ impl<P: PartialEq> TreeContext<'_, P> {
                     }
                     self.rec.provide(current.clone());
                 }
-                if decl.update_children(self.tree, &mut self.rec, &mut branch.children) {
-                    update.dirty |= Dirty::LAYOUT;
-                }
+                decl.update_children(self.tree, &mut self.rec, &mut branch.children, update);
             }
         }
         branch.refresh_z_order();

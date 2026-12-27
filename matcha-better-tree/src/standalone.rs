@@ -151,44 +151,42 @@ impl StandaloneUi {
             return Ok(Scene::default());
         };
         let (platform, shared) = self.services.parts();
-        render::render_subtree(&mut self.tree, root, env, platform, shared)
+        render::render_subtree(
+            &mut self.tree,
+            root,
+            env,
+            crate::provide::InheritedScope::empty(),
+            platform,
+            shared,
+        )
+    }
+
+    fn input_pass(&mut self, env: FrameEnv) -> input::InputPass<'_> {
+        let (platform, services, state) = self.services.input_parts_mut();
+        input::InputPass {
+            root: self.tree.root(),
+            tree: &mut self.tree,
+            env: env.into(),
+            platform,
+            services,
+            state,
+        }
     }
 
     /// Dispatch a device event through the tree. Layout must be current.
     pub fn input(&mut self, event: &DeviceEvent, env: FrameEnv) -> InputEffect {
-        let Some(root) = self.tree.root() else {
-            return InputEffect::default();
-        };
-        let (platform, shared, input) = self.services.input_parts_mut();
-        input::input_subtree(&mut self.tree, root, event, env, platform, shared, input)
+        self.input_pass(env).dispatch(event)
     }
 
     /// Refresh hover, capture, focus, cursor and IME after layout or tree changes.
     pub fn sync_input_state(&mut self, env: FrameEnv) -> Dirty {
-        let Some(root) = self.tree.root() else {
-            return Dirty::empty();
-        };
-        let (platform, shared, input) = self.services.input_parts_mut();
-        input::sync_input_state_subtree(&mut self.tree, root, env, platform, shared, input)
+        self.input_pass(env).sync()
     }
 
     /// Notify the UI when its host gains or loses focus. Losing focus releases
     /// pointer captures and retains logical focus for restoration.
     pub fn window_focus(&mut self, focused: bool, env: FrameEnv) -> Dirty {
-        let Some(root) = self.tree.root() else {
-            self.services.input.set_empty_window_focus(focused);
-            return Dirty::empty();
-        };
-        let (platform, shared, input) = self.services.input_parts_mut();
-        input::window_focus_changed_subtree(
-            &mut self.tree,
-            root,
-            focused,
-            env,
-            platform,
-            shared,
-            input,
-        )
+        self.input_pass(env).window_focus(focused)
     }
 
     /// Access the clipboard and typed resources available to this UI's widgets.

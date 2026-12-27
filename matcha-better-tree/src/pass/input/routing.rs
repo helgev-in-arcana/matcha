@@ -6,7 +6,6 @@ use crate::arena::Id as NodeId;
 use crate::context::Context;
 use crate::layer::DetachedLayer;
 use crate::metrics::Bounds;
-use crate::provide::InheritedScope;
 use crate::tree::Tree;
 use crate::widget::MouseRay;
 use crate::widget::input::{InputEffect, PointerCapture, Presence, Propagation, WidgetEvent};
@@ -154,7 +153,7 @@ fn hit_test_portal_list(
         let Some(portal) = tree.node_ref(portal_id) else {
             continue;
         };
-        let inherited = InheritedScope::resolve_ancestors(tree, portal_id);
+        let inherited = ctx.inherited_scope().resolve_in_window(tree, portal_id);
         let mut portal_ctx = ctx.unobserved().with_inherited(inherited);
         for content_id in portal.body().branch().child_ids().rev() {
             if let Some(mut path) = hit_path_from_leaf(tree, content_id, ray, &mut portal_ctx) {
@@ -178,7 +177,7 @@ pub(super) fn hit_test_path(
     if let Some(path) = hit_test_portal_list(tree, &portals.overlay, ray, ctx) {
         return path;
     }
-    let root_inherited = InheritedScope::resolve_ancestors(tree, root);
+    let root_inherited = ctx.inherited_scope().resolve_in_window(tree, root);
     let mut root_ctx = ctx.unobserved().with_inherited(root_inherited);
     if let Some(mut path) = hit_path_from_leaf(tree, root, ray, &mut root_ctx) {
         path.reverse();
@@ -206,7 +205,7 @@ pub(super) fn notify_if_present(
     if tree.node_ref(id).is_none() {
         return Dirty::empty();
     }
-    let inherited = InheritedScope::resolve_ancestors(tree, id);
+    let inherited = ctx.inherited_scope().resolve_in_window(tree, id);
     let Some(node) = tree.node_ref_mut(id) else {
         return Dirty::empty();
     };
@@ -277,13 +276,13 @@ pub(super) fn deliver_direct(
 ) -> Option<InputEffect> {
     let ids = active_visual_path(tree, root, id)?;
     let (bounds, local_event) = local_event_for_path(tree, &ids, event)?;
-    let inherited = InheritedScope::resolve_ancestors(tree, id);
+    let inherited = ctx.inherited_scope().resolve_in_window(tree, id);
     let mut node_ctx = ctx.for_focus_node(id).with_inherited(inherited);
-    let response = tree
-        .node_ref_mut(id)?
-        .body_mut()
-        .widget_mut()
-        .input(bounds, &local_event, &mut node_ctx);
+    let response =
+        tree.node_ref_mut(id)?
+            .body_mut()
+            .widget_mut()
+            .input(bounds, &local_event, &mut node_ctx);
     if !response.dirty.is_empty() {
         tree.invalidate_node(id, response.dirty);
     }
@@ -308,7 +307,7 @@ pub(super) fn dispatch_normal_path(
         return InputEffect::default();
     }
     let mut local_event = event.clone();
-    let mut scope = InheritedScope::resolve_ancestors(tree, ids[0]);
+    let mut scope = ctx.inherited_scope().resolve_in_window(tree, ids[0]);
     let mut path = Vec::with_capacity(ids.len());
     for &id in ids {
         let Some(node) = tree.node_ref(id) else {

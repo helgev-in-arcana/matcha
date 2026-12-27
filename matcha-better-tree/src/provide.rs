@@ -103,21 +103,29 @@ impl InheritedScope {
     ///
     /// Allocates nothing when no logical ancestor is a [`Provide`] node.
     pub fn resolve_ancestors(tree: &Tree, id: NodeId) -> Self {
+        Self::collect_ancestors(tree, id, None)
+    }
+
+    pub(crate) fn resolve_in_window(&self, tree: &Tree, id: NodeId) -> Self {
+        Self::collect_ancestors(tree, id, Some(self))
+    }
+
+    fn collect_ancestors(tree: &Tree, id: NodeId, window_scope: Option<&Self>) -> Self {
         let mut provided = SmallVec::<[ProvidedValue; 8]>::new();
         let mut current = tree.node_ref(id).and_then(|node| node.parent());
         while let Some(ancestor_id) = current {
             let Some(ancestor) = tree.node_ref(ancestor_id) else {
                 break;
             };
+            if window_scope.is_some() && ancestor.is_window() {
+                break;
+            }
             if let Some(value) = ancestor.provided_value() {
                 provided.push(value);
             }
             current = ancestor.parent();
         }
-        if provided.is_empty() {
-            return Self::empty();
-        }
-        let mut scope = Self::empty();
+        let mut scope = window_scope.cloned().unwrap_or_default();
         for value in provided.into_iter().rev() {
             scope = scope.push(value);
         }

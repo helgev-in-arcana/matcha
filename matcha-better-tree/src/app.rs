@@ -33,6 +33,9 @@ use window_ui::WindowedUi;
 const FRAME_RETRY_DELAY: Duration = Duration::from_millis(100);
 
 /// Retained UI, window schedules and presentation resources for one event loop.
+/// Device input uses the last successfully presented viewport, scale and inherited
+/// values at each window boundary, with the current event time. Once a new frame
+/// starts mutating the tree, input waits for successful presentation.
 pub struct App<V> {
     root: Option<V>,
     ui: WindowedUi,
@@ -84,14 +87,9 @@ impl<V: View> App<V> {
         })
     }
 
-    fn finish_windows(
-        &mut self,
-        event_loop: &impl EventLoop,
-        all: bool,
-        mut redraw: HashSet<WindowId>,
-    ) {
+    fn finish_windows(&mut self, event_loop: &impl EventLoop) {
         let presentation = &self.presentation;
-        let (changed, err) = self.ui.flush_windows(&mut |config: &WindowConfig| {
+        let (redraw, err) = self.ui.flush_windows(&mut |config: &WindowConfig| {
             OsWindow::new(
                 &config.to_inner_config(presentation.surface_config().clone()),
                 event_loop,
@@ -100,20 +98,18 @@ impl<V: View> App<V> {
         if let Some(err) = err {
             log::error!("Mounting window: {err}");
         }
-        redraw.extend(changed);
         if let Some(schedule) = &mut self.active_schedule {
             schedule.retain_live(|id| self.ui.window(id).is_some());
         }
-        self.ui.for_each_window_mut(|window| {
-            if !all && !redraw.contains(&window.id()) {
-                return;
+        self.request_redraws(redraw);
+    }
+
+    fn request_redraws(&self, ids: HashSet<WindowId>) {
+        for id in ids {
+            if let Some(window) = self.ui.window(id) {
+                window.request_redraw();
             }
-            match presentation.attach(window) {
-                Ok(new) if new || redraw.contains(&window.id()) => window.request_redraw(),
-                Err(err) => log::error!("Attaching surface: {err}"),
-                _ => {}
-            }
-        });
+        }
     }
 
     fn dispatch(&mut self, event_loop: &impl EventLoop, create: bool, resuming: bool) {
@@ -122,16 +118,9 @@ impl<V: View> App<V> {
             return;
         };
         let pending = request.take_pending();
-        let mut redraw = HashSet::new();
-        let mut root = resuming;
-        for node in pending.nodes {
-            match self.ui.owner(node) {
-                Some(Some(id)) => {
-                    redraw.insert(id);
-                }
-                Some(None) => root = true,
-                None => {}
-            }
+        let root = self.ui.queue_redraws(pending.nodes) || resuming;
+        if create {
+            self.ui.queue_unattached_windows();
         }
         if root {
             let now = Instant::now();
@@ -142,14 +131,11 @@ impl<V: View> App<V> {
             schedule.record_root(next_poll);
         }
         if root || create || pending.windows {
-            self.finish_windows(event_loop, create, redraw);
+            self.finish_windows(event_loop);
         } else {
             // A widget wake only needs the owning windows, even with many live windows.
-            for id in redraw {
-                if let Some(window) = self.ui.window(id) {
-                    window.request_redraw();
-                }
-            }
+            let redraw = self.ui.take_redraws();
+            self.request_redraws(redraw);
         }
         self.set_poll_control_flow(event_loop);
     }
@@ -170,7 +156,7 @@ impl<V: View> App<V> {
                 .with_context(|| self.ui.poll_root(now))
                 .next_poll;
             schedule.record_root(next_poll);
-            self.finish_windows(event_loop, false, HashSet::new());
+            self.finish_windows(event_loop);
         }
         self.set_poll_control_flow(event_loop);
     }
@@ -213,8 +199,8 @@ impl<V: View> App<V> {
             request.windows();
         }
         self.ui.layout_window(id, now);
-        let scene = match self.ui.render_window(id, now) {
-            Ok(Some(scene)) => scene,
+        let rendered = match self.ui.render_window(id, now) {
+            Ok(Some(rendered)) => rendered,
             Ok(None) => return,
             Err(err) => {
                 log::error!("Building scene: {err}");
@@ -225,12 +211,15 @@ impl<V: View> App<V> {
         let Some(window) = self.ui.window(id) else {
             return;
         };
-        if let Err(err) = self.presentation.present(window, frame, &scene) {
+        if let Err(err) =
+            self.presentation
+                .present(window, frame, &rendered.scene, rendered.env.scale)
+        {
             log::error!("Presenting frame: {err}");
             schedule.record(id, retry);
             return;
         }
-        self.ui.end_frame(id);
+        self.ui.end_frame(id, rendered.env);
         // Hover changes may request another frame, never loop back into this one.
         let sync = self.ui.sync_input_state_window(id, now);
         self.ui.finish_window_update(id, sync);
@@ -269,7 +258,7 @@ impl<V: View> Application for App<V> {
     fn destroy_surface(&mut self, event_loop: &impl EventLoop) {
         self.active_schedule = None;
         self.set_poll_control_flow(event_loop);
-        self.ui.for_each_window_mut(OsWindow::destroy_surface);
+        self.ui.destroy_surfaces();
     }
 
     fn suspended(&mut self, _: &impl EventLoop) {
