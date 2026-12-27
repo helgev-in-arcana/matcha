@@ -7,7 +7,7 @@
 
 use std::borrow::Cow;
 use std::fmt;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use matcha_better_tree::context::{BuildContext, Context};
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
@@ -27,10 +27,11 @@ use crate::metrics::{
 use crate::model::resources::{has_positive_xy, mesh_from_triangles, solid_texture};
 use crate::model::text::TextContent;
 use crate::model::{
-    Color, CornerRadius, PaintSink, ShapeStyle, TextAlign, TextEngine, TextStyle, TextVisual,
+    Color, CornerRadius, PaintSink, ShapeStyle, TextAlign, TextStyle, TextVisual,
     TextWrap, Visual,
 };
 
+use super::style::LabelFontVersion;
 use super::style::{
     ControlPalette, FOCUS_RING_WIDTH, PressableState, control_text_style, paint_visual_at,
     resolve_axis_fit,
@@ -298,15 +299,12 @@ impl View for CheckboxLabel {
     type ChildData = ();
 
     fn build(&self, ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        let initial_version = ctx
-            .context()
-            .resource::<TextEngine>()
-            .map(|engine| engine.version());
+        let font_version = LabelFontVersion::new(ctx.context());
         CheckboxLabelWidget {
             text: self.text.clone().unwrap_or_default(),
             disabled: self.disabled,
             appearance: self.appearance.clone(),
-            font_version: Mutex::new(initial_version),
+            font_version,
         }
     }
 }
@@ -315,34 +313,14 @@ struct CheckboxLabelWidget {
     text: String,
     disabled: bool,
     appearance: CheckboxAppearance,
-    font_version: Mutex<Option<(u64, u64)>>,
-}
-
-impl CheckboxLabelWidget {
-    fn check_font_generation(&self, ctx: &Context<'_>) -> bool {
-        let Some(engine) = ctx.resource::<TextEngine>() else {
-            return false;
-        };
-        let current = engine.version();
-        let mut version = self
-            .font_version
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if *version != Some(current) {
-            let had_prev = version.is_some();
-            *version = Some(current);
-            had_prev
-        } else {
-            false
-        }
-    }
+    font_version: LabelFontVersion,
 }
 
 impl Widget for CheckboxLabelWidget {
     type V = CheckboxLabel;
 
     fn update(&mut self, view: &Self::V, ctx: &mut Context<'_>) -> Dirty {
-        let font_changed = self.check_font_generation(ctx);
+        let font_changed = self.font_version.changed(ctx);
         let text = view.text.as_deref().unwrap_or_default();
         let text_changed = self.text != text;
         let layout_style_changed =
@@ -363,26 +341,7 @@ impl Widget for CheckboxLabelWidget {
     }
 
     fn poll(&mut self, info: PollInfo, ctx: &mut Context<'_>) -> PollEffect {
-        let font_changed = self.check_font_generation(ctx);
-        match info.phase.default_effect() {
-            PollEffect::Keep { dirty, next_poll } => PollEffect::Keep {
-                dirty: if font_changed {
-                    dirty | Dirty::LAYOUT | Dirty::RENDER
-                } else {
-                    dirty
-                },
-                next_poll,
-            },
-            PollEffect::Enter { dirty, next_poll } => PollEffect::Enter {
-                dirty: if font_changed {
-                    dirty | Dirty::LAYOUT | Dirty::RENDER
-                } else {
-                    dirty
-                },
-                next_poll,
-            },
-            PollEffect::FinishExit => PollEffect::FinishExit,
-        }
+        self.font_version.poll(info.phase, ctx)
     }
 
     fn hit_policy(&self) -> HitPolicy {
@@ -398,16 +357,7 @@ impl Widget for CheckboxLabelWidget {
         if self.text.is_empty() {
             return Measured::exact(Bounds::xy(0.0, 0.0));
         }
-        let engine = ctx.get_or_init_resource(TextEngine::new);
-        {
-            let mut version = self
-                .font_version
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if version.is_none() {
-                *version = Some(engine.version());
-            }
-        }
+        let engine = self.font_version.for_measure(ctx);
         let style = self.appearance.layout_style();
         let content = TextContent::Plain(self.text.clone());
         let mut shaped = engine.shape_content(&content, &style.text_style, TextWrap::Wrap);

@@ -7,7 +7,7 @@
 
 use std::fmt;
 use std::marker::PhantomData;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
@@ -22,10 +22,11 @@ use crate::function::SharedCallback;
 use crate::metrics::{EdgeInsets, sanitize_bounds, sanitize_non_negative};
 use crate::model::text::TextContent;
 use crate::model::{
-    Color, CornerRadius, FontWeight, PaintSink, ShapeStyle, Text, TextAlign, TextEngine,
+    Color, CornerRadius, FontWeight, PaintSink, ShapeStyle, Text, TextAlign,
     TextVisual, TextWrap, Visual,
 };
 
+use super::style::LabelFontVersion;
 use super::style::{
     ControlPalette, FOCUS_RING_WIDTH, PressableState, control_text_style, paint_visual_at,
     resolve_axis_fit,
@@ -461,7 +462,7 @@ impl View for ThemedButtonLabel {
         mut ctx: TreeContext<'_>,
     ) -> (Box<Self::W>, Dirty) {
         if let Some(mut widget) = widget {
-            let font_changed = widget.check_font_generation(&mut ctx.context());
+            let font_changed = widget.font_version.changed(&ctx.context());
             let text_changed = widget.text != self.text;
             let visual_changed = widget.props != self.props;
             widget.text.clone_from(&self.text);
@@ -478,15 +479,12 @@ impl View for ThemedButtonLabel {
             };
             (widget, dirty)
         } else {
-            let initial_version = ctx
-                .context()
-                .resource::<TextEngine>()
-                .map(|engine| engine.version());
+            let font_version = LabelFontVersion::new(&ctx.context());
             (
                 Box::new(ThemedButtonLabelWidget {
                     text: self.text.clone(),
                     props: self.props.clone(),
-                    font_version: Mutex::new(initial_version),
+                    font_version,
                 }),
                 Dirty::empty(),
             )
@@ -497,54 +495,14 @@ impl View for ThemedButtonLabel {
 struct ThemedButtonLabelWidget {
     text: String,
     props: ButtonProps,
-    font_version: Mutex<Option<(u64, u64)>>,
-}
-
-impl ThemedButtonLabelWidget {
-    fn check_font_generation(&self, ctx: &Context<'_>) -> bool {
-        let Some(engine) = ctx.resource::<TextEngine>() else {
-            return false;
-        };
-        let current = engine.version();
-        let mut version = self
-            .font_version
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if *version != Some(current) {
-            let had_prev = version.is_some();
-            *version = Some(current);
-            had_prev
-        } else {
-            false
-        }
-    }
+    font_version: LabelFontVersion,
 }
 
 impl Widget for ThemedButtonLabelWidget {
     type V = ThemedButtonLabel;
 
     fn poll(&mut self, phase: WidgetPhase, mut pass: TreeContext<'_>) -> PollEffect {
-        let ctx = &mut pass.context();
-        let font_changed = self.check_font_generation(ctx);
-        match phase.default_effect() {
-            PollEffect::Keep { dirty, next_poll } => PollEffect::Keep {
-                dirty: if font_changed {
-                    dirty | Dirty::LAYOUT | Dirty::RENDER
-                } else {
-                    dirty
-                },
-                next_poll,
-            },
-            PollEffect::Enter { dirty, next_poll } => PollEffect::Enter {
-                dirty: if font_changed {
-                    dirty | Dirty::LAYOUT | Dirty::RENDER
-                } else {
-                    dirty
-                },
-                next_poll,
-            },
-            PollEffect::FinishExit => PollEffect::FinishExit,
-        }
+        self.font_version.poll(phase, &pass.context())
     }
 
     fn hit_policy(&self) -> HitPolicy {
@@ -560,16 +518,7 @@ impl Widget for ThemedButtonLabelWidget {
         if self.text.is_empty() {
             return Measured::exact(Bounds::xy(0.0, 0.0));
         }
-        let engine = ctx.get_or_init_resource(TextEngine::new);
-        {
-            let mut version = self
-                .font_version
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if version.is_none() {
-                *version = Some(engine.version());
-            }
-        }
+        let engine = self.font_version.for_measure(ctx);
         let style = control_text_style(Color::WHITE).font_weight(FontWeight::MEDIUM);
         let content = TextContent::Plain(self.text.clone());
         let mut shaped = engine.shape_content(&content, &style, TextWrap::NoWrap);

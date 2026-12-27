@@ -4,11 +4,13 @@
 //! surfaces, borders, text, accent/danger states, and focus rings so every widget in
 //! [`crate::control`] shares consistent visual contrast without duplicating color constants.
 
+use std::sync::{Arc, Mutex, PoisonError};
+
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::Bounds;
 use matcha_better_tree::widget::{
     CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, InputEffect, MouseRay,
-    PointerCapture, Presence, Propagation, WidgetEvent,
+    PointerCapture, PollEffect, Presence, Propagation, WidgetEvent, WidgetPhase,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -16,7 +18,49 @@ use matcha_window::event::device_event::{
 use nalgebra::{Matrix4, Vector3};
 
 use crate::function::ClickState;
-use crate::model::{Color, FontFamily, FontWeight, LineHeight, PaintSink, TextStyle, Visual};
+use crate::model::{
+    Color, FontFamily, FontWeight, LineHeight, PaintSink, TextEngine, TextStyle, Visual,
+};
+
+/// A label may mount before the text engine exists. Its first measurement
+/// establishes the baseline without scheduling an extra layout.
+pub(super) struct LabelFontVersion(Mutex<Option<(u64, u64)>>);
+
+impl LabelFontVersion {
+    pub fn new(ctx: &Context<'_>) -> Self {
+        let version = ctx.resource::<TextEngine>().map(|engine| engine.version());
+        Self(Mutex::new(version))
+    }
+
+    pub fn for_measure(&self, ctx: &mut Context<'_>) -> Arc<TextEngine> {
+        let engine = ctx.get_or_init_resource(TextEngine::new);
+        let mut version = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        version.get_or_insert_with(|| engine.version());
+        engine
+    }
+
+    pub fn changed(&mut self, ctx: &Context<'_>) -> bool {
+        let Some(engine) = ctx.resource::<TextEngine>() else {
+            return false;
+        };
+        let current = engine.version();
+        let version = self.0.get_mut().unwrap_or_else(PoisonError::into_inner);
+        version.replace(current).is_some_and(|old| old != current)
+    }
+
+    pub fn poll(&mut self, phase: WidgetPhase, ctx: &Context<'_>) -> PollEffect {
+        let mut effect = phase.default_effect();
+        if self.changed(ctx) {
+            match &mut effect {
+                PollEffect::Keep { dirty, .. } | PollEffect::Enter { dirty, .. } => {
+                    *dirty |= Dirty::LAYOUT | Dirty::RENDER;
+                }
+                PollEffect::FinishExit => {}
+            }
+        }
+        effect
+    }
+}
 
 /// Default stroke width in logical pixels for keyboard focus-visible rings.
 pub(crate) const FOCUS_RING_WIDTH: f32 = 2.0;
