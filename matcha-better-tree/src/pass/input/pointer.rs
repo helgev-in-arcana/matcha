@@ -254,13 +254,10 @@ impl PointerState {
     fn sync_hover_path(
         &mut self,
         tree: &mut Tree,
-        new_path: &[NodeId],
+        new_path: Vec<NodeId>,
         ctx: &mut Context,
     ) -> Dirty {
-        if self.hover_path == new_path {
-            return Dirty::empty();
-        }
-        let old_path = std::mem::replace(&mut self.hover_path, new_path.to_vec());
+        let old_path = std::mem::replace(&mut self.hover_path, new_path);
         diff_and_notify_path(
             tree,
             &old_path,
@@ -273,13 +270,10 @@ impl PointerState {
     fn sync_active_path(
         &mut self,
         tree: &mut Tree,
-        new_path: &[NodeId],
+        new_path: Vec<NodeId>,
         ctx: &mut Context,
     ) -> Dirty {
-        if self.active_path == new_path {
-            return Dirty::empty();
-        }
-        let old_path = std::mem::replace(&mut self.active_path, new_path.to_vec());
+        let old_path = std::mem::replace(&mut self.active_path, new_path);
         diff_and_notify_path(
             tree,
             &old_path,
@@ -299,7 +293,7 @@ impl PointerState {
             return Dirty::empty();
         }
         let new_path = self.hover_path[..valid_len].to_vec();
-        self.sync_hover_path(tree, &new_path, ctx)
+        self.sync_hover_path(tree, new_path, ctx)
     }
 
     pub fn prune_and_validate(
@@ -322,7 +316,7 @@ impl PointerState {
                 .iter()
                 .all(|&id| is_live_active_in_subtree(tree, root, id))
         {
-            update |= self.sync_active_path(tree, &[], ctx);
+            update |= self.sync_active_path(tree, Vec::new(), ctx);
         }
         update
     }
@@ -334,7 +328,7 @@ impl PointerState {
                 .inside()
                 .map(|pos| hit_test_path(tree, root, pos, ctx))
                 .unwrap_or_default();
-            self.sync_hover_path(tree, &hit_path, ctx)
+            self.sync_hover_path(tree, hit_path, ctx)
         } else {
             self.prune_hover_path(tree, root, ctx)
         }
@@ -352,7 +346,7 @@ impl PointerState {
             MouseAction::Left => {
                 self.mark_pointer_left();
                 let update = if self.capture.exclusive().is_none() {
-                    self.sync_hover_path(tree, &[], ctx)
+                    self.sync_hover_path(tree, Vec::new(), ctx)
                 } else {
                     Dirty::empty()
                 };
@@ -376,7 +370,7 @@ impl PointerState {
                 if let Some(ButtonTransition::Released(released)) = pointer_event.button
                     && self.record_button_released(released)
                 {
-                    result.dirty |= self.sync_active_path(tree, &[], ctx);
+                    result.dirty |= self.sync_active_path(tree, Vec::new(), ctx);
                 }
                 result
             }
@@ -398,7 +392,7 @@ impl PointerState {
             if self.active_path.is_empty()
                 && let Some(path) = active_visual_path(tree, root, cap_id)
             {
-                result.dirty |= self.sync_active_path(tree, &path, ctx);
+                result.dirty |= self.sync_active_path(tree, path, ctx);
             }
         }
         if let Some(response) = deliver_direct(tree, root, cap_id, event.raw, ctx) {
@@ -411,7 +405,7 @@ impl PointerState {
         }
         if self.capture.exclusive().is_none() {
             let hit_path = hit_test_path(tree, root, event.ray, ctx);
-            result.dirty |= self.sync_hover_path(tree, &hit_path, ctx);
+            result.dirty |= self.sync_hover_path(tree, hit_path, ctx);
         }
         result
     }
@@ -425,20 +419,20 @@ impl PointerState {
         on_primary_press: impl FnOnce(&mut Tree, &[NodeId], &mut Context) -> Dirty,
     ) -> InputEffect {
         let hit_path = hit_test_path(tree, root, event.ray, ctx);
-        let mut update = self.sync_hover_path(tree, &hit_path, ctx);
+        let mut update = self.sync_hover_path(tree, hit_path, ctx);
         if let Some(ButtonTransition::Pressed(pressed)) = event.button {
             self.record_button_pressed(pressed);
-            if self.active_path.is_empty() && !hit_path.is_empty() {
-                update |= self.sync_active_path(tree, &hit_path, ctx);
+            if self.active_path.is_empty() && !self.hover_path.is_empty() {
+                update |= self.sync_active_path(tree, self.hover_path.clone(), ctx);
             }
             if pressed == MouseLogicalButton::Primary {
-                update |= on_primary_press(tree, &hit_path, ctx);
+                update |= on_primary_press(tree, &self.hover_path, ctx);
             }
         }
 
         let mut result = self
             .capture
-            .dispatch_with_shared_captures(tree, root, &hit_path, event.raw, ctx);
+            .dispatch_with_shared_captures(tree, root, &self.hover_path, event.raw, ctx);
         result.dirty |= update;
         result
     }
@@ -449,8 +443,8 @@ impl PointerState {
             update |= notify_if_present(tree, cap_id, WidgetEvent::CaptureLost, ctx);
         }
         self.pressed_buttons.clear();
-        update |= self.sync_active_path(tree, &[], ctx);
-        update |= self.sync_hover_path(tree, &[], ctx);
+        update |= self.sync_active_path(tree, Vec::new(), ctx);
+        update |= self.sync_hover_path(tree, Vec::new(), ctx);
         self.position = PointerPosition::Unknown;
         update
     }
