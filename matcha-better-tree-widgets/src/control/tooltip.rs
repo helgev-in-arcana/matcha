@@ -510,7 +510,7 @@ impl<T: View> Widget for TooltipBubbleWidget<T> {
             }
         }
 
-        merge_poll_effect(phase, dirty, next_poll)
+        crate::poll_effect(phase, dirty, next_poll)
     }
 
     fn measure(
@@ -602,15 +602,6 @@ fn tooltip_text_style(style: &TooltipStyle) -> TextStyle {
         .font_weight(FontWeight::MEDIUM)
         .color(style.text_color)
         .line_height(LineHeight::font_size_relative(1.3))
-}
-
-#[inline]
-fn merge_poll_effect(phase: WidgetPhase, dirty: Dirty, next_poll: NextPoll) -> PollEffect {
-    match phase {
-        WidgetPhase::PendingEnter => PollEffect::Enter { dirty, next_poll },
-        WidgetPhase::Active => PollEffect::Keep { dirty, next_poll },
-        WidgetPhase::Exiting => PollEffect::FinishExit,
-    }
 }
 
 #[cfg(test)]

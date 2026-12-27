@@ -498,29 +498,11 @@ impl Widget for ScrollbarWidget {
 
     fn poll(&mut self, info: PollInfo, _ctx: &mut Context<'_>) -> PollEffect {
         let metrics = self.state.metrics();
-        let changed = metrics != self.last_metrics;
-        if changed {
-            self.last_metrics = metrics;
+        if metrics == self.last_metrics {
+            return info.phase.default_effect();
         }
-        match info.phase.default_effect() {
-            PollEffect::Keep { dirty, next_poll } => PollEffect::Keep {
-                dirty: if changed {
-                    dirty | Dirty::RENDER
-                } else {
-                    dirty
-                },
-                next_poll,
-            },
-            PollEffect::Enter { dirty, next_poll } => PollEffect::Enter {
-                dirty: if changed {
-                    dirty | Dirty::RENDER
-                } else {
-                    dirty
-                },
-                next_poll,
-            },
-            PollEffect::FinishExit => PollEffect::FinishExit,
-        }
+        self.last_metrics = metrics;
+        crate::poll_dirty(info.phase, Dirty::RENDER)
     }
 
     fn hit_policy(&self) -> HitPolicy {

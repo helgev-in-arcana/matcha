@@ -659,25 +659,10 @@ impl Widget for TextWidget {
     }
 
     fn poll(&mut self, info: PollInfo, ctx: &mut Context<'_>) -> PollEffect {
-        let font_changed = self.check_font_generation(ctx);
-        match info.phase.default_effect() {
-            PollEffect::Keep { dirty, next_poll } => PollEffect::Keep {
-                dirty: if font_changed {
-                    dirty | Dirty::LAYOUT | Dirty::RENDER
-                } else {
-                    dirty
-                },
-                next_poll,
-            },
-            PollEffect::Enter { dirty, next_poll } => PollEffect::Enter {
-                dirty: if font_changed {
-                    dirty | Dirty::LAYOUT | Dirty::RENDER
-                } else {
-                    dirty
-                },
-                next_poll,
-            },
-            PollEffect::FinishExit => PollEffect::FinishExit,
+        if self.check_font_generation(ctx) {
+            crate::poll_dirty(info.phase, Dirty::LAYOUT | Dirty::RENDER)
+        } else {
+            info.phase.default_effect()
         }
     }
 

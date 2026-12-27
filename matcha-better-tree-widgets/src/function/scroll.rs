@@ -555,25 +555,10 @@ impl<V: View> Widget for ScrollViewWidget<V> {
     }
 
     fn poll(&mut self, info: PollInfo, _ctx: &mut Context<'_>) -> PollEffect {
-        let state_changed = self.check_shared_revision();
-        match info.phase.default_effect() {
-            PollEffect::Keep { dirty, next_poll } => PollEffect::Keep {
-                dirty: if state_changed {
-                    dirty | Dirty::LAYOUT
-                } else {
-                    dirty
-                },
-                next_poll,
-            },
-            PollEffect::Enter { dirty, next_poll } => PollEffect::Enter {
-                dirty: if state_changed {
-                    dirty | Dirty::LAYOUT
-                } else {
-                    dirty
-                },
-                next_poll,
-            },
-            PollEffect::FinishExit => PollEffect::FinishExit,
+        if self.check_shared_revision() {
+            crate::poll_dirty(info.phase, Dirty::LAYOUT)
+        } else {
+            info.phase.default_effect()
         }
     }
 

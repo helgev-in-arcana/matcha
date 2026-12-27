@@ -17,7 +17,7 @@ use crate::layout::Anchored;
 use crate::metrics::{sanitize_bounds, sanitize_measured, sanitize_range};
 
 use super::menu::SelectMenu;
-use super::state::{PopupState, combine_poll_dirty, has_command_modifier, rect_hit_test};
+use super::state::{PopupState, has_command_modifier, rect_hit_test};
 
 pub struct SelectPopupBackdrop {
     popup: PopupState,
@@ -137,7 +137,7 @@ impl Widget for SelectPopupBackdropWidget {
             }
             extra_dirty |= Dirty::LAYOUT | Dirty::RENDER;
         }
-        combine_poll_dirty(info.phase.default_effect(), extra_dirty)
+        crate::poll_dirty(info.phase, extra_dirty)
     }
 
     fn input(

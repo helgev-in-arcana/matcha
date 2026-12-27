@@ -25,7 +25,7 @@ use super::paint::{
     rounded_box_shape, select_text_style,
 };
 use super::state::{
-    PopupState, combine_poll_dirty, has_command_modifier, initial_active_index, is_confirm_key,
+    PopupState, has_command_modifier, initial_active_index, is_confirm_key,
     rect_hit_test,
 };
 use super::{Select, SelectOption, SelectStyle, apply_select_palette};
@@ -297,7 +297,7 @@ impl Widget for SelectWidget {
             }
         }
 
-        combine_poll_dirty(info.phase.default_effect(), extra_dirty)
+        crate::poll_dirty(info.phase, extra_dirty)
     }
 
     fn input(

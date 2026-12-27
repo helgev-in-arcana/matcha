@@ -498,22 +498,16 @@ impl Widget for CollapsibleHeaderWidget {
     }
 
     fn poll(&mut self, info: PollInfo, ctx: &mut Context<'_>) -> PollEffect {
-        let mut effect = info.phase.default_effect();
         if !self.title.is_empty()
             && let Some(engine) = ctx.resource::<TextEngine>()
         {
             let version = engine.version();
             if self.font_version.is_some() && self.font_version != Some(version) {
                 self.font_version = Some(version);
-                match &mut effect {
-                    PollEffect::Keep { dirty, .. } | PollEffect::Enter { dirty, .. } => {
-                        *dirty |= Dirty::LAYOUT | Dirty::RENDER;
-                    }
-                    PollEffect::FinishExit => {}
-                }
+                return crate::poll_dirty(info.phase, Dirty::LAYOUT | Dirty::RENDER);
             }
         }
-        effect
+        info.phase.default_effect()
     }
 
     fn input(

@@ -1814,23 +1814,7 @@ impl Widget for TextInputWidget {
             NextPoll::Wait
         };
 
-        match info.phase.default_effect() {
-            PollEffect::Keep {
-                dirty: base_dirty,
-                next_poll: base_next,
-            } => PollEffect::Keep {
-                dirty: base_dirty | dirty,
-                next_poll: base_next.merge(next_poll),
-            },
-            PollEffect::Enter {
-                dirty: base_dirty,
-                next_poll: base_next,
-            } => PollEffect::Enter {
-                dirty: base_dirty | dirty,
-                next_poll: base_next.merge(next_poll),
-            },
-            PollEffect::FinishExit => PollEffect::FinishExit,
-        }
+        crate::poll_effect(info.phase, dirty, next_poll)
     }
 
     fn hit_policy(&self) -> HitPolicy {

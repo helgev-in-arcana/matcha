@@ -371,7 +371,7 @@ impl Widget for SpinnerWidget {
             (Dirty::empty(), NextPoll::Wait)
         };
 
-        merge_poll_effect(info, dirty, next_poll)
+        crate::poll_effect(info.phase, dirty, next_poll)
     }
 
     fn measure(
@@ -460,27 +460,6 @@ fn translate_rotate_2d(tx: f32, ty: f32, angle: f32) -> Matrix4<f32> {
         0.0, 0.0, 1.0, 0.0,
         0.0, 0.0, 0.0, 1.0,
     )
-}
-
-#[inline]
-fn merge_poll_effect(info: PollInfo, dirty: Dirty, next_poll: NextPoll) -> PollEffect {
-    match info.phase.default_effect() {
-        PollEffect::Keep {
-            dirty: base_dirty,
-            next_poll: base_next,
-        } => PollEffect::Keep {
-            dirty: base_dirty | dirty,
-            next_poll: base_next.merge(next_poll),
-        },
-        PollEffect::Enter {
-            dirty: base_dirty,
-            next_poll: base_next,
-        } => PollEffect::Enter {
-            dirty: base_dirty | dirty,
-            next_poll: base_next.merge(next_poll),
-        },
-        PollEffect::FinishExit => PollEffect::FinishExit,
-    }
 }
 
 fn build_ring_meshes(

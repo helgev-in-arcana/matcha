@@ -51,16 +51,11 @@ impl LabelFontVersion {
     }
 
     pub fn poll(&mut self, phase: WidgetPhase, ctx: &Context<'_>) -> PollEffect {
-        let mut effect = phase.default_effect();
         if self.changed(ctx) {
-            match &mut effect {
-                PollEffect::Keep { dirty, .. } | PollEffect::Enter { dirty, .. } => {
-                    *dirty |= Dirty::LAYOUT | Dirty::RENDER;
-                }
-                PollEffect::FinishExit => {}
-            }
+            crate::poll_dirty(phase, Dirty::LAYOUT | Dirty::RENDER)
+        } else {
+            phase.default_effect()
         }
-        effect
     }
 }
 

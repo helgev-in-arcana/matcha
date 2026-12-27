@@ -27,7 +27,7 @@ use super::paint::{
     paint_visual_at_masked, rounded_box_shape, select_text_style,
 };
 use super::state::{
-    PopupState, combine_poll_dirty, first_enabled_option, has_command_modifier, is_confirm_key,
+    PopupState, first_enabled_option, has_command_modifier, is_confirm_key,
     is_option_enabled, last_enabled_option, next_enabled_option, prev_enabled_option,
     rect_hit_test, sanitize_active_index,
 };
@@ -577,7 +577,7 @@ impl Widget for SelectMenuWidget {
             }
         }
 
-        combine_poll_dirty(info.phase.default_effect(), extra_dirty)
+        crate::poll_dirty(info.phase, extra_dirty)
     }
 
     fn input(

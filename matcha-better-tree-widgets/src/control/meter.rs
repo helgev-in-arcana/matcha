@@ -394,7 +394,7 @@ impl Widget for MeterWidget {
             }
         };
 
-        merge_poll_effect(info, dirty, next_poll)
+        crate::poll_effect(info.phase, dirty, next_poll)
     }
 
     fn measure(
@@ -513,27 +513,6 @@ fn compute_fraction(value: f32, range: RangeInclusive<f32>) -> f32 {
 fn smoothstep(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
-}
-
-#[inline]
-fn merge_poll_effect(info: PollInfo, dirty: Dirty, next_poll: NextPoll) -> PollEffect {
-    match info.phase.default_effect() {
-        PollEffect::Keep {
-            dirty: base_dirty,
-            next_poll: base_next,
-        } => PollEffect::Keep {
-            dirty: base_dirty | dirty,
-            next_poll: base_next.merge(next_poll),
-        },
-        PollEffect::Enter {
-            dirty: base_dirty,
-            next_poll: base_next,
-        } => PollEffect::Enter {
-            dirty: base_dirty | dirty,
-            next_poll: base_next.merge(next_poll),
-        },
-        PollEffect::FinishExit => PollEffect::FinishExit,
-    }
 }
 
 fn paint_masked_visual_at(
