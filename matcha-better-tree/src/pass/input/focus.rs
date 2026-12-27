@@ -7,8 +7,8 @@ use nalgebra::{Matrix4, Vector4};
 use smallvec::SmallVec;
 
 use super::routing::{
-    active_ancestors, active_visual_path, collect_active_portals, deliver_direct,
-    diff_and_notify_path, dispatch_normal_path, is_live_active_in_subtree,
+    active_ancestors, active_visual_path, deliver_direct, diff_and_notify_path,
+    dispatch_normal_path, front_to_back_roots, is_live_active_in_subtree,
 };
 use crate::arena::Id as NodeId;
 use crate::context::{Context, PendingFocusRequest};
@@ -773,29 +773,7 @@ fn find_frontmost_trap_in_visual_subtree(tree: &Tree, id: NodeId) -> Option<Node
 /// Find the frontmost active `FocusScope { trap: true, .. }` in reverse paint order
 /// (`Overlay` portals last-to-first -> `Default` -> `Background` portals last-to-first).
 fn frontmost_trap_scope(tree: &Tree, root: NodeId) -> Option<NodeId> {
-    let portals = collect_active_portals(tree, root);
-    for &portal_id in portals.overlay.iter().rev() {
-        if let Some(portal) = tree.node_ref(portal_id) {
-            for content_id in portal.body().branch().child_ids().rev() {
-                if let Some(found) = find_frontmost_trap_in_visual_subtree(tree, content_id) {
-                    return Some(found);
-                }
-            }
-        }
-    }
-    if let Some(found) = find_frontmost_trap_in_visual_subtree(tree, root) {
-        return Some(found);
-    }
-    for &portal_id in portals.background.iter().rev() {
-        if let Some(portal) = tree.node_ref(portal_id) {
-            for content_id in portal.body().branch().child_ids().rev() {
-                if let Some(found) = find_frontmost_trap_in_visual_subtree(tree, content_id) {
-                    return Some(found);
-                }
-            }
-        }
-    }
-    None
+    front_to_back_roots(tree, root).find_map(|id| find_frontmost_trap_in_visual_subtree(tree, id))
 }
 
 fn resolve_tab_scope(tree: &Tree, root: NodeId, current: Option<NodeId>) -> NodeId {

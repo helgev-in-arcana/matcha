@@ -143,26 +143,21 @@ fn hit_path_from_leaf(
     .then(|| vec![id])
 }
 
-fn hit_test_portal_list(
-    tree: &Tree,
-    portals: &[NodeId],
-    ray: MouseRay,
-    ctx: &mut Context,
-) -> Option<Vec<NodeId>> {
-    for &portal_id in portals.iter().rev() {
-        let Some(portal) = tree.node_ref(portal_id) else {
-            continue;
-        };
-        let inherited = ctx.inherited_scope().resolve_in_window(tree, portal_id);
-        let mut portal_ctx = ctx.unobserved().with_inherited(inherited);
-        for content_id in portal.body().branch().child_ids().rev() {
-            if let Some(mut path) = hit_path_from_leaf(tree, content_id, ray, &mut portal_ctx) {
-                path.reverse();
-                return Some(path);
-            }
-        }
-    }
-    None
+/// Reverse paint order for hit testing and focus traps. Each portal's content
+/// is an independent visual subtree, including when portals are nested.
+pub(super) fn front_to_back_roots(tree: &Tree, root: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+    let portals = collect_active_portals(tree, root);
+    let contents = move |id| {
+        let portal = tree.node_ref(id).expect("collected active portal");
+        portal.body().branch().child_ids().rev()
+    };
+    portals
+        .overlay
+        .into_iter()
+        .rev()
+        .flat_map(contents)
+        .chain([root])
+        .chain(portals.background.into_iter().rev().flat_map(contents))
 }
 
 /// Hit-test `ray` in strict reverse paint order (`Overlay` -> `Default` -> `Background`)
@@ -173,17 +168,15 @@ pub(super) fn hit_test_path(
     ray: MouseRay,
     ctx: &mut Context,
 ) -> Vec<NodeId> {
-    let portals = collect_active_portals(tree, root);
-    if let Some(path) = hit_test_portal_list(tree, &portals.overlay, ray, ctx) {
-        return path;
+    for visual_root in front_to_back_roots(tree, root) {
+        let inherited = ctx.inherited_scope().resolve_in_window(tree, visual_root);
+        let mut scoped = ctx.unobserved().with_inherited(inherited);
+        if let Some(mut path) = hit_path_from_leaf(tree, visual_root, ray, &mut scoped) {
+            path.reverse();
+            return path;
+        }
     }
-    let root_inherited = ctx.inherited_scope().resolve_in_window(tree, root);
-    let mut root_ctx = ctx.unobserved().with_inherited(root_inherited);
-    if let Some(mut path) = hit_path_from_leaf(tree, root, ray, &mut root_ctx) {
-        path.reverse();
-        return path;
-    }
-    hit_test_portal_list(tree, &portals.background, ray, ctx).unwrap_or_default()
+    Vec::new()
 }
 
 fn presence_in_path(path: &[NodeId], id: NodeId) -> Presence {
