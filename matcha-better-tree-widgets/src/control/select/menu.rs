@@ -9,13 +9,12 @@ use matcha_better_tree::widget::{
     LayoutEffect, Mask, MeasureChildren, MouseRay, PointerCapture, PollEffect, PollInfo,
     Propagation, View, Widget, WidgetEvent,
 };
-use matcha_window::event::device_event::mouse_input::ScrollDelta;
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
 };
 use nalgebra::{Matrix4, Vector3};
 
-use crate::function::SharedCallback;
+use crate::function::{SharedCallback, extract_scroll_delta};
 use crate::metrics::{
     sanitize_bounds, sanitize_finite, sanitize_measured, sanitize_non_negative, sanitize_range,
 };
@@ -36,7 +35,6 @@ use super::{SelectOption, SelectStyle, apply_select_palette};
 
 const CHECK_BOX_SIZE: f32 = 14.0;
 const CHECK_GAP: f32 = 8.0;
-const PIXELS_PER_LINE_FALLBACK: f32 = 40.0;
 const SCROLL_EPSILON: f32 = 1e-4;
 
 pub struct SelectMenu {
@@ -811,25 +809,5 @@ impl Widget for SelectMenuWidget {
         }
 
         draw
-    }
-}
-
-fn extract_scroll_delta(event: &DeviceEvent) -> Option<[f32; 2]> {
-    match event.event() {
-        DeviceEventData::MouseInput {
-            event: Some(MouseInput::Scroll { delta }),
-            ..
-        } => Some(*delta),
-        DeviceEventData::MouseInput {
-            event: Some(MouseInput::ScrollRaw { delta }),
-            ..
-        } => Some(match *delta {
-            ScrollDelta::PixelDelta(d) => d,
-            ScrollDelta::LineDelta(lx, ly) => [
-                lx * PIXELS_PER_LINE_FALLBACK,
-                ly * PIXELS_PER_LINE_FALLBACK,
-            ],
-        }),
-        _ => None,
     }
 }

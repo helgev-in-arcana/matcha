@@ -27,7 +27,6 @@ use matcha_better_tree::widget::{
     LayoutEffect, MeasureChildren, MouseRay, NextPoll, Paint, PointerCapture, PollEffect, PollInfo,
     Presence, Propagation, View, Widget, WidgetEvent,
 };
-use matcha_window::event::device_event::mouse_input::ScrollDelta;
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, ImeEvent, Key, KeyInput, Modifiers, MouseInput,
     MouseLogicalButton, NamedKey,
@@ -44,14 +43,13 @@ use crate::model::{
     TextEngine, TextLayout, TextRect, TextStyle, TextWrap, Visual,
 };
 
-use super::{FocusChange, SharedCallback};
+use super::{FocusChange, SharedCallback, extract_scroll_delta};
 use editor::TextEditBuffer;
 
 pub use state::{TextSelection, TextState};
 
 const DEFAULT_CARET_WIDTH: f32 = 1.5;
 const CARET_BLINK_HALF_PERIOD_MS: u64 = 500;
-const PIXELS_PER_LINE_FALLBACK: f32 = 40.0;
 const SCROLL_EPSILON: f32 = 1e-4;
 
 #[inline]
@@ -2384,26 +2382,6 @@ fn styles_same_layout(a: &TextStyle, b: &TextStyle) -> bool {
         && a.has_strikethrough() == b.has_strikethrough()
 }
 
-fn extract_scroll_delta(event: &DeviceEvent) -> Option<[f32; 2]> {
-    match event.event() {
-        DeviceEventData::MouseInput {
-            event: Some(MouseInput::Scroll { delta }),
-            ..
-        } => Some(*delta),
-        DeviceEventData::MouseInput {
-            event: Some(MouseInput::ScrollRaw { delta }),
-            ..
-        } => Some(match *delta {
-            ScrollDelta::PixelDelta(d) => d,
-            ScrollDelta::LineDelta(lx, ly) => [
-                lx * PIXELS_PER_LINE_FALLBACK,
-                ly * PIXELS_PER_LINE_FALLBACK,
-            ],
-        }),
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2416,7 +2394,7 @@ mod tests {
     use matcha_better_tree::metrics::Position;
     use matcha_better_tree::tree::reconcile::DeclContext;
     use matcha_better_tree::widget::FocusReason;
-    use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
+    use matcha_window::event::device_event::mouse_input::{PhysicalMouseButton, ScrollDelta};
     use matcha_window::event::device_event::{
         Code, DeviceEventState, KeyboardState, Location,
     };

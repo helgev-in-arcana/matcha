@@ -868,7 +868,7 @@ fn offset_moved(a: ScrollOffset, b: ScrollOffset) -> bool {
     (b.x - a.x).abs() > SCROLL_EPSILON || (b.y - a.y).abs() > SCROLL_EPSILON
 }
 
-fn extract_scroll_delta(event: &DeviceEvent) -> Option<[f32; 2]> {
+pub(crate) fn extract_scroll_delta(event: &DeviceEvent) -> Option<[f32; 2]> {
     match event.event() {
         DeviceEventData::MouseInput {
             event: Some(MouseInput::Scroll { delta }),
