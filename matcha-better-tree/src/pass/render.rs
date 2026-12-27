@@ -3,6 +3,7 @@
 use nalgebra::Matrix4;
 use render_interface::{Object, Phase, PixelMask, PixelMaskIndex, Scene};
 
+use super::{LayerRoot, portal_roots};
 use crate::arena::Id as NodeId;
 use crate::context::Context;
 use crate::env::FrameEnv;
@@ -26,16 +27,10 @@ pub enum RenderError {
     MaskIndexOverflow,
 }
 
-struct PortalRender {
-    portal: NodeId,
-    anchor: Option<Position>,
-    inherited: InheritedScope,
-}
-
 #[derive(Default)]
 struct RenderPortals {
-    background: Vec<PortalRender>,
-    overlay: Vec<PortalRender>,
+    background: Vec<LayerRoot>,
+    overlay: Vec<LayerRoot>,
 }
 
 pub(crate) fn render_subtree(
@@ -51,33 +46,26 @@ pub(crate) fn render_subtree(
 
     let mut scene = Scene::default();
     scene.phases.push(Phase::default());
-    let mut ctx = Context::new(env, Some(platform), services).with_inherited(root_inherited);
-
-    // Paint strictly in window-global layer order: Background -> Default -> Overlay.
-    for entry in &portals.background {
-        render_portal(
+    let default = LayerRoot {
+        node: root,
+        anchor: None,
+        inherited: root_inherited,
+    };
+    // All layer roots start at window identity, without an enclosing mask.
+    let roots = portals
+        .background
+        .into_iter()
+        .chain([default])
+        .chain(portals.overlay);
+    for entry in roots {
+        let mut ctx = Context::new(env, Some(platform), services)
+            .with_inherited(entry.inherited)
+            .with_anchor(entry.anchor);
+        render_node(
             tree,
-            entry.portal,
-            entry.anchor,
-            &entry.inherited,
-            &mut ctx,
-            &mut scene,
-        )?;
-    }
-    render_node(
-        tree,
-        root,
-        Matrix4::identity(),
-        None,
-        &mut ctx,
-        &mut scene,
-    )?;
-    for entry in &portals.overlay {
-        render_portal(
-            tree,
-            entry.portal,
-            entry.anchor,
-            &entry.inherited,
+            entry.node,
+            Matrix4::identity(),
+            None,
             &mut ctx,
             &mut scene,
         )?;
@@ -98,15 +86,12 @@ fn validate_layout_and_collect_portals(
         return Ok(());
     }
     if let Some(layer) = node.detached_layer() {
-        let entry = PortalRender {
-            portal: id,
-            anchor: parent_anchor,
-            inherited: inherited.clone(),
+        let roots = match layer {
+            DetachedLayer::Background => &mut out.background,
+            DetachedLayer::Overlay => &mut out.overlay,
         };
-        match layer {
-            DetachedLayer::Background => out.background.push(entry),
-            DetachedLayer::Overlay => out.overlay.push(entry),
-        }
+        // Keep all siblings together before collecting any nested portals.
+        roots.extend(portal_roots(node, parent_anchor, inherited));
         // Portal content starts at window identity; nested portals compose from there.
         for child in node.body().branch().child_ids() {
             validate_layout_and_collect_portals(tree, child, None, inherited, out)?;
@@ -128,40 +113,6 @@ fn validate_layout_and_collect_portals(
     };
     for child in children {
         validate_layout_and_collect_portals(tree, child, Some(anchor), &child_inherited, out)?;
-    }
-    Ok(())
-}
-
-fn render_portal(
-    tree: &mut Tree,
-    portal_id: NodeId,
-    anchor: Option<Position>,
-    inherited: &InheritedScope,
-    ctx: &mut Context,
-    scene: &mut Scene,
-) -> Result<(), RenderError> {
-    let mut portal_ctx = ctx
-        .reborrow()
-        .with_anchor(anchor)
-        .with_inherited(inherited.clone());
-    let child_count = tree
-        .node_ref(portal_id)
-        .map_or(0, |node| node.body().branch().child_count());
-    for index in 0..child_count {
-        let Some(child) = tree
-            .node_ref(portal_id)
-            .map(|node| node.body().branch().child_id(index))
-        else {
-            break;
-        };
-        render_node(
-            tree,
-            child,
-            Matrix4::identity(),
-            None,
-            &mut portal_ctx,
-            scene,
-        )?;
     }
     Ok(())
 }
