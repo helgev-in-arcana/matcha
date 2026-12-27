@@ -89,7 +89,6 @@ struct TooltipShared {
     hovered: bool,
     /// Encodes `Option<Instant>` via `NextPoll::WaitUntil(t)` / `NextPoll::Wait`.
     hover_since: NextPoll,
-    shown: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -298,7 +297,6 @@ impl<T: View> TooltipWidget<T> {
             shared.hover_since = NextPoll::WaitUntil(ctx.frame_time());
         } else {
             shared.hover_since = NextPoll::Wait;
-            shared.shown = false;
         }
         true
     }
@@ -395,7 +393,6 @@ impl<T: View> View for TooltipBubble<T> {
             let mut dirty = Dirty::empty();
             if (disabled_changed && widget.disabled) || widget.text.is_empty() {
                 let mut shared = widget.shared.lock().unwrap_or_else(PoisonError::into_inner);
-                shared.shown = false;
                 if widget.disabled {
                     shared.hovered = false;
                     shared.hover_since = NextPoll::Wait;
@@ -465,15 +462,11 @@ impl<T: View> Widget for TooltipBubbleWidget<T> {
 
     fn poll(&mut self, phase: WidgetPhase, mut pass: TreeContext<'_>) -> PollEffect {
         let ctx = &mut pass.context();
-        let mut dirty = Dirty::empty();
-        let next_poll;
-
-        {
+        let (shown, next_poll) = {
             let mut shared = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
             if self.disabled || !shared.hovered || self.text.is_empty() {
                 shared.hover_since = NextPoll::Wait;
-                shared.shown = false;
-                next_poll = NextPoll::Wait;
+                (false, NextPoll::Wait)
             } else {
                 let now = ctx.frame_time();
                 let start = match shared.hover_since {
@@ -485,20 +478,19 @@ impl<T: View> Widget for TooltipBubbleWidget<T> {
                 };
                 let elapsed = now.saturating_duration_since(start);
                 if elapsed >= self.delay {
-                    shared.shown = true;
-                    next_poll = NextPoll::Wait;
+                    (true, NextPoll::Wait)
                 } else {
-                    shared.shown = false;
                     let remaining = self.delay.saturating_sub(elapsed);
                     let deadline = now.checked_add(remaining).unwrap_or(now);
-                    next_poll = NextPoll::WaitUntil(deadline);
+                    (false, NextPoll::WaitUntil(deadline))
                 }
             }
+        };
 
-            if self.shown != shared.shown {
-                self.shown = shared.shown;
-                dirty |= Dirty::LAYOUT | Dirty::RENDER;
-            }
+        let mut dirty = Dirty::empty();
+        if self.shown != shown {
+            self.shown = shown;
+            dirty |= Dirty::LAYOUT | Dirty::RENDER;
         }
 
         if self.shown
