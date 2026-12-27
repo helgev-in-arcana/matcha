@@ -11,6 +11,7 @@ use super::reconcile::host::ReconcileCtx;
 use super::reconcile::{Candidate, DeclContext};
 use crate::arena::Id as NodeId;
 use crate::context::Context;
+use crate::layer::DetachedLayer;
 use crate::metrics::{Bounds, Constraints, Measured};
 use crate::pass::layout::ChildGeometry;
 use crate::provide::ProvidedValue;
@@ -358,6 +359,13 @@ pub struct TreeContext<'a, P = ()> {
 }
 
 impl TreeContext<'_, ()> {
+    pub(crate) fn layer(mut self, layer: DetachedLayer, content: &dyn AnyView) {
+        if let Target::New { kind, .. } = &mut self.target {
+            **kind = NodeKind::Layer(layer);
+        }
+        self.children(|children| children.child(content));
+    }
+
     pub(crate) fn window(mut self, spec: &crate::window::config::WindowSpec) {
         if let Target::New { kind, candidates } = self.target {
             *kind = NodeKind::Window;
@@ -400,9 +408,8 @@ impl<P: PartialEq> TreeContext<'_, P> {
         declare(&mut decl);
 
         match self.target {
-            Target::New { kind, .. } => {
-                *kind = decl.node_kind();
-                branch.provided = decl.take_provided().map(Box::new);
+            Target::New { .. } => {
+                branch.provided = decl.provided.take().map(Box::new);
                 if let Some(value) = branch.provided.as_deref() {
                     self.rec.provide(value.clone());
                 }
@@ -411,7 +418,7 @@ impl<P: PartialEq> TreeContext<'_, P> {
             Target::Existing(update) => {
                 // Retiring children still need the mounted scope.
                 if let Some(current) = branch.provided.as_deref_mut() {
-                    if let Some(next) = decl.take_provided()
+                    if let Some(next) = decl.provided.take()
                         && !current.same_value(&next)
                     {
                         update.changed_provider = Some(next.type_id());

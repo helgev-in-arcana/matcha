@@ -86,7 +86,7 @@ impl<V: View> View for Overlay<V> {
 
     fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
         let widget = widget.unwrap_or_else(|| Box::new(LayerPortalWidget::<Self>(PhantomData)));
-        ctx.children(|c| c.declare_layer(DetachedLayer::Overlay, &self.view));
+        ctx.layer(DetachedLayer::Overlay, &self.view);
         (widget, Dirty::empty())
     }
 }
@@ -138,7 +138,7 @@ impl<V: View> View for Background<V> {
 
     fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
         let widget = widget.unwrap_or_else(|| Box::new(LayerPortalWidget::<Self>(PhantomData)));
-        ctx.children(|c| c.declare_layer(DetachedLayer::Background, &self.view));
+        ctx.layer(DetachedLayer::Background, &self.view);
         (widget, Dirty::empty())
     }
 }

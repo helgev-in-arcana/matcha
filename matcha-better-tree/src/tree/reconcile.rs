@@ -6,10 +6,9 @@ use std::collections::HashMap;
 
 use super::Tree;
 use super::mount::{AnyView, BodyUpdate, ChildChanges, ChildLink, Mount};
-use super::node::{NodeKind, UiKey, UiNode};
+use super::node::{UiKey, UiNode};
 use crate::arena::Id as NodeId;
 use crate::env::FrameEnv;
-use crate::layer::DetachedLayer;
 use crate::provide::ProvidedValue;
 use crate::widget::{Dirty, View};
 
@@ -22,12 +21,6 @@ use host::{ReconcileCtx, ReconcileHost};
 // - Unkeyed siblings of the same type are matched by order of appearance. Reordering them moves
 //   their state with the position, not with the view; give them explicit keys to reorder.
 
-enum DeclKind {
-    Widget,
-    Layer(DetachedLayer),
-    Provided(ProvidedValue),
-}
-
 /// Direct children declared by a parent in [`TreeContext::children`](crate::widget::TreeContext::children).
 /// Borrowed views must live through reconciliation. Owned views are boxed for the
 /// duration of the declaration and dropped after use. Both use the same sibling
@@ -36,7 +29,7 @@ pub struct DeclContext<'a, P = ()> {
     current: NodeId,
     old_children: Vec<Candidate>,
     queued: Vec<QueuedView<'a, P>>,
-    kind: DeclKind,
+    pub(super) provided: Option<ProvidedValue>,
 }
 
 pub(crate) struct Candidate {
@@ -79,24 +72,7 @@ impl<'a, P: PartialEq> DeclContext<'a, P> {
             current,
             old_children,
             queued: Vec::new(),
-            kind: DeclKind::Widget,
-        }
-    }
-
-    pub(super) fn node_kind(&self) -> NodeKind {
-        match self.kind {
-            DeclKind::Widget | DeclKind::Provided(_) => NodeKind::Widget,
-            DeclKind::Layer(layer) => NodeKind::Layer(layer),
-        }
-    }
-
-    pub(super) fn take_provided(&mut self) -> Option<ProvidedValue> {
-        match std::mem::replace(&mut self.kind, DeclKind::Widget) {
-            DeclKind::Provided(provided) => Some(provided),
-            other => {
-                self.kind = other;
-                None
-            }
+            provided: None,
         }
     }
 
@@ -279,13 +255,8 @@ impl<'a> DeclContext<'a> {
         self.child_owned_with(view, ());
     }
 
-    pub(crate) fn declare_layer(&mut self, layer: DetachedLayer, content: &'a dyn AnyView) {
-        self.kind = DeclKind::Layer(layer);
-        self.child(content);
-    }
-
     pub(crate) fn declare_provided<V: View>(&mut self, value: ProvidedValue, child: &'a V) {
-        self.kind = DeclKind::Provided(value);
+        self.provided = Some(value);
         self.child(child);
     }
 }
