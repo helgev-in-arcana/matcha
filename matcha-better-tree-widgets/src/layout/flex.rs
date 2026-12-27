@@ -364,55 +364,34 @@ fn allocate_main(available_main: f32, passes: &mut [ChildPass]) {
     let base_sum: f32 = passes.iter().map(|p| p.assigned_main).sum();
     let delta = available_main - base_sum;
 
-    if delta > 0.0 {
-        let mut slots: Vec<WaterSlot> = passes
-            .iter()
-            .map(|p| {
-                let (weight, headroom) = match p.item.sizing {
-                    FlexSizing::Content { grow, .. } => {
-                        let w = sanitize_non_negative(grow);
-                        let room = if p.max_main.is_finite() {
-                            (p.max_main - p.assigned_main).max(0.0)
-                        } else {
-                            f32::INFINITY
-                        };
-                        (w, room)
-                    }
-                    FlexSizing::Expand(w) => (sanitize_non_negative(w), f32::INFINITY),
-                };
-                WaterSlot {
-                    weight,
-                    headroom,
-                    allocated: 0.0,
-                    frozen: weight <= 0.0 || headroom <= 0.0,
-                }
-            })
-            .collect();
-        water_fill(delta, &mut slots);
-        for (p, slot) in passes.iter_mut().zip(slots) {
+    if delta == 0.0 || delta.is_nan() {
+        return;
+    }
+
+    let growing = delta > 0.0;
+    let mut slots: Vec<_> = passes
+        .iter()
+        .map(|p| {
+            let (weight, headroom) = match p.item.sizing {
+                FlexSizing::Content { grow, .. } if growing => (grow, p.max_main - p.pref_main),
+                FlexSizing::Content { shrink, .. } => (shrink, p.pref_main - p.min_main),
+                FlexSizing::Expand(weight) if growing => (weight, f32::INFINITY),
+                FlexSizing::Expand(_) => (0.0, 0.0),
+            };
+            let weight = sanitize_non_negative(weight);
+            WaterSlot {
+                weight,
+                headroom,
+                allocated: 0.0,
+                frozen: weight <= 0.0 || headroom <= 0.0,
+            }
+        })
+        .collect();
+    water_fill(delta.abs(), &mut slots);
+    for (p, slot) in passes.iter_mut().zip(slots) {
+        if growing {
             p.assigned_main += slot.allocated;
-        }
-    } else if delta < 0.0 {
-        let mut slots: Vec<WaterSlot> = passes
-            .iter()
-            .map(|p| {
-                let (weight, headroom) = match p.item.sizing {
-                    FlexSizing::Content { shrink, .. } => (
-                        sanitize_non_negative(shrink),
-                        (p.assigned_main - p.min_main).max(0.0),
-                    ),
-                    FlexSizing::Expand(_) => (0.0, 0.0),
-                };
-                WaterSlot {
-                    weight,
-                    headroom,
-                    allocated: 0.0,
-                    frozen: weight <= 0.0 || headroom <= 0.0,
-                }
-            })
-            .collect();
-        water_fill(-delta, &mut slots);
-        for (p, slot) in passes.iter_mut().zip(slots) {
+        } else {
             p.assigned_main -= slot.allocated;
         }
     }
