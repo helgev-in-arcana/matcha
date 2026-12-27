@@ -298,14 +298,45 @@ pub struct FlexWidget {
 }
 
 struct ChildPass {
-    item: FlexItem,
-    eff_align: CrossAlign,
-    min_main: f32,
-    pref_main: f32,
-    max_main: f32,
+    sizing: FlexSizing,
+    align: CrossAlign,
+    main: AxisMeasured,
     cross: AxisMeasured,
     z: AxisMeasured,
     assigned_main: f32,
+}
+
+impl ChildPass {
+    fn new(axis: Axis, sizing: FlexSizing, align: CrossAlign, raw: Measured) -> Self {
+        let m = sanitize_measured(raw.min, raw.preferred, raw.max);
+        Self {
+            sizing,
+            align,
+            main: axis.main_measured(m),
+            cross: axis.cross_measured(m),
+            z: AxisMeasured::new(m.min.z, m.preferred.z, m.max.z),
+            assigned_main: 0.0,
+        }
+    }
+
+    fn needs_refinement(&self) -> bool {
+        self.assigned_main < self.main.preferred
+            || (self.assigned_main - self.main.preferred).abs() > EPSILON
+    }
+
+    fn refine(&mut self, axis: Axis, raw: Measured) {
+        let m = sanitize_measured(raw.min, raw.preferred, raw.max);
+        self.cross = axis.cross_measured(m);
+        self.z = AxisMeasured::new(m.min.z, m.preferred.z, m.max.z);
+    }
+}
+
+fn layout_cross_range(align: CrossAlign, size: f32) -> [f32; 2] {
+    if align == CrossAlign::Stretch {
+        [size, size]
+    } else {
+        [0.0, size]
+    }
 }
 
 struct WaterSlot {
@@ -355,8 +386,8 @@ fn water_fill(budget: f32, slots: &mut [WaterSlot]) {
 /// Resolves `assigned_main` for every child in `passes` given `available_main` (gaps excluded).
 fn allocate_main(available_main: f32, passes: &mut [ChildPass]) {
     for p in passes.iter_mut() {
-        p.assigned_main = match p.item.sizing {
-            FlexSizing::Content { .. } => p.pref_main,
+        p.assigned_main = match p.sizing {
+            FlexSizing::Content { .. } => p.main.preferred,
             FlexSizing::Expand(_) => 0.0,
         };
     }
@@ -372,9 +403,11 @@ fn allocate_main(available_main: f32, passes: &mut [ChildPass]) {
     let mut slots: Vec<_> = passes
         .iter()
         .map(|p| {
-            let (weight, headroom) = match p.item.sizing {
-                FlexSizing::Content { grow, .. } if growing => (grow, p.max_main - p.pref_main),
-                FlexSizing::Content { shrink, .. } => (shrink, p.pref_main - p.min_main),
+            let (weight, headroom) = match p.sizing {
+                FlexSizing::Content { grow, .. } if growing => {
+                    (grow, p.main.max - p.main.preferred)
+                }
+                FlexSizing::Content { shrink, .. } => (shrink, p.main.preferred - p.main.min),
                 FlexSizing::Expand(weight) if growing => (weight, f32::INFINITY),
                 FlexSizing::Expand(_) => (0.0, 0.0),
             };
@@ -432,10 +465,9 @@ impl Widget for FlexWidget {
 
         children.for_each(|&item, mut child| {
             let raw = child.measure(child_constraints, ctx);
-            let m = sanitize_measured(raw.min, raw.preferred, raw.max);
-            let c_main = self.axis.main_measured(m);
-            let c_cross = self.axis.cross_measured(m);
-            let c_z = AxisMeasured::sanitized(m.min.z, m.preferred.z, m.max.z);
+            let align = item.align.unwrap_or(self.cross_align);
+            let pass = ChildPass::new(self.axis, item.sizing, align, raw);
+            let c_main = pass.main;
 
             match item.sizing {
                 FlexSizing::Content { grow, shrink } => {
@@ -464,16 +496,7 @@ impl Widget for FlexWidget {
                 }
             }
 
-            passes.push(ChildPass {
-                item,
-                eff_align: item.align.unwrap_or(self.cross_align),
-                min_main: c_main.min,
-                pref_main: c_main.preferred,
-                max_main: c_main.max,
-                cross: c_cross,
-                z: c_z,
-                assigned_main: 0.0,
-            });
+            passes.push(pass);
         });
 
         let main_pref = if main_limit.is_finite() {
@@ -483,17 +506,13 @@ impl Widget for FlexWidget {
             children.for_each(|_, mut child| {
                 let p = &mut passes[idx];
                 idx += 1;
-                if p.assigned_main < p.pref_main || (p.assigned_main - p.pref_main).abs() > EPSILON
-                {
+                if p.needs_refinement() {
                     let refine_c = self.axis.constraints(
                         [p.assigned_main, p.assigned_main],
                         [0.0, cross_limit],
                         constraints.z,
                     );
-                    let raw = child.measure(refine_c, ctx);
-                    let m = sanitize_measured(raw.min, raw.preferred, raw.max);
-                    p.cross = self.axis.cross_measured(m);
-                    p.z = AxisMeasured::sanitized(m.min.z, m.preferred.z, m.max.z);
+                    p.refine(self.axis, child.measure(refine_c, ctx));
                 }
             });
 
@@ -503,16 +522,16 @@ impl Widget for FlexWidget {
             let mut expand_weight_sum = 0.0f32;
             let mut max_expand_unit = 0.0f32;
             for p in &passes {
-                match p.item.sizing {
+                match p.sizing {
                     FlexSizing::Expand(w) => {
                         let w = sanitize_non_negative(w);
                         if w > 0.0 {
                             expand_weight_sum += w;
-                            max_expand_unit = max_expand_unit.max(p.pref_main / w);
+                            max_expand_unit = max_expand_unit.max(p.main.preferred / w);
                         }
                     }
                     FlexSizing::Content { .. } => {
-                        content_sum += p.pref_main;
+                        content_sum += p.main.preferred;
                     }
                 }
             }
@@ -569,29 +588,12 @@ impl Widget for FlexWidget {
         let mut passes = Vec::with_capacity(n);
         children.for_each(|&item, mut child| {
             let eff_align = item.align.unwrap_or(self.cross_align);
-            let cross_range = if eff_align == CrossAlign::Stretch {
-                [cross_size, cross_size]
-            } else {
-                [0.0, cross_size]
-            };
+            let cross_range = layout_cross_range(eff_align, cross_size);
             let child_c = self
                 .axis
                 .constraints([0.0, available_main], cross_range, [0.0, z_limit]);
             let raw = child.measure(child_c, ctx);
-            let m = sanitize_measured(raw.min, raw.preferred, raw.max);
-            let c_main = self.axis.main_measured(m);
-            let c_cross = self.axis.cross_measured(m);
-            let c_z = AxisMeasured::sanitized(m.min.z, m.preferred.z, m.max.z);
-            passes.push(ChildPass {
-                item,
-                eff_align,
-                min_main: c_main.min,
-                pref_main: c_main.preferred,
-                max_main: c_main.max,
-                cross: c_cross,
-                z: c_z,
-                assigned_main: 0.0,
-            });
+            passes.push(ChildPass::new(self.axis, item.sizing, eff_align, raw));
         });
 
         allocate_main(available_main, &mut passes);
@@ -604,43 +606,34 @@ impl Widget for FlexWidget {
         let mut idx = 0usize;
 
         children.for_each(|_, mut child| {
-            let p = &passes[idx];
+            let p = &mut passes[idx];
             idx += 1;
 
-            let (final_pref_cross, child_z) = if p.assigned_main < p.pref_main
-                || (p.assigned_main - p.pref_main).abs() > EPSILON
-            {
-                let cross_range = if p.eff_align == CrossAlign::Stretch {
-                    [cross_size, cross_size]
-                } else {
-                    [0.0, cross_size]
-                };
+            if p.needs_refinement() {
                 let refine_c = self.axis.constraints(
                     [p.assigned_main, p.assigned_main],
-                    cross_range,
+                    layout_cross_range(p.align, cross_size),
                     [0.0, z_limit],
                 );
-                let raw = child.measure(refine_c, ctx);
-                let m = sanitize_measured(raw.min, raw.preferred, raw.max);
-                (self.axis.cross_measured(m).preferred, m.preferred.z)
-            } else {
-                (p.cross.preferred, p.z.preferred)
-            };
+                p.refine(self.axis, child.measure(refine_c, ctx));
+            }
 
-            let assigned_cross = if p.eff_align == CrossAlign::Stretch {
+            let assigned_cross = if p.align == CrossAlign::Stretch {
                 cross_size
             } else {
-                final_pref_cross
+                p.cross.preferred
             };
 
-            let cross_offset = match p.eff_align {
+            let cross_offset = match p.align {
                 CrossAlign::Start | CrossAlign::Stretch => 0.0,
                 CrossAlign::Center => (cross_size - assigned_cross) * 0.5,
                 CrossAlign::End => cross_size - assigned_cross,
             };
 
             let origin = self.axis.bounds(cursor, cross_offset, 0.0);
-            let child_bounds = self.axis.bounds(p.assigned_main, assigned_cross, child_z);
+            let child_bounds = self
+                .axis
+                .bounds(p.assigned_main, assigned_cross, p.z.preferred);
             child.layout(
                 Position {
                     bounds: child_bounds,
