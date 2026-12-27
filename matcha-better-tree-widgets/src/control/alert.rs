@@ -34,6 +34,7 @@ use crate::model::{
     TextWrap, Visual,
 };
 
+use super::style::build_mitered_polyline_paint;
 use super::style::{
     ControlPalette, FOCUS_RING_WIDTH, control_text_style, label_text_style, paint_visual_at,
 };
@@ -1191,66 +1192,7 @@ fn build_checkmark_paint(
     let p2 = [origin[0] + size * 0.76, origin[1] + size * 0.32];
     let half_w = (size * 0.07).clamp(0.75, 2.0);
 
-    let d1 = [p1[0] - p0[0], p1[1] - p0[1]];
-    let len1 = d1[0].hypot(d1[1]);
-    let d2 = [p2[0] - p1[0], p2[1] - p1[1]];
-    let len2 = d2[0].hypot(d2[1]);
-    if len1 <= 1e-4 || len2 <= 1e-4 {
-        return None;
-    }
-
-    let t1 = [d1[0] / len1, d1[1] / len1];
-    let t2 = [d2[0] / len2, d2[1] / len2];
-    let n1 = [t1[1], -t1[0]];
-    let n2 = [t2[1], -t2[0]];
-
-    let bis = [n1[0] + n2[0], n1[1] + n2[1]];
-    let bis_len = bis[0].hypot(bis[1]);
-    if bis_len <= 1e-4 {
-        return None;
-    }
-    let bis_unit = [bis[0] / bis_len, bis[1] / bis_len];
-    let cos_half = bis_unit[0] * n1[0] + bis_unit[1] * n1[1];
-    if cos_half.abs() <= 1e-4 {
-        return None;
-    }
-    let miter = half_w / cos_half;
-
-    let pts = [
-        [p0[0] + n1[0] * half_w, p0[1] + n1[1] * half_w],
-        [p0[0] - n1[0] * half_w, p0[1] - n1[1] * half_w],
-        [p1[0] + bis_unit[0] * miter, p1[1] + bis_unit[1] * miter],
-        [p1[0] - bis_unit[0] * miter, p1[1] - bis_unit[1] * miter],
-        [p2[0] + n2[0] * half_w, p2[1] + n2[1] * half_w],
-        [p2[0] - n2[0] * half_w, p2[1] - n2[1] * half_w],
-    ];
-
-    let vertices: Vec<Vertex> = pts
-        .into_iter()
-        .map(|[x, y]| Vertex {
-            position: [x, y, 0.0],
-            uv: [0.5, 0.5],
-        })
-        .collect();
-    let indices = vec![0, 2, 3, 0, 3, 1, 2, 4, 5, 2, 5, 3];
-    let mesh = mesh_from_triangles(
-        vertices,
-        indices,
-        Some([
-            [origin[0], origin[1], 0.0],
-            [origin[0] + size, origin[1] + size, 0.0],
-        ]),
-        true,
-    )?;
-
-    Some(Paint {
-        mesh,
-        texture: solid_texture(color, ctx),
-        transform: Matrix4::identity(),
-        opacity: 1.0,
-        mask: None,
-        reads_backdrop: false,
-    })
+    build_mitered_polyline_paint([p0, p1, p2], half_w, origin, size, color, ctx)
 }
 
 /// Tessellates a crisp, strictly non-overlapping 12-vertex `×` cross centered at `center`.
