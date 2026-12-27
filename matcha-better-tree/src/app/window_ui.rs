@@ -229,6 +229,14 @@ impl WindowedUi {
         root
     }
 
+    pub fn request_redraws(&self, ids: impl IntoIterator<Item = WindowId>) {
+        for id in ids {
+            if let Some(window) = self.window(id) {
+                window.request_redraw();
+            }
+        }
+    }
+
     pub fn take_redraws(&mut self) -> HashSet<WindowId> {
         std::mem::take(&mut self.changes.redraw)
     }

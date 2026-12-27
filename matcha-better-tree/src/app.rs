@@ -1,6 +1,5 @@
 //! Drive the root tree and each native window on independent schedules.
 
-use std::collections::HashSet;
 use std::time::Duration;
 
 use gpu_utils::gpu::Gpu;
@@ -101,15 +100,7 @@ impl<V: View> App<V> {
         if let Some(schedule) = &mut self.active_schedule {
             schedule.retain_live(|id| self.ui.window(id).is_some());
         }
-        self.request_redraws(redraw);
-    }
-
-    fn request_redraws(&self, ids: HashSet<WindowId>) {
-        for id in ids {
-            if let Some(window) = self.ui.window(id) {
-                window.request_redraw();
-            }
-        }
+        self.ui.request_redraws(redraw);
     }
 
     fn dispatch(&mut self, event_loop: &impl EventLoop, create: bool, resuming: bool) {
@@ -135,7 +126,7 @@ impl<V: View> App<V> {
         } else {
             // A widget wake only needs the owning windows, even with many live windows.
             let redraw = self.ui.take_redraws();
-            self.request_redraws(redraw);
+            self.ui.request_redraws(redraw);
         }
         self.set_poll_control_flow(event_loop);
     }
@@ -144,12 +135,7 @@ impl<V: View> App<V> {
         let Some(schedule) = &mut self.active_schedule else {
             return;
         };
-        for id in schedule.ready_windows(now) {
-            schedule.remove(id);
-            if let Some(window) = self.ui.window(id) {
-                window.request_redraw();
-            }
-        }
+        self.ui.request_redraws(schedule.take_ready_windows(now));
         if schedule.is_root_due(now) {
             let next_poll = self
                 .runtime
