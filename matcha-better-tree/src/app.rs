@@ -86,6 +86,11 @@ impl<V: View> App<V> {
         })
     }
 
+    fn lifecycle(&mut self, event: AppLifecycle) {
+        let now = Instant::now();
+        self.runtime.with_context(|| self.ui.lifecycle(event, now));
+    }
+
     fn finish_windows(&mut self, event_loop: &impl EventLoop) {
         let presentation = &self.presentation;
         let (redraw, err) = self.ui.flush_windows(&mut |config: &WindowConfig| {
@@ -228,10 +233,7 @@ impl<V: View> Application for App<V> {
     }
 
     fn resumed(&mut self, _: &impl EventLoop) {
-        let now = Instant::now();
-        self.runtime.with_context(|| {
-            self.ui.lifecycle(AppLifecycle::Resumed, now);
-        });
+        self.lifecycle(AppLifecycle::Resumed);
     }
 
     fn create_surface(&mut self, event_loop: &impl EventLoop) {
@@ -248,10 +250,7 @@ impl<V: View> Application for App<V> {
     }
 
     fn suspended(&mut self, _: &impl EventLoop) {
-        let now = Instant::now();
-        self.runtime.with_context(|| {
-            self.ui.lifecycle(AppLifecycle::Suspended, now);
-        });
+        self.lifecycle(AppLifecycle::Suspended);
     }
 
     fn exiting(&mut self, event_loop: &impl EventLoop) {
@@ -259,10 +258,7 @@ impl<V: View> Application for App<V> {
         self.ui.set_redraw_queue(None);
         self.active_schedule = None;
         self.set_poll_control_flow(event_loop);
-        let now = Instant::now();
-        self.runtime.with_context(|| {
-            self.ui.lifecycle(AppLifecycle::Exiting, now);
-        });
+        self.lifecycle(AppLifecycle::Exiting);
         self.ui.clear();
     }
 

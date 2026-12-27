@@ -102,26 +102,17 @@ impl Tree {
                 &InheritedScope,
             ),
         ) {
-            let (_, provided, child_count) = {
-                let Some(node) = tree.node_ref_mut(id) else {
-                    return;
-                };
-                let window = node.window();
-                let provided = node.provided_value();
-                let child_count = node.body().branch().child_count();
-                visit(node.body_mut().widget_mut(), id, window, inherited);
-                (window, provided, child_count)
+            let Some(node) = tree.node_ref_mut(id) else {
+                return;
             };
+            let window = node.window();
+            let provided = node.provided_value();
+            visit(node.body_mut().widget_mut(), id, window, inherited);
+
             let child_inherited = inherited.push_if_provided(provided);
-            for index in 0..child_count {
-                let Some(child) = tree
-                    .node_ref(id)
-                    .map(|node| node.body().branch().child_id(index))
-                else {
-                    break;
-                };
+            tree.for_each_child(id, |tree, child| {
                 visit_node(tree, child, &child_inherited, visit);
-            }
+            });
         }
 
         if let Some(root) = self.root {
