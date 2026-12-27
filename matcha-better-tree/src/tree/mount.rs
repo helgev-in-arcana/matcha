@@ -46,6 +46,25 @@ impl<P> Default for Branch<P> {
 }
 
 impl<P> Branch<P> {
+    fn refresh_z_order(&mut self) {
+        self.z_order.clear();
+        if !self.children.is_sorted_by_key(|child| child.z_index) {
+            self.z_order.extend(0..self.children.len());
+            self.z_order
+                .sort_unstable_by_key(|&index| (self.children[index].z_index, index));
+        }
+    }
+}
+
+pub(crate) trait AnyBranch: Any + utils::MaybeSendSync {
+    fn provided_value(&self) -> Option<ProvidedValue>;
+    fn child_count(&self) -> usize;
+    fn child_id(&self, index: usize) -> NodeId;
+    fn child_id_at_z_order_index(&self, index: usize) -> NodeId;
+    fn retain_children(&mut self, keep: &mut dyn FnMut(NodeId) -> bool);
+}
+
+impl<P: utils::MaybeSendSync + 'static> AnyBranch for Branch<P> {
     fn provided_value(&self) -> Option<ProvidedValue> {
         self.provided.as_deref().cloned()
     }
@@ -70,55 +89,6 @@ impl<P> Branch<P> {
             self.refresh_z_order();
         }
     }
-
-    fn refresh_z_order(&mut self) {
-        self.z_order.clear();
-        if !self.children.is_sorted_by_key(|child| child.z_index) {
-            self.z_order.extend(0..self.children.len());
-            self.z_order
-                .sort_unstable_by_key(|&index| (self.children[index].z_index, index));
-        }
-    }
-}
-
-pub(crate) trait AnyBranch: Any + utils::MaybeSendSync {
-    fn as_any(&self) -> &dyn Any;
-    fn as_any_mut(&mut self) -> &mut dyn Any;
-    fn provided_value(&self) -> Option<ProvidedValue>;
-    fn child_count(&self) -> usize;
-    fn child_id(&self, index: usize) -> NodeId;
-    fn child_id_at_z_order_index(&self, index: usize) -> NodeId;
-    fn retain_children(&mut self, keep: &mut dyn FnMut(NodeId) -> bool);
-}
-
-impl<P: utils::MaybeSendSync + 'static> AnyBranch for Branch<P> {
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
-
-    fn provided_value(&self) -> Option<ProvidedValue> {
-        Branch::provided_value(self)
-    }
-
-    fn child_count(&self) -> usize {
-        Branch::child_count(self)
-    }
-
-    fn child_id(&self, index: usize) -> NodeId {
-        Branch::child_id(self, index)
-    }
-
-    fn child_id_at_z_order_index(&self, index: usize) -> NodeId {
-        Branch::child_id_at_z_order_index(self, index)
-    }
-
-    fn retain_children(&mut self, keep: &mut dyn FnMut(NodeId) -> bool) {
-        Branch::retain_children(self, keep);
-    }
 }
 
 /// Inline storage for the common `ChildData = ()` case and boxed storage for typed child data.
@@ -128,19 +98,18 @@ pub(crate) enum BranchStorage {
 }
 
 impl BranchStorage {
-    fn from_branch<P: utils::MaybeSendSync + 'static>(branch: Branch<P>) -> Self {
-        let mut slot = Some(branch);
-        if let Some(unit) = (&mut slot as &mut dyn Any).downcast_mut::<Option<Branch<()>>>() {
-            Self::Unit(unit.take().expect("slot initialized with branch"))
+    fn from_branch<P: utils::MaybeSendSync + 'static>(mut branch: Branch<P>) -> Self {
+        if let Some(unit) = (&mut branch as &mut dyn Any).downcast_mut::<Branch<()>>() {
+            Self::Unit(std::mem::take(unit))
         } else {
-            Self::Typed(Box::new(slot.take().expect("slot initialized with branch")))
+            Self::Typed(Box::new(branch))
         }
     }
 
     fn downcast_ref<P: utils::MaybeSendSync + 'static>(&self) -> &Branch<P> {
         let any: &dyn Any = match self {
             Self::Unit(branch) => branch,
-            Self::Typed(branch) => branch.as_any(),
+            Self::Typed(branch) => branch.as_ref(),
         };
         any.downcast_ref::<Branch<P>>()
             .expect("branch ChildData type must match mounted widget")
@@ -149,7 +118,7 @@ impl BranchStorage {
     fn downcast_mut<P: utils::MaybeSendSync + 'static>(&mut self) -> &mut Branch<P> {
         let any: &mut dyn Any = match self {
             Self::Unit(branch) => branch,
-            Self::Typed(branch) => branch.as_any_mut(),
+            Self::Typed(branch) => branch.as_mut(),
         };
         any.downcast_mut::<Branch<P>>()
             .expect("branch ChildData type must match mounted widget")
