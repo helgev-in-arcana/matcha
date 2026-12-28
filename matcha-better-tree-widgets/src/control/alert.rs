@@ -3,19 +3,18 @@
 //! `Alert` displays a tinted rounded surface with a clipped left accent stripe, a crisp
 //! geometric status icon (`Info`, `Success`, `Warning`, `Danger`), an optional semi-bold
 //! title, a wrapping body message, and an optional interactive top-right `×` dismiss
-//! button. Its retained `Widget` stays private behind [`View::build`].
+//! button.
 
 use std::f32::consts::FRAC_1_SQRT_2;
 use std::fmt;
 use std::sync::Arc;
 
-use matcha_better_tree::context::{BuildContext, Context};
+use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
-use matcha_better_tree::tree::reconcile::DeclContext;
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy,
     InputEffect, LayoutEffect, Mask, MeasureChildren, MouseRay, Paint, PointerCapture, Presence,
-    Propagation, View, Widget, WidgetEvent,
+    Propagation, TreeContext, View, Widget, WidgetEvent,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -264,16 +263,39 @@ struct AlertText {
 }
 
 impl View for AlertText {
+    type W = AlertTextWidget;
     type ChildData = ();
 
     fn key(&self) -> Option<u64> {
         Some(self.key)
     }
 
-    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        AlertTextWidget {
-            content: self.content.clone(),
-            style: self.style.clone(),
+    fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        if let Some(mut widget) = widget {
+            let prev_layout = widget.style.layout_style().color(Color::TRANSPARENT);
+            let next_layout = self.style.layout_style().color(Color::TRANSPARENT);
+            let layout_changed = widget.content != self.content || prev_layout != next_layout;
+            let render_changed = layout_changed || widget.style != self.style;
+
+            widget.content = self.content.clone();
+            widget.style = self.style.clone();
+
+            let mut dirty = Dirty::empty();
+            if layout_changed {
+                dirty |= Dirty::LAYOUT;
+            }
+            if render_changed {
+                dirty |= Dirty::RENDER;
+            }
+            (widget, dirty)
+        } else {
+            (
+                Box::new(AlertTextWidget {
+                    content: self.content.clone(),
+                    style: self.style.clone(),
+                }),
+                Dirty::empty(),
+            )
         }
     }
 }
@@ -285,25 +307,6 @@ struct AlertTextWidget {
 
 impl Widget for AlertTextWidget {
     type V = AlertText;
-
-    fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-        let prev_layout = self.style.layout_style().color(Color::TRANSPARENT);
-        let next_layout = view.style.layout_style().color(Color::TRANSPARENT);
-        let layout_changed = self.content != view.content || prev_layout != next_layout;
-        let render_changed = layout_changed || self.style != view.style;
-
-        self.content = view.content.clone();
-        self.style = view.style.clone();
-
-        let mut dirty = Dirty::empty();
-        if layout_changed {
-            dirty |= Dirty::LAYOUT;
-        }
-        if render_changed {
-            dirty |= Dirty::RENDER;
-        }
-        dirty
-    }
 
     fn hit_policy(&self) -> HitPolicy {
         HitPolicy::PASSTHROUGH
@@ -492,6 +495,7 @@ impl fmt::Debug for Alert {
 }
 
 impl View for Alert {
+    type W = AlertWidget;
     type ChildData = ();
 
     fn label(&self) -> Option<&str> {
@@ -502,18 +506,33 @@ impl View for Alert {
         self.key
     }
 
-    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        AlertWidget {
-            appearance: self.appearance.clone(),
-            has_title: self.title.is_some(),
-            on_dismiss: self.on_dismiss.clone(),
-            close_hovered: false,
-            press_count: None,
-            pointer_inside_close_while_pressed: false,
-            focus_presence: Presence::None,
-            focus_reason: None,
-            space_pressed: false,
-        }
+    fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        let (widget, dirty) = if let Some(mut widget) = widget {
+            let dirty = widget.update(self);
+            (widget, dirty)
+        } else {
+            (
+                Box::new(AlertWidget {
+                    appearance: self.appearance.clone(),
+                    has_title: self.title.is_some(),
+                    on_dismiss: self.on_dismiss.clone(),
+                    close_hovered: false,
+                    press_count: None,
+                    pointer_inside_close_while_pressed: false,
+                    focus_presence: Presence::None,
+                    focus_reason: None,
+                    space_pressed: false,
+                }),
+                Dirty::empty(),
+            )
+        };
+        ctx.children(|children| {
+            if let Some(title) = &self.title {
+                children.child(title);
+            }
+            children.child(&self.message);
+        });
+        (widget, dirty)
     }
 }
 
@@ -523,7 +542,7 @@ struct AlertVisualState {
     focus_visible: bool,
 }
 
-struct AlertWidget {
+pub struct AlertWidget {
     appearance: AlertAppearance,
     has_title: bool,
     on_dismiss: Option<SharedCallback<()>>,
@@ -761,17 +780,8 @@ impl AlertWidget {
     }
 }
 
-impl Widget for AlertWidget {
-    type V = Alert;
-
-    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-        if let Some(title) = &view.title {
-            children.child(title);
-        }
-        children.child(&view.message);
-    }
-
-    fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
+impl AlertWidget {
+    fn update(&mut self, view: &Alert) -> Dirty {
         let next_has_title = view.title.is_some();
         let was_dismissible = self.is_dismissible();
         let now_dismissible = view.on_dismiss.is_some();
@@ -802,6 +812,10 @@ impl Widget for AlertWidget {
         }
         dirty
     }
+}
+
+impl Widget for AlertWidget {
+    type V = Alert;
 
     fn input(
         &mut self,
@@ -1296,14 +1310,29 @@ mod tests {
     }
 
     impl<V: View> View for MeasureProbe<V> {
+        type W = MeasureProbeWidget<V>;
         type ChildData = ();
 
-        fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-            MeasureProbeWidget::<V> {
-                constraints: self.constraints,
-                observed: Arc::clone(&self.observed),
-                _marker: PhantomData,
-            }
+        fn apply(
+            &self,
+            widget: Option<Box<Self::W>>,
+            ctx: TreeContext<'_>,
+        ) -> (Box<Self::W>, Dirty) {
+            let (widget, dirty) = if let Some(mut widget) = widget {
+                widget.constraints = self.constraints;
+                (widget, Dirty::LAYOUT)
+            } else {
+                (
+                    Box::new(MeasureProbeWidget::<V> {
+                        constraints: self.constraints,
+                        observed: Arc::clone(&self.observed),
+                        _marker: PhantomData,
+                    }),
+                    Dirty::empty(),
+                )
+            };
+            ctx.children(|children| children.child(&self.child));
+            (widget, dirty)
         }
     }
 
@@ -1315,15 +1344,6 @@ mod tests {
 
     impl<V: View> Widget for MeasureProbeWidget<V> {
         type V = MeasureProbe<V>;
-
-        fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-            children.child(&view.child);
-        }
-
-        fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-            self.constraints = view.constraints;
-            Dirty::LAYOUT
-        }
 
         fn measure(
             &self,

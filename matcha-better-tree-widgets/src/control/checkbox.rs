@@ -3,19 +3,18 @@
 //! `Checkbox` renders a rounded check indicator (empty, crisp checkmark mesh, or
 //! indeterminate horizontal bar) alongside an optional text label. The entire row is
 //! clickable and keyboard-focusable (`TabStop`), emitting the next boolean state on
-//! activation. Its retained `Widget` stays private behind [`View::build`].
+//! activation.
 
 use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
 
-use matcha_better_tree::context::{BuildContext, Context};
+use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
-use matcha_better_tree::tree::reconcile::DeclContext;
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, HitPolicy, InputEffect,
-    LayoutEffect, MeasureChildren, MouseRay, Paint, PollEffect, PollInfo, View, Widget,
-    WidgetEvent,
+    LayoutEffect, MeasureChildren, MouseRay, Paint, PollEffect, TreeContext, View, Widget,
+    WidgetEvent, WidgetPhase,
 };
 use nalgebra::{Matrix4, Vector3};
 
@@ -268,6 +267,7 @@ impl fmt::Debug for Checkbox {
 }
 
 impl View for Checkbox {
+    type W = CheckboxWidget;
     type ChildData = ();
 
     fn label(&self) -> Option<&str> {
@@ -278,13 +278,45 @@ impl View for Checkbox {
         self.key
     }
 
-    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        CheckboxWidget {
-            state: self.state,
-            appearance: self.content.appearance.clone(),
-            pressable: PressableState::new(self.content.disabled),
-            on_change: self.on_change.clone(),
-        }
+    fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        let (widget, dirty) = if let Some(mut widget) = widget {
+            let prev_layout = widget.appearance.layout_style();
+            let next_layout = self.content.appearance.layout_style();
+            let layout_changed = sanitize_non_negative(prev_layout.box_size)
+                != sanitize_non_negative(next_layout.box_size)
+                || sanitize_non_negative(prev_layout.gap) != sanitize_non_negative(next_layout.gap);
+            let render_changed =
+                widget.state != self.state || widget.appearance != self.content.appearance;
+
+            widget.state = self.state;
+            widget.appearance = self.content.appearance.clone();
+            widget.on_change = self.on_change.clone();
+
+            let mut dirty = widget.pressable.set_disabled(self.content.disabled);
+            if layout_changed {
+                dirty |= Dirty::LAYOUT;
+            }
+            if render_changed {
+                dirty |= Dirty::RENDER;
+            }
+            (widget, dirty)
+        } else {
+            (
+                Box::new(CheckboxWidget {
+                    state: self.state,
+                    appearance: self.content.appearance.clone(),
+                    pressable: PressableState::new(self.content.disabled),
+                    on_change: self.on_change.clone(),
+                }),
+                Dirty::empty(),
+            )
+        };
+        ctx.children(|children| {
+            if self.content.text.is_some() {
+                children.child(&self.content);
+            }
+        });
+        (widget, dirty)
     }
 }
 
@@ -296,15 +328,45 @@ struct CheckboxLabel {
 }
 
 impl View for CheckboxLabel {
+    type W = CheckboxLabelWidget;
     type ChildData = ();
 
-    fn build(&self, ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        let font_version = LabelFontVersion::new(ctx.context());
-        CheckboxLabelWidget {
-            text: self.text.clone().unwrap_or_default(),
-            disabled: self.disabled,
-            appearance: self.appearance.clone(),
-            font_version,
+    fn apply(
+        &self,
+        widget: Option<Box<Self::W>>,
+        mut ctx: TreeContext<'_>,
+    ) -> (Box<Self::W>, Dirty) {
+        if let Some(mut widget) = widget {
+            let font_changed = widget.font_version.changed(&ctx.context());
+            let text = self.text.as_deref().unwrap_or_default();
+            let text_changed = widget.text != text;
+            let layout_style_changed = widget.appearance.layout_style().text_style
+                != self.appearance.layout_style().text_style;
+            let visual_changed =
+                widget.appearance != self.appearance || widget.disabled != self.disabled;
+            text.clone_into(&mut widget.text);
+            widget.disabled = self.disabled;
+            widget.appearance = self.appearance.clone();
+
+            let dirty = if font_changed || text_changed || layout_style_changed {
+                Dirty::LAYOUT | Dirty::RENDER
+            } else if visual_changed {
+                Dirty::RENDER
+            } else {
+                Dirty::empty()
+            };
+            (widget, dirty)
+        } else {
+            let font_version = LabelFontVersion::new(&ctx.context());
+            (
+                Box::new(CheckboxLabelWidget {
+                    text: self.text.clone().unwrap_or_default(),
+                    disabled: self.disabled,
+                    appearance: self.appearance.clone(),
+                    font_version,
+                }),
+                Dirty::empty(),
+            )
         }
     }
 }
@@ -319,29 +381,8 @@ struct CheckboxLabelWidget {
 impl Widget for CheckboxLabelWidget {
     type V = CheckboxLabel;
 
-    fn update(&mut self, view: &Self::V, ctx: &mut Context<'_>) -> Dirty {
-        let font_changed = self.font_version.changed(ctx);
-        let text = view.text.as_deref().unwrap_or_default();
-        let text_changed = self.text != text;
-        let layout_style_changed =
-            self.appearance.layout_style().text_style != view.appearance.layout_style().text_style;
-        let visual_changed =
-            self.appearance != view.appearance || self.disabled != view.disabled;
-        text.clone_into(&mut self.text);
-        self.disabled = view.disabled;
-        self.appearance = view.appearance.clone();
-
-        if font_changed || text_changed || layout_style_changed {
-            Dirty::LAYOUT | Dirty::RENDER
-        } else if visual_changed {
-            Dirty::RENDER
-        } else {
-            Dirty::empty()
-        }
-    }
-
-    fn poll(&mut self, info: PollInfo, ctx: &mut Context<'_>) -> PollEffect {
-        self.font_version.poll(info.phase, ctx)
+    fn poll(&mut self, phase: WidgetPhase, mut pass: TreeContext<'_>) -> PollEffect {
+        self.font_version.poll(phase, &pass.context())
     }
 
     fn hit_policy(&self) -> HitPolicy {
@@ -400,7 +441,7 @@ impl Widget for CheckboxLabelWidget {
     }
 }
 
-struct CheckboxWidget {
+pub struct CheckboxWidget {
     state: CheckState,
     appearance: CheckboxAppearance,
     pressable: PressableState,
@@ -455,34 +496,6 @@ impl CheckboxWidget {
 
 impl Widget for CheckboxWidget {
     type V = Checkbox;
-
-    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-        if view.content.text.is_some() {
-            children.child(&view.content);
-        }
-    }
-
-    fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-        let prev_layout = self.appearance.layout_style();
-        let next_layout = view.content.appearance.layout_style();
-        let layout_changed = sanitize_non_negative(prev_layout.box_size)
-            != sanitize_non_negative(next_layout.box_size)
-            || sanitize_non_negative(prev_layout.gap) != sanitize_non_negative(next_layout.gap);
-        let render_changed = self.state != view.state || self.appearance != view.content.appearance;
-
-        self.state = view.state;
-        self.appearance = view.content.appearance.clone();
-        self.on_change = view.on_change.clone();
-
-        let mut dirty = self.pressable.set_disabled(view.content.disabled);
-        if layout_changed {
-            dirty |= Dirty::LAYOUT;
-        }
-        if render_changed {
-            dirty |= Dirty::RENDER;
-        }
-        dirty
-    }
 
     fn input(
         &mut self,

@@ -1,6 +1,6 @@
 //! Horizontal value slider control ([`Slider`] and [`SliderStyle`]).
 //!
-//! `Slider` is a leaf [`View`] backed by a private retained `Widget` so track hit-testing,
+//! `Slider` is a leaf [`View`] backed by a retained `Widget` so track hit-testing,
 //! pointer-to-value mapping, and thumb rendering derive directly from the widget's laid-out
 //! [`Bounds`] at any responsive width. Value state is strictly controlled by the caller
 //! (single source of truth), proposing changes through [`Slider::on_change`] and finalizing
@@ -10,12 +10,12 @@ use std::fmt;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
-use matcha_better_tree::context::{BuildContext, Context};
+use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy,
     InputEffect, LayoutEffect, MeasureChildren, MouseRay, PointerCapture, Presence, Propagation,
-    View, Widget, WidgetEvent,
+    TreeContext, View, Widget, WidgetEvent,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -213,6 +213,7 @@ impl Slider {
 }
 
 impl View for Slider {
+    type W = SliderWidget;
     type ChildData = ();
 
     fn label(&self) -> Option<&str> {
@@ -223,20 +224,28 @@ impl View for Slider {
         self.key
     }
 
-    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        SliderWidget {
-            value: self.value,
-            min: self.min,
-            max: self.max,
-            step: self.step,
-            disabled: self.disabled,
-            style: self.style,
-            on_change: self.on_change.clone(),
-            on_commit: self.on_commit.clone(),
-            hovered: false,
-            focus_presence: Presence::None,
-            focus_reason: None,
-            drag: None,
+    fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        if let Some(mut widget) = widget {
+            let dirty = widget.update(self);
+            (widget, dirty)
+        } else {
+            (
+                Box::new(SliderWidget {
+                    value: self.value,
+                    min: self.min,
+                    max: self.max,
+                    step: self.step,
+                    disabled: self.disabled,
+                    style: self.style,
+                    on_change: self.on_change.clone(),
+                    on_commit: self.on_commit.clone(),
+                    hovered: false,
+                    focus_presence: Presence::None,
+                    focus_reason: None,
+                    drag: None,
+                }),
+                Dirty::empty(),
+            )
         }
     }
 }
@@ -285,7 +294,7 @@ impl SliderGeometry {
     }
 }
 
-struct SliderWidget {
+pub struct SliderWidget {
     value: f32,
     min: f32,
     max: f32,
@@ -555,10 +564,8 @@ impl SliderWidget {
     }
 }
 
-impl Widget for SliderWidget {
-    type V = Slider;
-
-    fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
+impl SliderWidget {
+    fn update(&mut self, view: &Slider) -> Dirty {
         self.step = view.step;
         self.on_change = view.on_change.clone();
         self.on_commit = view.on_commit.clone();
@@ -593,6 +600,10 @@ impl Widget for SliderWidget {
         }
         dirty
     }
+}
+
+impl Widget for SliderWidget {
+    type V = Slider;
 
     fn hit_policy(&self) -> HitPolicy {
         HitPolicy::OPAQUE

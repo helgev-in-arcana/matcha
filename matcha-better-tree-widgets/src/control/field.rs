@@ -11,12 +11,11 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-use matcha_better_tree::context::{BuildContext, Context};
+use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
-use matcha_better_tree::tree::reconcile::DeclContext;
 use matcha_better_tree::widget::{
     Children, Dirty, Draw, FocusPolicy, HitPolicy, LayoutEffect, MeasureChildren, MouseRay,
-    PollEffect, PollInfo, View, Widget,
+    PollEffect, TreeContext, View, Widget, WidgetPhase,
 };
 use nalgebra::{Matrix4, Vector3};
 
@@ -229,6 +228,7 @@ impl<V: View> Field<V> {
 }
 
 impl<V: View> View for Field<V> {
+    type W = FieldWidget<V>;
     type ChildData = ();
 
     fn label(&self) -> Option<&str> {
@@ -239,14 +239,48 @@ impl<V: View> View for Field<V> {
         self.key
     }
 
-    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        FieldWidget::<V> {
-            has_label: self.field_label.is_some(),
-            has_caption: self.caption.is_some(),
-            gap: sanitize_non_negative(self.appearance.layout_style().gap),
-            label_rect: None,
-            _marker: PhantomData,
-        }
+    fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        let (widget, dirty) = if let Some(mut widget) = widget {
+            let has_label = self.field_label.is_some();
+            let has_caption = self.caption.is_some();
+            let gap = sanitize_non_negative(self.appearance.layout_style().gap);
+            if !has_label {
+                widget.label_rect = None;
+            }
+            let dirty = if widget.has_label != has_label
+                || widget.has_caption != has_caption
+                || widget.gap != gap
+            {
+                widget.has_label = has_label;
+                widget.has_caption = has_caption;
+                widget.gap = gap;
+                Dirty::LAYOUT
+            } else {
+                Dirty::empty()
+            };
+            (widget, dirty)
+        } else {
+            (
+                Box::new(FieldWidget::<V> {
+                    has_label: self.field_label.is_some(),
+                    has_caption: self.caption.is_some(),
+                    gap: sanitize_non_negative(self.appearance.layout_style().gap),
+                    label_rect: None,
+                    _marker: PhantomData,
+                }),
+                Dirty::empty(),
+            )
+        };
+        ctx.children(|children| {
+            if let Some(label) = &self.field_label {
+                children.child(label);
+            }
+            children.child(&self.control);
+            if let Some(caption) = &self.caption {
+                children.child(caption);
+            }
+        });
+        (widget, dirty)
     }
 }
 
@@ -268,7 +302,7 @@ impl LabelRect {
     }
 }
 
-struct FieldWidget<V: View> {
+pub struct FieldWidget<V: View> {
     has_label: bool,
     has_caption: bool,
     gap: f32,
@@ -288,33 +322,6 @@ impl<V: View> FieldWidget<V> {
 
 impl<V: View> Widget for FieldWidget<V> {
     type V = Field<V>;
-
-    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-        if let Some(label) = &view.field_label {
-            children.child(label);
-        }
-        children.child(&view.control);
-        if let Some(caption) = &view.caption {
-            children.child(caption);
-        }
-    }
-
-    fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-        let has_label = view.field_label.is_some();
-        let has_caption = view.caption.is_some();
-        let gap = sanitize_non_negative(view.appearance.layout_style().gap);
-        if !has_label {
-            self.label_rect = None;
-        }
-        if self.has_label != has_label || self.has_caption != has_caption || self.gap != gap {
-            self.has_label = has_label;
-            self.has_caption = has_caption;
-            self.gap = gap;
-            Dirty::LAYOUT
-        } else {
-            Dirty::empty()
-        }
-    }
 
     fn hit_policy(&self) -> HitPolicy {
         HitPolicy::OPAQUE
@@ -565,6 +572,7 @@ struct FieldTextSlot {
 }
 
 impl View for FieldTextSlot {
+    type W = FieldTextSlotWidget;
     type ChildData = ();
 
     fn key(&self) -> Option<u64> {
@@ -574,12 +582,40 @@ impl View for FieldTextSlot {
         })
     }
 
-    fn build(&self, ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        let font_version = LabelFontVersion::new(ctx.context());
-        FieldTextSlotWidget {
-            kind: self.kind.clone(),
-            appearance: self.appearance.clone(),
-            font_version,
+    fn apply(
+        &self,
+        widget: Option<Box<Self::W>>,
+        mut ctx: TreeContext<'_>,
+    ) -> (Box<Self::W>, Dirty) {
+        if let Some(mut widget) = widget {
+            let font_changed = widget.font_version.changed(&ctx.context());
+            let kind_changed = widget.kind != self.kind;
+            let appearance_changed = widget.appearance != self.appearance;
+            let layout_style_changed =
+                widget.appearance.layout_style() != self.appearance.layout_style();
+            if kind_changed {
+                widget.kind = self.kind.clone();
+            }
+            widget.appearance = self.appearance.clone();
+
+            let dirty = if font_changed || kind_changed || layout_style_changed {
+                Dirty::LAYOUT | Dirty::RENDER
+            } else if appearance_changed {
+                Dirty::RENDER
+            } else {
+                Dirty::empty()
+            };
+            (widget, dirty)
+        } else {
+            let font_version = LabelFontVersion::new(&ctx.context());
+            (
+                Box::new(FieldTextSlotWidget {
+                    kind: self.kind.clone(),
+                    appearance: self.appearance.clone(),
+                    font_version,
+                }),
+                Dirty::empty(),
+            )
         }
     }
 }
@@ -593,28 +629,8 @@ struct FieldTextSlotWidget {
 impl Widget for FieldTextSlotWidget {
     type V = FieldTextSlot;
 
-    fn update(&mut self, view: &Self::V, ctx: &mut Context<'_>) -> Dirty {
-        let font_changed = self.font_version.changed(ctx);
-        let kind_changed = self.kind != view.kind;
-        let appearance_changed = self.appearance != view.appearance;
-        let layout_style_changed =
-            self.appearance.layout_style() != view.appearance.layout_style();
-        if kind_changed {
-            self.kind = view.kind.clone();
-        }
-        self.appearance = view.appearance.clone();
-
-        if font_changed || kind_changed || layout_style_changed {
-            Dirty::LAYOUT | Dirty::RENDER
-        } else if appearance_changed {
-            Dirty::RENDER
-        } else {
-            Dirty::empty()
-        }
-    }
-
-    fn poll(&mut self, info: PollInfo, ctx: &mut Context<'_>) -> PollEffect {
-        self.font_version.poll(info.phase, ctx)
+    fn poll(&mut self, phase: WidgetPhase, mut pass: TreeContext<'_>) -> PollEffect {
+        self.font_version.poll(phase, &pass.context())
     }
 
     fn hit_policy(&self) -> HitPolicy {
@@ -675,14 +691,17 @@ impl Widget for FieldTextSlotWidget {
 struct FieldControlSlot<V: View>(V);
 
 impl<V: View> View for FieldControlSlot<V> {
+    type W = FieldControlSlotWidget<V>;
     type ChildData = ();
 
     fn key(&self) -> Option<u64> {
         Some(FIELD_CONTROL_KEY)
     }
 
-    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        FieldControlSlotWidget::<V>(PhantomData)
+    fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        let widget = widget.unwrap_or_else(|| Box::new(FieldControlSlotWidget::<V>(PhantomData)));
+        ctx.children(|children| children.child(&self.0));
+        (widget, Dirty::empty())
     }
 }
 
@@ -690,14 +709,6 @@ struct FieldControlSlotWidget<V: View>(PhantomData<fn() -> V>);
 
 impl<V: View> Widget for FieldControlSlotWidget<V> {
     type V = FieldControlSlot<V>;
-
-    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-        children.child(&view.0);
-    }
-
-    fn update(&mut self, _view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-        Dirty::empty()
-    }
 
     fn measure(
         &self,

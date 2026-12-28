@@ -4,20 +4,18 @@
 //! by hairline dividers. It supports both single-exclusive mode ([`Accordion::single`]) and
 //! multi-open mode ([`Accordion::multi`]) via an internal mode enum so invalid combinations
 //! cannot occur. Keyboard navigation (`ArrowUp`, `ArrowDown`, `Home`, `End`, `Enter`, `Space`)
-//! moves across enabled headers using the active-descendant pattern. Its retained `Widget`
-//! stays private behind [`View::build`].
+//! moves across enabled headers using the active-descendant pattern.
 
 use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
 
-use matcha_better_tree::context::{BuildContext, Context};
+use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
-use matcha_better_tree::tree::reconcile::DeclContext;
 use matcha_better_tree::widget::{
     AnyView, Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy,
     InputEffect, LayoutEffect, MeasureChildren, MouseRay, NextPoll, Paint, PointerCapture,
-    PollEffect, PollInfo, Presence, Propagation, View, Widget, WidgetEvent,
+    PollEffect, Presence, Propagation, TreeContext, View, Widget, WidgetEvent, WidgetPhase,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -384,6 +382,7 @@ impl fmt::Debug for Accordion {
 }
 
 impl View for Accordion {
+    type W = AccordionWidget;
     type ChildData = usize;
 
     fn label(&self) -> Option<&str> {
@@ -394,26 +393,46 @@ impl View for Accordion {
         self.key
     }
 
-    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        let titles: Vec<String> = self.sections.iter().map(|s| s.title.clone()).collect();
-        let disabled: Vec<bool> = self.sections.iter().map(|s| s.disabled).collect();
-        let initial_focus = disabled.iter().position(|&d| !d).unwrap_or(0);
-        AccordionWidget {
-            mode: self.mode.clone(),
-            titles,
-            disabled,
-            explicit_style: self.explicit_style.clone(),
-            header_rects: Vec::new(),
-            divider_ys: Vec::new(),
-            font_version: None,
-            focused_index: initial_focus,
-            hovered_header: None,
-            pressed_header: None,
-            pointer_inside_pressed: false,
-            space_pressed: false,
-            focus_presence: Presence::None,
-            focus_reason: None,
-        }
+    fn apply(
+        &self,
+        widget: Option<Box<Self::W>>,
+        ctx: TreeContext<'_, usize>,
+    ) -> (Box<Self::W>, Dirty) {
+        let (widget, dirty) = if let Some(mut widget) = widget {
+            let dirty = widget.update(self);
+            (widget, dirty)
+        } else {
+            let titles: Vec<String> = self.sections.iter().map(|s| s.title.clone()).collect();
+            let disabled: Vec<bool> = self.sections.iter().map(|s| s.disabled).collect();
+            let initial_focus = disabled.iter().position(|&d| !d).unwrap_or(0);
+            (
+                Box::new(AccordionWidget {
+                    mode: self.mode.clone(),
+                    titles,
+                    disabled,
+                    explicit_style: self.explicit_style.clone(),
+                    header_rects: Vec::new(),
+                    divider_ys: Vec::new(),
+                    font_version: None,
+                    focused_index: initial_focus,
+                    hovered_header: None,
+                    pressed_header: None,
+                    pointer_inside_pressed: false,
+                    space_pressed: false,
+                    focus_presence: Presence::None,
+                    focus_reason: None,
+                }),
+                Dirty::empty(),
+            )
+        };
+        ctx.children(|children| {
+            for (index, section) in self.sections.iter().enumerate() {
+                if self.mode.is_open(index) {
+                    children.child_with(&section.panel, index);
+                }
+            }
+        });
+        (widget, dirty)
     }
 }
 
@@ -423,14 +442,17 @@ struct AccordionPanelSlot {
 }
 
 impl View for AccordionPanelSlot {
+    type W = AccordionPanelSlotWidget;
     type ChildData = ();
 
     fn key(&self) -> Option<u64> {
         Some((self.index as u64) * 2 + 1)
     }
 
-    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        AccordionPanelSlotWidget
+    fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        let widget = widget.unwrap_or_else(|| Box::new(AccordionPanelSlotWidget));
+        ctx.children(|children| children.child(self.content.as_ref()));
+        (widget, Dirty::empty())
     }
 }
 
@@ -438,14 +460,6 @@ struct AccordionPanelSlotWidget;
 
 impl Widget for AccordionPanelSlotWidget {
     type V = AccordionPanelSlot;
-
-    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-        children.child(view.content.as_ref());
-    }
-
-    fn update(&mut self, _view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-        Dirty::empty()
-    }
 
     fn hit_policy(&self) -> HitPolicy {
         HitPolicy::PASSTHROUGH
@@ -490,7 +504,7 @@ impl HeaderRect {
     }
 }
 
-struct AccordionWidget {
+pub struct AccordionWidget {
     mode: AccordionMode,
     titles: Vec<String>,
     disabled: Vec<bool>,
@@ -881,18 +895,8 @@ impl AccordionWidget {
     }
 }
 
-impl Widget for AccordionWidget {
-    type V = Accordion;
-
-    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a, usize>) {
-        for (index, section) in view.sections.iter().enumerate() {
-            if view.mode.is_open(index) {
-                children.child_with(&section.panel, index);
-            }
-        }
-    }
-
-    fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
+impl AccordionWidget {
+    fn update(&mut self, view: &Accordion) -> Dirty {
         let next_titles: Vec<String> = view.sections.iter().map(|s| s.title.clone()).collect();
         let next_disabled: Vec<bool> = view.sections.iter().map(|s| s.disabled).collect();
         let open_changed = !self.mode.same_open_state(&view.mode);
@@ -943,18 +947,22 @@ impl Widget for AccordionWidget {
         }
         dirty
     }
+}
 
-    fn poll(&mut self, info: PollInfo, ctx: &mut Context<'_>) -> PollEffect {
+impl Widget for AccordionWidget {
+    type V = Accordion;
+
+    fn poll(&mut self, phase: WidgetPhase, mut pass: TreeContext<'_, usize>) -> PollEffect {
         if self.titles.iter().any(|t| !t.is_empty())
-            && let Some(engine) = ctx.resource::<TextEngine>()
+            && let Some(engine) = pass.context().resource::<TextEngine>()
         {
             let version = engine.version();
             if self.font_version.is_some() && self.font_version != Some(version) {
                 self.font_version = Some(version);
-                return info.phase.effect(Dirty::LAYOUT | Dirty::RENDER, NextPoll::Wait);
+                return phase.effect(Dirty::LAYOUT | Dirty::RENDER, NextPoll::Wait);
             }
         }
-        info.phase.default_effect()
+        phase.default_effect()
     }
 
     fn input(
@@ -1408,8 +1416,8 @@ impl Widget for AccordionWidget {
 mod tests {
     use super::*;
     use std::marker::PhantomData;
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
@@ -1429,21 +1437,22 @@ mod tests {
     }
 
     impl View for FixedSectionBody {
+        type W = Self;
         type ChildData = ();
 
-        fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-            self.builds.fetch_add(1, Ordering::SeqCst);
-            self.clone()
+        fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+            if let Some(mut widget) = widget {
+                widget.size = self.size;
+                (widget, Dirty::empty())
+            } else {
+                self.builds.fetch_add(1, Ordering::SeqCst);
+                (Box::new(self.clone()), Dirty::empty())
+            }
         }
     }
 
     impl Widget for FixedSectionBody {
         type V = Self;
-
-        fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-            self.size = view.size;
-            Dirty::empty()
-        }
 
         fn measure(
             &self,
@@ -1475,14 +1484,29 @@ mod tests {
     }
 
     impl<V: View> View for MeasureProbe<V> {
+        type W = MeasureProbeWidget<V>;
         type ChildData = ();
 
-        fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-            MeasureProbeWidget::<V> {
-                constraints: self.constraints,
-                observed: Arc::clone(&self.observed),
-                _marker: PhantomData,
-            }
+        fn apply(
+            &self,
+            widget: Option<Box<Self::W>>,
+            ctx: TreeContext<'_>,
+        ) -> (Box<Self::W>, Dirty) {
+            let (widget, dirty) = if let Some(mut widget) = widget {
+                widget.constraints = self.constraints;
+                (widget, Dirty::LAYOUT)
+            } else {
+                (
+                    Box::new(MeasureProbeWidget::<V> {
+                        constraints: self.constraints,
+                        observed: Arc::clone(&self.observed),
+                        _marker: PhantomData,
+                    }),
+                    Dirty::empty(),
+                )
+            };
+            ctx.children(|children| children.child(&self.child));
+            (widget, dirty)
         }
     }
 
@@ -1494,15 +1518,6 @@ mod tests {
 
     impl<V: View> Widget for MeasureProbeWidget<V> {
         type V = MeasureProbe<V>;
-
-        fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-            children.child(&view.child);
-        }
-
-        fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-            self.constraints = view.constraints;
-            Dirty::LAYOUT
-        }
 
         fn measure(
             &self,

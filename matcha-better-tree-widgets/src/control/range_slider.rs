@@ -1,6 +1,6 @@
 //! Horizontal dual-thumb range slider control ([`RangeSlider`] and [`RangeSliderStyle`]).
 //!
-//! `RangeSlider` is a leaf [`View`] backed by a private retained `Widget` so track hit-testing,
+//! `RangeSlider` is a leaf [`View`] backed by a retained `Widget` so track hit-testing,
 //! nearer-thumb selection, pointer-to-value mapping, and dual-thumb rendering derive directly
 //! from the widget's laid-out [`Bounds`] at any responsive width. Both endpoint values are
 //! strictly controlled by the caller (single source of truth), proposing changes through
@@ -10,12 +10,12 @@ use std::fmt;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
-use matcha_better_tree::context::{BuildContext, Context};
+use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy,
     InputEffect, LayoutEffect, MeasureChildren, MouseRay, PointerCapture, Presence, Propagation,
-    View, Widget, WidgetEvent,
+    TreeContext, View, Widget, WidgetEvent,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -248,6 +248,7 @@ impl RangeSlider {
 }
 
 impl View for RangeSlider {
+    type W = RangeSliderWidget;
     type ChildData = ();
 
     fn label(&self) -> Option<&str> {
@@ -258,24 +259,32 @@ impl View for RangeSlider {
         self.key
     }
 
-    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        RangeSliderWidget {
-            low: self.low,
-            high: self.high,
-            min: self.min,
-            max: self.max,
-            step: self.step,
-            min_gap: self.min_gap,
-            disabled: self.disabled,
-            style: self.style,
-            on_change: self.on_change.clone(),
-            on_commit: self.on_commit.clone(),
-            active_thumb: ActiveThumb::Low,
-            hovered_thumb: None,
-            hovered: false,
-            focus_presence: Presence::None,
-            focus_reason: None,
-            drag: None,
+    fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        if let Some(mut widget) = widget {
+            let dirty = widget.update(self);
+            (widget, dirty)
+        } else {
+            (
+                Box::new(RangeSliderWidget {
+                    low: self.low,
+                    high: self.high,
+                    min: self.min,
+                    max: self.max,
+                    step: self.step,
+                    min_gap: self.min_gap,
+                    disabled: self.disabled,
+                    style: self.style,
+                    on_change: self.on_change.clone(),
+                    on_commit: self.on_commit.clone(),
+                    active_thumb: ActiveThumb::Low,
+                    hovered_thumb: None,
+                    hovered: false,
+                    focus_presence: Presence::None,
+                    focus_reason: None,
+                    drag: None,
+                }),
+                Dirty::empty(),
+            )
         }
     }
 }
@@ -347,7 +356,7 @@ impl RangeGeometry {
     }
 }
 
-struct RangeSliderWidget {
+pub struct RangeSliderWidget {
     low: f32,
     high: f32,
     min: f32,
@@ -739,10 +748,8 @@ impl RangeSliderWidget {
     }
 }
 
-impl Widget for RangeSliderWidget {
-    type V = RangeSlider;
-
-    fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
+impl RangeSliderWidget {
+    fn update(&mut self, view: &RangeSlider) -> Dirty {
         self.step = view.step;
         self.on_change = view.on_change.clone();
         self.on_commit = view.on_commit.clone();
@@ -782,6 +789,10 @@ impl Widget for RangeSliderWidget {
         }
         dirty
     }
+}
+
+impl Widget for RangeSliderWidget {
+    type V = RangeSlider;
 
     fn hit_policy(&self) -> HitPolicy {
         HitPolicy::OPAQUE

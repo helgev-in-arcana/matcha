@@ -2,12 +2,12 @@
 
 use std::sync::Arc;
 
-use matcha_better_tree::context::{BuildContext, Context};
+use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, HitPolicy, InputEffect,
-    LayoutEffect, Mask, MeasureChildren, MouseRay, NextPoll, PointerCapture, PollEffect, PollInfo,
-    Propagation, View, Widget, WidgetEvent,
+    LayoutEffect, Mask, MeasureChildren, MouseRay, NextPoll, PointerCapture, PollEffect,
+    Propagation, TreeContext, View, Widget, WidgetEvent, WidgetPhase,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -68,30 +68,39 @@ impl SelectMenu {
 }
 
 impl View for SelectMenu {
+    type W = SelectMenuWidget;
     type ChildData = ();
 
-    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        SelectMenuWidget {
-            popup: self.popup.clone(),
-            options: Arc::clone(&self.options),
-            selected: self.selected,
-            style: self.style,
-            explicit_palette: self.explicit_palette,
-            on_change: self.on_change.clone(),
-            last_open: false,
-            active_index: None,
-            hovered_index: None,
-            pressed_index: None,
-            scroll_offset: 0.0,
-            max_scroll: 0.0,
-            menu_bounds: Bounds::default(),
-            pending_scroll_to_active: false,
-            font_version: None,
+    fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        if let Some(mut widget) = widget {
+            let dirty = widget.update(self);
+            (widget, dirty)
+        } else {
+            (
+                Box::new(SelectMenuWidget {
+                    popup: self.popup.clone(),
+                    options: Arc::clone(&self.options),
+                    selected: self.selected,
+                    style: self.style,
+                    explicit_palette: self.explicit_palette,
+                    on_change: self.on_change.clone(),
+                    last_open: false,
+                    active_index: None,
+                    hovered_index: None,
+                    pressed_index: None,
+                    scroll_offset: 0.0,
+                    max_scroll: 0.0,
+                    menu_bounds: Bounds::default(),
+                    pending_scroll_to_active: false,
+                    font_version: None,
+                }),
+                Dirty::empty(),
+            )
         }
     }
 }
 
-struct SelectMenuWidget {
+pub struct SelectMenuWidget {
     popup: PopupState,
     options: Arc<[SelectOption]>,
     selected: Option<usize>,
@@ -491,11 +500,9 @@ impl SelectMenuWidget {
     }
 }
 
-impl Widget for SelectMenuWidget {
-    type V = SelectMenu;
-
-    fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-        // Preserve `self.popup` created at `build()` so open state survives `View` rebuilds.
+impl SelectMenuWidget {
+    fn update(&mut self, view: &SelectMenu) -> Dirty {
+        // Preserve `self.popup` created at mount so open state survives `View` rebuilds.
         let layout_changed = self.last_open
             && (self.options != view.options
                 || sanitize_non_negative(self.style.menu_padding)
@@ -541,8 +548,13 @@ impl Widget for SelectMenuWidget {
         }
         dirty
     }
+}
 
-    fn poll(&mut self, info: PollInfo, ctx: &mut Context<'_>) -> PollEffect {
+impl Widget for SelectMenuWidget {
+    type V = SelectMenu;
+
+    fn poll(&mut self, phase: WidgetPhase, mut pass: TreeContext<'_>) -> PollEffect {
+        let ctx = &mut pass.context();
         let (open, shared_active, take_focus) = self.popup.poll_menu();
 
         let mut extra_dirty = Dirty::empty();
@@ -577,7 +589,7 @@ impl Widget for SelectMenuWidget {
             }
         }
 
-        info.phase.effect(extra_dirty, NextPoll::Wait)
+        phase.effect(extra_dirty, NextPoll::Wait)
     }
 
     fn input(

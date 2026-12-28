@@ -1,7 +1,7 @@
 //! Non-virtual interactive data table control ([`Table`], [`TableColumn`], [`TableRow`],
 //! [`SortDirection`], and [`TableStyle`]).
 //!
-//! `Table` is a leaf [`View`] backed by a private retained `Widget` designed for tens to hundreds
+//! `Table` is a leaf [`View`] backed by a retained `Widget` designed for tens to hundreds
 //! of rows, either standalone or composed inside a [`ScrollArea`](super::ScrollArea). Row
 //! selection and active sort state are controlled by the caller (single source of truth), while
 //! interactive column resizing works smoothly out of the box in retained local state and also
@@ -10,12 +10,12 @@
 use std::fmt;
 use std::sync::Arc;
 
-use matcha_better_tree::context::{BuildContext, Context};
+use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy,
     InputEffect, LayoutEffect, Mask, MeasureChildren, MouseRay, Paint, PointerCapture, Presence,
-    Propagation, View, Widget, WidgetEvent,
+    Propagation, TreeContext, View, Widget, WidgetEvent,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -397,6 +397,7 @@ impl Table {
 }
 
 impl View for Table {
+    type W = TableWidget;
     type ChildData = ();
 
     fn label(&self) -> Option<&str> {
@@ -407,27 +408,35 @@ impl View for Table {
         self.key
     }
 
-    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        let column_widths = self
-            .columns
-            .iter()
-            .map(TableColumn::resolved_initial_width)
-            .collect();
-        TableWidget {
-            columns: self.columns.clone(),
-            column_widths,
-            rows: self.rows.clone(),
-            selected_row: self.selected_row,
-            sort: self.sort,
-            striped: self.striped,
-            style: self.style.clone(),
-            on_select_row: self.on_select_row.clone(),
-            on_sort: self.on_sort.clone(),
-            on_column_resize: self.on_column_resize.clone(),
-            hover: TableHover::None,
-            interaction: TableInteraction::Idle,
-            focus_presence: Presence::None,
-            focus_reason: None,
+    fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        if let Some(mut widget) = widget {
+            let dirty = widget.update(self);
+            (widget, dirty)
+        } else {
+            let column_widths = self
+                .columns
+                .iter()
+                .map(TableColumn::resolved_initial_width)
+                .collect();
+            (
+                Box::new(TableWidget {
+                    columns: self.columns.clone(),
+                    column_widths,
+                    rows: self.rows.clone(),
+                    selected_row: self.selected_row,
+                    sort: self.sort,
+                    striped: self.striped,
+                    style: self.style.clone(),
+                    on_select_row: self.on_select_row.clone(),
+                    on_sort: self.on_sort.clone(),
+                    on_column_resize: self.on_column_resize.clone(),
+                    hover: TableHover::None,
+                    interaction: TableInteraction::Idle,
+                    focus_presence: Presence::None,
+                    focus_reason: None,
+                }),
+                Dirty::empty(),
+            )
         }
     }
 }
@@ -451,7 +460,7 @@ enum TableInteraction {
     },
 }
 
-struct TableWidget {
+pub struct TableWidget {
     columns: Vec<TableColumn>,
     column_widths: Vec<f32>,
     rows: Vec<TableRow>,
@@ -895,10 +904,8 @@ impl TableWidget {
     }
 }
 
-impl Widget for TableWidget {
-    type V = Table;
-
-    fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
+impl TableWidget {
+    fn update(&mut self, view: &Table) -> Dirty {
         self.on_select_row = view.on_select_row.clone();
         self.on_sort = view.on_sort.clone();
         self.on_column_resize = view.on_column_resize.clone();
@@ -922,11 +929,12 @@ impl Widget for TableWidget {
         let layout_changed = self.columns.len() != view.columns.len()
             || self.rows.len() != view.rows.len()
             || self.column_widths != next_widths
-            || self.columns.iter().zip(&view.columns).any(|(a, b)| {
-                a.sanitized_min_width() != b.sanitized_min_width()
-            })
-            || style_header_height(self.style.as_ref())
-                != style_header_height(view.style.as_ref())
+            || self
+                .columns
+                .iter()
+                .zip(&view.columns)
+                .any(|(a, b)| a.sanitized_min_width() != b.sanitized_min_width())
+            || style_header_height(self.style.as_ref()) != style_header_height(view.style.as_ref())
             || style_row_height(self.style.as_ref()) != style_row_height(view.style.as_ref())
             || style_border_width(self.style.as_ref()) != style_border_width(view.style.as_ref());
 
@@ -978,6 +986,10 @@ impl Widget for TableWidget {
         }
         dirty
     }
+}
+
+impl Widget for TableWidget {
+    type V = Table;
 
     fn hit_policy(&self) -> HitPolicy {
         HitPolicy::OPAQUE
@@ -1818,7 +1830,6 @@ mod tests {
     #[test]
     fn table_measures_natural_height_without_clamping_to_viewport() {
         use matcha_better_tree::metrics::Position;
-        use matcha_better_tree::tree::reconcile::DeclContext;
 
         struct MeasureProbe<V: View> {
             child: V,
@@ -1831,25 +1842,33 @@ mod tests {
             _marker: std::marker::PhantomData<fn() -> V>,
         }
         impl<V: View> View for MeasureProbe<V> {
+            type W = MeasureProbeWidget<V>;
             type ChildData = ();
-            fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-                MeasureProbeWidget {
-                    constraints: self.constraints,
-                    out: Arc::clone(&self.out),
-                    _marker: std::marker::PhantomData,
-                }
+            fn apply(
+                &self,
+                widget: Option<Box<Self::W>>,
+                ctx: TreeContext<'_>,
+            ) -> (Box<Self::W>, Dirty) {
+                let (widget, dirty) = if let Some(mut widget) = widget {
+                    widget.constraints = self.constraints;
+                    (widget, Dirty::LAYOUT)
+                } else {
+                    (
+                        Box::new(MeasureProbeWidget {
+                            constraints: self.constraints,
+                            out: Arc::clone(&self.out),
+                            _marker: std::marker::PhantomData,
+                        }),
+                        Dirty::empty(),
+                    )
+                };
+                ctx.children(|children| children.child(&self.child));
+                (widget, dirty)
             }
         }
         impl<V: View> Widget for MeasureProbeWidget<V> {
             type V = MeasureProbe<V>;
 
-            fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-                children.child(&view.child);
-            }
-            fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-                self.constraints = view.constraints;
-                Dirty::LAYOUT
-            }
             fn measure(
                 &self,
                 constraints: Constraints,

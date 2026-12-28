@@ -3,12 +3,13 @@
 //! `Separator` renders a crisp horizontal or vertical rule that passively stretches
 //! along its primary [`Axis`] (`min = 0`, `preferred = 0`, `max = UNBOUNDED`, matching
 //! [`Scrollbar`](super::Scrollbar)) while occupying a fixed `thickness + 2 * margin`
-//! cross-axis extent. Its retained `Widget` stays private behind [`View::build`].
+//! cross-axis extent.
 
-use matcha_better_tree::context::{BuildContext, Context};
+use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
-    Children, Dirty, Draw, HitPolicy, LayoutEffect, MeasureChildren, Paint, View, Widget,
+    Children, Dirty, Draw, HitPolicy, LayoutEffect, MeasureChildren, Paint, TreeContext, View,
+    Widget,
 };
 use nalgebra::{Matrix4, Vector3};
 use render_interface::unit_quad;
@@ -197,6 +198,7 @@ impl Separator {
 }
 
 impl View for Separator {
+    type W = SeparatorWidget;
     type ChildData = ();
 
     fn label(&self) -> Option<&str> {
@@ -207,17 +209,44 @@ impl View for Separator {
         self.key
     }
 
-    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        SeparatorWidget {
-            axis: self.axis,
-            thickness: sanitize_non_negative(self.appearance.thickness()),
-            margin: sanitize_non_negative(self.appearance.margin()),
-            explicit_color: self.appearance.explicit_color(),
+    fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        if let Some(mut widget) = widget {
+            let thickness = sanitize_non_negative(self.appearance.thickness());
+            let margin = sanitize_non_negative(self.appearance.margin());
+            let explicit_color = self.appearance.explicit_color();
+            let layout_changed = widget.axis != self.axis
+                || widget.thickness != thickness
+                || widget.margin != margin;
+            let render_changed = layout_changed || widget.explicit_color != explicit_color;
+
+            widget.axis = self.axis;
+            widget.thickness = thickness;
+            widget.margin = margin;
+            widget.explicit_color = explicit_color;
+
+            let mut dirty = Dirty::empty();
+            if layout_changed {
+                dirty |= Dirty::LAYOUT;
+            }
+            if render_changed {
+                dirty |= Dirty::RENDER;
+            }
+            (widget, dirty)
+        } else {
+            (
+                Box::new(SeparatorWidget {
+                    axis: self.axis,
+                    thickness: sanitize_non_negative(self.appearance.thickness()),
+                    margin: sanitize_non_negative(self.appearance.margin()),
+                    explicit_color: self.appearance.explicit_color(),
+                }),
+                Dirty::empty(),
+            )
         }
     }
 }
 
-struct SeparatorWidget {
+pub struct SeparatorWidget {
     axis: Axis,
     thickness: f32,
     margin: f32,
@@ -226,29 +255,6 @@ struct SeparatorWidget {
 
 impl Widget for SeparatorWidget {
     type V = Separator;
-
-    fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-        let thickness = sanitize_non_negative(view.appearance.thickness());
-        let margin = sanitize_non_negative(view.appearance.margin());
-        let explicit_color = view.appearance.explicit_color();
-        let layout_changed =
-            self.axis != view.axis || self.thickness != thickness || self.margin != margin;
-        let render_changed = layout_changed || self.explicit_color != explicit_color;
-
-        self.axis = view.axis;
-        self.thickness = thickness;
-        self.margin = margin;
-        self.explicit_color = explicit_color;
-
-        let mut dirty = Dirty::empty();
-        if layout_changed {
-            dirty |= Dirty::LAYOUT;
-        }
-        if render_changed {
-            dirty |= Dirty::RENDER;
-        }
-        dirty
-    }
 
     fn hit_policy(&self) -> HitPolicy {
         HitPolicy::PASSTHROUGH
@@ -329,7 +335,6 @@ mod tests {
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
     use matcha_better_tree::metrics::Position;
-    use matcha_better_tree::tree::reconcile::DeclContext;
 
     struct MeasureProbe<V: View> {
         constraints: Constraints,
@@ -338,14 +343,29 @@ mod tests {
     }
 
     impl<V: View> View for MeasureProbe<V> {
+        type W = MeasureProbeWidget<V>;
         type ChildData = ();
 
-        fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-            MeasureProbeWidget::<V> {
-                constraints: self.constraints,
-                observed: Arc::clone(&self.observed),
-                _marker: PhantomData,
-            }
+        fn apply(
+            &self,
+            widget: Option<Box<Self::W>>,
+            ctx: TreeContext<'_>,
+        ) -> (Box<Self::W>, Dirty) {
+            let (widget, dirty) = if let Some(mut widget) = widget {
+                widget.constraints = self.constraints;
+                (widget, Dirty::LAYOUT)
+            } else {
+                (
+                    Box::new(MeasureProbeWidget::<V> {
+                        constraints: self.constraints,
+                        observed: Arc::clone(&self.observed),
+                        _marker: PhantomData,
+                    }),
+                    Dirty::empty(),
+                )
+            };
+            ctx.children(|children| children.child(&self.child));
+            (widget, dirty)
         }
     }
 
@@ -357,15 +377,6 @@ mod tests {
 
     impl<V: View> Widget for MeasureProbeWidget<V> {
         type V = MeasureProbe<V>;
-
-        fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-            children.child(&view.child);
-        }
-
-        fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-            self.constraints = view.constraints;
-            Dirty::LAYOUT
-        }
 
         fn measure(
             &self,

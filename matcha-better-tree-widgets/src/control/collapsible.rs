@@ -3,21 +3,19 @@
 //! `Collapsible` renders a rounded container with a clickable, keyboard-focusable header row
 //! displaying a crisp geometric chevron (`▸` closed / `▾` open) and title text. When `open`
 //! is `true`, its child content view is mounted underneath the header with configurable
-//! padding; when `open` is `false`, the content view is unmounted cleanly. Its retained
-//! `Widget` implementations stay private behind [`View::build`].
+//! padding; when `open` is `false`, the content view is unmounted cleanly.
 
 use std::borrow::Cow;
 use std::fmt;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-use matcha_better_tree::context::{BuildContext, Context};
+use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
-use matcha_better_tree::tree::reconcile::DeclContext;
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, HitPolicy, InputEffect,
-    LayoutEffect, MeasureChildren, MouseRay, NextPoll, Paint, PollEffect, PollInfo, View, Widget,
-    WidgetEvent,
+    LayoutEffect, MeasureChildren, MouseRay, NextPoll, Paint, PollEffect, TreeContext, View,
+    Widget, WidgetEvent, WidgetPhase,
 };
 use nalgebra::{Matrix4, Vector3};
 use render_interface::Vertex;
@@ -187,6 +185,7 @@ const CHILD_HEADER: u8 = 0;
 const CHILD_CONTENT: u8 = 1;
 
 impl<C: View> View for Collapsible<C> {
+    type W = CollapsibleWidget<C>;
     type ChildData = u8;
 
     fn label(&self) -> Option<&str> {
@@ -197,15 +196,50 @@ impl<C: View> View for Collapsible<C> {
         self.key
     }
 
-    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        CollapsibleWidget::<C> {
-            explicit_style: self.header.explicit_style.clone(),
-            _marker: PhantomData,
-        }
+    fn apply(
+        &self,
+        widget: Option<Box<Self::W>>,
+        ctx: TreeContext<'_, u8>,
+    ) -> (Box<Self::W>, Dirty) {
+        let (widget, dirty) = if let Some(mut widget) = widget {
+            let prev_padding = widget.content_padding();
+            let next_padding = self.header.explicit_style.as_ref().map_or_else(
+                || CollapsibleStyle::default().content_padding,
+                |s| s.content_padding,
+            );
+            let layout_changed = prev_padding != next_padding;
+            let render_changed = widget.explicit_style != self.header.explicit_style;
+
+            widget.explicit_style = self.header.explicit_style.clone();
+
+            let mut dirty = Dirty::empty();
+            if layout_changed {
+                dirty |= Dirty::LAYOUT;
+            }
+            if render_changed {
+                dirty |= Dirty::RENDER;
+            }
+            (widget, dirty)
+        } else {
+            (
+                Box::new(CollapsibleWidget::<C> {
+                    explicit_style: self.header.explicit_style.clone(),
+                    _marker: PhantomData,
+                }),
+                Dirty::empty(),
+            )
+        };
+        ctx.children(|children| {
+            children.child_with(&self.header, CHILD_HEADER);
+            if self.header.open {
+                children.child_with(&self.content, CHILD_CONTENT);
+            }
+        });
+        (widget, dirty)
     }
 }
 
-struct CollapsibleWidget<C: View> {
+pub struct CollapsibleWidget<C: View> {
     explicit_style: Option<CollapsibleStyle>,
     _marker: PhantomData<fn() -> C>,
 }
@@ -244,34 +278,6 @@ fn surface_shape(style: &CollapsibleStyle) -> ShapeStyle {
 
 impl<C: View> Widget for CollapsibleWidget<C> {
     type V = Collapsible<C>;
-
-    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a, u8>) {
-        children.child_with(&view.header, CHILD_HEADER);
-        if view.header.open {
-            children.child_with(&view.content, CHILD_CONTENT);
-        }
-    }
-
-    fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-        let prev_padding = self.content_padding();
-        let next_padding = view.header.explicit_style.as_ref().map_or_else(
-            || CollapsibleStyle::default().content_padding,
-            |s| s.content_padding,
-        );
-        let layout_changed = prev_padding != next_padding;
-        let render_changed = self.explicit_style != view.header.explicit_style;
-
-        self.explicit_style = view.header.explicit_style.clone();
-
-        let mut dirty = Dirty::empty();
-        if layout_changed {
-            dirty |= Dirty::LAYOUT;
-        }
-        if render_changed {
-            dirty |= Dirty::RENDER;
-        }
-        dirty
-    }
 
     fn hit_policy(&self) -> HitPolicy {
         HitPolicy::PASSTHROUGH
@@ -406,17 +412,26 @@ struct CollapsibleHeader {
 }
 
 impl View for CollapsibleHeader {
+    type W = CollapsibleHeaderWidget;
     type ChildData = ();
 
-    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        CollapsibleHeaderWidget {
-            title: self.title.clone(),
-            open: self.open,
-            explicit_style: self.explicit_style.clone(),
-            pressable: PressableState::new(self.disabled),
-            on_toggle: self.on_toggle.clone(),
-            title_rect: None,
-            font_version: None,
+    fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        if let Some(mut widget) = widget {
+            let dirty = widget.update(self);
+            (widget, dirty)
+        } else {
+            (
+                Box::new(CollapsibleHeaderWidget {
+                    title: self.title.clone(),
+                    open: self.open,
+                    explicit_style: self.explicit_style.clone(),
+                    pressable: PressableState::new(self.disabled),
+                    on_toggle: self.on_toggle.clone(),
+                    title_rect: None,
+                    font_version: None,
+                }),
+                Dirty::empty(),
+            )
         }
     }
 }
@@ -466,10 +481,8 @@ impl CollapsibleHeaderWidget {
     }
 }
 
-impl Widget for CollapsibleHeaderWidget {
-    type V = CollapsibleHeader;
-
-    fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
+impl CollapsibleHeaderWidget {
+    fn update(&mut self, view: &CollapsibleHeader) -> Dirty {
         let prev_layout = self.layout_style();
         let next_layout = match &view.explicit_style {
             Some(style) => Cow::Borrowed(style),
@@ -496,18 +509,22 @@ impl Widget for CollapsibleHeaderWidget {
         }
         dirty
     }
+}
 
-    fn poll(&mut self, info: PollInfo, ctx: &mut Context<'_>) -> PollEffect {
+impl Widget for CollapsibleHeaderWidget {
+    type V = CollapsibleHeader;
+
+    fn poll(&mut self, phase: WidgetPhase, mut pass: TreeContext<'_>) -> PollEffect {
         if !self.title.is_empty()
-            && let Some(engine) = ctx.resource::<TextEngine>()
+            && let Some(engine) = pass.context().resource::<TextEngine>()
         {
             let version = engine.version();
             if self.font_version.is_some() && self.font_version != Some(version) {
                 self.font_version = Some(version);
-                return info.phase.effect(Dirty::LAYOUT | Dirty::RENDER, NextPoll::Wait);
+                return phase.effect(Dirty::LAYOUT | Dirty::RENDER, NextPoll::Wait);
             }
         }
-        info.phase.default_effect()
+        phase.default_effect()
     }
 
     fn input(
@@ -802,8 +819,8 @@ pub(super) fn build_chevron_paint(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
@@ -824,21 +841,22 @@ mod tests {
     }
 
     impl View for CountingPanel {
+        type W = Self;
         type ChildData = ();
 
-        fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-            self.builds.fetch_add(1, Ordering::SeqCst);
-            self.clone()
+        fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+            if let Some(mut widget) = widget {
+                widget.size = self.size;
+                (widget, Dirty::empty())
+            } else {
+                self.builds.fetch_add(1, Ordering::SeqCst);
+                (Box::new(self.clone()), Dirty::empty())
+            }
         }
     }
 
     impl Widget for CountingPanel {
         type V = Self;
-
-        fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-            self.size = view.size;
-            Dirty::empty()
-        }
 
         fn measure(
             &self,
@@ -870,14 +888,29 @@ mod tests {
     }
 
     impl<V: View> View for MeasureProbe<V> {
+        type W = MeasureProbeWidget<V>;
         type ChildData = ();
 
-        fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-            MeasureProbeWidget::<V> {
-                constraints: self.constraints,
-                observed: Arc::clone(&self.observed),
-                _marker: PhantomData,
-            }
+        fn apply(
+            &self,
+            widget: Option<Box<Self::W>>,
+            ctx: TreeContext<'_>,
+        ) -> (Box<Self::W>, Dirty) {
+            let (widget, dirty) = if let Some(mut widget) = widget {
+                widget.constraints = self.constraints;
+                (widget, Dirty::LAYOUT)
+            } else {
+                (
+                    Box::new(MeasureProbeWidget::<V> {
+                        constraints: self.constraints,
+                        observed: Arc::clone(&self.observed),
+                        _marker: PhantomData,
+                    }),
+                    Dirty::empty(),
+                )
+            };
+            ctx.children(|children| children.child(&self.child));
+            (widget, dirty)
         }
     }
 
@@ -889,15 +922,6 @@ mod tests {
 
     impl<V: View> Widget for MeasureProbeWidget<V> {
         type V = MeasureProbe<V>;
-
-        fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-            children.child(&view.child);
-        }
-
-        fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-            self.constraints = view.constraints;
-            Dirty::LAYOUT
-        }
 
         fn measure(
             &self,

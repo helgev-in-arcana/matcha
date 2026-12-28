@@ -3,14 +3,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use matcha_better_tree::StandaloneUi;
-use matcha_better_tree::context::{BuildContext, Context};
+use matcha_better_tree::context::Context;
 use matcha_better_tree::env::FrameEnv;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::pass::poll::PollSummary;
-use matcha_better_tree::tree::reconcile::DeclContext;
 use matcha_better_tree::widget::{
     Children, DeviceEvent, Dirty, Draw, HitPolicy, InputEffect, LayoutEffect, MeasureChildren,
-    NextPoll, PointerCapture, Propagation, View, Widget,
+    NextPoll, PointerCapture, Propagation, TreeContext, View, Widget,
 };
 use matcha_window::event::device_event::mouse_input::{PhysicalMouseButton, ScrollDelta};
 use matcha_window::event::device_event::{
@@ -55,15 +54,34 @@ impl<V: View> SelectTestScene<V> {
 }
 
 impl<V: View> View for SelectTestScene<V> {
+    type W = SelectTestSceneWidget<V>;
     type ChildData = ();
 
-    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        SelectTestSceneWidget::<V> {
-            origin: self.origin,
-            trigger_size: self.trigger_size,
-            bg_clicks: self.bg_clicks.clone(),
-            _marker: std::marker::PhantomData,
-        }
+    fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        let (widget, dirty) = if let Some(mut widget) = widget {
+            let changed = widget.origin != self.origin || widget.trigger_size != self.trigger_size;
+            widget.origin = self.origin;
+            widget.trigger_size = self.trigger_size;
+            widget.bg_clicks = self.bg_clicks.clone();
+            let dirty = if changed {
+                Dirty::LAYOUT
+            } else {
+                Dirty::empty()
+            };
+            (widget, dirty)
+        } else {
+            (
+                Box::new(SelectTestSceneWidget::<V> {
+                    origin: self.origin,
+                    trigger_size: self.trigger_size,
+                    bg_clicks: self.bg_clicks.clone(),
+                    _marker: std::marker::PhantomData,
+                }),
+                Dirty::empty(),
+            )
+        };
+        ctx.children(|children| children.child(&self.child));
+        (widget, dirty)
     }
 }
 
@@ -76,22 +94,6 @@ struct SelectTestSceneWidget<V: View> {
 
 impl<V: View> Widget for SelectTestSceneWidget<V> {
     type V = SelectTestScene<V>;
-
-    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-        children.child(&view.child);
-    }
-
-    fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-        let changed = self.origin != view.origin || self.trigger_size != view.trigger_size;
-        self.origin = view.origin;
-        self.trigger_size = view.trigger_size;
-        self.bg_clicks = view.bg_clicks.clone();
-        if changed {
-            Dirty::LAYOUT
-        } else {
-            Dirty::empty()
-        }
-    }
 
     fn hit_policy(&self) -> HitPolicy {
         if self.bg_clicks.is_some() {

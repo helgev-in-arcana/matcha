@@ -1,6 +1,6 @@
 //! Non-virtual hierarchical tree control ([`TreeView`], [`TreeNode`], and [`TreeViewStyle`]).
 //!
-//! `TreeView` is a leaf [`View`] backed by a private retained `Widget` for file, scene, and layer
+//! `TreeView` is a leaf [`View`] backed by a retained `Widget` for file, scene, and layer
 //! hierarchies, usable standalone or inside a [`ScrollArea`](super::ScrollArea). Expansion and
 //! selection state are strictly controlled by the caller (single source of truth), emitting
 //! mutations through [`TreeView::on_toggle`] and [`TreeView::on_select`].
@@ -9,12 +9,12 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::Arc;
 
-use matcha_better_tree::context::{BuildContext, Context};
+use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy,
     InputEffect, LayoutEffect, Mask, MeasureChildren, MouseRay, Paint, PointerCapture, Presence,
-    Propagation, View, Widget, WidgetEvent,
+    Propagation, TreeContext, View, Widget, WidgetEvent,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -292,6 +292,7 @@ impl TreeView {
 }
 
 impl View for TreeView {
+    type W = TreeViewWidget;
     type ChildData = ();
 
     fn label(&self) -> Option<&str> {
@@ -302,21 +303,29 @@ impl View for TreeView {
         self.key
     }
 
-    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        let flat_rows = flatten_visible_nodes(&self.roots, &self.expanded);
-        TreeViewWidget {
-            roots: self.roots.clone(),
-            expanded: self.expanded.clone(),
-            flat_rows,
-            selected: self.selected,
-            show_guides: self.show_guides,
-            style: self.style.clone(),
-            on_toggle: self.on_toggle.clone(),
-            on_select: self.on_select.clone(),
-            hovered_row: None,
-            last_body_click: None,
-            focus_presence: Presence::None,
-            focus_reason: None,
+    fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        if let Some(mut widget) = widget {
+            let dirty = widget.update(self);
+            (widget, dirty)
+        } else {
+            let flat_rows = flatten_visible_nodes(&self.roots, &self.expanded);
+            (
+                Box::new(TreeViewWidget {
+                    roots: self.roots.clone(),
+                    expanded: self.expanded.clone(),
+                    flat_rows,
+                    selected: self.selected,
+                    show_guides: self.show_guides,
+                    style: self.style.clone(),
+                    on_toggle: self.on_toggle.clone(),
+                    on_select: self.on_select.clone(),
+                    hovered_row: None,
+                    last_body_click: None,
+                    focus_presence: Presence::None,
+                    focus_reason: None,
+                }),
+                Dirty::empty(),
+            )
         }
     }
 }
@@ -376,7 +385,7 @@ enum TreeRowHit {
     Body(usize),
 }
 
-struct TreeViewWidget {
+pub struct TreeViewWidget {
     roots: Vec<TreeNode>,
     expanded: BTreeSet<u64>,
     flat_rows: Vec<FlatRow>,
@@ -781,10 +790,8 @@ impl TreeViewWidget {
     }
 }
 
-impl Widget for TreeViewWidget {
-    type V = TreeView;
-
-    fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
+impl TreeViewWidget {
+    fn update(&mut self, view: &TreeView) -> Dirty {
         self.on_toggle = view.on_toggle.clone();
         self.on_select = view.on_select.clone();
 
@@ -831,6 +838,10 @@ impl Widget for TreeViewWidget {
         }
         dirty
     }
+}
+
+impl Widget for TreeViewWidget {
+    type V = TreeView;
 
     fn hit_policy(&self) -> HitPolicy {
         HitPolicy::OPAQUE
@@ -1184,7 +1195,6 @@ mod tests {
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
     use matcha_better_tree::metrics::Position;
-    use matcha_better_tree::tree::reconcile::DeclContext;
     use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
     use matcha_window::event::device_event::{
         Code, DeviceEventData, DeviceEventState, ElementState, Key, KeyInput, KeyboardState,
@@ -1482,25 +1492,33 @@ mod tests {
             _marker: std::marker::PhantomData<fn() -> V>,
         }
         impl<V: View> View for MeasureProbe<V> {
+            type W = MeasureProbeWidget<V>;
             type ChildData = ();
-            fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-                MeasureProbeWidget {
-                    constraints: self.constraints,
-                    out: Arc::clone(&self.out),
-                    _marker: std::marker::PhantomData,
-                }
+            fn apply(
+                &self,
+                widget: Option<Box<Self::W>>,
+                ctx: TreeContext<'_>,
+            ) -> (Box<Self::W>, Dirty) {
+                let (widget, dirty) = if let Some(mut widget) = widget {
+                    widget.constraints = self.constraints;
+                    (widget, Dirty::LAYOUT)
+                } else {
+                    (
+                        Box::new(MeasureProbeWidget {
+                            constraints: self.constraints,
+                            out: Arc::clone(&self.out),
+                            _marker: std::marker::PhantomData,
+                        }),
+                        Dirty::empty(),
+                    )
+                };
+                ctx.children(|children| children.child(&self.child));
+                (widget, dirty)
             }
         }
         impl<V: View> Widget for MeasureProbeWidget<V> {
             type V = MeasureProbe<V>;
 
-            fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-                children.child(&view.child);
-            }
-            fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-                self.constraints = view.constraints;
-                Dirty::LAYOUT
-            }
             fn measure(
                 &self,
                 constraints: Constraints,

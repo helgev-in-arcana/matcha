@@ -1,12 +1,11 @@
 //! Full-viewport light-dismiss overlay backdrop wrapping the anchored [`SelectMenu`].
 
-use matcha_better_tree::context::{BuildContext, Context};
+use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
-use matcha_better_tree::tree::reconcile::DeclContext;
 use matcha_better_tree::widget::{
-    Children, DeviceEvent, Dirty, FocusPolicy, FocusScope, HitPolicy, InputEffect,
-    LayoutEffect, MeasureChildren, MouseRay, NextPoll, PointerCapture, PollEffect, PollInfo,
-    Propagation, View, Widget, WidgetEvent,
+    Children, DeviceEvent, Dirty, FocusPolicy, FocusScope, HitPolicy, InputEffect, LayoutEffect,
+    MeasureChildren, MouseRay, NextPoll, PointerCapture, PollEffect, Propagation, TreeContext,
+    View, Widget, WidgetEvent, WidgetPhase,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, MouseInput, MouseLogicalButton, NamedKey,
@@ -32,18 +31,23 @@ impl SelectPopupBackdrop {
 }
 
 impl View for SelectPopupBackdrop {
+    type W = SelectPopupBackdropWidget;
     type ChildData = ();
 
-    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        SelectPopupBackdropWidget {
-            popup: self.popup.clone(),
-            last_open: false,
-            pressed_backdrop: false,
-        }
+    fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        let widget = widget.unwrap_or_else(|| {
+            Box::new(SelectPopupBackdropWidget {
+                popup: self.popup.clone(),
+                last_open: false,
+                pressed_backdrop: false,
+            })
+        });
+        ctx.children(|children| children.child(&self.anchored));
+        (widget, Dirty::empty())
     }
 }
 
-struct SelectPopupBackdropWidget {
+pub struct SelectPopupBackdropWidget {
     popup: PopupState,
     last_open: bool,
     pressed_backdrop: bool,
@@ -118,16 +122,7 @@ impl SelectPopupBackdropWidget {
 impl Widget for SelectPopupBackdropWidget {
     type V = SelectPopupBackdrop;
 
-    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-        children.child(&view.anchored);
-    }
-
-    fn update(&mut self, _view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-        // Preserve `self.popup` created at `build()` so open state survives `View` rebuilds.
-        Dirty::empty()
-    }
-
-    fn poll(&mut self, info: PollInfo, _ctx: &mut Context<'_>) -> PollEffect {
+    fn poll(&mut self, phase: WidgetPhase, _: TreeContext<'_>) -> PollEffect {
         let open = self.popup.is_open();
         let mut extra_dirty = Dirty::empty();
         if open != self.last_open {
@@ -137,7 +132,7 @@ impl Widget for SelectPopupBackdropWidget {
             }
             extra_dirty |= Dirty::LAYOUT | Dirty::RENDER;
         }
-        info.phase.effect(extra_dirty, NextPoll::Wait)
+        phase.effect(extra_dirty, NextPoll::Wait)
     }
 
     fn input(

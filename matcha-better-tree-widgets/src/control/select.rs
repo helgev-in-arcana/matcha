@@ -6,8 +6,6 @@
 //! with a crisp vector chevron that flips upward while open, and mounts a viewport-aware
 //! [`Anchored`] menu inside [`Overlay`] with light-dismiss backdrop, keyboard navigation,
 //! and clipped wheel scrolling when options exceed [`SelectStyle::menu_max_height`].
-//!
-//! All retained `Widget` implementations stay private behind [`View::build`].
 
 mod menu;
 mod paint;
@@ -21,9 +19,7 @@ mod tests;
 use std::fmt;
 use std::sync::Arc;
 
-use matcha_better_tree::context::BuildContext;
 use matcha_better_tree::layer::Overlay;
-use matcha_better_tree::widget::{View, Widget};
 
 use crate::function::SharedCallback;
 use crate::layout::{AnchorPlacement, Anchored};
@@ -35,7 +31,6 @@ use super::style::ControlPalette;
 use menu::SelectMenu;
 use popup::SelectPopupBackdrop;
 use state::PopupState;
-use trigger::SelectWidget;
 
 const MENU_VIEWPORT_MARGIN: f32 = 8.0;
 
@@ -377,21 +372,5 @@ impl Select {
             .offset(sanitize_non_negative(self.style.menu_offset))
             .viewport_margin(MENU_VIEWPORT_MARGIN);
         Overlay::new(SelectPopupBackdrop::new(popup.clone(), anchored))
-    }
-}
-
-impl View for Select {
-    type ChildData = ();
-
-    fn label(&self) -> Option<&str> {
-        self.label.as_deref()
-    }
-
-    fn key(&self) -> Option<u64> {
-        self.key
-    }
-
-    fn build(&self, ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        SelectWidget::from_view(self, ctx.context().node_id())
     }
 }

@@ -15,11 +15,10 @@
 //! `control` sits strictly **above** the lower widget layers with a **one-way dependency**
 //! on [`metrics`](crate::metrics), [`layout`](crate::layout), [`model`](crate::model), and
 //! [`function`](crate::function): none of those foundational modules ever import `control`.
-//! Each control keeps its retained `Widget` implementation private behind
-//! [`View::build`](matcha_better_tree::widget::View::build)
-//! and preserves single-source-of-truth state ownership (controlled values, shared
-//! [`ScrollState`](crate::function::ScrollState), or shared
-//! [`TextState`](crate::function::TextState)).
+//! Each control creates or reuses its widget in [`View::apply`](matcha_better_tree::widget::View::apply).
+//! The caller owns controlled values and may share a
+//! [`ScrollState`](crate::function::ScrollState) or
+//! [`TextState`](crate::function::TextState).
 
 mod accordion;
 mod alert;

@@ -4,19 +4,17 @@
 //! keyboard `focus_visible` ring, separator hairline, and only the currently selected
 //! tab's panel view underneath. Active-tab selection is strictly controlled by the caller
 //! (single source of truth), emitting proposed index changes through [`Tabs::on_change`].
-//! Its retained `Widget` implementations stay private behind [`View::build`].
 
 use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
 
-use matcha_better_tree::context::{BuildContext, Context};
+use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
-use matcha_better_tree::tree::reconcile::DeclContext;
 use matcha_better_tree::widget::{
     AnyView, Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy,
     InputEffect, LayoutEffect, MeasureChildren, MouseRay, NextPoll, Paint, PointerCapture,
-    PollEffect, PollInfo, Presence, Propagation, View, Widget, WidgetEvent,
+    PollEffect, Presence, Propagation, TreeContext, View, Widget, WidgetEvent, WidgetPhase,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -241,6 +239,7 @@ const CHILD_BAR: u8 = 0;
 const CHILD_PANEL: u8 = 1;
 
 impl View for Tabs {
+    type W = TabsWidget;
     type ChildData = u8;
 
     fn label(&self) -> Option<&str> {
@@ -251,38 +250,46 @@ impl View for Tabs {
         self.key
     }
 
-    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        TabsWidget {
-            panel_padding: self.bar.panel_padding(),
-        }
+    fn apply(
+        &self,
+        widget: Option<Box<Self::W>>,
+        ctx: TreeContext<'_, u8>,
+    ) -> (Box<Self::W>, Dirty) {
+        let (widget, dirty) = if let Some(mut widget) = widget {
+            let next_padding = self.bar.panel_padding();
+            let dirty = if widget.panel_padding != next_padding {
+                widget.panel_padding = next_padding;
+                Dirty::LAYOUT
+            } else {
+                Dirty::empty()
+            };
+            (widget, dirty)
+        } else {
+            (
+                Box::new(TabsWidget {
+                    panel_padding: self.bar.panel_padding(),
+                }),
+                Dirty::empty(),
+            )
+        };
+        ctx.children(|children| {
+            children.child_with(&self.bar, CHILD_BAR);
+            if let Some(active) = self.bar.active_index()
+                && let Some(panel) = self.panels.get(active)
+            {
+                children.child_with(panel, CHILD_PANEL);
+            }
+        });
+        (widget, dirty)
     }
 }
 
-struct TabsWidget {
+pub struct TabsWidget {
     panel_padding: EdgeInsets,
 }
 
 impl Widget for TabsWidget {
     type V = Tabs;
-
-    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a, u8>) {
-        children.child_with(&view.bar, CHILD_BAR);
-        if let Some(active) = view.bar.active_index()
-            && let Some(panel) = view.panels.get(active)
-        {
-            children.child_with(panel, CHILD_PANEL);
-        }
-    }
-
-    fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-        let next_padding = view.bar.panel_padding();
-        if self.panel_padding != next_padding {
-            self.panel_padding = next_padding;
-            Dirty::LAYOUT
-        } else {
-            Dirty::empty()
-        }
-    }
 
     fn hit_policy(&self) -> HitPolicy {
         HitPolicy::PASSTHROUGH
@@ -401,14 +408,17 @@ struct TabPanelSlot {
 }
 
 impl View for TabPanelSlot {
+    type W = TabPanelSlotWidget;
     type ChildData = ();
 
     fn key(&self) -> Option<u64> {
         Some(self.index as u64)
     }
 
-    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        TabPanelSlotWidget
+    fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        let widget = widget.unwrap_or_else(|| Box::new(TabPanelSlotWidget));
+        ctx.children(|children| children.child(self.content.as_ref()));
+        (widget, Dirty::empty())
     }
 }
 
@@ -416,14 +426,6 @@ struct TabPanelSlotWidget;
 
 impl Widget for TabPanelSlotWidget {
     type V = TabPanelSlot;
-
-    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-        children.child(view.content.as_ref());
-    }
-
-    fn update(&mut self, _view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-        Dirty::empty()
-    }
 
     fn hit_policy(&self) -> HitPolicy {
         HitPolicy::PASSTHROUGH
@@ -480,21 +482,30 @@ impl TabBar {
 }
 
 impl View for TabBar {
+    type W = TabBarWidget;
     type ChildData = ();
 
-    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        TabBarWidget {
-            tabs: self.tabs.clone(),
-            selected: self.active_index(),
-            explicit_style: self.explicit_style.clone(),
-            on_change: self.on_change.clone(),
-            tab_rects: Vec::new(),
-            font_version: None,
-            hovered_tab: None,
-            pressed_tab: None,
-            pointer_inside_pressed: false,
-            focus_presence: Presence::None,
-            focus_reason: None,
+    fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        if let Some(mut widget) = widget {
+            let dirty = widget.update(self);
+            (widget, dirty)
+        } else {
+            (
+                Box::new(TabBarWidget {
+                    tabs: self.tabs.clone(),
+                    selected: self.active_index(),
+                    explicit_style: self.explicit_style.clone(),
+                    on_change: self.on_change.clone(),
+                    tab_rects: Vec::new(),
+                    font_version: None,
+                    hovered_tab: None,
+                    pressed_tab: None,
+                    pointer_inside_pressed: false,
+                    focus_presence: Presence::None,
+                    focus_reason: None,
+                }),
+                Dirty::empty(),
+            )
         }
     }
 }
@@ -784,10 +795,8 @@ impl TabBarWidget {
     }
 }
 
-impl Widget for TabBarWidget {
-    type V = TabBar;
-
-    fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
+impl TabBarWidget {
+    fn update(&mut self, view: &TabBar) -> Dirty {
         let next_selected = view.active_index();
         let prev_layout = self.layout_style();
         let next_layout = match &view.explicit_style {
@@ -841,18 +850,22 @@ impl Widget for TabBarWidget {
         }
         dirty
     }
+}
 
-    fn poll(&mut self, info: PollInfo, ctx: &mut Context<'_>) -> PollEffect {
+impl Widget for TabBarWidget {
+    type V = TabBar;
+
+    fn poll(&mut self, phase: WidgetPhase, mut pass: TreeContext<'_>) -> PollEffect {
         if !self.tabs.is_empty()
-            && let Some(engine) = ctx.resource::<TextEngine>()
+            && let Some(engine) = pass.context().resource::<TextEngine>()
         {
             let version = engine.version();
             if self.font_version.is_some() && self.font_version != Some(version) {
                 self.font_version = Some(version);
-                return info.phase.effect(Dirty::LAYOUT | Dirty::RENDER, NextPoll::Wait);
+                return phase.effect(Dirty::LAYOUT | Dirty::RENDER, NextPoll::Wait);
             }
         }
-        info.phase.default_effect()
+        phase.default_effect()
     }
 
     fn input(
@@ -923,9 +936,9 @@ impl Widget for TabBarWidget {
     fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> bool {
         has_positive_xy(bounds)
             && bounds.z >= 0.0
-            && ray
-                .intersect_xy()
-                .is_some_and(|[x, y]| (0.0..=bounds.x).contains(&x) && (0.0..=bounds.y).contains(&y))
+            && ray.intersect_xy().is_some_and(|[x, y]| {
+                (0.0..=bounds.x).contains(&x) && (0.0..=bounds.y).contains(&y)
+            })
     }
 
     fn measure(
@@ -1187,8 +1200,8 @@ fn text_style_same_layout(a: &TextStyle, b: &TextStyle) -> bool {
 mod tests {
     use super::*;
     use std::marker::PhantomData;
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
@@ -1208,21 +1221,22 @@ mod tests {
     }
 
     impl View for FixedPanel {
+        type W = Self;
         type ChildData = ();
 
-        fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-            self.builds.fetch_add(1, Ordering::SeqCst);
-            self.clone()
+        fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+            if let Some(mut widget) = widget {
+                widget.size = self.size;
+                (widget, Dirty::empty())
+            } else {
+                self.builds.fetch_add(1, Ordering::SeqCst);
+                (Box::new(self.clone()), Dirty::empty())
+            }
         }
     }
 
     impl Widget for FixedPanel {
         type V = Self;
-
-        fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-            self.size = view.size;
-            Dirty::empty()
-        }
 
         fn measure(
             &self,
@@ -1254,14 +1268,29 @@ mod tests {
     }
 
     impl<V: View> View for MeasureProbe<V> {
+        type W = MeasureProbeWidget<V>;
         type ChildData = ();
 
-        fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-            MeasureProbeWidget::<V> {
-                constraints: self.constraints,
-                observed: Arc::clone(&self.observed),
-                _marker: PhantomData,
-            }
+        fn apply(
+            &self,
+            widget: Option<Box<Self::W>>,
+            ctx: TreeContext<'_>,
+        ) -> (Box<Self::W>, Dirty) {
+            let (widget, dirty) = if let Some(mut widget) = widget {
+                widget.constraints = self.constraints;
+                (widget, Dirty::LAYOUT)
+            } else {
+                (
+                    Box::new(MeasureProbeWidget::<V> {
+                        constraints: self.constraints,
+                        observed: Arc::clone(&self.observed),
+                        _marker: PhantomData,
+                    }),
+                    Dirty::empty(),
+                )
+            };
+            ctx.children(|children| children.child(&self.child));
+            (widget, dirty)
         }
     }
 
@@ -1273,15 +1302,6 @@ mod tests {
 
     impl<V: View> Widget for MeasureProbeWidget<V> {
         type V = MeasureProbe<V>;
-
-        fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-            children.child(&view.child);
-        }
-
-        fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-            self.constraints = view.constraints;
-            Dirty::LAYOUT
-        }
 
         fn measure(
             &self,
