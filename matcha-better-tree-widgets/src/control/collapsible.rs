@@ -16,7 +16,7 @@ use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::tree::reconcile::DeclContext;
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, HitPolicy, InputEffect,
-    LayoutEffect, MeasureChildren, MouseRay, Paint, PollEffect, PollInfo, View, Widget,
+    LayoutEffect, MeasureChildren, MouseRay, NextPoll, Paint, PollEffect, PollInfo, View, Widget,
     WidgetEvent,
 };
 use nalgebra::{Matrix4, Vector3};
@@ -504,7 +504,7 @@ impl Widget for CollapsibleHeaderWidget {
             let version = engine.version();
             if self.font_version.is_some() && self.font_version != Some(version) {
                 self.font_version = Some(version);
-                return crate::poll_dirty(info.phase, Dirty::LAYOUT | Dirty::RENDER);
+                return info.phase.effect(Dirty::LAYOUT | Dirty::RENDER, NextPoll::Wait);
             }
         }
         info.phase.default_effect()

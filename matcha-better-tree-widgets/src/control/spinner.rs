@@ -371,7 +371,7 @@ impl Widget for SpinnerWidget {
             (Dirty::empty(), NextPoll::Wait)
         };
 
-        crate::poll_effect(info.phase, dirty, next_poll)
+        info.phase.effect(dirty, next_poll)
     }
 
     fn measure(

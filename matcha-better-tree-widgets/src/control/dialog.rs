@@ -15,9 +15,9 @@ use matcha_better_tree::layer::Overlay;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::tree::reconcile::DeclContext;
 use matcha_better_tree::widget::{
-    Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusScope, HitPolicy,
-    InputEffect, LayoutEffect, MeasureChildren, MouseRay, Paint, PointerCapture, PollEffect,
-    PollInfo, Propagation, View, Widget, WidgetEvent,
+    Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusScope, HitPolicy, InputEffect,
+    LayoutEffect, MeasureChildren, MouseRay, NextPoll, Paint, PointerCapture, PollEffect, PollInfo,
+    Propagation, View, Widget, WidgetEvent,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -685,7 +685,7 @@ impl<C: View> Widget for DialogSurfaceWidget<C> {
             let version = engine.version();
             if self.font_version.is_some() && self.font_version != Some(version) {
                 self.font_version = Some(version);
-                return crate::poll_dirty(info.phase, Dirty::LAYOUT | Dirty::RENDER);
+                return info.phase.effect(Dirty::LAYOUT | Dirty::RENDER, NextPoll::Wait);
             }
         }
         info.phase.default_effect()

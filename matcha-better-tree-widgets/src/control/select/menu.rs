@@ -6,7 +6,7 @@ use matcha_better_tree::context::{BuildContext, Context};
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, HitPolicy, InputEffect,
-    LayoutEffect, Mask, MeasureChildren, MouseRay, PointerCapture, PollEffect, PollInfo,
+    LayoutEffect, Mask, MeasureChildren, MouseRay, NextPoll, PointerCapture, PollEffect, PollInfo,
     Propagation, View, Widget, WidgetEvent,
 };
 use matcha_window::event::device_event::{
@@ -577,7 +577,7 @@ impl Widget for SelectMenuWidget {
             }
         }
 
-        crate::poll_dirty(info.phase, extra_dirty)
+        info.phase.effect(extra_dirty, NextPoll::Wait)
     }
 
     fn input(

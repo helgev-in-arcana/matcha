@@ -5,8 +5,8 @@ use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::tree::reconcile::DeclContext;
 use matcha_better_tree::widget::{
     Children, DeviceEvent, Dirty, Draw, FocusPolicy, FocusScope, HitPolicy, InputEffect,
-    LayoutEffect, MeasureChildren, MouseRay, PointerCapture, PollEffect, PollInfo, Propagation,
-    View, Widget, WidgetEvent,
+    LayoutEffect, MeasureChildren, MouseRay, NextPoll, PointerCapture, PollEffect, PollInfo,
+    Propagation, View, Widget, WidgetEvent,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, MouseInput, MouseLogicalButton, NamedKey,
@@ -137,7 +137,7 @@ impl Widget for SelectPopupBackdropWidget {
             }
             extra_dirty |= Dirty::LAYOUT | Dirty::RENDER;
         }
-        crate::poll_dirty(info.phase, extra_dirty)
+        info.phase.effect(extra_dirty, NextPoll::Wait)
     }
 
     fn input(

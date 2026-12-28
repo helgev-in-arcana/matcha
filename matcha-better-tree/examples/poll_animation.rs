@@ -81,10 +81,7 @@ impl Widget for Square {
         } else {
             NextPoll::Wait
         };
-        PollEffect::Keep {
-            dirty: update,
-            next_poll,
-        }
+        phase.effect(update, next_poll)
     }
 
     fn measure(

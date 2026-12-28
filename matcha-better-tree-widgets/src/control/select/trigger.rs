@@ -7,8 +7,8 @@ use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::tree::reconcile::DeclContext;
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy,
-    InputEffect, LayoutEffect, MeasureChildren, MouseRay, PointerCapture, PollEffect, PollInfo,
-    Presence, Propagation, UiId, Widget, WidgetEvent,
+    InputEffect, LayoutEffect, MeasureChildren, MouseRay, NextPoll, PointerCapture, PollEffect,
+    PollInfo, Presence, Propagation, UiId, Widget, WidgetEvent,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -297,7 +297,7 @@ impl Widget for SelectWidget {
             }
         }
 
-        crate::poll_dirty(info.phase, extra_dirty)
+        info.phase.effect(extra_dirty, NextPoll::Wait)
     }
 
     fn input(

@@ -502,7 +502,7 @@ impl<T: View> Widget for TooltipBubbleWidget<T> {
             }
         }
 
-        crate::poll_effect(phase, dirty, next_poll)
+        phase.effect(dirty, next_poll)
     }
 
     fn measure(

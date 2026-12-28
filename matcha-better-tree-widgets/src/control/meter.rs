@@ -394,7 +394,7 @@ impl Widget for MeterWidget {
             }
         };
 
-        crate::poll_effect(info.phase, dirty, next_poll)
+        info.phase.effect(dirty, next_poll)
     }
 
     fn measure(

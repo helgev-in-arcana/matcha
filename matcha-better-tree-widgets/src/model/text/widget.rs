@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use matcha_better_tree::context::{BuildContext, Context};
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
-    Children, Dirty, Draw, HitPolicy, LayoutEffect, MeasureChildren, MouseRay, PollEffect,
+    Children, Dirty, Draw, HitPolicy, LayoutEffect, MeasureChildren, MouseRay, NextPoll, PollEffect,
     PollInfo, View, Widget,
 };
 
@@ -660,7 +660,7 @@ impl Widget for TextWidget {
 
     fn poll(&mut self, info: PollInfo, ctx: &mut Context<'_>) -> PollEffect {
         if self.check_font_generation(ctx) {
-            crate::poll_dirty(info.phase, Dirty::LAYOUT | Dirty::RENDER)
+            info.phase.effect(Dirty::LAYOUT | Dirty::RENDER, NextPoll::Wait)
         } else {
             info.phase.default_effect()
         }

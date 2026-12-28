@@ -20,8 +20,8 @@ use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::tree::reconcile::DeclContext;
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, HitPolicy, InputEffect,
-    LayoutEffect, MeasureChildren, MouseRay, PointerCapture, PollEffect, PollInfo, Propagation,
-    View, Widget, WidgetEvent,
+    LayoutEffect, MeasureChildren, MouseRay, NextPoll, PointerCapture, PollEffect, PollInfo,
+    Propagation, View, Widget, WidgetEvent,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, MouseInput, MouseLogicalButton,
@@ -502,7 +502,7 @@ impl Widget for ScrollbarWidget {
             return info.phase.default_effect();
         }
         self.last_metrics = metrics;
-        crate::poll_dirty(info.phase, Dirty::RENDER)
+        info.phase.effect(Dirty::RENDER, NextPoll::Wait)
     }
 
     fn hit_policy(&self) -> HitPolicy {
