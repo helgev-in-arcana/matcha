@@ -10,13 +10,12 @@ use std::f32::consts::FRAC_1_SQRT_2;
 use std::fmt;
 use std::sync::Arc;
 
-use matcha_better_tree::context::{BuildContext, Context};
+use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
-use matcha_better_tree::tree::reconcile::DeclContext;
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy,
     InputEffect, LayoutEffect, MeasureChildren, MouseRay, Paint, PointerCapture, Presence,
-    Propagation, View, Widget, WidgetEvent,
+    Propagation, TreeContext, View, Widget, WidgetEvent,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -216,7 +215,9 @@ impl BadgeTextStyle {
     #[must_use]
     fn layout_style(&self) -> TextStyle {
         match self {
-            Self::Inherited(_) => caption_text_style(Color::WHITE).font_weight(FontWeight::SEMI_BOLD),
+            Self::Inherited(_) => {
+                caption_text_style(Color::WHITE).font_weight(FontWeight::SEMI_BOLD)
+            }
             Self::Explicit(style) => style.clone(),
         }
     }
@@ -242,12 +243,35 @@ struct BadgeText {
 }
 
 impl View for BadgeText {
+    type W = BadgeTextWidget;
     type ChildData = ();
 
-    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        BadgeTextWidget {
-            content: self.content.clone(),
-            style: self.style.clone(),
+    fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        if let Some(mut widget) = widget {
+            let prev_layout = widget.style.layout_style().color(Color::TRANSPARENT);
+            let next_layout = self.style.layout_style().color(Color::TRANSPARENT);
+            let layout_changed = widget.content != self.content || prev_layout != next_layout;
+            let render_changed = layout_changed || widget.style != self.style;
+
+            widget.content = self.content.clone();
+            widget.style = self.style.clone();
+
+            let mut dirty = Dirty::empty();
+            if layout_changed {
+                dirty |= Dirty::LAYOUT;
+            }
+            if render_changed {
+                dirty |= Dirty::RENDER;
+            }
+            (widget, dirty)
+        } else {
+            (
+                Box::new(BadgeTextWidget {
+                    content: self.content.clone(),
+                    style: self.style.clone(),
+                }),
+                Dirty::empty(),
+            )
         }
     }
 }
@@ -259,25 +283,6 @@ struct BadgeTextWidget {
 
 impl Widget for BadgeTextWidget {
     type V = BadgeText;
-
-    fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-        let prev_layout = self.style.layout_style().color(Color::TRANSPARENT);
-        let next_layout = view.style.layout_style().color(Color::TRANSPARENT);
-        let layout_changed = self.content != view.content || prev_layout != next_layout;
-        let render_changed = layout_changed || self.style != view.style;
-
-        self.content = view.content.clone();
-        self.style = view.style.clone();
-
-        let mut dirty = Dirty::empty();
-        if layout_changed {
-            dirty |= Dirty::LAYOUT;
-        }
-        if render_changed {
-            dirty |= Dirty::RENDER;
-        }
-        dirty
-    }
 
     fn hit_policy(&self) -> HitPolicy {
         HitPolicy::PASSTHROUGH
@@ -437,6 +442,7 @@ impl fmt::Debug for Badge {
 }
 
 impl View for Badge {
+    type W = BadgeWidget;
     type ChildData = ();
 
     fn label(&self) -> Option<&str> {
@@ -447,17 +453,27 @@ impl View for Badge {
         self.key
     }
 
-    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        BadgeWidget {
-            appearance: self.appearance.clone(),
-            on_remove: self.on_remove.clone(),
-            close_hovered: false,
-            press_count: None,
-            pointer_inside_close_while_pressed: false,
-            focus_presence: Presence::None,
-            focus_reason: None,
-            space_pressed: false,
-        }
+    fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        let (widget, dirty) = if let Some(mut widget) = widget {
+            let dirty = widget.update(self);
+            (widget, dirty)
+        } else {
+            (
+                Box::new(BadgeWidget {
+                    appearance: self.appearance.clone(),
+                    on_remove: self.on_remove.clone(),
+                    close_hovered: false,
+                    press_count: None,
+                    pointer_inside_close_while_pressed: false,
+                    focus_presence: Presence::None,
+                    focus_reason: None,
+                    space_pressed: false,
+                }),
+                Dirty::empty(),
+            )
+        };
+        ctx.children(|children| children.child(&self.text));
+        (widget, dirty)
     }
 }
 
@@ -467,7 +483,7 @@ struct BadgeVisualState {
     focus_visible: bool,
 }
 
-struct BadgeWidget {
+pub struct BadgeWidget {
     appearance: BadgeAppearance,
     on_remove: Option<SharedCallback<()>>,
     close_hovered: bool,
@@ -697,14 +713,8 @@ impl BadgeWidget {
     }
 }
 
-impl Widget for BadgeWidget {
-    type V = Badge;
-
-    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-        children.child(&view.text);
-    }
-
-    fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
+impl BadgeWidget {
+    fn update(&mut self, view: &Badge) -> Dirty {
         let was_removable = self.is_removable();
         let now_removable = view.on_remove.is_some();
 
@@ -731,6 +741,10 @@ impl Widget for BadgeWidget {
         }
         dirty
     }
+}
+
+impl Widget for BadgeWidget {
+    type V = Badge;
 
     fn input(
         &mut self,

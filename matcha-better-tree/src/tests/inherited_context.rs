@@ -107,46 +107,53 @@ fn read_token(ctx: &mut Context) -> Option<i32> {
 }
 
 impl View for FullProbeView {
+    type W = FullProbeWidget;
     type ChildData = ();
 
     fn key(&self) -> Option<u64> {
         self.key
     }
 
-    fn build(&self, ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        let val = read_token(ctx.context());
-        self.log.lock().unwrap().stages.push(("build", val));
-        FullProbeWidget {
-            log: Arc::clone(&self.log),
-            read_in_measure: self.read_in_measure,
-            read_in_layout: self.read_in_layout,
-            read_in_render: self.read_in_render,
-            read_other_in_render: self.read_other_in_render,
-            size_from_token: self.size_from_token,
-            focusable: self.focusable,
-            ime_from_token: self.ime_from_token,
-            cursor_from_token: self.cursor_from_token,
-        }
+    fn apply(
+        &self,
+        widget: Option<Box<Self::W>>,
+        mut ctx: TreeContext<'_>,
+    ) -> (Box<Self::W>, Dirty) {
+        let widget = if let Some(mut widget) = widget {
+            let cx = &mut ctx.context();
+            widget.log = Arc::clone(&self.log);
+            widget.read_in_measure = self.read_in_measure;
+            widget.read_in_layout = self.read_in_layout;
+            widget.read_in_render = self.read_in_render;
+            widget.read_other_in_render = self.read_other_in_render;
+            widget.size_from_token = self.size_from_token;
+            widget.focusable = self.focusable;
+            widget.ime_from_token = self.ime_from_token;
+            widget.cursor_from_token = self.cursor_from_token;
+            let val = read_token(cx);
+            widget.log.lock().unwrap().stages.push(("update", val));
+            widget
+        } else {
+            let val = read_token(&mut ctx.context());
+            self.log.lock().unwrap().stages.push(("build", val));
+            Box::new(FullProbeWidget {
+                log: Arc::clone(&self.log),
+                read_in_measure: self.read_in_measure,
+                read_in_layout: self.read_in_layout,
+                read_in_render: self.read_in_render,
+                read_other_in_render: self.read_other_in_render,
+                size_from_token: self.size_from_token,
+                focusable: self.focusable,
+                ime_from_token: self.ime_from_token,
+                cursor_from_token: self.cursor_from_token,
+            })
+        };
+        (widget, Dirty::empty())
     }
 }
 
 impl Widget for FullProbeWidget {
     type V = FullProbeView;
-
-    fn update(&mut self, view: &Self::V, ctx: &mut Context<'_>) -> Dirty {
-        self.log = Arc::clone(&view.log);
-        self.read_in_measure = view.read_in_measure;
-        self.read_in_layout = view.read_in_layout;
-        self.read_in_render = view.read_in_render;
-        self.read_other_in_render = view.read_other_in_render;
-        self.size_from_token = view.size_from_token;
-        self.focusable = view.focusable;
-        self.ime_from_token = view.ime_from_token;
-        self.cursor_from_token = view.cursor_from_token;
-        let val = read_token(ctx);
-        self.log.lock().unwrap().stages.push(("update", val));
-        Dirty::empty()
-    }
 
     fn preview_input(&mut self, _: Bounds, _: &DeviceEvent, ctx: &mut Context) -> InputEffect {
         let val = read_token(ctx);
@@ -220,10 +227,11 @@ impl Widget for FullProbeWidget {
         })
     }
 
-    fn poll(&mut self, info: PollInfo, ctx: &mut Context) -> PollEffect {
+    fn poll(&mut self, phase: WidgetPhase, mut pass: TreeContext<'_>) -> PollEffect {
+        let ctx = &mut pass.context();
         let val = read_token(ctx);
         self.log.lock().unwrap().stages.push(("poll", val));
-        info.phase.default_effect()
+        phase.default_effect()
     }
 
     fn measure(&self, _: Constraints, _: MeasureChildren<'_>, ctx: &mut Context) -> Measured {
@@ -318,44 +326,45 @@ struct StackWidget<C: View> {
 }
 
 impl<C: View> View for StackView<C> {
+    type W = StackWidget<C>;
     type ChildData = ();
 
     fn key(&self) -> Option<u64> {
         self.key
     }
 
-    fn build(&self, _: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        StackWidget::<C> {
-            measure_children_in_layout: self.measure_children_in_layout,
-            measure_calls: Arc::clone(&self.measure_calls),
-            layout_calls: Arc::clone(&self.layout_calls),
-            render_calls: Arc::clone(&self.render_calls),
-            last_measured_widths: Arc::clone(&self.last_measured_widths),
-            _child: PhantomData,
-        }
+    fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        let widget = if let Some(mut widget) = widget {
+            widget.measure_children_in_layout = self.measure_children_in_layout;
+            widget.measure_calls = Arc::clone(&self.measure_calls);
+            widget.layout_calls = Arc::clone(&self.layout_calls);
+            widget.render_calls = Arc::clone(&self.render_calls);
+            widget.last_measured_widths = Arc::clone(&self.last_measured_widths);
+            widget
+        } else {
+            Box::new(StackWidget::<C> {
+                measure_children_in_layout: self.measure_children_in_layout,
+                measure_calls: Arc::clone(&self.measure_calls),
+                layout_calls: Arc::clone(&self.layout_calls),
+                render_calls: Arc::clone(&self.render_calls),
+                last_measured_widths: Arc::clone(&self.last_measured_widths),
+                _child: PhantomData,
+            })
+        };
+        ctx.children(|ctx| {
+            if let Some((value, child)) = &self.provided {
+                ctx.declare_provided(ProvidedValue::new(Arc::clone(value)), child);
+            }
+            for child in &self.children {
+                ctx.child(child);
+            }
+        });
+        (widget, Dirty::empty())
     }
 }
 
 impl<C: View> Widget for StackWidget<C> {
     type V = StackView<C>;
-
-    fn children<'a>(&'a self, view: &'a Self::V, ctx: &mut DeclContext<'a>) {
-        if let Some((value, child)) = &view.provided {
-            ctx.declare_provided(ProvidedValue::new(Arc::clone(value)), child);
-        }
-        for child in &view.children {
-            ctx.child(child);
-        }
-    }
-
-    fn update(&mut self, view: &Self::V, _: &mut Context<'_>) -> Dirty {
-        self.measure_children_in_layout = view.measure_children_in_layout;
-        self.measure_calls = Arc::clone(&view.measure_calls);
-        self.layout_calls = Arc::clone(&view.layout_calls);
-        self.render_calls = Arc::clone(&view.render_calls);
-        self.last_measured_widths = Arc::clone(&view.last_measured_widths);
-        Dirty::empty()
-    }
 
     fn measure(
         &self,
@@ -420,35 +429,36 @@ struct PortalWrapperWidget<N: View, P: View> {
 }
 
 impl<N: View, P: View> View for PortalWrapper<N, P> {
+    type W = PortalWrapperWidget<N, P>;
     type ChildData = ();
 
-    fn build(&self, _: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        PortalWrapperWidget {
-            layout_calls: Arc::clone(&self.layout_calls),
-            render_calls: Arc::clone(&self.render_calls),
-            _types: PhantomData,
-        }
+    fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        let widget = if let Some(mut widget) = widget {
+            widget.layout_calls = Arc::clone(&self.layout_calls);
+            widget.render_calls = Arc::clone(&self.render_calls);
+            widget
+        } else {
+            Box::new(PortalWrapperWidget {
+                layout_calls: Arc::clone(&self.layout_calls),
+                render_calls: Arc::clone(&self.render_calls),
+                _types: PhantomData,
+            })
+        };
+        ctx.children(|ctx| {
+            ctx.child(&self.normal);
+            if let Some(overlay) = &self.overlay {
+                ctx.child(overlay);
+            }
+            if let Some(background) = &self.background {
+                ctx.child(background);
+            }
+        });
+        (widget, Dirty::empty())
     }
 }
 
 impl<N: View, P: View> Widget for PortalWrapperWidget<N, P> {
     type V = PortalWrapper<N, P>;
-
-    fn children<'a>(&'a self, view: &'a Self::V, ctx: &mut DeclContext<'a>) {
-        ctx.child(&view.normal);
-        if let Some(overlay) = &view.overlay {
-            ctx.child(overlay);
-        }
-        if let Some(background) = &view.background {
-            ctx.child(background);
-        }
-    }
-
-    fn update(&mut self, view: &Self::V, _: &mut Context<'_>) -> Dirty {
-        self.layout_calls = Arc::clone(&view.layout_calls);
-        self.render_calls = Arc::clone(&view.render_calls);
-        Dirty::empty()
-    }
 
     fn measure(
         &self,
@@ -1229,25 +1239,22 @@ struct ThreeWindows<A: View, B: View, C: View>(Window<A>, Window<B>, Window<C>);
 struct ThreeWindowsWidget<A: View, B: View, C: View>(PhantomData<fn() -> (A, B, C)>);
 
 impl<A: View, B: View, C: View> View for ThreeWindows<A, B, C> {
+    type W = ThreeWindowsWidget<A, B, C>;
     type ChildData = ();
 
-    fn build(&self, _: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        ThreeWindowsWidget::<A, B, C>(PhantomData)
+    fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        let widget = widget.unwrap_or_else(|| Box::new(ThreeWindowsWidget::<A, B, C>(PhantomData)));
+        ctx.children(|ctx| {
+            ctx.child(&self.0);
+            ctx.child(&self.1);
+            ctx.child(&self.2);
+        });
+        (widget, Dirty::empty())
     }
 }
 
 impl<A: View, B: View, C: View> Widget for ThreeWindowsWidget<A, B, C> {
     type V = ThreeWindows<A, B, C>;
-
-    fn children<'a>(&'a self, view: &'a Self::V, ctx: &mut DeclContext<'a>) {
-        ctx.child(&view.0);
-        ctx.child(&view.1);
-        ctx.child(&view.2);
-    }
-
-    fn update(&mut self, _: &Self::V, _: &mut Context<'_>) -> Dirty {
-        Dirty::empty()
-    }
 
     fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
         Measured::default()
@@ -1381,6 +1388,16 @@ fn provide_selectively_invalidates_across_window_boundaries_and_respects_shadowi
     assert_eq!(redraws(), before);
 
     let caches_a = ui.tree().node_ref(find_by_key(ui.tree(), 10)).unwrap().caches();
+    assert!(caches_a.has_measure());
+    assert!(caches_a.has_layout());
+    assert!(caches_a.has_render());
+
+    // Crossing a window boundary only queues the change. A consumes it on redraw.
+    assert_eq!(
+        ui.poll_window(id_a, now).unwrap().dirty,
+        Dirty::LAYOUT | Dirty::RENDER
+    );
+    let caches_a = ui.tree().node_ref(find_by_key(ui.tree(), 10)).unwrap().caches();
     assert!(!caches_a.has_measure());
     assert!(!caches_a.has_layout());
     assert!(!caches_a.has_render());
@@ -1495,30 +1512,228 @@ fn provide_inside_overlay_invalidates_overlay_without_reopening_outer_layout() {
 }
 
 #[test]
+fn nested_window_input_keeps_its_own_presented_scope_through_local_providers() {
+    let events = HeadlessEventLoop::new();
+    let mut open = super::windows::headless_factory(&events);
+    let now = Instant::now();
+    let mut ui = WindowedUi::new();
+    let log = Arc::new(Mutex::new(ProbeLog::default()));
+    let view = |token| {
+        Window::new(Provide::new(
+            NonCloneToken(token),
+            Window::new(Provide::new(
+                OtherToken(3),
+                Overlay::new(FullProbeView::new(log.clone())),
+            ))
+            .with_key(2),
+        ))
+        .with_key(1)
+    };
+    ui.try_update(&view(1), now, &mut open).unwrap();
+    let outer = super::windows::native_id(&ui, find_by_key(ui.tree(), 1));
+    let inner = super::windows::native_id(&ui, find_by_key(ui.tree(), 2));
+    super::windows::present(&mut ui, outer, now);
+    super::windows::present(&mut ui, inner, now);
+    ui.declare(&view(2), now);
+    assert_eq!(ui.flush_windows(now, &mut open).0, [outer].into());
+    super::windows::present(&mut ui, outer, now);
+    assert_eq!(ui.flush_windows(now, &mut open).0, [inner].into());
+    for expected in [1, 2] {
+        log.lock().unwrap().stages.clear();
+        let _ = ui.input_window(inner, &mouse_event(5.0, 5.0), now);
+        assert!(
+            log.lock()
+                .unwrap()
+                .stages
+                .contains(&("input", Some(expected)))
+        );
+        if expected == 1 {
+            super::windows::present(&mut ui, inner, now);
+        }
+    }
+}
+
+#[test]
+fn nested_windows_consume_changed_types_without_waiting_for_parent_redraw() {
+    let events = HeadlessEventLoop::new();
+    let mut open = super::windows::headless_factory(&events);
+    let mut ui = WindowedUi::new();
+    let now = Instant::now();
+    let log = Arc::new(Mutex::new(ProbeLog::default()));
+    let view = |value| {
+        let inner = Window::new(FullProbeView::new(log.clone()).with_key(10)).with_key(2);
+        let shadowed = Window::new(FullProbeView::new(Arc::default())).with_key(4);
+        Provide::new(
+            NonCloneToken(value),
+            Window::new(ThreeWindows(
+                inner,
+                Window::new(Provide::new(NonCloneToken(99), shadowed)).with_key(3),
+                Window::new(FullProbeView::new(Arc::default())).with_key(5),
+            ))
+            .with_key(1),
+        )
+    };
+    ui.try_update(&view(1), now, &mut open).unwrap();
+    let id = |key| super::windows::native_id(&ui, find_by_key(ui.tree(), key));
+    let [outer, inner, middle, shadowed, sibling] = [1, 2, 3, 4, 5].map(id);
+    super::windows::present(&mut ui, inner, now);
+    super::windows::present(&mut ui, shadowed, now);
+
+    // The outer window never renders. The nested windows receive the notification
+    // directly, except for the one below a nearer provider of the same type.
+    ui.declare(&view(2), now);
+    ui.declare(&view(3), now);
+    assert_eq!(
+        ui.flush_windows(now, &mut open).0,
+        [outer, inner, middle, sibling].into()
+    );
+    let node = find_by_key(ui.tree(), 10);
+    assert!(ui.tree().node_ref(node).unwrap().caches().has_render());
+    super::windows::present(&mut ui, inner, now);
+    let log = log.lock().unwrap();
+    assert_eq!(log.render_calls, 2);
+    assert_eq!(log.stages.last(), Some(&("render", Some(3))));
+    assert!(!ui.has_pending_windows(now));
+}
+
+#[test]
+fn window_coalesces_changes_by_type_even_when_a_value_changes_back() {
+    let events = HeadlessEventLoop::new();
+    let mut open = super::windows::headless_factory(&events);
+    let mut ui = WindowedUi::new();
+    let now = Instant::now();
+    let log = Arc::new(Mutex::new(ProbeLog::default()));
+    let view = |value, other| {
+        let probe = FullProbeView::new(log.clone())
+            .reading(false, true, false)
+            .with_other_in_render();
+        Provide::new(
+            NonCloneToken(value),
+            Provide::new(OtherToken(other), Window::new(probe)),
+        )
+    };
+    ui.try_update(&view(1, 10), now, &mut open).unwrap();
+    let id = ui.window_ids()[0];
+    super::windows::present(&mut ui, id, now);
+
+    // Layout reads NonCloneToken and rendering reads OtherToken. The final
+    // NonCloneToken equals the presented value, but the change still counts.
+    ui.declare(&view(2, 10), now);
+    ui.declare(&view(2, 20), now);
+    ui.declare(&view(1, 20), now);
+    assert_eq!(ui.flush_windows(now, &mut open).0, [id].into());
+    super::windows::present(&mut ui, id, now);
+    super::windows::present(&mut ui, id, now);
+    let log = log.lock().unwrap();
+    assert_eq!((log.layout_calls, log.render_calls), (2, 2));
+}
+
+#[test]
+fn retained_windows_receive_inherited_changes_even_without_cache_reads() {
+    use crate::component::{Component, ComponentView, EventSender};
+
+    struct Retained(Arc<Mutex<ProbeLog>>);
+    impl Component for Retained {
+        type Props = Arc<Mutex<ProbeLog>>;
+        type Message = ();
+        fn new(log: &Self::Props) -> Self {
+            Self(log.clone())
+        }
+        fn update(&mut self, _: (), _: &mut Context, _: &EventSender<()>) {}
+        fn view(&mut self, _: &mut Context, _: EventSender<()>) -> impl View {
+            let probe = || FullProbeView::new(Arc::default());
+            ThreeWindows(
+                Window::new(Overlay::new(probe())).with_key(1),
+                Window::new(FullProbeView::new(self.0.clone()).reading(false, false, false))
+                    .with_key(2),
+                Window::new(Provide::new(NonCloneToken(99), probe())).with_key(3),
+            )
+        }
+    }
+    let events = HeadlessEventLoop::new();
+    let mut open = super::windows::headless_factory(&events);
+    let now = Instant::now();
+    let mut ui = WindowedUi::new();
+    let log = Arc::new(Mutex::new(ProbeLog::default()));
+    let root = |value| {
+        Provide::new(
+            NonCloneToken(value),
+            ComponentView::<Retained>::new(log.clone()),
+        )
+    };
+    ui.declare(&root(1), now);
+    let _ = ui.poll_root(now);
+    let (ready, error) = ui.flush_windows(now, &mut open);
+    assert!(error.is_none());
+    assert_eq!(ready.len(), 3);
+    for &id in &ready {
+        super::windows::present(&mut ui, id, now);
+    }
+    let input_only = super::windows::native_id(&ui, find_by_key(ui.tree(), 2));
+    ui.declare(&root(1), now);
+    let _ = ui.poll_root(now);
+    assert!(!ui.has_pending_windows(now));
+    ui.declare(&root(2), now);
+    let _ = ui.poll_root(now);
+    assert_eq!(ui.flush_windows(now, &mut open).0, ready);
+    assert!(!ui.has_pending_windows(now));
+
+    let _ = ui.input_window(input_only, &mouse_event(5.0, 5.0), now);
+    super::windows::present(&mut ui, input_only, now);
+    let _ = ui.input_window(input_only, &mouse_event(5.0, 5.0), now);
+    let log = log.lock().unwrap();
+    let inputs: Vec<_> = log
+        .stages
+        .iter()
+        .filter_map(|&(stage, value)| (stage == "input").then_some(value))
+        .collect();
+    assert_eq!(inputs, [Some(1), Some(2)]);
+    assert_eq!((log.layout_calls, log.render_calls), (1, 1));
+}
+
+#[test]
 fn app_root_provide_updates_window_descendants_end_to_end() {
     use gpu_utils::gpu::{Gpu, GpuDescriptor};
     use matcha_window::adapter::Adapter;
     use matcha_window::headless_interface::HeadlessEventLoopProxy;
-    use std::sync::atomic::AtomicI32;
 
     use crate::app::App;
-    use crate::app::model::{Model, ModelContext, ViewUpdateHandle};
+    use crate::component::{Component, ComponentView, EventSender};
 
-    struct ProvideModel {
-        token: Arc<AtomicI32>,
+    struct ProvideRootProps {
         log: Arc<Mutex<ProbeLog>>,
-        handle: Arc<Mutex<Option<ViewUpdateHandle>>>,
+        sender: Arc<Mutex<Option<EventSender<i32>>>>,
     }
 
-    impl Model for ProvideModel {
-        fn init(&mut self, ctx: &ModelContext<'_>) {
-            *self.handle.lock().unwrap() = Some(ctx.view_update_handle().clone());
+    struct ProvideRoot {
+        token: i32,
+        log: Arc<Mutex<ProbeLog>>,
+        sender: Arc<Mutex<Option<EventSender<i32>>>>,
+    }
+
+    impl Component for ProvideRoot {
+        type Props = ProvideRootProps;
+        type Message = i32;
+
+        fn new(props: &ProvideRootProps) -> Self {
+            Self {
+                token: 1,
+                log: Arc::clone(&props.log),
+                sender: Arc::clone(&props.sender),
+            }
         }
 
-        fn view(&mut self, _: &ModelContext<'_>) -> impl View {
-            let val = self.token.load(Ordering::Relaxed);
+        fn init(&mut self, _: &mut Context, events: &EventSender<i32>) {
+            *self.sender.lock().unwrap() = Some(events.clone());
+        }
+
+        fn update(&mut self, next: i32, _: &mut Context, _: &EventSender<i32>) {
+            self.token = next;
+        }
+
+        fn view(&mut self, _: &mut Context, _: EventSender<i32>) -> impl View {
             Provide::new(
-                NonCloneToken(val),
+                NonCloneToken(self.token),
                 Window::new(
                     FullProbeView::new(Arc::clone(&self.log))
                         .with_key(10)
@@ -1533,16 +1748,14 @@ fn app_root_provide_updates_window_descendants_end_to_end() {
         }
     }
 
-    let token = Arc::new(AtomicI32::new(1));
     let log = Arc::new(Mutex::new(ProbeLog::default()));
-    let handle = Arc::new(Mutex::new(None));
+    let sender = Arc::new(Mutex::new(None));
     let gpu = futures::executor::block_on(Gpu::new(GpuDescriptor::noop())).unwrap();
     let mut adapter = Adapter::new(App::new(
-        ProvideModel {
-            token: Arc::clone(&token),
+        ComponentView::<ProvideRoot>::new(ProvideRootProps {
             log: Arc::clone(&log),
-            handle: Arc::clone(&handle),
-        },
+            sender: Arc::clone(&sender),
+        }),
         gpu,
     ));
     let event_loop = HeadlessEventLoop::new();
@@ -1567,7 +1780,13 @@ fn app_root_provide_updates_window_descendants_end_to_end() {
 
     // Same token update -> cached layout & render stay valid!
     let before = redraws();
-    handle.lock().unwrap().as_ref().unwrap().request();
+    sender
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .try_emit(1)
+        .unwrap();
     for cmd in proxy.drain_commands() {
         adapter.ui_command(&event_loop, cmd);
     }
@@ -1577,16 +1796,65 @@ fn app_root_provide_updates_window_descendants_end_to_end() {
     assert_eq!(log.lock().unwrap().render_calls, 1);
 
     // Distinct token (1 -> 2) -> root Provide invalidates window caches and triggers redraw!
-    token.store(2, Ordering::Relaxed);
     log.lock().unwrap().stages.clear();
     let before = redraws();
-    handle.lock().unwrap().as_ref().unwrap().request();
+    sender
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .try_emit(2)
+        .unwrap();
     for cmd in proxy.drain_commands() {
         adapter.ui_command(&event_loop, cmd);
     }
     assert_eq!(redraws(), before + 1);
+    // The new root value is already live, but input still targets the old presentation.
+    let raw = |event| {
+        DeviceEvent::stateless(DeviceEventData::MouseInput {
+            dragging_from_primary: None,
+            dragging_from_secondary: None,
+            dragging_from_middle: None,
+            event: Some(event),
+        })
+    };
+    adapter.device_event(
+        &event_loop,
+        win_id,
+        raw(MouseInput::Moved { position: [5.0; 2] }),
+    );
+    adapter.device_event(
+        &event_loop,
+        win_id,
+        raw(MouseInput::ButtonInput {
+            button: PhysicalMouseButton::Left,
+            state: ElementState::Pressed(0),
+        }),
+    );
+    for stage in [
+        "input",
+        "preview_input",
+        "hit_test",
+        "cursor",
+        "ime",
+        "notify",
+    ] {
+        let log = log.lock().unwrap();
+        assert!(
+            log.stages.contains(&(stage, Some(1))),
+            "{stage}: {:?}",
+            log.stages
+        );
+        assert!(!log.stages.contains(&(stage, Some(2))));
+    }
     adapter.render(win_id);
     assert_eq!(log.lock().unwrap().layout_calls, 2);
+    adapter.device_event(
+        &event_loop,
+        win_id,
+        raw(MouseInput::Moved { position: [6.0; 2] }),
+    );
+    assert!(log.lock().unwrap().stages.contains(&("input", Some(2))));
     assert_eq!(log.lock().unwrap().render_calls, 2);
     assert!(
         log.lock()

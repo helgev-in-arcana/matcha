@@ -2,14 +2,14 @@
 
 use nalgebra::Matrix4;
 
+use super::{LayerRoot, WindowEnv, portal_roots};
 use crate::arena::Id as NodeId;
 use crate::context::Context;
-use crate::env::{EnvMask, FrameEnv, ReadRecorder};
+use crate::env::{EnvMask, ReadRecorder};
 use crate::metrics::{Bounds, Constraints, Measured, Position};
 use crate::provide::{InheritedScope, ProvidedValue};
 use crate::services::{PlatformState, SharedServices};
 use crate::tree::Tree;
-use crate::tree::node::UiNode;
 use crate::widget::MouseRay;
 
 /// Environment and inherited dependencies of child geometry consumed by one widget callback.
@@ -55,7 +55,7 @@ impl ChildGeometry {
         }
 
         let (measured, reads) = tree.with_body(id, |tree, body| {
-            Self::observe(ctx, body.provided_value(), |geometry, ctx| {
+            Self::observe(ctx, body.branch().provided_value(), |geometry, ctx| {
                 body.measure(constraints, tree, geometry, ctx)
             })
         });
@@ -89,39 +89,31 @@ impl ChildGeometry {
         }
         let placement = node.placement()?;
         let local_ray = placement.local_ray(ray)?;
-        let (hit, reads) =
-            ctx.observe_reads(|ctx| node.body().hit_test(placement.bounds(), local_ray, ctx));
+        let (hit, reads) = ctx.observe_reads(|ctx| {
+            node.body()
+                .widget()
+                .hit_test(placement.bounds(), local_ray, ctx)
+        });
         self.dependencies.merge_recorder(&reads);
         Some(hit)
     }
-}
-
-struct PortalLayout {
-    portal: NodeId,
-    anchor: Option<Position>,
-    inherited: InheritedScope,
 }
 
 pub(crate) fn layout_subtree(
     tree: &mut Tree,
     root: NodeId,
     bounds: Bounds,
-    env: FrameEnv,
+    env: &WindowEnv,
     platform: &PlatformState,
     services: &mut SharedServices,
 ) {
-    let root_inherited = InheritedScope::resolve_ancestors(tree, root);
-    let mut ctx = Context::new(env, Some(platform), services).with_inherited(root_inherited);
+    let mut ctx = env.context(platform, services);
     let root_position = Position {
         bounds,
         affine: Matrix4::identity(),
     };
-    let root_is_detached = tree.node_ref(root).is_some_and(UiNode::is_detached_layer);
-
-    // Pass 1: Lay out the Default tree (skipping detached layer portals).
-    if !root_is_detached {
-        layout_node(tree, root, root_position, &mut ctx, None);
-    }
+    // layout_node skips detached layers, including a portal at the root.
+    layout_node(tree, root, root_position, &mut ctx, None);
 
     // Pass 2: Lay out detached layer portals in declaration order with window bounds
     // and their logical parent's composed window-space anchor.
@@ -144,14 +136,13 @@ fn layout_detached_portals_under(
         &mut portals,
     );
     for entry in portals {
-        layout_portal_node(
-            tree,
-            entry.portal,
-            entry.anchor,
-            entry.inherited,
-            window_position,
-            ctx,
-        );
+        let mut portal_ctx = ctx
+            .reborrow()
+            .with_inherited(entry.inherited)
+            .with_anchor(entry.anchor);
+        layout_node(tree, entry.node, window_position, &mut portal_ctx, None);
+        // Nested portals start a new coordinate space, even directly under a portal.
+        layout_detached_portals_under(tree, entry.node, window_position, &mut portal_ctx);
     }
 }
 
@@ -161,7 +152,7 @@ fn collect_direct_portals(
     parent_world: Matrix4<f32>,
     parent_anchor: Option<Position>,
     inherited: &InheritedScope,
-    out: &mut Vec<PortalLayout>,
+    out: &mut Vec<LayerRoot>,
 ) {
     let Some(node) = tree.node_ref(id) else {
         return;
@@ -170,14 +161,10 @@ fn collect_direct_portals(
         return;
     }
     if node.is_detached_layer() {
-        out.push(PortalLayout {
-            portal: id,
-            anchor: parent_anchor,
-            inherited: inherited.clone(),
-        });
+        out.extend(portal_roots(node, parent_anchor, inherited));
         return;
     }
-    let children = node.body().child_ids();
+    let children = node.body().branch().child_ids();
     if children.len() == 0 {
         return;
     }
@@ -195,52 +182,6 @@ fn collect_direct_portals(
     };
     for child in children {
         collect_direct_portals(tree, child, world, self_anchor, &child_inherited, out);
-    }
-}
-
-fn layout_portal_node(
-    tree: &mut Tree,
-    portal_id: NodeId,
-    anchor: Option<Position>,
-    inherited: InheritedScope,
-    window_position: Position,
-    ctx: &mut Context,
-) {
-    let content_count = tree
-        .node_ref(portal_id)
-        .map_or(0, |node| node.body().child_count());
-    for index in 0..content_count {
-        let Some(content_id) = tree
-            .node_ref(portal_id)
-            .map(|node| node.body().child_id(index))
-        else {
-            break;
-        };
-        let (is_detached, is_participating) = tree
-            .node_ref(content_id)
-            .map_or((false, false), |node| {
-                (node.is_detached_layer(), node.is_participating())
-            });
-        if is_detached {
-            if is_participating {
-                layout_portal_node(
-                    tree,
-                    content_id,
-                    None,
-                    inherited.clone(),
-                    window_position,
-                    ctx,
-                );
-            }
-        } else {
-            let mut portal_ctx = ctx
-                .reborrow()
-                .with_anchor(anchor)
-                .with_inherited(inherited.clone());
-            layout_node(tree, content_id, window_position, &mut portal_ctx, None);
-            let mut nested_ctx = ctx.reborrow().with_inherited(inherited.clone());
-            layout_detached_portals_under(tree, content_id, window_position, &mut nested_ctx);
-        }
     }
 }
 
@@ -271,7 +212,7 @@ fn layout_node(
     }
 
     let (result, reads) = tree.with_body_mut(id, |tree, body| {
-        ChildGeometry::observe(ctx, body.provided_value(), |geometry, ctx| {
+        ChildGeometry::observe(ctx, body.branch().provided_value(), |geometry, ctx| {
             body.layout(position.bounds, tree, geometry, ctx)
         })
     });

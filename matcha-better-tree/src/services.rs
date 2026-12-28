@@ -10,16 +10,33 @@ use std::sync::{Arc, OnceLock};
 
 use matcha_window::clipboard::Clipboard;
 
+use crate::app::redraw::RedrawQueue;
+use crate::app::runtime::Runtime;
 use crate::pass::input::InputState;
+use crate::shared::{Shared, Weak};
 
 /// Clipboard and typed resources available to widgets through [Context](crate::context::Context).
 #[derive(Default)]
 pub struct SharedServices {
+    redraw: Option<Weak<RedrawQueue>>,
+    runtime: OnceLock<Shared<Runtime>>,
     clipboard: OnceLock<Clipboard>,
     resources: HashMap<TypeId, Arc<dyn Any + Send + Sync>>,
 }
 
 impl SharedServices {
+    pub(crate) fn set_redraw_queue(&mut self, queue: Option<Weak<RedrawQueue>>) {
+        self.redraw = queue;
+    }
+
+    pub(crate) fn redraw_queue(&self) -> Option<Weak<RedrawQueue>> {
+        self.redraw.clone()
+    }
+
+    pub(crate) fn runtime(&self) -> &Shared<Runtime> {
+        self.runtime.get_or_init(|| Shared::new(Runtime::new()))
+    }
+
     pub fn clipboard(&self) -> &Clipboard {
         self.clipboard.get_or_init(Clipboard::new)
     }

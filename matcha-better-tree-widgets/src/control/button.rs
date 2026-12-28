@@ -3,18 +3,18 @@
 //! `Button` supports labeled text buttons ([`Button::new`]) as well as arbitrary child
 //! content ([`Button::with_child`]) with semantic variants (`Primary`, `Secondary`, `Ghost`,
 //! `Danger`, `Link`), pointer hover/press states, keyboard `Enter`/`Space` activation, and a crisp
-//! `focus_visible` ring. Its retained `Widget` stays private behind [`View::build`].
+//! `focus_visible` ring.
 
 use std::fmt;
 use std::marker::PhantomData;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use matcha_better_tree::context::{BuildContext, Context};
+use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
-use matcha_better_tree::tree::reconcile::DeclContext;
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, HitPolicy, InputEffect,
-    LayoutEffect, MeasureChildren, MouseRay, PollEffect, PollInfo, View, Widget, WidgetEvent,
+    LayoutEffect, MeasureChildren, MouseRay, PollEffect, TreeContext, View, Widget, WidgetEvent,
+    WidgetPhase,
 };
 use nalgebra::{Matrix4, Vector3};
 
@@ -22,10 +22,11 @@ use crate::function::SharedCallback;
 use crate::metrics::{EdgeInsets, sanitize_bounds, sanitize_non_negative};
 use crate::model::text::TextContent;
 use crate::model::{
-    Color, CornerRadius, FontWeight, PaintSink, ShapeStyle, Text, TextAlign, TextEngine,
+    Color, CornerRadius, FontWeight, PaintSink, ShapeStyle, Text, TextAlign,
     TextVisual, TextWrap, Visual,
 };
 
+use super::style::LabelFontVersion;
 use super::style::{
     ControlPalette, FOCUS_RING_WIDTH, PressableState, control_text_style, paint_visual_at,
     resolve_axis_fit,
@@ -398,6 +399,7 @@ impl<V: View + fmt::Debug> fmt::Debug for Button<V> {
 }
 
 impl<V: View> View for Button<V> {
+    type W = ButtonWidget<V>;
     type ChildData = ();
 
     fn label(&self) -> Option<&str> {
@@ -408,14 +410,39 @@ impl<V: View> View for Button<V> {
         self.key
     }
 
-    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
+    fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
         let props = self.props();
-        ButtonWidget::<V> {
-            appearance: props.appearance,
-            pressable: PressableState::new(props.disabled),
-            on_click: self.on_click.clone(),
-            _marker: PhantomData,
-        }
+        let (widget, dirty) = if let Some(mut widget) = widget {
+            let layout_changed =
+                widget.appearance.resolve().padding != props.appearance.resolve().padding;
+            let render_changed = widget.appearance != props.appearance;
+            widget.appearance = props.appearance;
+            widget.on_click = self.on_click.clone();
+
+            let mut dirty = widget.pressable.set_disabled(props.disabled);
+            if layout_changed {
+                dirty |= Dirty::LAYOUT;
+            }
+            if render_changed {
+                dirty |= Dirty::RENDER;
+            }
+            (widget, dirty)
+        } else {
+            (
+                Box::new(ButtonWidget::<V> {
+                    appearance: props.appearance,
+                    pressable: PressableState::new(props.disabled),
+                    on_click: self.on_click.clone(),
+                    _marker: PhantomData,
+                }),
+                Dirty::empty(),
+            )
+        };
+        ctx.children(|children| match &self.content {
+            ButtonContent::Label(label) => children.child(label),
+            ButtonContent::Custom(child, _) => children.child(child),
+        });
+        (widget, dirty)
     }
 }
 
@@ -426,17 +453,41 @@ struct ThemedButtonLabel {
 }
 
 impl View for ThemedButtonLabel {
+    type W = ThemedButtonLabelWidget;
     type ChildData = ();
 
-    fn build(&self, ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        let initial_version = ctx
-            .context()
-            .resource::<TextEngine>()
-            .map(|engine| engine.version());
-        ThemedButtonLabelWidget {
-            text: self.text.clone(),
-            props: self.props.clone(),
-            font_version: Mutex::new(initial_version),
+    fn apply(
+        &self,
+        widget: Option<Box<Self::W>>,
+        mut ctx: TreeContext<'_>,
+    ) -> (Box<Self::W>, Dirty) {
+        if let Some(mut widget) = widget {
+            let font_changed = widget.font_version.changed(&ctx.context());
+            let text_changed = widget.text != self.text;
+            let visual_changed = widget.props != self.props;
+            widget.text.clone_from(&self.text);
+            if visual_changed {
+                widget.props.clone_from(&self.props);
+            }
+
+            let dirty = if font_changed || text_changed {
+                Dirty::LAYOUT | Dirty::RENDER
+            } else if visual_changed {
+                Dirty::RENDER
+            } else {
+                Dirty::empty()
+            };
+            (widget, dirty)
+        } else {
+            let font_version = LabelFontVersion::new(&ctx.context());
+            (
+                Box::new(ThemedButtonLabelWidget {
+                    text: self.text.clone(),
+                    props: self.props.clone(),
+                    font_version,
+                }),
+                Dirty::empty(),
+            )
         }
     }
 }
@@ -444,71 +495,14 @@ impl View for ThemedButtonLabel {
 struct ThemedButtonLabelWidget {
     text: String,
     props: ButtonProps,
-    font_version: Mutex<Option<(u64, u64)>>,
-}
-
-impl ThemedButtonLabelWidget {
-    fn check_font_generation(&self, ctx: &Context<'_>) -> bool {
-        let Some(engine) = ctx.resource::<TextEngine>() else {
-            return false;
-        };
-        let current = engine.version();
-        let mut version = self
-            .font_version
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if *version != Some(current) {
-            let had_prev = version.is_some();
-            *version = Some(current);
-            had_prev
-        } else {
-            false
-        }
-    }
+    font_version: LabelFontVersion,
 }
 
 impl Widget for ThemedButtonLabelWidget {
     type V = ThemedButtonLabel;
 
-    fn update(&mut self, view: &Self::V, ctx: &mut Context<'_>) -> Dirty {
-        let font_changed = self.check_font_generation(ctx);
-        let text_changed = self.text != view.text;
-        let visual_changed = self.props != view.props;
-        self.text.clone_from(&view.text);
-        if visual_changed {
-            self.props.clone_from(&view.props);
-        }
-
-        if font_changed || text_changed {
-            Dirty::LAYOUT | Dirty::RENDER
-        } else if visual_changed {
-            Dirty::RENDER
-        } else {
-            Dirty::empty()
-        }
-    }
-
-    fn poll(&mut self, info: PollInfo, ctx: &mut Context<'_>) -> PollEffect {
-        let font_changed = self.check_font_generation(ctx);
-        match info.phase.default_effect() {
-            PollEffect::Keep { dirty, next_poll } => PollEffect::Keep {
-                dirty: if font_changed {
-                    dirty | Dirty::LAYOUT | Dirty::RENDER
-                } else {
-                    dirty
-                },
-                next_poll,
-            },
-            PollEffect::Enter { dirty, next_poll } => PollEffect::Enter {
-                dirty: if font_changed {
-                    dirty | Dirty::LAYOUT | Dirty::RENDER
-                } else {
-                    dirty
-                },
-                next_poll,
-            },
-            PollEffect::FinishExit => PollEffect::FinishExit,
-        }
+    fn poll(&mut self, phase: WidgetPhase, mut pass: TreeContext<'_>) -> PollEffect {
+        self.font_version.poll(phase, &pass.context())
     }
 
     fn hit_policy(&self) -> HitPolicy {
@@ -524,16 +518,7 @@ impl Widget for ThemedButtonLabelWidget {
         if self.text.is_empty() {
             return Measured::exact(Bounds::xy(0.0, 0.0));
         }
-        let engine = ctx.get_or_init_resource(TextEngine::new);
-        {
-            let mut version = self
-                .font_version
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if version.is_none() {
-                *version = Some(engine.version());
-            }
-        }
+        let engine = self.font_version.for_measure(ctx);
         let style = control_text_style(Color::WHITE).font_weight(FontWeight::MEDIUM);
         let content = TextContent::Plain(self.text.clone());
         let mut shaped = engine.shape_content(&content, &style, TextWrap::NoWrap);
@@ -563,7 +548,7 @@ impl Widget for ThemedButtonLabelWidget {
     }
 }
 
-struct ButtonWidget<V: View> {
+pub struct ButtonWidget<V: View> {
     appearance: ButtonAppearance,
     pressable: PressableState,
     on_click: Option<SharedCallback<()>>,
@@ -608,36 +593,7 @@ impl<V: View> ButtonWidget<V> {
 impl<V: View> Widget for ButtonWidget<V> {
     type V = Button<V>;
 
-    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-        match &view.content {
-            ButtonContent::Label(label) => children.child(label),
-            ButtonContent::Custom(child, _) => children.child(child),
-        }
-    }
-
-    fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-        let props = view.props();
-        let layout_changed = self.appearance.resolve().padding != props.appearance.resolve().padding;
-        let render_changed = self.appearance != props.appearance;
-        self.appearance = props.appearance;
-        self.on_click = view.on_click.clone();
-
-        let mut dirty = self.pressable.set_disabled(props.disabled);
-        if layout_changed {
-            dirty |= Dirty::LAYOUT;
-        }
-        if render_changed {
-            dirty |= Dirty::RENDER;
-        }
-        dirty
-    }
-
-    fn input(
-        &mut self,
-        bounds: Bounds,
-        event: &DeviceEvent,
-        ctx: &mut Context<'_>,
-    ) -> InputEffect {
+    fn input(&mut self, bounds: Bounds, event: &DeviceEvent, ctx: &mut Context<'_>) -> InputEffect {
         let shape = ShapeStyle::rounded_corners(self.appearance.resolve().radius);
         let on_click = &self.on_click;
         self.pressable.handle_input(

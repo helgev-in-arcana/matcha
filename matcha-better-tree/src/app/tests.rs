@@ -6,14 +6,14 @@ use matcha_window::event::device_event::{DeviceEvent, DeviceEventData, MouseInpu
 use matcha_window::event::window_event::WindowEvent;
 use matcha_window::headless_interface::{HeadlessEventLoop, HeadlessEventLoopProxy};
 
-use super::App;
-use super::model::{Model, ModelContext, ViewUpdateHandle};
-use crate::context::{BuildContext, Context};
+use super::{App, RedrawHandle};
+use crate::component::{Component, ComponentView, EventSender};
+use crate::context::Context;
 use crate::metrics::{Bounds, Constraints};
 use crate::tests::WindowList;
-use crate::tree::reconcile::DeclContext;
 use crate::widget::{
-    Children, Dirty, Draw, HitPolicy, InputEffect, LayoutEffect, MeasureChildren, View, Widget,
+    AppLifecycle, Children, Dirty, Draw, HitPolicy, InputEffect, LayoutEffect, MeasureChildren,
+    TreeContext, View, Widget,
 };
 use crate::window::Window;
 use crate::window::config::{Apply, WindowConfig};
@@ -47,28 +47,34 @@ struct Button {
 }
 
 impl View for Button {
+    type W = Self;
     type ChildData = ();
 
-    fn build(&self, ctx: &mut BuildContext) -> impl Widget<V = Self> {
-        ctx.context()
-            .insert_resource(self.observed.clone())
-            .send(Observed::Built(self.value))
-            .unwrap();
-        self.clone()
+    fn apply(
+        &self,
+        widget: Option<Box<Self::W>>,
+        mut ctx: TreeContext<'_>,
+    ) -> (Box<Self::W>, Dirty) {
+        if let Some(mut widget) = widget {
+            let cx = &mut ctx.context();
+            (*widget).clone_from(self);
+            cx.resource::<mpsc::Sender<Observed>>()
+                .expect("app preserves resources across passes")
+                .send(Observed::Updated(widget.value))
+                .unwrap();
+            (widget, Dirty::RENDER)
+        } else {
+            ctx.context()
+                .insert_resource(self.observed.clone())
+                .send(Observed::Built(self.value))
+                .unwrap();
+            (Box::new(self.clone()), Dirty::empty())
+        }
     }
 }
 
 impl Widget for Button {
     type V = Self;
-
-    fn update(&mut self, view: &Self, ctx: &mut Context) -> Dirty {
-        self.clone_from(view);
-        ctx.resource::<mpsc::Sender<Observed>>()
-            .expect("app preserves resources across passes")
-            .send(Observed::Updated(self.value))
-            .unwrap();
-        Dirty::RENDER
-    }
 
     fn hit_policy(&self) -> HitPolicy {
         HitPolicy::OPAQUE
@@ -103,57 +109,59 @@ enum Action {
     Close,
 }
 
+struct CounterProps {
+    observed: mpsc::Sender<Observed>,
+}
+
 struct Counter {
     value: usize,
     open: bool,
-    sender: mpsc::Sender<Action>,
-    pending: Mutex<mpsc::Receiver<Action>>,
     observed: mpsc::Sender<Observed>,
 }
 
 impl Counter {
-    fn new() -> (Self, mpsc::Receiver<Observed>) {
-        let (sender, pending) = mpsc::channel();
+    fn view_and_events() -> (ComponentView<Self>, mpsc::Receiver<Observed>) {
         let (observed, events) = mpsc::channel();
-        (
-            Self {
-                value: 0,
-                open: true,
-                sender,
-                pending: Mutex::new(pending),
-                observed,
-            },
-            events,
-        )
+        (ComponentView::new(CounterProps { observed }), events)
     }
 }
 
 #[test]
 fn app_validates_the_supplied_renderer_config() {
-    let (model, _events) = Counter::new();
+    let (view, _events) = Counter::view_and_events();
     let config = super::PlainRendererConfig { sample_count: 3 };
-    assert!(App::with_renderer_config(model, noop_gpu(), config).is_err());
+    assert!(App::with_renderer_config(view, noop_gpu(), config).is_err());
 }
 
-impl Model for Counter {
-    fn view(&mut self, ctx: &ModelContext<'_>) -> impl View {
-        for action in self.pending.get_mut().unwrap().try_iter() {
-            match action {
-                Action::Increment => self.value += 1,
-                Action::Close => self.open = false,
-            }
+impl Component for Counter {
+    type Props = CounterProps;
+    type Message = Action;
+
+    fn new(props: &CounterProps) -> Self {
+        Self {
+            value: 0,
+            open: true,
+            observed: props.observed.clone(),
         }
+    }
+
+    fn update(&mut self, action: Action, _: &mut Context, _: &EventSender<Action>) {
+        match action {
+            Action::Increment => self.value += 1,
+            Action::Close => self.open = false,
+        }
+    }
+
+    fn view(&mut self, _: &mut Context, events: EventSender<Action>) -> impl View {
         self.observed.send(Observed::Evaluated(self.value)).unwrap();
         if !self.open {
             return WindowList(Vec::new());
         }
-        let sender = self.sender.clone();
-        let button_update = ctx.view_update_handle().clone();
+        let inc_events = events.clone();
         let window = Window::new(Button {
             value: self.value,
             on_input: Arc::new(move || {
-                sender.send(Action::Increment).unwrap();
-                button_update.request();
+                inc_events.try_emit(Action::Increment).unwrap();
             }),
             observed: self.observed.clone(),
         })
@@ -161,55 +169,97 @@ impl Model for Counter {
             inner_size: Some(Apply::Init([64, 64].into())),
             ..WindowConfig::default()
         });
-        let sender = self.sender.clone();
-        let view_update_handle = ctx.view_update_handle().clone();
         let observed = self.observed.clone();
         WindowList(vec![window.on_close_requested(move || {
             observed.send(Observed::CloseRequested).unwrap();
-            sender.send(Action::Close).unwrap();
-            view_update_handle.request();
+            let _ = events.try_emit(Action::Close);
         })])
     }
 }
 
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 #[tokio::test]
-async fn root_lifecycle_uses_the_model_runtime_and_defers_view_until_surfaces_are_allowed() {
+async fn lifecycle_uses_app_runtime_mounts_in_init_and_reaches_window_widgets() {
     use tokio::runtime::{Handle, Id};
 
-    struct Probe(mpsc::Sender<(&'static str, Id)>);
+    #[derive(Clone)]
+    struct ChildProbe(mpsc::Sender<(&'static str, Id)>);
 
-    impl Probe {
-        fn record(&self, event: &'static str) {
-            self.0.send((event, Handle::current().id())).unwrap();
-        }
+    impl View for ChildProbe {
+        type W = Self;
+        type ChildData = ();
 
-        fn notify(&self, event: &'static str, ctx: &ModelContext<'_>) {
-            self.record(event);
-            ctx.view_update_handle().request();
+        fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+            (widget.unwrap_or_else(|| Box::new(self.clone())), Dirty::empty())
         }
     }
 
-    impl Model for Probe {
-        fn init(&mut self, ctx: &ModelContext<'_>) {
-            self.notify("init", ctx);
+    impl Widget for ChildProbe {
+        type V = Self;
+
+        fn lifecycle(&mut self, event: AppLifecycle, _: &mut Context) {
+            let tag = match event {
+                AppLifecycle::Resumed => "child:resumed",
+                AppLifecycle::Suspended => "child:suspended",
+                AppLifecycle::Exiting => "child:exiting",
+            };
+            self.0.send((tag, Handle::current().id())).unwrap();
         }
 
-        fn resumed(&mut self, ctx: &ModelContext<'_>) {
-            self.notify("resumed", ctx);
+        fn measure(
+            &self,
+            _: Constraints,
+            _: MeasureChildren<'_>,
+            _: &mut Context,
+        ) -> crate::metrics::Measured {
+            crate::metrics::Measured::default()
+        }
+        fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutEffect {
+            LayoutEffect::Unchanged
+        }
+        fn render(&self, _: Bounds, _: &mut Context) -> Draw {
+            Draw::default()
+        }
+    }
+
+    struct RootProbe {
+        tx: mpsc::Sender<(&'static str, Id)>,
+    }
+
+    impl RootProbe {
+        fn record(&self, event: &'static str) {
+            self.tx.send((event, Handle::current().id())).unwrap();
+        }
+    }
+
+    impl Component for RootProbe {
+        type Props = mpsc::Sender<(&'static str, Id)>;
+        type Message = ();
+
+        fn new(props: &Self::Props) -> Self {
+            Self { tx: props.clone() }
         }
 
-        fn suspended(&mut self, ctx: &ModelContext<'_>) {
-            self.notify("suspended", ctx);
+        fn init(&mut self, ctx: &mut Context, _: &EventSender<()>) {
+            self.record("root:init");
+            ctx.request_redraw();
         }
 
-        fn exiting(&mut self, ctx: &ModelContext<'_>) {
-            self.notify("exiting", ctx);
+        fn lifecycle(&mut self, event: AppLifecycle, ctx: &mut Context, _: &EventSender<()>) {
+            let tag = match event {
+                AppLifecycle::Resumed => "root:resumed",
+                AppLifecycle::Suspended => "root:suspended",
+                AppLifecycle::Exiting => "root:exiting",
+            };
+            self.record(tag);
+            ctx.request_redraw();
         }
 
-        fn view(&mut self, _: &ModelContext<'_>) -> impl View {
-            self.record("view");
-            WindowList::<Button>(Vec::new())
+        fn update(&mut self, (): (), _: &mut Context, _: &EventSender<()>) {}
+
+        fn view(&mut self, _: &mut Context, _: EventSender<()>) -> impl View {
+            self.record("root:view");
+            Window::new(ChildProbe(self.tx.clone()))
         }
     }
 
@@ -217,55 +267,68 @@ async fn root_lifecycle_uses_the_model_runtime_and_defers_view_until_surfaces_ar
     let (events, observed) = mpsc::channel();
     let event_loop = HeadlessEventLoop::new();
     let proxy = HeadlessEventLoopProxy::new();
-    let mut adapter = Adapter::new(App::new(Probe(events), noop_gpu()));
+    let mut adapter = Adapter::new(App::new(ComponentView::<RootProbe>::new(events), noop_gpu()));
     adapter.init(Box::new(proxy.clone()), &event_loop);
     let (first, app) = observed.try_recv().unwrap();
-    assert_eq!(first, "init");
+    assert_eq!(first, "root:init");
     assert_ne!(app, outer);
     assert_eq!(Handle::current().id(), outer);
     assert_eq!(proxy.drain_commands(), [()]);
+    assert!(event_loop.created_window_ids().is_empty());
 
     let expect = |event| {
         assert_eq!(observed.try_recv().unwrap(), (event, app));
-        assert!(observed.try_recv().is_err());
         assert_eq!(Handle::current().id(), outer);
     };
     adapter.resumed(&event_loop);
-    expect("resumed");
+    expect("root:resumed");
+    assert!(observed.try_recv().is_err());
     assert!(proxy.drain_commands().is_empty());
+
     adapter.create_surface(&event_loop);
-    expect("view");
+    expect("root:view");
+    assert!(observed.try_recv().is_err());
+    let [window]: [_; 1] = event_loop.created_window_ids().try_into().unwrap();
+    adapter.render(window);
 
     adapter.destroy_surface(&event_loop);
     adapter.suspended(&event_loop);
-    expect("suspended");
+    expect("root:suspended");
+    expect("child:suspended");
+    assert!(observed.try_recv().is_err());
     assert_eq!(proxy.drain_commands(), [()]);
     adapter.ui_command(&event_loop, ());
     assert!(observed.try_recv().is_err());
+
     adapter.resumed(&event_loop);
-    expect("resumed");
+    expect("root:resumed");
+    expect("child:resumed");
+    assert!(observed.try_recv().is_err());
     assert!(proxy.drain_commands().is_empty());
+
     adapter.create_surface(&event_loop);
-    expect("view");
+    assert!(observed.try_recv().is_err());
 
     adapter.exiting(&event_loop);
-    expect("exiting");
+    expect("root:exiting");
+    expect("child:exiting");
+    assert!(observed.try_recv().is_err());
     assert!(proxy.drain_commands().is_empty());
 }
 
 #[test]
-fn close_requests_reach_the_model_until_it_removes_the_window() {
-    let (model, observed) = Counter::new();
+fn close_requests_reach_the_component_until_it_removes_the_window() {
+    let (view, observed) = Counter::view_and_events();
     let event_loop = HeadlessEventLoop::new();
     let proxy = HeadlessEventLoopProxy::new();
-    let mut adapter = Adapter::new(App::new(model, noop_gpu()));
+    let mut adapter = Adapter::new(App::new(view, noop_gpu()));
     adapter.init(Box::new(proxy.clone()), &event_loop);
     adapter.resumed(&event_loop);
     adapter.create_surface(&event_loop);
     let [window]: [_; 1] = event_loop.created_window_ids().try_into().unwrap();
     assert_eq!(
         observed.try_iter().collect::<Vec<_>>(),
-        [Observed::Evaluated(0), Observed::Built(0)]
+        [Observed::Evaluated(0)]
     );
     for _ in 0..2 {
         adapter.window_event(&event_loop, window, WindowEvent::CloseRequested);
@@ -289,10 +352,10 @@ fn close_requests_reach_the_model_until_it_removes_the_window() {
 
 #[test]
 fn widget_input_batches_messages_and_updates_the_mounted_widget() {
-    let (counter, observed) = Counter::new();
+    let (view, observed) = Counter::view_and_events();
     let event_loop = HeadlessEventLoop::new();
     let proxy = HeadlessEventLoopProxy::new();
-    let mut adapter = Adapter::new(App::new(counter, noop_gpu()));
+    let mut adapter = Adapter::new(App::new(view, noop_gpu()));
     adapter.init(Box::new(proxy.clone()), &event_loop);
     assert_eq!(observed.try_iter().count(), 0);
     assert!(proxy.drain_commands().is_empty());
@@ -302,13 +365,13 @@ fn widget_input_batches_messages_and_updates_the_mounted_widget() {
     adapter.create_surface(&event_loop);
     assert_eq!(
         observed.try_iter().collect::<Vec<_>>(),
-        [Observed::Evaluated(0), Observed::Built(0)]
+        [Observed::Evaluated(0)]
     );
     let [window]: [_; 1] = event_loop.created_window_ids().try_into().unwrap();
     adapter.render(window);
     assert_eq!(
         observed.try_iter().collect::<Vec<_>>(),
-        [Observed::Rendered(0)]
+        [Observed::Built(0), Observed::Rendered(0)]
     );
     for x in [1.0, 2.0, 3.0] {
         let event = DeviceEvent::stateless(DeviceEventData::MouseInput {
@@ -324,12 +387,12 @@ fn widget_input_batches_messages_and_updates_the_mounted_widget() {
     adapter.ui_command(&event_loop, ());
     assert_eq!(
         observed.try_iter().collect::<Vec<_>>(),
-        [Observed::Evaluated(3), Observed::Updated(3)]
+        [Observed::Evaluated(3)]
     );
     adapter.render(window);
     assert_eq!(
         observed.try_iter().collect::<Vec<_>>(),
-        [Observed::Rendered(3)]
+        [Observed::Updated(3), Observed::Rendered(3)]
     );
     assert!(proxy.drain_commands().is_empty());
     adapter.ui_command(&event_loop, ());
@@ -340,17 +403,17 @@ fn widget_input_batches_messages_and_updates_the_mounted_widget() {
     adapter.create_surface(&event_loop);
     adapter.create_surface(&event_loop);
     assert_eq!(event_loop.created_window_ids(), [window]);
-    assert_eq!(
-        observed.try_iter().collect::<Vec<_>>(),
-        [Observed::Evaluated(3), Observed::Updated(3)]
-    );
+    // No new messages arrived while suspended, so the retained Component does not re-evaluate.
+    assert_eq!(observed.try_iter().count(), 0);
+    adapter.render(window);
+    assert_eq!(observed.try_iter().count(), 0);
 }
 
 #[test]
 fn surface_creation_and_resume_request_one_redraw_per_window() {
-    let (counter, _observed) = Counter::new();
+    let (view, _observed) = Counter::view_and_events();
     let event_loop = HeadlessEventLoop::new();
-    let mut adapter = Adapter::new(App::new(counter, noop_gpu()));
+    let mut adapter = Adapter::new(App::new(view, noop_gpu()));
     adapter.init(Box::new(HeadlessEventLoopProxy::new()), &event_loop);
     adapter.create_surface(&event_loop);
     let id = event_loop.created_window_ids()[0];
@@ -368,10 +431,10 @@ fn surface_creation_and_resume_request_one_redraw_per_window() {
 
 #[test]
 fn a_recreated_native_window_has_a_fresh_input_route_and_viewport() {
-    let (counter, _observed) = Counter::new();
+    let (view, _observed) = Counter::view_and_events();
     let event_loop = HeadlessEventLoop::new();
     let proxy = HeadlessEventLoopProxy::new();
-    let mut adapter = Adapter::new(App::new(counter, noop_gpu()));
+    let mut adapter = Adapter::new(App::new(view, noop_gpu()));
     adapter.init(Box::new(proxy.clone()), &event_loop);
     adapter.create_surface(&event_loop);
     let old = event_loop.created_window_ids()[0];
@@ -412,42 +475,70 @@ fn a_recreated_native_window_has_a_fresh_input_route_and_viewport() {
     });
     adapter.device_event(&event_loop, old, mouse.clone());
     assert!(proxy.drain_commands().is_empty());
+    adapter.device_event(&event_loop, new, mouse.clone());
+    assert!(
+        proxy.drain_commands().is_empty(),
+        "no input before the first frame"
+    );
+    adapter.render(new);
     adapter.device_event(&event_loop, new, mouse);
     assert_eq!(proxy.drain_commands(), [()]);
 }
 
 #[test]
 fn requests_during_view_are_delivered_on_the_next_dispatch() {
-    struct RequestTwice {
-        counter: Counter,
-        requests_left: usize,
-        first_handle: Option<mpsc::Sender<ViewUpdateHandle>>,
+    struct RequestTwiceProps {
+        observed: mpsc::Sender<Observed>,
+        sender: mpsc::Sender<(EventSender<()>, RedrawHandle)>,
     }
 
-    impl Model for RequestTwice {
-        fn view(&mut self, ctx: &ModelContext<'_>) -> impl View {
-            if let Some(sender) = self.first_handle.take() {
-                sender.send(ctx.view_update_handle().clone()).expect("send handle");
+    struct RequestTwice {
+        observed: mpsc::Sender<Observed>,
+        requests_left: usize,
+        sender: mpsc::Sender<(EventSender<()>, RedrawHandle)>,
+    }
+
+    impl Component for RequestTwice {
+        type Props = RequestTwiceProps;
+        type Message = ();
+
+        fn new(props: &RequestTwiceProps) -> Self {
+            Self {
+                observed: props.observed.clone(),
+                requests_left: 2,
+                sender: props.sender.clone(),
             }
+        }
+
+        fn init(&mut self, ctx: &mut Context, events: &EventSender<()>) {
+            self.sender
+                .send((events.clone(), ctx.redraw_handle()))
+                .expect("send handles");
+        }
+
+        fn update(&mut self, (): (), _: &mut Context, _: &EventSender<()>) {}
+
+        fn view(&mut self, _: &mut Context, events: EventSender<()>) -> impl View {
+            self.observed.send(Observed::Evaluated(0)).unwrap();
             if self.requests_left > 0 {
                 self.requests_left -= 1;
-                ctx.view_update_handle().request();
+                events.try_emit(()).unwrap();
             }
-            self.counter.view(ctx)
+            Window::new(WindowList::<Button>(Vec::new()))
         }
     }
 
-    let (counter, observed) = Counter::new();
-    let (sender, handle) = mpsc::channel();
-    let model = RequestTwice {
-        counter,
-        requests_left: 2,
-        first_handle: Some(sender),
-    };
+    let (observed_tx, observed) = mpsc::channel();
+    let (sender, handle_rx) = mpsc::channel();
+    let view = ComponentView::<RequestTwice>::new(RequestTwiceProps {
+        observed: observed_tx,
+        sender,
+    });
     let event_loop = HeadlessEventLoop::new();
     let proxy = HeadlessEventLoopProxy::new();
-    let mut adapter = Adapter::new(App::new(model, noop_gpu()));
+    let mut adapter = Adapter::new(App::new(view, noop_gpu()));
     adapter.init(Box::new(proxy.clone()), &event_loop);
+    let (events, handle) = handle_rx.try_recv().expect("init supplied handles");
     adapter.create_surface(&event_loop);
     for _ in 0..2 {
         assert_eq!(proxy.drain_commands(), [()]);
@@ -456,9 +547,8 @@ fn requests_during_view_are_delivered_on_the_next_dispatch() {
     assert!(proxy.drain_commands().is_empty());
     adapter.destroy_surface(&event_loop);
     adapter.suspended(&event_loop);
-    let handle = handle.try_recv().expect("initial view supplied the handle");
     for _ in 0..3 {
-        handle.request();
+        events.try_emit(()).unwrap();
     }
     assert_eq!(proxy.drain_commands(), [()]);
     adapter.ui_command(&event_loop, ());
@@ -473,7 +563,7 @@ fn requests_during_view_are_delivered_on_the_next_dispatch() {
     adapter.create_surface(&event_loop);
     assert_eq!(
         observed.try_iter().collect::<Vec<_>>(),
-        [Observed::Evaluated(0), Observed::Updated(0)]
+        [Observed::Evaluated(0)]
     );
     assert_eq!(event_loop.created_window_ids().len(), 1);
     assert!(proxy.drain_commands().is_empty());
@@ -483,4 +573,22 @@ fn requests_during_view_are_delivered_on_the_next_dispatch() {
     drop(adapter);
     handle.request();
     assert!(proxy.drain_commands().is_empty());
+}
+
+#[test]
+fn window_factory_runs_only_on_the_first_draw_of_each_declaration() {
+    let (sent, received) = mpsc::channel();
+    let view = Window::new_with(move || {
+        sent.send(()).unwrap();
+        crate::tests::WindowList::<Button>(Vec::new())
+    });
+    let mut adapter = Adapter::new(App::new(view, noop_gpu()));
+    let event_loop = HeadlessEventLoop::new();
+    adapter.init(Box::new(HeadlessEventLoopProxy::new()), &event_loop);
+    adapter.create_surface(&event_loop);
+    let id = event_loop.created_window_ids()[0];
+    assert!(received.try_recv().is_err());
+    adapter.render(id);
+    adapter.render(id);
+    assert_eq!(received.try_iter().count(), 1);
 }

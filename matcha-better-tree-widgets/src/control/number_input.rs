@@ -12,13 +12,12 @@ use std::fmt;
 use std::ops::RangeInclusive;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use matcha_better_tree::context::{BuildContext, Context};
+use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
-use matcha_better_tree::tree::reconcile::DeclContext;
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, HitPolicy, InputEffect,
-    LayoutEffect, MeasureChildren, MouseRay, PointerCapture, Propagation, View, Widget,
-    WidgetEvent,
+    LayoutEffect, MeasureChildren, MouseRay, PointerCapture, Propagation, TreeContext, View,
+    Widget, WidgetEvent,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -402,6 +401,7 @@ impl NumberInput {
 }
 
 impl View for NumberInput {
+    type W = NumberInputWidget;
     type ChildData = ();
 
     fn label(&self) -> Option<&str> {
@@ -412,36 +412,17 @@ impl View for NumberInput {
         self.key
     }
 
-    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        let initial_text = format_number(self.value, self.precision);
-        let text_state = TextState::with_text(initial_text);
-        let bridge = Arc::new(Mutex::new(NumberBridge {
-            text_state: text_state.clone(),
-            value: self.value,
-            min: self.min,
-            max: self.max,
-            step: self.step,
-            precision: self.precision,
-            disabled: self.disabled,
-            read_only: self.read_only,
-            editing: false,
-            on_change: self.on_change.clone(),
-            on_commit: self.on_commit.clone(),
-        }));
-
-        NumberInputWidget {
-            bridge,
-            text_state,
-            appearance: self.appearance.clone(),
-            scrubbable: self.scrubbable,
-            invalid: self.invalid,
-            disabled: self.disabled,
-            read_only: self.read_only,
-            hovered: false,
-            focused: false,
-            hovered_region: None,
-            interaction: PointerInteraction::Idle,
-        }
+    fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        let (widget, dirty) = match widget {
+            None => (Box::new(NumberInputWidget::new(self)), Dirty::empty()),
+            Some(mut w) => {
+                let dirty = w.update_from(self);
+                (w, dirty)
+            }
+        };
+        let input = self.build_inner_input(&widget.text_state, &widget.bridge);
+        ctx.children(|children| children.child(&input));
+        (widget, dirty)
     }
 }
 
@@ -701,7 +682,7 @@ impl NumberGeometry {
     }
 }
 
-struct NumberInputWidget {
+pub struct NumberInputWidget {
     bridge: Arc<Mutex<NumberBridge>>,
     text_state: TextState,
     appearance: NumberInputAppearance,
@@ -716,6 +697,88 @@ struct NumberInputWidget {
 }
 
 impl NumberInputWidget {
+    fn new(view: &NumberInput) -> Self {
+        let initial_text = format_number(view.value, view.precision);
+        let text_state = TextState::with_text(initial_text);
+        let bridge = Arc::new(Mutex::new(NumberBridge {
+            text_state: text_state.clone(),
+            value: view.value,
+            min: view.min,
+            max: view.max,
+            step: view.step,
+            precision: view.precision,
+            disabled: view.disabled,
+            read_only: view.read_only,
+            editing: false,
+            on_change: view.on_change.clone(),
+            on_commit: view.on_commit.clone(),
+        }));
+
+        Self {
+            bridge,
+            text_state,
+            appearance: view.appearance.clone(),
+            scrubbable: view.scrubbable,
+            invalid: view.invalid,
+            disabled: view.disabled,
+            read_only: view.read_only,
+            hovered: false,
+            focused: false,
+            hovered_region: None,
+            interaction: PointerInteraction::Idle,
+        }
+    }
+
+    fn update_from(&mut self, view: &NumberInput) -> Dirty {
+        let prev_layout = self.appearance.layout_style();
+        let next_layout = view.appearance.layout_style();
+        let layout_changed = prev_layout.padding != next_layout.padding
+            || prev_layout.stepper_width != next_layout.stepper_width
+            || prev_layout.scrub_width != next_layout.scrub_width
+            || self.scrubbable != view.scrubbable;
+
+        let render_changed = self.appearance != view.appearance
+            || self.disabled != view.disabled
+            || self.read_only != view.read_only
+            || self.invalid != view.invalid;
+
+        {
+            let mut state = lock_bridge(&self.bridge);
+            state.min = view.min;
+            state.max = view.max;
+            state.step = view.step;
+            state.precision = view.precision;
+            state.disabled = view.disabled;
+            state.read_only = view.read_only;
+            state.on_change = view.on_change.clone();
+            state.on_commit = view.on_commit.clone();
+            state.value = view.value;
+            if !state.editing {
+                let formatted = format_number(view.value, view.precision);
+                state.text_state.set_text(formatted);
+            }
+        }
+
+        if (!self.disabled && view.disabled) || (!self.read_only && view.read_only) {
+            self.interaction = PointerInteraction::Idle;
+            self.hovered_region = None;
+        }
+
+        self.appearance = view.appearance.clone();
+        self.scrubbable = view.scrubbable;
+        self.invalid = view.invalid;
+        self.disabled = view.disabled;
+        self.read_only = view.read_only;
+
+        let mut dirty = Dirty::empty();
+        if layout_changed {
+            dirty |= Dirty::LAYOUT | Dirty::RENDER;
+        } else if render_changed {
+            dirty |= Dirty::RENDER;
+        }
+        dirty
+    }
+
     #[must_use]
     fn is_editable(&self) -> bool {
         !self.disabled && !self.read_only
@@ -1038,60 +1101,6 @@ impl NumberInputWidget {
 
 impl Widget for NumberInputWidget {
     type V = NumberInput;
-
-    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-        children.child_owned(view.build_inner_input(&self.text_state, &self.bridge));
-    }
-
-    fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-        let prev_layout = self.appearance.layout_style();
-        let next_layout = view.appearance.layout_style();
-        let layout_changed = prev_layout.padding != next_layout.padding
-            || prev_layout.stepper_width != next_layout.stepper_width
-            || prev_layout.scrub_width != next_layout.scrub_width
-            || self.scrubbable != view.scrubbable;
-
-        let render_changed = self.appearance != view.appearance
-            || self.disabled != view.disabled
-            || self.read_only != view.read_only
-            || self.invalid != view.invalid;
-
-        {
-            let mut state = lock_bridge(&self.bridge);
-            state.min = view.min;
-            state.max = view.max;
-            state.step = view.step;
-            state.precision = view.precision;
-            state.disabled = view.disabled;
-            state.read_only = view.read_only;
-            state.on_change = view.on_change.clone();
-            state.on_commit = view.on_commit.clone();
-            state.value = view.value;
-            if !state.editing {
-                let formatted = format_number(view.value, view.precision);
-                state.text_state.set_text(formatted);
-            }
-        }
-
-        if (!self.disabled && view.disabled) || (!self.read_only && view.read_only) {
-            self.interaction = PointerInteraction::Idle;
-            self.hovered_region = None;
-        }
-
-        self.appearance = view.appearance.clone();
-        self.scrubbable = view.scrubbable;
-        self.invalid = view.invalid;
-        self.disabled = view.disabled;
-        self.read_only = view.read_only;
-
-        let mut dirty = Dirty::empty();
-        if layout_changed {
-            dirty |= Dirty::LAYOUT | Dirty::RENDER;
-        } else if render_changed {
-            dirty |= Dirty::RENDER;
-        }
-        dirty
-    }
 
     fn hit_policy(&self) -> HitPolicy {
         HitPolicy::OPAQUE

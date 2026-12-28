@@ -15,11 +15,8 @@ use super::routing::{
 };
 use crate::arena::Id as NodeId;
 use crate::context::Context;
-use crate::env::FrameEnv;
 use crate::layer::{DetachedLayer, Layer};
 use crate::metrics::Bounds;
-use crate::provide::InheritedScope;
-use crate::services::{PlatformState, SharedServices};
 use crate::tree::Tree;
 use crate::tree::node::UiNode;
 use crate::widget::input::{InputEffect, PointerCapture, WidgetEvent};
@@ -257,13 +254,10 @@ impl PointerState {
     fn sync_hover_path(
         &mut self,
         tree: &mut Tree,
-        new_path: &[NodeId],
+        new_path: Vec<NodeId>,
         ctx: &mut Context,
     ) -> Dirty {
-        if self.hover_path == new_path {
-            return Dirty::empty();
-        }
-        let old_path = std::mem::replace(&mut self.hover_path, new_path.to_vec());
+        let old_path = std::mem::replace(&mut self.hover_path, new_path);
         diff_and_notify_path(
             tree,
             &old_path,
@@ -276,13 +270,10 @@ impl PointerState {
     fn sync_active_path(
         &mut self,
         tree: &mut Tree,
-        new_path: &[NodeId],
+        new_path: Vec<NodeId>,
         ctx: &mut Context,
     ) -> Dirty {
-        if self.active_path == new_path {
-            return Dirty::empty();
-        }
-        let old_path = std::mem::replace(&mut self.active_path, new_path.to_vec());
+        let old_path = std::mem::replace(&mut self.active_path, new_path);
         diff_and_notify_path(
             tree,
             &old_path,
@@ -302,7 +293,7 @@ impl PointerState {
             return Dirty::empty();
         }
         let new_path = self.hover_path[..valid_len].to_vec();
-        self.sync_hover_path(tree, &new_path, ctx)
+        self.sync_hover_path(tree, new_path, ctx)
     }
 
     pub fn prune_and_validate(
@@ -325,7 +316,7 @@ impl PointerState {
                 .iter()
                 .all(|&id| is_live_active_in_subtree(tree, root, id))
         {
-            update |= self.sync_active_path(tree, &[], ctx);
+            update |= self.sync_active_path(tree, Vec::new(), ctx);
         }
         update
     }
@@ -337,7 +328,7 @@ impl PointerState {
                 .inside()
                 .map(|pos| hit_test_path(tree, root, pos, ctx))
                 .unwrap_or_default();
-            self.sync_hover_path(tree, &hit_path, ctx)
+            self.sync_hover_path(tree, hit_path, ctx)
         } else {
             self.prune_hover_path(tree, root, ctx)
         }
@@ -355,7 +346,7 @@ impl PointerState {
             MouseAction::Left => {
                 self.mark_pointer_left();
                 let update = if self.capture.exclusive().is_none() {
-                    self.sync_hover_path(tree, &[], ctx)
+                    self.sync_hover_path(tree, Vec::new(), ctx)
                 } else {
                     Dirty::empty()
                 };
@@ -379,7 +370,7 @@ impl PointerState {
                 if let Some(ButtonTransition::Released(released)) = pointer_event.button
                     && self.record_button_released(released)
                 {
-                    result.dirty |= self.sync_active_path(tree, &[], ctx);
+                    result.dirty |= self.sync_active_path(tree, Vec::new(), ctx);
                 }
                 result
             }
@@ -401,7 +392,7 @@ impl PointerState {
             if self.active_path.is_empty()
                 && let Some(path) = active_visual_path(tree, root, cap_id)
             {
-                result.dirty |= self.sync_active_path(tree, &path, ctx);
+                result.dirty |= self.sync_active_path(tree, path, ctx);
             }
         }
         if let Some(response) = deliver_direct(tree, root, cap_id, event.raw, ctx) {
@@ -414,7 +405,7 @@ impl PointerState {
         }
         if self.capture.exclusive().is_none() {
             let hit_path = hit_test_path(tree, root, event.ray, ctx);
-            result.dirty |= self.sync_hover_path(tree, &hit_path, ctx);
+            result.dirty |= self.sync_hover_path(tree, hit_path, ctx);
         }
         result
     }
@@ -428,20 +419,20 @@ impl PointerState {
         on_primary_press: impl FnOnce(&mut Tree, &[NodeId], &mut Context) -> Dirty,
     ) -> InputEffect {
         let hit_path = hit_test_path(tree, root, event.ray, ctx);
-        let mut update = self.sync_hover_path(tree, &hit_path, ctx);
+        let mut update = self.sync_hover_path(tree, hit_path, ctx);
         if let Some(ButtonTransition::Pressed(pressed)) = event.button {
             self.record_button_pressed(pressed);
-            if self.active_path.is_empty() && !hit_path.is_empty() {
-                update |= self.sync_active_path(tree, &hit_path, ctx);
+            if self.active_path.is_empty() && !self.hover_path.is_empty() {
+                update |= self.sync_active_path(tree, self.hover_path.clone(), ctx);
             }
             if pressed == MouseLogicalButton::Primary {
-                update |= on_primary_press(tree, &hit_path, ctx);
+                update |= on_primary_press(tree, &self.hover_path, ctx);
             }
         }
 
         let mut result = self
             .capture
-            .dispatch_with_shared_captures(tree, root, &hit_path, event.raw, ctx);
+            .dispatch_with_shared_captures(tree, root, &self.hover_path, event.raw, ctx);
         result.dirty |= update;
         result
     }
@@ -452,49 +443,39 @@ impl PointerState {
             update |= notify_if_present(tree, cap_id, WidgetEvent::CaptureLost, ctx);
         }
         self.pressed_buttons.clear();
-        update |= self.sync_active_path(tree, &[], ctx);
-        update |= self.sync_hover_path(tree, &[], ctx);
+        update |= self.sync_active_path(tree, Vec::new(), ctx);
+        update |= self.sync_hover_path(tree, Vec::new(), ctx);
         self.position = PointerPosition::Unknown;
         update
     }
 
-    pub fn resolve_cursor(
-        &self,
-        tree: &Tree,
-        root: NodeId,
-        env: FrameEnv,
-        platform: &mut PlatformState,
-        services: &mut SharedServices,
-    ) {
-        let icon = {
-            let mut ctx = Context::new(env, Some(&*platform), services);
-            match &self.capture {
-                CaptureState::Exclusive(cap_id) => self
+    pub fn resolve_cursor(&self, tree: &Tree, root: NodeId, ctx: &mut Context) -> CursorIcon {
+        match &self.capture {
+            CaptureState::Exclusive(cap_id) => self
+                .position
+                .last_known()
+                .and_then(|pos| {
+                    let path = active_visual_path(tree, root, *cap_id)?;
+                    query_cursor_along_path(tree, &path, pos, ctx)
+                })
+                .unwrap_or(CursorIcon::Default),
+            CaptureState::Shared(holders) => {
+                let hover_icon = self
                     .position
-                    .last_known()
-                    .and_then(|pos| {
-                        let path = active_visual_path(tree, root, *cap_id)?;
-                        query_cursor_along_path(tree, &path, pos, &mut ctx)
+                    .inside()
+                    .and_then(|pos| query_cursor_along_path(tree, &self.hover_path, pos, ctx));
+                hover_icon
+                    .or_else(|| {
+                        let pos = self.position.last_known()?;
+                        let mut shared = holders.clone();
+                        sort_reverse_paint_order(tree, root, &mut shared);
+                        shared
+                            .into_iter()
+                            .find_map(|cap_id| query_cursor_for_node(tree, root, cap_id, pos, ctx))
                     })
-                    .unwrap_or(CursorIcon::Default),
-                CaptureState::Shared(holders) => {
-                    let hover_icon = self.position.inside().and_then(|pos| {
-                        query_cursor_along_path(tree, &self.hover_path, pos, &mut ctx)
-                    });
-                    hover_icon
-                        .or_else(|| {
-                            let pos = self.position.last_known()?;
-                            let mut shared = holders.clone();
-                            sort_reverse_paint_order(tree, root, &mut shared);
-                            shared.into_iter().find_map(|cap_id| {
-                                query_cursor_for_node(tree, root, cap_id, pos, &mut ctx)
-                            })
-                        })
-                        .unwrap_or(CursorIcon::Default)
-                }
+                    .unwrap_or(CursorIcon::Default)
             }
-        };
-        platform.set_cursor_icon(icon);
+        }
     }
 }
 
@@ -515,15 +496,20 @@ fn paint_order_key(
             break;
         };
         if let Some(layer) = parent.detached_layer() {
-            if let Some(rank) = parent.body().child_ids().position(|child| child == current) {
+            if let Some(rank) = parent
+                .body()
+                .branch()
+                .child_ids()
+                .position(|child| child == current)
+            {
                 local_path.push(rank);
             }
             enclosing_portal = Some((layer, parent_id));
             break;
         }
-        let parent_body = parent.body();
-        if let Some(rank) = (0..parent_body.child_count())
-            .find(|&idx| parent_body.child_id_at_z_order_index(idx) == current)
+        let parent_branch = parent.body().branch();
+        if let Some(rank) = (0..parent_branch.child_count())
+            .find(|&idx| parent_branch.child_id_at_z_order_index(idx) == current)
         {
             local_path.push(rank);
         }
@@ -582,7 +568,7 @@ fn query_cursor_along_path(
     ctx: &mut Context,
 ) -> Option<CursorIcon> {
     let &first = nodes.first()?;
-    let mut scope = InheritedScope::resolve_ancestors(tree, first);
+    let mut scope = ctx.inherited_scope().resolve_in_window(tree, first);
     let mut mapped = Vec::with_capacity(nodes.len());
     for (id, bounds, ray) in local_rays_along_path(tree, nodes, root_ray) {
         let node_scope = scope.clone();
@@ -591,11 +577,14 @@ fn query_cursor_along_path(
         }
         mapped.push((id, bounds, ray, node_scope));
     }
-    mapped.into_iter().rev().find_map(|(id, bounds, ray, node_scope)| {
-        let node = tree.node_ref(id)?;
-        let mut scoped = ctx.unobserved().with_inherited(node_scope);
-        node.body().cursor(bounds, ray, &mut scoped)
-    })
+    mapped
+        .into_iter()
+        .rev()
+        .find_map(|(id, bounds, ray, node_scope)| {
+            let node = tree.node_ref(id)?;
+            let mut scoped = ctx.unobserved().with_inherited(node_scope);
+            node.body().widget().cursor(bounds, ray, &mut scoped)
+        })
 }
 
 fn query_cursor_for_node(
@@ -610,7 +599,10 @@ fn query_cursor_for_node(
     if mapped != id {
         return None;
     }
-    let inherited = InheritedScope::resolve_ancestors(tree, id);
+    let inherited = ctx.inherited_scope().resolve_in_window(tree, id);
     let mut scoped = ctx.unobserved().with_inherited(inherited);
-    tree.node_ref(id)?.body().cursor(bounds, ray, &mut scoped)
+    tree.node_ref(id)?
+        .body()
+        .widget()
+        .cursor(bounds, ray, &mut scoped)
 }

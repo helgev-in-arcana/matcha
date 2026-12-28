@@ -4,19 +4,133 @@
 //! surfaces, borders, text, accent/danger states, and focus rings so every widget in
 //! [`crate::control`] shares consistent visual contrast without duplicating color constants.
 
+use std::sync::{Arc, Mutex, PoisonError};
+
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::Bounds;
 use matcha_better_tree::widget::{
-    CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, InputEffect, MouseRay,
-    PointerCapture, Presence, Propagation, WidgetEvent,
+    CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, InputEffect, MouseRay, NextPoll,
+    Paint, PointerCapture, PollEffect, Presence, Propagation, WidgetEvent, WidgetPhase,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
 };
 use nalgebra::{Matrix4, Vector3};
+use render_interface::Vertex;
 
 use crate::function::ClickState;
-use crate::model::{Color, FontFamily, FontWeight, LineHeight, PaintSink, TextStyle, Visual};
+use crate::model::resources::{mesh_from_triangles, solid_texture};
+use crate::model::{
+    Color, FontFamily, FontWeight, LineHeight, PaintSink, TextEngine, TextStyle, Visual,
+};
+
+/// A label may mount before the text engine exists. Its first measurement
+/// establishes the baseline without scheduling an extra layout.
+pub(super) struct LabelFontVersion(Mutex<Option<(u64, u64)>>);
+
+impl LabelFontVersion {
+    pub fn new(ctx: &Context<'_>) -> Self {
+        let version = ctx.resource::<TextEngine>().map(|engine| engine.version());
+        Self(Mutex::new(version))
+    }
+
+    pub fn for_measure(&self, ctx: &mut Context<'_>) -> Arc<TextEngine> {
+        let engine = ctx.get_or_init_resource(TextEngine::new);
+        let mut version = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        version.get_or_insert_with(|| engine.version());
+        engine
+    }
+
+    pub fn changed(&mut self, ctx: &Context<'_>) -> bool {
+        let Some(engine) = ctx.resource::<TextEngine>() else {
+            return false;
+        };
+        let current = engine.version();
+        let version = self.0.get_mut().unwrap_or_else(PoisonError::into_inner);
+        version.replace(current).is_some_and(|old| old != current)
+    }
+
+    pub fn poll(&mut self, phase: WidgetPhase, ctx: &Context<'_>) -> PollEffect {
+        if self.changed(ctx) {
+            phase.effect(Dirty::LAYOUT | Dirty::RENDER, NextPoll::Wait)
+        } else {
+            phase.default_effect()
+        }
+    }
+}
+
+/// Two segments with a miter join, shared by checkmarks and disclosure arrows.
+pub(super) fn build_mitered_polyline_paint(
+    [p0, p1, p2]: [[f32; 2]; 3],
+    half_w: f32,
+    origin: [f32; 2],
+    box_size: f32,
+    color: Color,
+    ctx: &mut Context<'_>,
+) -> Option<Paint> {
+    let d1 = [p1[0] - p0[0], p1[1] - p0[1]];
+    let len1 = d1[0].hypot(d1[1]);
+    let d2 = [p2[0] - p1[0], p2[1] - p1[1]];
+    let len2 = d2[0].hypot(d2[1]);
+    if len1 <= 1e-4 || len2 <= 1e-4 {
+        return None;
+    }
+
+    let t1 = [d1[0] / len1, d1[1] / len1];
+    let t2 = [d2[0] / len2, d2[1] / len2];
+    // Left-of-travel normals in Y-down screen space.
+    let n1 = [t1[1], -t1[0]];
+    let n2 = [t2[1], -t2[0]];
+
+    let bis = [n1[0] + n2[0], n1[1] + n2[1]];
+    let bis_len = bis[0].hypot(bis[1]);
+    if bis_len <= 1e-4 {
+        return None;
+    }
+    let bis_unit = [bis[0] / bis_len, bis[1] / bis_len];
+    let cos_half = bis_unit[0] * n1[0] + bis_unit[1] * n1[1];
+    if cos_half.abs() <= 1e-4 {
+        return None;
+    }
+    let miter = half_w / cos_half;
+
+    let pts = [
+        [p0[0] + n1[0] * half_w, p0[1] + n1[1] * half_w],
+        [p0[0] - n1[0] * half_w, p0[1] - n1[1] * half_w],
+        [p1[0] + bis_unit[0] * miter, p1[1] + bis_unit[1] * miter],
+        [p1[0] - bis_unit[0] * miter, p1[1] - bis_unit[1] * miter],
+        [p2[0] + n2[0] * half_w, p2[1] + n2[1] * half_w],
+        [p2[0] - n2[0] * half_w, p2[1] - n2[1] * half_w],
+    ];
+
+    let vertices: Vec<Vertex> = pts
+        .into_iter()
+        .map(|[x, y]| Vertex {
+            position: [x, y, 0.0],
+            uv: [0.5, 0.5],
+        })
+        .collect();
+    // Strictly clockwise in Y-down, sharing the miter diagonal (2, 3) with zero overlap.
+    let indices = vec![0, 2, 3, 0, 3, 1, 2, 4, 5, 2, 5, 3];
+    let mesh = mesh_from_triangles(
+        vertices,
+        indices,
+        Some([
+            [origin[0], origin[1], 0.0],
+            [origin[0] + box_size, origin[1] + box_size, 0.0],
+        ]),
+        true,
+    )?;
+
+    Some(Paint {
+        mesh,
+        texture: solid_texture(color, ctx),
+        transform: Matrix4::identity(),
+        opacity: 1.0,
+        mask: None,
+        reads_backdrop: false,
+    })
+}
 
 /// Default stroke width in logical pixels for keyboard focus-visible rings.
 pub(crate) const FOCUS_RING_WIDTH: f32 = 2.0;

@@ -10,15 +10,13 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-use matcha_better_tree::context::{BuildContext, Context};
-use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
-use matcha_better_tree::tree::reconcile::DeclContext;
+use matcha_better_tree::context::Context;
+use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, HitPolicy, InputEffect,
-    LayoutEffect, MeasureChildren, MouseRay, Presence, View, Widget, WidgetEvent,
+    LayoutEffect, MeasureChildren, MouseRay, Presence, TreeContext, View, Widget, WidgetEvent,
 };
 use matcha_window::event::device_event::{DeviceEventData, MouseInput};
-use nalgebra::Matrix4;
 
 use crate::model::{EmptyVisual, ShapeStyle, Visual};
 
@@ -182,6 +180,7 @@ impl<V: View + fmt::Debug, M: Visual + fmt::Debug, R: Visual> fmt::Debug for Hov
 }
 
 impl<V: View, M: Visual, R: Visual> View for HoverArea<V, M, R> {
+    type W = HoverAreaWidget<V, M, R>;
     type ChildData = ();
 
     fn label(&self) -> Option<&str> {
@@ -192,21 +191,48 @@ impl<V: View, M: Visual, R: Visual> View for HoverArea<V, M, R> {
         self.key
     }
 
-    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        HoverAreaWidget::<V, M, R> {
-            hit_shape: self.hit_shape.clone(),
-            visual: VisualSlot::build(self.visual.clone(), HoverState { hovered: false }),
-            clip: self.clip,
-            cursor: self.cursor,
-            on_hover_change: self.on_hover_change.clone(),
-            on_pointer_move: self.on_pointer_move.clone(),
-            hovered: false,
-            _marker: PhantomData,
-        }
+    fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        let (widget, dirty) = if let Some(mut widget) = widget {
+            let clip_changed =
+                widget.clip != self.clip || (self.clip && widget.hit_shape != self.hit_shape);
+            widget.hit_shape = self.hit_shape.clone();
+            widget.clip = self.clip;
+            widget.cursor = self.cursor;
+            widget.on_hover_change = self.on_hover_change.clone();
+            widget.on_pointer_move = self.on_pointer_move.clone();
+            let visual_dirty = widget.visual.sync_resolver(
+                self.visual.clone(),
+                HoverState {
+                    hovered: widget.hovered,
+                },
+            );
+            let dirty = if clip_changed {
+                visual_dirty | Dirty::RENDER
+            } else {
+                visual_dirty
+            };
+            (widget, dirty)
+        } else {
+            (
+                Box::new(HoverAreaWidget::<V, M, R> {
+                    hit_shape: self.hit_shape.clone(),
+                    visual: VisualSlot::build(self.visual.clone(), HoverState { hovered: false }),
+                    clip: self.clip,
+                    cursor: self.cursor,
+                    on_hover_change: self.on_hover_change.clone(),
+                    on_pointer_move: self.on_pointer_move.clone(),
+                    hovered: false,
+                    _marker: PhantomData,
+                }),
+                Dirty::empty(),
+            )
+        };
+        ctx.children(|children| children.child(&self.child));
+        (widget, dirty)
     }
 }
 
-struct HoverAreaWidget<V: View, M: Visual, R: Visual> {
+pub struct HoverAreaWidget<V: View, M: Visual, R: Visual> {
     hit_shape: Option<M>,
     visual: VisualSlot<HoverState, R>,
     clip: bool,
@@ -219,30 +245,6 @@ struct HoverAreaWidget<V: View, M: Visual, R: Visual> {
 
 impl<V: View, M: Visual, R: Visual> Widget for HoverAreaWidget<V, M, R> {
     type V = HoverArea<V, M, R>;
-
-    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-        children.child(&view.child);
-    }
-
-    fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-        let clip_changed = self.clip != view.clip || (view.clip && self.hit_shape != view.hit_shape);
-        self.hit_shape = view.hit_shape.clone();
-        self.clip = view.clip;
-        self.cursor = view.cursor;
-        self.on_hover_change = view.on_hover_change.clone();
-        self.on_pointer_move = view.on_pointer_move.clone();
-        let visual_dirty = self.visual.sync_resolver(
-            view.visual.clone(),
-            HoverState {
-                hovered: self.hovered,
-            },
-        );
-        if clip_changed {
-            visual_dirty | Dirty::RENDER
-        } else {
-            visual_dirty
-        }
-    }
 
     fn input(
         &mut self,
@@ -319,19 +321,10 @@ impl<V: View, M: Visual, R: Visual> Widget for HoverAreaWidget<V, M, R> {
     fn layout(
         &mut self,
         bounds: Bounds,
-        mut children: Children<'_, ()>,
+        children: Children<'_, ()>,
         ctx: &mut Context<'_>,
     ) -> LayoutEffect {
-        children.for_each(|_, mut child| {
-            child.layout(
-                Position {
-                    bounds,
-                    affine: Matrix4::identity(),
-                },
-                ctx,
-            );
-        });
-        LayoutEffect::Unchanged
+        children.layout_passthrough(bounds, ctx)
     }
 
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
@@ -343,6 +336,8 @@ impl<V: View, M: Visual, R: Visual> Widget for HoverAreaWidget<V, M, R> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use matcha_better_tree::metrics::Position;
+    use nalgebra::Matrix4;
     use std::sync::{Arc, Mutex};
 
     use matcha_better_tree::StandaloneUi;
@@ -369,21 +364,22 @@ mod tests {
     }
 
     impl View for Leaf {
+        type W = Self;
         type ChildData = ();
 
-        fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-            self.clone()
+        fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+            if let Some(mut widget) = widget {
+                widget.measured = self.measured;
+                widget.hit_policy = self.hit_policy;
+                (widget, Dirty::empty())
+            } else {
+                (Box::new(self.clone()), Dirty::empty())
+            }
         }
     }
 
     impl Widget for Leaf {
         type V = Self;
-
-        fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-            self.measured = view.measured;
-            self.hit_policy = view.hit_policy;
-            Dirty::empty()
-        }
 
         fn hit_policy(&self) -> HitPolicy {
             self.hit_policy
@@ -420,15 +416,37 @@ mod tests {
     }
 
     impl<V: View> View for OffsetBox<V> {
+        type W = OffsetBoxWidget<V>;
         type ChildData = ();
 
-        fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-            OffsetBoxWidget::<V> {
-                offset: self.offset,
-                child_size: self.child_size,
-                observed: Arc::clone(&self.observed),
-                _marker: PhantomData,
-            }
+        fn apply(
+            &self,
+            widget: Option<Box<Self::W>>,
+            ctx: TreeContext<'_>,
+        ) -> (Box<Self::W>, Dirty) {
+            let (widget, dirty) = if let Some(mut widget) = widget {
+                let dirty = if widget.offset != self.offset || widget.child_size != self.child_size
+                {
+                    widget.offset = self.offset;
+                    widget.child_size = self.child_size;
+                    Dirty::LAYOUT
+                } else {
+                    Dirty::empty()
+                };
+                (widget, dirty)
+            } else {
+                (
+                    Box::new(OffsetBoxWidget::<V> {
+                        offset: self.offset,
+                        child_size: self.child_size,
+                        observed: Arc::clone(&self.observed),
+                        _marker: PhantomData,
+                    }),
+                    Dirty::empty(),
+                )
+            };
+            ctx.children(|children| children.child(&self.child));
+            (widget, dirty)
         }
     }
 
@@ -441,20 +459,6 @@ mod tests {
 
     impl<V: View> Widget for OffsetBoxWidget<V> {
         type V = OffsetBox<V>;
-
-        fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-            children.child(&view.child);
-        }
-
-        fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-            if self.offset != view.offset || self.child_size != view.child_size {
-                self.offset = view.offset;
-                self.child_size = view.child_size;
-                Dirty::LAYOUT
-            } else {
-                Dirty::empty()
-            }
-        }
 
         fn measure(
             &self,

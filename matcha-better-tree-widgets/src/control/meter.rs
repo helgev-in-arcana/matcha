@@ -8,11 +8,11 @@
 
 use std::ops::RangeInclusive;
 
-use matcha_better_tree::context::{BuildContext, Context};
+use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
     Children, Dirty, Draw, HitPolicy, LayoutEffect, Mask, MeasureChildren, NextPoll, PollEffect,
-    PollInfo, View, Widget,
+    TreeContext, View, Widget, WidgetPhase,
 };
 use nalgebra::{Matrix4, Vector3};
 
@@ -309,6 +309,7 @@ impl Meter {
 }
 
 impl View for Meter {
+    type W = MeterWidget;
     type ChildData = ();
 
     fn label(&self) -> Option<&str> {
@@ -319,17 +320,44 @@ impl View for Meter {
         self.key
     }
 
-    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        MeterWidget {
-            mode: self.mode,
-            appearance: self.appearance.to_widget_appearance(self.height_override),
-            anim_anchor: NextPoll::Wait,
-            phase: 0.0,
+    fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        if let Some(mut widget) = widget {
+            let next_appearance = self.appearance.to_widget_appearance(self.height_override);
+            let layout_changed =
+                widget.appearance.layout_metrics() != next_appearance.layout_metrics();
+            let render_changed =
+                layout_changed || widget.mode != self.mode || widget.appearance != next_appearance;
+
+            if matches!(self.mode, MeterMode::Determinate(_)) {
+                widget.anim_anchor = NextPoll::Wait;
+                widget.phase = 0.0;
+            }
+            widget.mode = self.mode;
+            widget.appearance = next_appearance;
+
+            let mut dirty = Dirty::empty();
+            if layout_changed {
+                dirty |= Dirty::LAYOUT;
+            }
+            if render_changed {
+                dirty |= Dirty::RENDER;
+            }
+            (widget, dirty)
+        } else {
+            (
+                Box::new(MeterWidget {
+                    mode: self.mode,
+                    appearance: self.appearance.to_widget_appearance(self.height_override),
+                    anim_anchor: NextPoll::Wait,
+                    phase: 0.0,
+                }),
+                Dirty::empty(),
+            )
         }
     }
 }
 
-struct MeterWidget {
+pub struct MeterWidget {
     mode: MeterMode,
     appearance: MeterWidgetAppearance,
     anim_anchor: NextPoll,
@@ -339,37 +367,14 @@ struct MeterWidget {
 impl Widget for MeterWidget {
     type V = Meter;
 
-    fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-        let next_appearance = view.appearance.to_widget_appearance(view.height_override);
-        let layout_changed = self.appearance.layout_metrics() != next_appearance.layout_metrics();
-        let render_changed =
-            layout_changed || self.mode != view.mode || self.appearance != next_appearance;
-
-        if matches!(view.mode, MeterMode::Determinate(_)) {
-            self.anim_anchor = NextPoll::Wait;
-            self.phase = 0.0;
-        }
-        self.mode = view.mode;
-        self.appearance = next_appearance;
-
-        let mut dirty = Dirty::empty();
-        if layout_changed {
-            dirty |= Dirty::LAYOUT;
-        }
-        if render_changed {
-            dirty |= Dirty::RENDER;
-        }
-        dirty
-    }
-
     fn hit_policy(&self) -> HitPolicy {
         HitPolicy::PASSTHROUGH
     }
 
-    fn poll(&mut self, info: PollInfo, ctx: &mut Context<'_>) -> PollEffect {
+    fn poll(&mut self, phase: WidgetPhase, mut pass: TreeContext<'_>) -> PollEffect {
         let (dirty, next_poll) = match self.mode {
             MeterMode::Indeterminate => {
-                let now = ctx.frame_time();
+                let now = pass.context().frame_time();
                 let elapsed = match self.anim_anchor {
                     NextPoll::WaitUntil(anchor) => {
                         now.saturating_duration_since(anchor).as_secs_f32()
@@ -394,7 +399,7 @@ impl Widget for MeterWidget {
             }
         };
 
-        merge_poll_effect(info, dirty, next_poll)
+        phase.effect(dirty, next_poll)
     }
 
     fn measure(
@@ -515,27 +520,6 @@ fn smoothstep(t: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-#[inline]
-fn merge_poll_effect(info: PollInfo, dirty: Dirty, next_poll: NextPoll) -> PollEffect {
-    match info.phase.default_effect() {
-        PollEffect::Keep {
-            dirty: base_dirty,
-            next_poll: base_next,
-        } => PollEffect::Keep {
-            dirty: base_dirty | dirty,
-            next_poll: base_next.merge(next_poll),
-        },
-        PollEffect::Enter {
-            dirty: base_dirty,
-            next_poll: base_next,
-        } => PollEffect::Enter {
-            dirty: base_dirty | dirty,
-            next_poll: base_next.merge(next_poll),
-        },
-        PollEffect::FinishExit => PollEffect::FinishExit,
-    }
-}
-
 fn paint_masked_visual_at(
     visual: &impl Visual,
     size: Bounds,
@@ -572,7 +556,6 @@ mod tests {
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
     use matcha_better_tree::metrics::Position;
-    use matcha_better_tree::tree::reconcile::DeclContext;
 
     struct MeasureProbe<V: View> {
         constraints: Constraints,
@@ -581,14 +564,29 @@ mod tests {
     }
 
     impl<V: View> View for MeasureProbe<V> {
+        type W = MeasureProbeWidget<V>;
         type ChildData = ();
 
-        fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-            MeasureProbeWidget::<V> {
-                constraints: self.constraints,
-                observed: Arc::clone(&self.observed),
-                _marker: PhantomData,
-            }
+        fn apply(
+            &self,
+            widget: Option<Box<Self::W>>,
+            ctx: TreeContext<'_>,
+        ) -> (Box<Self::W>, Dirty) {
+            let (widget, dirty) = if let Some(mut widget) = widget {
+                widget.constraints = self.constraints;
+                (widget, Dirty::LAYOUT)
+            } else {
+                (
+                    Box::new(MeasureProbeWidget::<V> {
+                        constraints: self.constraints,
+                        observed: Arc::clone(&self.observed),
+                        _marker: PhantomData,
+                    }),
+                    Dirty::empty(),
+                )
+            };
+            ctx.children(|children| children.child(&self.child));
+            (widget, dirty)
         }
     }
 
@@ -600,15 +598,6 @@ mod tests {
 
     impl<V: View> Widget for MeasureProbeWidget<V> {
         type V = MeasureProbe<V>;
-
-        fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-            children.child(&view.child);
-        }
-
-        fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-            self.constraints = view.constraints;
-            Dirty::LAYOUT
-        }
 
         fn measure(
             &self,

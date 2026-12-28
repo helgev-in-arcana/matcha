@@ -7,12 +7,11 @@
 //! with [`super::Field`] when a form label, required indicator, or helper/error caption is
 //! needed.
 
-use matcha_better_tree::context::{BuildContext, Context};
+use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
-use matcha_better_tree::tree::reconcile::DeclContext;
 use matcha_better_tree::widget::{
     Children, CursorIcon, Dirty, Draw, FocusPolicy, HitPolicy, LayoutEffect, MeasureChildren,
-    MouseRay, View, Widget, WidgetEvent,
+    MouseRay, TreeContext, View, Widget, WidgetEvent,
 };
 use nalgebra::{Matrix4, Vector3};
 
@@ -211,7 +210,7 @@ impl TextField {
         self
     }
 
-    /// Configures uncontrolled editing starting with `value` on initial widget build.
+    /// Configures uncontrolled editing starting with `value` on mount.
     #[must_use]
     pub fn initial_value(mut self, value: impl Into<String>) -> Self {
         self.input = self.input.initial_value(value);
@@ -304,6 +303,7 @@ impl TextField {
 }
 
 impl View for TextField {
+    type W = TextFieldWidget;
     type ChildData = ();
 
     fn label(&self) -> Option<&str> {
@@ -314,14 +314,38 @@ impl View for TextField {
         self.key
     }
 
-    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        TextFieldWidget {
-            appearance: self.appearance.clone(),
-            disabled: self.input.is_disabled(),
-            invalid: self.invalid,
-            hovered: false,
-            focused: false,
-        }
+    fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        let (widget, dirty) = if let Some(mut widget) = widget {
+            let padding_changed =
+                widget.appearance.layout_padding() != self.appearance.layout_padding();
+            let render_changed = widget.appearance != self.appearance
+                || widget.disabled != self.input.is_disabled()
+                || widget.invalid != self.invalid;
+            widget.appearance = self.appearance.clone();
+            widget.disabled = self.input.is_disabled();
+            widget.invalid = self.invalid;
+
+            let mut dirty = Dirty::empty();
+            if padding_changed {
+                dirty |= Dirty::LAYOUT | Dirty::RENDER;
+            } else if render_changed {
+                dirty |= Dirty::RENDER;
+            }
+            (widget, dirty)
+        } else {
+            (
+                Box::new(TextFieldWidget {
+                    appearance: self.appearance.clone(),
+                    disabled: self.input.is_disabled(),
+                    invalid: self.invalid,
+                    hovered: false,
+                    focused: false,
+                }),
+                Dirty::empty(),
+            )
+        };
+        ctx.children(|children| children.child(&self.input));
+        (widget, dirty)
     }
 }
 
@@ -391,7 +415,7 @@ impl BoxChrome {
     }
 }
 
-struct TextFieldWidget {
+pub struct TextFieldWidget {
     appearance: TextFieldAppearance,
     disabled: bool,
     invalid: bool,
@@ -401,28 +425,6 @@ struct TextFieldWidget {
 
 impl Widget for TextFieldWidget {
     type V = TextField;
-
-    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-        children.child(&view.input);
-    }
-
-    fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-        let padding_changed = self.appearance.layout_padding() != view.appearance.layout_padding();
-        let render_changed = self.appearance != view.appearance
-            || self.disabled != view.input.is_disabled()
-            || self.invalid != view.invalid;
-        self.appearance = view.appearance.clone();
-        self.disabled = view.input.is_disabled();
-        self.invalid = view.invalid;
-
-        let mut dirty = Dirty::empty();
-        if padding_changed {
-            dirty |= Dirty::LAYOUT | Dirty::RENDER;
-        } else if render_changed {
-            dirty |= Dirty::RENDER;
-        }
-        dirty
-    }
 
     fn hit_policy(&self) -> HitPolicy {
         HitPolicy::OPAQUE

@@ -8,18 +8,18 @@
 
 use std::f32::consts::{PI, TAU};
 
-use matcha_better_tree::context::{BuildContext, Context};
+use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
     Children, Dirty, Draw, HitPolicy, LayoutEffect, MeasureChildren, NextPoll, Paint, PollEffect,
-    PollInfo, View, Widget,
+    TreeContext, View, Widget, WidgetPhase,
 };
 use nalgebra::Matrix4;
 use render_interface::{MeshSource, Vertex};
 
 use crate::metrics::sanitize_non_negative;
-use crate::model::resources::{has_positive_xy, mesh_from_triangles, solid_texture};
 use crate::model::Color;
+use crate::model::resources::{has_positive_xy, mesh_from_triangles, solid_texture};
 
 use super::style::ControlPalette;
 
@@ -240,6 +240,7 @@ impl Default for Spinner {
 }
 
 impl View for Spinner {
+    type W = SpinnerWidget;
     type ChildData = ();
 
     fn label(&self) -> Option<&str> {
@@ -250,13 +251,21 @@ impl View for Spinner {
         self.key
     }
 
-    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        SpinnerWidget {
-            appearance: self.appearance,
-            running: self.running,
-            angle: 0.0,
-            last_time: NextPoll::Wait,
-            cached_meshes: None,
+    fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        if let Some(mut widget) = widget {
+            let dirty = widget.update(self);
+            (widget, dirty)
+        } else {
+            (
+                Box::new(SpinnerWidget {
+                    appearance: self.appearance,
+                    running: self.running,
+                    angle: 0.0,
+                    last_time: NextPoll::Wait,
+                    cached_meshes: None,
+                }),
+                Dirty::empty(),
+            )
         }
     }
 }
@@ -267,7 +276,7 @@ struct CachedRingMeshes {
     arc: MeshSource,
 }
 
-struct SpinnerWidget {
+pub struct SpinnerWidget {
     appearance: SpinnerAppearance,
     running: bool,
     angle: f32,
@@ -317,10 +326,8 @@ impl SpinnerWidget {
     }
 }
 
-impl Widget for SpinnerWidget {
-    type V = Spinner;
-
-    fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
+impl SpinnerWidget {
+    fn update(&mut self, view: &Spinner) -> Dirty {
         let size_changed = sanitize_non_negative(self.appearance.size())
             != sanitize_non_negative(view.appearance.size());
         let stroke_changed = sanitize_non_negative(self.appearance.stroke_width())
@@ -348,14 +355,18 @@ impl Widget for SpinnerWidget {
         }
         dirty
     }
+}
+
+impl Widget for SpinnerWidget {
+    type V = Spinner;
 
     fn hit_policy(&self) -> HitPolicy {
         HitPolicy::PASSTHROUGH
     }
 
-    fn poll(&mut self, info: PollInfo, ctx: &mut Context<'_>) -> PollEffect {
+    fn poll(&mut self, phase: WidgetPhase, mut pass: TreeContext<'_>) -> PollEffect {
         let (dirty, next_poll) = if self.running {
-            let now = ctx.frame_time();
+            let now = pass.context().frame_time();
             let delta = match self.last_time {
                 NextPoll::WaitUntil(prev) => now.saturating_duration_since(prev).as_secs_f32(),
                 NextPoll::Wait | NextPoll::Poll => 0.0,
@@ -371,7 +382,7 @@ impl Widget for SpinnerWidget {
             (Dirty::empty(), NextPoll::Wait)
         };
 
-        merge_poll_effect(info, dirty, next_poll)
+        phase.effect(dirty, next_poll)
     }
 
     fn measure(
@@ -460,27 +471,6 @@ fn translate_rotate_2d(tx: f32, ty: f32, angle: f32) -> Matrix4<f32> {
         0.0, 0.0, 1.0, 0.0,
         0.0, 0.0, 0.0, 1.0,
     )
-}
-
-#[inline]
-fn merge_poll_effect(info: PollInfo, dirty: Dirty, next_poll: NextPoll) -> PollEffect {
-    match info.phase.default_effect() {
-        PollEffect::Keep {
-            dirty: base_dirty,
-            next_poll: base_next,
-        } => PollEffect::Keep {
-            dirty: base_dirty | dirty,
-            next_poll: base_next.merge(next_poll),
-        },
-        PollEffect::Enter {
-            dirty: base_dirty,
-            next_poll: base_next,
-        } => PollEffect::Enter {
-            dirty: base_dirty | dirty,
-            next_poll: base_next.merge(next_poll),
-        },
-        PollEffect::FinishExit => PollEffect::FinishExit,
-    }
 }
 
 fn build_ring_meshes(
@@ -581,7 +571,6 @@ mod tests {
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
     use matcha_better_tree::metrics::Position;
-    use matcha_better_tree::tree::reconcile::DeclContext;
 
     struct MeasureProbe<V: View> {
         constraints: Constraints,
@@ -590,14 +579,29 @@ mod tests {
     }
 
     impl<V: View> View for MeasureProbe<V> {
+        type W = MeasureProbeWidget<V>;
         type ChildData = ();
 
-        fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-            MeasureProbeWidget::<V> {
-                constraints: self.constraints,
-                observed: Arc::clone(&self.observed),
-                _marker: PhantomData,
-            }
+        fn apply(
+            &self,
+            widget: Option<Box<Self::W>>,
+            ctx: TreeContext<'_>,
+        ) -> (Box<Self::W>, Dirty) {
+            let (widget, dirty) = if let Some(mut widget) = widget {
+                widget.constraints = self.constraints;
+                (widget, Dirty::LAYOUT)
+            } else {
+                (
+                    Box::new(MeasureProbeWidget::<V> {
+                        constraints: self.constraints,
+                        observed: Arc::clone(&self.observed),
+                        _marker: PhantomData,
+                    }),
+                    Dirty::empty(),
+                )
+            };
+            ctx.children(|children| children.child(&self.child));
+            (widget, dirty)
         }
     }
 
@@ -609,15 +613,6 @@ mod tests {
 
     impl<V: View> Widget for MeasureProbeWidget<V> {
         type V = MeasureProbe<V>;
-
-        fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-            children.child(&view.child);
-        }
-
-        fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-            self.constraints = view.constraints;
-            Dirty::LAYOUT
-        }
 
         fn measure(
             &self,

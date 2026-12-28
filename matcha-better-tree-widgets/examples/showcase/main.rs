@@ -15,8 +15,8 @@ mod sec_model;
 mod sec_text_input;
 mod theme;
 
-use matcha_better_tree::app::model::{Model, ModelContext};
-use matcha_better_tree::component::{Component, ComponentPod, EventSender};
+use matcha_better_tree::component::{Component, ComponentView, EventSender};
+use matcha_better_tree::context::Context;
 use matcha_better_tree::widget::{FocusPolicy, Propagation, View};
 use matcha_better_tree::window::Window;
 use matcha_better_tree::window::config::{Apply, WindowConfig};
@@ -76,67 +76,71 @@ enum ShowcaseMsg {
     Scrolled(ScrollMetrics),
 }
 
-/// Top-level application model hosting the desktop window and [`ShowcaseRoot`] pod.
-struct ShowcaseApp {
-    root: ComponentPod<ShowcaseRoot>,
+fn showcase_window() -> impl View {
+    Window::new(ComponentView::<ShowcaseRoot>::new(ShowcaseTab::All))
+        .with_config(WindowConfig {
+            title: "Matcha Widgets Showcase".into(),
+            inner_size: Some(Apply::Init([1280, 860].into())),
+            min_inner_size: Some(Apply::Init([720, 520].into())),
+            ..Default::default()
+        })
+        .on_close_requested(|| {
+            #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+            std::process::exit(0);
+        })
 }
 
-impl Default for ShowcaseApp {
-    fn default() -> Self {
+// Keep each section's state mounted when filtering tabs. Only visible sections
+// declare their controls, so hidden widgets cannot hold focus or receive input.
+trait Section: Default + utils::MaybeSendSync + 'static {
+    type Message: utils::MaybeSend + 'static;
+    fn update(&mut self, message: Self::Message);
+    fn view(&mut self, events: EventSender<Self::Message>) -> impl View;
+}
+
+struct TabSection<S> {
+    section: S,
+    visible: bool,
+}
+
+impl<S: Section> Component for TabSection<S> {
+    type Props = bool;
+    type Message = S::Message;
+
+    fn new(visible: &bool) -> Self {
         Self {
-            root: ComponentPod::new(ShowcaseRoot::default()),
+            section: S::default(),
+            visible: *visible,
+        }
+    }
+
+    fn update_props(&mut self, visible: &bool) -> bool {
+        let changed = self.visible != *visible;
+        self.visible = *visible;
+        changed
+    }
+
+    fn update(&mut self, message: S::Message, _: &mut Context, _: &EventSender<S::Message>) {
+        self.section.update(message);
+    }
+
+    fn view(&mut self, _: &mut Context, events: EventSender<S::Message>) -> impl View {
+        if self.visible {
+            column().child(self.section.view(events).width(Length::FULL))
+        } else {
+            column()
         }
     }
 }
 
-impl Model for ShowcaseApp {
-    fn view(&mut self, ctx: &ModelContext<'_>) -> impl View {
-        Window::new(self.root.view(ctx))
-            .with_config(WindowConfig {
-                title: "Matcha Widgets Showcase".into(),
-                inner_size: Some(Apply::Init([1280, 860].into())),
-                min_inner_size: Some(Apply::Init([720, 520].into())),
-                ..Default::default()
-            })
-            .on_close_requested(|| {
-                #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-                std::process::exit(0);
-            })
-    }
-}
-
-/// Root component holding section filter tabs, shared page scroll state, and all 5 section pods.
+#[derive(Default)]
 struct ShowcaseRoot {
     active_tab: ShowcaseTab,
     page_scroll: ScrollState,
     scroll_metrics: ScrollMetrics,
-    layout_pod: ComponentPod<sec_layout::LayoutSection>,
-    model_pod: ComponentPod<sec_model::ModelSection>,
-    interact_pod: ComponentPod<sec_interact::InteractSection>,
-    text_input_pod: ComponentPod<sec_text_input::TextInputSection>,
-    controls_pod: ComponentPod<sec_controls::ControlsSection>,
-}
-
-impl Default for ShowcaseRoot {
-    fn default() -> Self {
-        Self::with_tab(ShowcaseTab::All)
-    }
 }
 
 impl ShowcaseRoot {
-    fn with_tab(active_tab: ShowcaseTab) -> Self {
-        Self {
-            active_tab,
-            page_scroll: ScrollState::new(),
-            scroll_metrics: ScrollMetrics::default(),
-            layout_pod: ComponentPod::new(sec_layout::LayoutSection::default()),
-            model_pod: ComponentPod::new(sec_model::ModelSection::default()),
-            interact_pod: ComponentPod::new(sec_interact::InteractSection::default()),
-            text_input_pod: ComponentPod::new(sec_text_input::TextInputSection::default()),
-            controls_pod: ComponentPod::new(sec_controls::ControlsSection::default()),
-        }
-    }
-
     fn reset_scroll(&mut self) {
         self.page_scroll.set_offset(ScrollOffset::ZERO);
         self.scroll_metrics.offset = ScrollOffset::ZERO;
@@ -270,76 +274,25 @@ impl ShowcaseRoot {
             .child(bar)
     }
 
-    fn build_sections(&mut self, ctx: &ModelContext<'_>) -> impl View {
-        let mut stack = column().gap(24.0).cross_align(CrossAlign::Stretch);
+    fn section<S: Section>(&self, tab: ShowcaseTab) -> impl View {
+        ComponentView::<TabSection<S>>::new(
+            self.active_tab == ShowcaseTab::All || self.active_tab == tab,
+        )
+    }
 
-        match self.active_tab {
-            ShowcaseTab::All => {
-                stack = stack
-                    .child(
-                        SizedBox::new(self.layout_pod.view(ctx))
-                            .width(Length::FULL)
-                            .key(1),
-                    )
-                    .child(
-                        SizedBox::new(self.model_pod.view(ctx))
-                            .width(Length::FULL)
-                            .key(2),
-                    )
-                    .child(
-                        SizedBox::new(self.interact_pod.view(ctx))
-                            .width(Length::FULL)
-                            .key(3),
-                    )
-                    .child(
-                        SizedBox::new(self.text_input_pod.view(ctx))
-                            .width(Length::FULL)
-                            .key(4),
-                    )
-                    .child(
-                        SizedBox::new(self.controls_pod.view(ctx))
-                            .width(Length::FULL)
-                            .key(5),
-                    );
-            }
-            ShowcaseTab::Layout => {
-                stack = stack.child(
-                    SizedBox::new(self.layout_pod.view(ctx))
-                        .width(Length::FULL)
-                        .key(1),
-                );
-            }
-            ShowcaseTab::Model => {
-                stack = stack.child(
-                    SizedBox::new(self.model_pod.view(ctx))
-                        .width(Length::FULL)
-                        .key(2),
-                );
-            }
-            ShowcaseTab::Interact => {
-                stack = stack.child(
-                    SizedBox::new(self.interact_pod.view(ctx))
-                        .width(Length::FULL)
-                        .key(3),
-                );
-            }
-            ShowcaseTab::TextInput => {
-                stack = stack.child(
-                    SizedBox::new(self.text_input_pod.view(ctx))
-                        .width(Length::FULL)
-                        .key(4),
-                );
-            }
-            ShowcaseTab::Controls => {
-                stack = stack.child(
-                    SizedBox::new(self.controls_pod.view(ctx))
-                        .width(Length::FULL)
-                        .key(5),
-                );
-            }
-        }
-
-        stack
+    fn build_sections(&self) -> impl View {
+        column()
+            .gap(if self.active_tab == ShowcaseTab::All {
+                24.0
+            } else {
+                0.0
+            })
+            .cross_align(CrossAlign::Stretch)
+            .child(self.section::<sec_layout::LayoutSection>(ShowcaseTab::Layout))
+            .child(self.section::<sec_model::ModelSection>(ShowcaseTab::Model))
+            .child(self.section::<sec_interact::InteractSection>(ShowcaseTab::Interact))
+            .child(self.section::<sec_text_input::TextInputSection>(ShowcaseTab::TextInput))
+            .child(self.section::<sec_controls::ControlsSection>(ShowcaseTab::Controls))
             .padding_xy(28.0, 24.0)
             .width(Length::FULL)
             .max_width(1240.0)
@@ -349,11 +302,19 @@ impl ShowcaseRoot {
 
 impl Component for ShowcaseRoot {
     type Message = ShowcaseMsg;
+    type Props = ShowcaseTab;
+
+    fn new(tab: &ShowcaseTab) -> Self {
+        Self {
+            active_tab: *tab,
+            ..Self::default()
+        }
+    }
 
     fn update(
         &mut self,
         message: Self::Message,
-        _ctx: &ModelContext<'_>,
+        _ctx: &mut Context,
         _events: &EventSender<Self::Message>,
     ) {
         match message {
@@ -372,11 +333,7 @@ impl Component for ShowcaseRoot {
         }
     }
 
-    fn view(
-        &mut self,
-        ctx: &ModelContext<'_>,
-        events: EventSender<Self::Message>,
-    ) -> impl View {
+    fn view(&mut self, _ctx: &mut Context, events: EventSender<Self::Message>) -> impl View {
         let live_metrics = {
             let shared = self.page_scroll.metrics();
             if shared.viewport_size[0] > 0.0 || shared.viewport_size[1] > 0.0 {
@@ -389,7 +346,7 @@ impl Component for ShowcaseRoot {
         let header = self.build_header(&events, live_metrics);
         let footer = self.build_footer(live_metrics);
         let body = self
-            .build_sections(ctx)
+            .build_sections()
             .scroll_view()
             .axis(ScrollAxis::Vertical)
             .state(self.page_scroll.clone())
@@ -435,7 +392,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let gpu = futures::executor::block_on(Gpu::new(GpuDescriptor::standard()))?;
     let config = PlainRendererConfig { sample_count: 4 };
-    let app = App::with_renderer_config(ShowcaseApp::default(), gpu, config)?;
+    let app = App::with_renderer_config(showcase_window(), gpu, config)?;
     Adapter::new(app).run()?;
     Ok(())
 }
@@ -447,18 +404,13 @@ fn main() {
 
 #[cfg(all(test, not(all(target_arch = "wasm32", target_os = "unknown"))))]
 mod tests {
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
-
     use gpu_utils::gpu::{Gpu, GpuDescriptor};
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::app::App;
-    use matcha_better_tree::app::model::{Model, ModelContext};
-    use matcha_better_tree::component::ComponentPod;
+    use matcha_better_tree::component::ComponentView;
     use matcha_better_tree::env::FrameEnv;
     use matcha_better_tree::metrics::Bounds;
-    use matcha_better_tree::widget::{DeviceEvent, View};
-    use matcha_better_tree_widgets::prelude::Empty;
+    use matcha_better_tree::widget::DeviceEvent;
     use matcha_window::adapter::Adapter;
     use matcha_window::event::device_event::{
         Code, DeviceEventData, ElementState, Key, KeyInput, KeyboardState, Location, Modifiers,
@@ -468,134 +420,136 @@ mod tests {
     use plain_renderer::{PlainRenderer, PlainTarget};
     use render_interface::TextureRegion;
 
-    use super::{ShowcaseApp, ShowcaseRoot, ShowcaseTab};
+    use super::{ShowcaseRoot, ShowcaseTab, showcase_window};
 
-    struct TabSmokeModel {
-        device: wgpu::Device,
-        queue: wgpu::Queue,
-        ran: Arc<AtomicBool>,
-    }
+    #[test]
+    fn hiding_a_section_unmounts_its_controls_but_preserves_its_state() {
+        use super::{Section, TabSection};
+        use matcha_better_tree::component::EventSender;
+        use matcha_better_tree::widget::View;
+        use matcha_better_tree_widgets::prelude::*;
 
-    impl Model for TabSmokeModel {
-        fn view(&mut self, ctx: &ModelContext<'_>) -> impl View {
-            let target_tex = self.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("showcase smoke target"),
-                size: wgpu::Extent3d {
-                    width: 1280,
-                    height: 860,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-                view_formats: &[],
-            });
-            let target_view = target_tex.create_view(&wgpu::TextureViewDescriptor::default());
-            let mut renderer = PlainRenderer::new(&self.device, &self.queue);
+        #[derive(Default)]
+        struct Counter(usize);
 
-            let env = FrameEnv::default();
-            let viewport = Bounds::xy(1280.0, 860.0);
+        impl Section for Counter {
+            type Message = ();
 
-            for tab in ShowcaseTab::ALL {
-                let mut pod = ComponentPod::new(ShowcaseRoot::with_tab(tab));
-                let view = pod.view(ctx);
-
-                let mut ui = StandaloneUi::new();
-                ui.update(&view, env);
-                let _ = ui.poll(env);
-                ui.layout(viewport, env);
-                let _ = ui.sync_input_state(env);
-
-                let scene = ui.render(env).expect("showcase render pass succeeds");
-
-                assert!(
-                    !scene.phases.is_empty(),
-                    "tab {tab:?}: expected at least one render phase"
-                );
-                assert!(
-                    !scene.phases[0].objects.is_empty(),
-                    "tab {tab:?}: expected non-empty scene objects"
-                );
-                assert!(
-                    !scene.pixel_masks.is_empty(),
-                    "tab {tab:?}: expected ScrollView clip mask"
-                );
-                for phase in &scene.phases {
-                    for obj in &phase.objects {
-                        if let Some(mask_idx) = obj.mask {
-                            assert!(
-                                (mask_idx.0 as usize) < scene.pixel_masks.len(),
-                                "tab {tab:?}: clip mask index {} out of bounds (len {})",
-                                mask_idx.0,
-                                scene.pixel_masks.len()
-                            );
-                        }
-                    }
-                }
-
-                let region = TextureRegion::whole(&target_view, target_tex.format())
-                    .expect("whole target texture region");
-                renderer
-                    .render(
-                        &scene,
-                        PlainTarget {
-                            region,
-                            logical_size: [1280.0, 860.0],
-                            clear: wgpu::Color::TRANSPARENT,
-                            initial: None,
-                        },
-                    )
-                    .expect("PlainRenderer::render succeeds");
-                assert!(
-                    renderer.stats().draw_calls > 0,
-                    "tab {tab:?}: expected non-zero PlainRenderer draw calls"
-                );
+            fn update(&mut self, _: ()) {
+                self.0 += 1;
             }
 
-            self.ran.store(true, Ordering::SeqCst);
-            Empty::new()
+            fn view(&mut self, events: EventSender<()>) -> impl View {
+                events.try_emit(()).expect("queue counter update");
+                let mut markers = column();
+                for _ in 0..=self.0 {
+                    markers = markers.child(
+                        Graphic::new(ShapeStyle::rect().fill(Color::WHITE)).sized_px(10.0, 10.0),
+                    );
+                }
+                markers
+            }
+        }
+
+        let mut ui = StandaloneUi::new();
+        let env = FrameEnv::default();
+        for (visible, expected) in [(true, 1), (false, 0), (true, 2)] {
+            ui.update(&ComponentView::<TabSection<Counter>>::new(visible), env);
+            let _ = ui.poll(env);
+            ui.layout(Bounds::xy(100.0, 100.0), env);
+            let scene = ui.render(env).expect("render section");
+            assert_eq!(scene.phases[0].objects.len(), expected);
         }
     }
 
     #[test]
     fn showcase_renders_all_tabs_in_tree_and_plain_renderer() {
-        let render_gpu = futures::executor::block_on(Gpu::new(GpuDescriptor::noop()))
+        let gpu = futures::executor::block_on(Gpu::new(GpuDescriptor::noop()))
             .expect("noop render gpu initializes");
-        let (device, queue) = render_gpu
+        let (device, queue) = gpu
             .context()
             .expect("noop render gpu provides device and queue");
-
-        let app_gpu = futures::executor::block_on(Gpu::new(GpuDescriptor::noop()))
-            .expect("noop app gpu initializes");
-        let ran = Arc::new(AtomicBool::new(false));
-        let mut adapter = Adapter::new(App::new(
-            TabSmokeModel {
-                device,
-                queue,
-                ran: Arc::clone(&ran),
+        let target_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("showcase smoke target"),
+            size: wgpu::Extent3d {
+                width: 1280,
+                height: 860,
+                depth_or_array_layers: 1,
             },
-            app_gpu,
-        ));
-        let event_loop = HeadlessEventLoop::new();
-        let proxy = HeadlessEventLoopProxy::new();
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let target_view = target_tex.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut renderer = PlainRenderer::new(&device, &queue);
 
-        adapter.init(Box::new(proxy), &event_loop);
-        adapter.resumed(&event_loop);
-        adapter.create_surface(&event_loop);
+        let env = FrameEnv::default();
+        let viewport = Bounds::xy(1280.0, 860.0);
 
-        assert!(
-            ran.load(Ordering::SeqCst),
-            "TabSmokeModel::view must execute across all showcase tabs"
-        );
+        for tab in ShowcaseTab::ALL {
+            let view = ComponentView::<ShowcaseRoot>::new(tab);
+
+            let mut ui = StandaloneUi::new();
+            ui.update(&view, env);
+            let _ = ui.poll(env);
+            ui.layout(viewport, env);
+            let _ = ui.sync_input_state(env);
+
+            let scene = ui.render(env).expect("showcase render pass succeeds");
+
+            assert!(
+                !scene.phases.is_empty(),
+                "tab {tab:?}: expected at least one render phase"
+            );
+            assert!(
+                !scene.phases[0].objects.is_empty(),
+                "tab {tab:?}: expected non-empty scene objects"
+            );
+            assert!(
+                !scene.pixel_masks.is_empty(),
+                "tab {tab:?}: expected ScrollView clip mask"
+            );
+            for phase in &scene.phases {
+                for obj in &phase.objects {
+                    if let Some(mask_idx) = obj.mask {
+                        assert!(
+                            (mask_idx.0 as usize) < scene.pixel_masks.len(),
+                            "tab {tab:?}: clip mask index {} out of bounds (len {})",
+                            mask_idx.0,
+                            scene.pixel_masks.len()
+                        );
+                    }
+                }
+            }
+
+            let region = TextureRegion::whole(&target_view, target_tex.format())
+                .expect("whole target texture region");
+            renderer
+                .render(
+                    &scene,
+                    PlainTarget {
+                        region,
+                        logical_size: [1280.0, 860.0],
+                        clear: wgpu::Color::TRANSPARENT,
+                        initial: None,
+                    },
+                )
+                .expect("PlainRenderer::render succeeds");
+            assert!(
+                renderer.stats().draw_calls > 0,
+                "tab {tab:?}: expected non-zero PlainRenderer draw calls"
+            );
+        }
     }
 
     #[test]
     fn showcase_app_mounts_window_and_handles_tab_shortcuts_headlessly() {
         let gpu = futures::executor::block_on(Gpu::new(GpuDescriptor::noop()))
             .expect("noop gpu initializes");
-        let mut adapter = Adapter::new(App::new(ShowcaseApp::default(), gpu));
+        let mut adapter = Adapter::new(App::new(showcase_window(), gpu));
         let event_loop = HeadlessEventLoop::new();
         let proxy = HeadlessEventLoopProxy::new();
 
@@ -606,7 +560,7 @@ mod tests {
         let [window_id]: [_; 1] = event_loop
             .created_window_ids()
             .try_into()
-            .expect("ShowcaseApp declares exactly one window");
+            .expect("showcase declares exactly one window");
         adapter.render(window_id);
 
         let shortcuts = [

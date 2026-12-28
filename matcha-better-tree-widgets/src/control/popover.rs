@@ -4,20 +4,19 @@
 //! containing `content` in [`Layer::Overlay`](matcha_better_tree::layer::Layer::Overlay)
 //! positioned relative to `trigger` via [`Anchored`]. Clicking outside the panel (when
 //! [`Popover::dismiss_on_outside_click`] is enabled) or pressing unmodified `Escape` (when
-//! [`Popover::dismiss_on_escape`] is enabled) invokes [`Popover::on_dismiss`]. Retained
-//! `Widget` types remain private behind [`View::build`].
+//! [`Popover::dismiss_on_escape`] is enabled) invokes [`Popover::on_dismiss`].
 
 use std::fmt;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-use matcha_better_tree::context::{BuildContext, Context};
+use matcha_better_tree::context::Context;
 use matcha_better_tree::layer::Overlay;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
-use matcha_better_tree::tree::reconcile::DeclContext;
 use matcha_better_tree::widget::{
     Children, DeviceEvent, Dirty, Draw, FocusPolicy, FocusScope, HitPolicy, InputEffect,
-    LayoutEffect, MeasureChildren, MouseRay, PointerCapture, Propagation, View, Widget,
+    LayoutEffect, MeasureChildren, MouseRay, PointerCapture, Propagation, TreeContext, View,
+    Widget,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -237,6 +236,7 @@ impl<T: View, C: View> Popover<T, C> {
 }
 
 impl<T: View, C: View> View for Popover<T, C> {
+    type W = PopoverWidget<T, C>;
     type ChildData = ();
 
     fn label(&self) -> Option<&str> {
@@ -247,26 +247,22 @@ impl<T: View, C: View> View for Popover<T, C> {
         self.key
     }
 
-    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        PopoverWidget::<T, C>(PhantomData)
+    fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        let widget = widget.unwrap_or_else(|| Box::new(PopoverWidget::<T, C>(PhantomData)));
+        ctx.children(|children| {
+            children.child(&self.trigger);
+            if self.open {
+                children.child(&self.overlay);
+            }
+        });
+        (widget, Dirty::empty())
     }
 }
 
-struct PopoverWidget<T: View, C: View>(PhantomData<fn() -> (T, C)>);
+pub struct PopoverWidget<T: View, C: View>(PhantomData<fn() -> (T, C)>);
 
 impl<T: View, C: View> Widget for PopoverWidget<T, C> {
     type V = Popover<T, C>;
-
-    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-        children.child(&view.trigger);
-        if view.open {
-            children.child(&view.overlay);
-        }
-    }
-
-    fn update(&mut self, _view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-        Dirty::empty()
-    }
 
     fn hit_policy(&self) -> HitPolicy {
         HitPolicy::PASSTHROUGH
@@ -292,24 +288,10 @@ impl<T: View, C: View> Widget for PopoverWidget<T, C> {
     fn layout(
         &mut self,
         bounds: Bounds,
-        mut children: Children<'_, ()>,
+        children: Children<'_, ()>,
         ctx: &mut Context<'_>,
     ) -> LayoutEffect {
-        let safe_bounds = sanitize_bounds(bounds);
-        children.for_each(|_, mut child| {
-            child.layout(
-                Position {
-                    bounds: safe_bounds,
-                    affine: Matrix4::identity(),
-                },
-                ctx,
-            );
-        });
-        LayoutEffect::Unchanged
-    }
-
-    fn render(&self, _bounds: Bounds, _ctx: &mut Context<'_>) -> Draw {
-        Draw::default()
+        children.layout_passthrough(sanitize_bounds(bounds), ctx)
     }
 }
 
@@ -322,17 +304,35 @@ struct PopoverBackdrop<C: View> {
 }
 
 impl<C: View> View for PopoverBackdrop<C> {
+    type W = PopoverBackdropWidget<C>;
     type ChildData = ();
 
-    fn build(&self, ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        ctx.context().request_focus_within();
-        PopoverBackdropWidget::<C> {
-            dismiss_on_outside_click: self.dismiss_on_outside_click,
-            dismiss_on_escape: self.dismiss_on_escape,
-            trap_focus: self.trap_focus,
-            on_dismiss: self.on_dismiss.clone(),
-            _marker: PhantomData,
-        }
+    fn apply(
+        &self,
+        widget: Option<Box<Self::W>>,
+        mut ctx: TreeContext<'_>,
+    ) -> (Box<Self::W>, Dirty) {
+        let (widget, dirty) = if let Some(mut widget) = widget {
+            widget.dismiss_on_outside_click = self.dismiss_on_outside_click;
+            widget.dismiss_on_escape = self.dismiss_on_escape;
+            widget.trap_focus = self.trap_focus;
+            widget.on_dismiss = self.on_dismiss.clone();
+            (widget, Dirty::empty())
+        } else {
+            ctx.context().request_focus_within();
+            (
+                Box::new(PopoverBackdropWidget::<C> {
+                    dismiss_on_outside_click: self.dismiss_on_outside_click,
+                    dismiss_on_escape: self.dismiss_on_escape,
+                    trap_focus: self.trap_focus,
+                    on_dismiss: self.on_dismiss.clone(),
+                    _marker: PhantomData,
+                }),
+                Dirty::empty(),
+            )
+        };
+        ctx.children(|children| children.child(&self.anchored));
+        (widget, dirty)
     }
 }
 
@@ -374,18 +374,6 @@ impl<C: View> PopoverBackdropWidget<C> {
 
 impl<C: View> Widget for PopoverBackdropWidget<C> {
     type V = PopoverBackdrop<C>;
-
-    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-        children.child(&view.anchored);
-    }
-
-    fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-        self.dismiss_on_outside_click = view.dismiss_on_outside_click;
-        self.dismiss_on_escape = view.dismiss_on_escape;
-        self.trap_focus = view.trap_focus;
-        self.on_dismiss = view.on_dismiss.clone();
-        Dirty::empty()
-    }
 
     fn hit_policy(&self) -> HitPolicy {
         if self.dismiss_on_outside_click {
@@ -469,24 +457,10 @@ impl<C: View> Widget for PopoverBackdropWidget<C> {
     fn layout(
         &mut self,
         bounds: Bounds,
-        mut children: Children<'_, ()>,
+        children: Children<'_, ()>,
         ctx: &mut Context<'_>,
     ) -> LayoutEffect {
-        let safe_bounds = sanitize_bounds(bounds);
-        children.for_each(|_, mut child| {
-            child.layout(
-                Position {
-                    bounds: safe_bounds,
-                    affine: Matrix4::identity(),
-                },
-                ctx,
-            );
-        });
-        LayoutEffect::Unchanged
-    }
-
-    fn render(&self, _bounds: Bounds, _ctx: &mut Context<'_>) -> Draw {
-        Draw::default()
+        children.layout_passthrough(sanitize_bounds(bounds), ctx)
     }
 }
 
@@ -497,14 +471,45 @@ struct PopoverPanel<C: View> {
 }
 
 impl<C: View> View for PopoverPanel<C> {
+    type W = PopoverPanelWidget<C>;
     type ChildData = ();
 
-    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        PopoverPanelWidget::<C> {
-            style: self.style,
-            explicit_palette: self.explicit_palette,
-            _marker: PhantomData,
-        }
+    fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        let (widget, dirty) = if let Some(mut widget) = widget {
+            let layout_changed = sanitize_non_negative(widget.style.padding)
+                != sanitize_non_negative(self.style.padding)
+                || sanitize_limit(widget.style.max_width) != sanitize_limit(self.style.max_width);
+            let render_changed = widget.explicit_palette != self.explicit_palette
+                || widget.style.surface_color != self.style.surface_color
+                || widget.style.border_color != self.style.border_color
+                || sanitize_non_negative(widget.style.border_width)
+                    != sanitize_non_negative(self.style.border_width)
+                || sanitize_non_negative(widget.style.radius)
+                    != sanitize_non_negative(self.style.radius);
+
+            widget.style = self.style;
+            widget.explicit_palette = self.explicit_palette;
+
+            let mut dirty = Dirty::empty();
+            if layout_changed {
+                dirty |= Dirty::LAYOUT;
+            }
+            if render_changed {
+                dirty |= Dirty::RENDER;
+            }
+            (widget, dirty)
+        } else {
+            (
+                Box::new(PopoverPanelWidget::<C> {
+                    style: self.style,
+                    explicit_palette: self.explicit_palette,
+                    _marker: PhantomData,
+                }),
+                Dirty::empty(),
+            )
+        };
+        ctx.children(|children| children.child(&self.content));
+        (widget, dirty)
     }
 }
 
@@ -529,34 +534,6 @@ impl<C: View> PopoverPanelWidget<C> {
 
 impl<C: View> Widget for PopoverPanelWidget<C> {
     type V = PopoverPanel<C>;
-
-    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-        children.child(&view.content);
-    }
-
-    fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-        let layout_changed = sanitize_non_negative(self.style.padding)
-            != sanitize_non_negative(view.style.padding)
-            || sanitize_limit(self.style.max_width) != sanitize_limit(view.style.max_width);
-        let render_changed = self.explicit_palette != view.explicit_palette
-            || self.style.surface_color != view.style.surface_color
-            || self.style.border_color != view.style.border_color
-            || sanitize_non_negative(self.style.border_width)
-                != sanitize_non_negative(view.style.border_width)
-            || sanitize_non_negative(self.style.radius) != sanitize_non_negative(view.style.radius);
-
-        self.style = view.style;
-        self.explicit_palette = view.explicit_palette;
-
-        let mut dirty = Dirty::empty();
-        if layout_changed {
-            dirty |= Dirty::LAYOUT;
-        }
-        if render_changed {
-            dirty |= Dirty::RENDER;
-        }
-        dirty
-    }
 
     fn hit_policy(&self) -> HitPolicy {
         HitPolicy::OPAQUE
@@ -1003,7 +980,7 @@ mod tests {
         ui.update(&view, env);
         let _ = ui.poll(env);
         ui.layout(viewport, env);
-        // Sync pending focus requested in `PopoverBackdrop::build()`.
+        // Sync pending focus requested when mounting the backdrop.
         let _ = ui.sync_input_state(env);
 
         // Command-modified Escape must pass through without dismissing.

@@ -85,20 +85,26 @@ fn measured_range_round_trips_through_measure_cache() {
     struct RangeWidget(Arc<Mutex<usize>>);
 
     impl View for RangeView {
+        type W = RangeWidget;
         type ChildData = ();
 
-        fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
-            RangeWidget(Arc::clone(&self.0))
+        fn apply(
+            &self,
+            widget: Option<Box<Self::W>>,
+            _: TreeContext<'_>,
+        ) -> (Box<Self::W>, Dirty) {
+            let widget = if let Some(mut widget) = widget {
+                widget.0 = Arc::clone(&self.0);
+                widget
+            } else {
+                Box::new(RangeWidget(Arc::clone(&self.0)))
+            };
+            (widget, Dirty::empty())
         }
     }
 
     impl Widget for RangeWidget {
         type V = RangeView;
-
-        fn update(&mut self, view: &Self::V, _: &mut Context) -> Dirty {
-            self.0 = Arc::clone(&view.0);
-            Dirty::empty()
-        }
 
         fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
             *self.0.lock().unwrap() += 1;

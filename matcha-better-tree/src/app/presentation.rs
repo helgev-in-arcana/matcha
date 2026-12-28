@@ -1,7 +1,7 @@
 //! Synchronous presentation of a rendered Scene onto an OS window's GPU surface.
 
 use gpu_utils::gpu::Gpu;
-use matcha_window::window::{Window, WindowConfig, WindowError};
+use matcha_window::window::{Window, WindowConfig};
 use plain_renderer::{PlainRenderer, PlainRendererConfig, PlainTarget, UnsupportedSampleCount};
 use render_interface::{Scene, TextureRegion};
 
@@ -10,6 +10,8 @@ pub(super) struct Presentation {
     device: wgpu::Device,
     renderer: PlainRenderer,
     surface_config: wgpu::SurfaceConfiguration,
+    #[cfg(test)]
+    pub(super) fail_next_attach: bool,
 }
 
 impl Presentation {
@@ -30,6 +32,8 @@ impl Presentation {
             device,
             renderer,
             surface_config,
+            #[cfg(test)]
+            fail_next_attach: false,
         })
     }
 
@@ -37,37 +41,44 @@ impl Presentation {
         &self.surface_config
     }
 
-    /// Return whether the window needs an initial frame, including on headless backends.
-    pub fn attach(&self, window: &mut Window) -> Result<bool, WindowError> {
-        if window.has_surface() {
-            return Ok(false);
-        }
-        window.create_surface(&self.instance, &self.device)?;
-        Ok(true)
-    }
-
     pub fn reconfigure_surface(&self, window: &Window) {
         window.surface().reconfigure(&self.device);
+    }
+
+    /// Attach on the first drawable frame. Only a successful attachment that
+    /// leaves the window surfaceless denotes a headless backend.
+    pub fn acquire(
+        &mut self,
+        window: &mut Window,
+    ) -> Result<Option<Frame>, Box<dyn std::error::Error>> {
+        if !window.has_surface() {
+            #[cfg(test)]
+            if std::mem::take(&mut self.fail_next_attach) {
+                return Err("simulated surface creation failure".into());
+            }
+            window.create_surface(&self.instance, &self.device)?;
+            if !window.has_surface() {
+                return Ok(Some(Frame::Headless));
+            }
+        }
+        Ok(window
+            .surface()
+            .get_surface_texture(&self.device)?
+            .map(Frame::Surface))
     }
 
     pub fn present(
         &mut self,
         window: &Window,
+        frame: Frame,
         scene: &Scene,
+        logical_size: [f32; 2],
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        if window.inner_size().contains(&0) {
-            return Ok(());
-        }
-        let Some(frame) = window.surface().get_surface_texture(&self.device)? else {
+        let Frame::Surface(frame) = frame else {
             return Ok(());
         };
-
         let view = window.surface().create_render_view(&frame.texture);
         let region = TextureRegion::whole(&view, window.render_format())?;
-        let logical_size = crate::dpi::logical_size_from_physical(
-            region.size(),
-            crate::dpi::window_scale_factor(window),
-        );
         self.renderer.render(
             scene,
             PlainTarget {
@@ -80,4 +91,9 @@ impl Presentation {
         frame.present();
         Ok(())
     }
+}
+
+pub(super) enum Frame {
+    Headless,
+    Surface(wgpu::SurfaceTexture),
 }

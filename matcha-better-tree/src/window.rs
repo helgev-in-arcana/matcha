@@ -1,33 +1,62 @@
 //! Declarative native windows hosted in the application's UI tree.
 
-use std::marker::PhantomData;
 use std::sync::Arc;
 
-use crate::context::{BuildContext, Context};
+use crate::context::Context;
 use crate::metrics::{Bounds, Constraints, Measured};
-use crate::tree::reconcile::DeclContext;
+use crate::shared::Shared;
 use crate::widget::{
-    Children, Draw, LayoutEffect, MeasureChildren, MouseRay, Dirty, View, Widget,
+    Children, Dirty, LayoutEffect, MeasureChildren, MouseRay, PollEffect, TreeContext, View,
+    Widget, WidgetPhase,
 };
 
 pub mod config;
 use config::{WindowConfig, WindowSpec};
+
+#[cfg(not(web))]
+type MakeView<V> = dyn Fn() -> V + Send + Sync;
+#[cfg(web)]
+type MakeView<V> = dyn Fn() -> V;
+
+enum WindowContent<V> {
+    View(Shared<V>),
+    Make(Shared<MakeView<V>>),
+}
+
+impl<V> Clone for WindowContent<V> {
+    fn clone(&self) -> Self {
+        match self {
+            Self::View(view) => Self::View(Shared::clone(view)),
+            Self::Make(make) => Self::Make(Shared::clone(make)),
+        }
+    }
+}
 
 /// Declares an independent native window, with content in the same UI tree.
 pub struct Window<V: View> {
     label: Option<String>,
     key: Option<u64>,
     spec: WindowSpec,
-    view: V,
+    content: WindowContent<V>,
 }
 
 impl<V: View> Window<V> {
+    /// Hold a reusable declaration until the window is ready for a frame.
     pub fn new(view: V) -> Self {
+        Self::from_content(WindowContent::View(Shared::new(view)))
+    }
+
+    /// Produce the latest declaration on this window's next redraw.
+    pub fn new_with(make: impl Fn() -> V + utils::MaybeSendSync + 'static) -> Self {
+        Self::from_content(WindowContent::Make(Shared::new(make)))
+    }
+
+    fn from_content(content: WindowContent<V>) -> Self {
         Self {
             label: None,
             key: None,
             spec: WindowSpec::default(),
-            view,
+            content,
         }
     }
 
@@ -46,8 +75,8 @@ impl<V: View> Window<V> {
         self
     }
 
-    /// Notify the model when the user asks to close this window. The native
-    /// window stays open until the model omits its declaration.
+    /// Notify the caller when the user asks to close this window. The native
+    /// window stays open until its parent omits this declaration.
     pub fn on_close_requested(
         mut self,
         callback: impl Fn() + utils::MaybeSendSync + 'static,
@@ -58,6 +87,7 @@ impl<V: View> Window<V> {
 }
 
 impl<V: View> View for Window<V> {
+    type W = WindowWidget<V>;
     type ChildData = ();
 
     fn label(&self) -> Option<&str> {
@@ -68,22 +98,32 @@ impl<V: View> View for Window<V> {
         self.key
     }
 
-    fn build(&self, _: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        WindowWidget::<V>(PhantomData)
+    fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        let mut widget = widget.unwrap_or_else(|| Box::new(WindowWidget { pending: None }));
+        widget.pending = Some(self.content.clone());
+        ctx.window(&self.spec);
+        (widget, Dirty::empty())
     }
 }
 
-struct WindowWidget<V: View>(PhantomData<fn() -> V>);
+pub struct WindowWidget<V: View> {
+    pending: Option<WindowContent<V>>,
+}
 
 impl<V: View> Widget for WindowWidget<V> {
     type V = Window<V>;
 
-    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-        children.declare_window(&view.spec, &view.view);
-    }
-
-    fn update(&mut self, _: &Self::V, _: &mut Context<'_>) -> Dirty {
-        Dirty::empty()
+    fn poll(&mut self, phase: WidgetPhase, ctx: TreeContext<'_>) -> PollEffect {
+        if let Some(content) = self.pending.take() {
+            match content {
+                WindowContent::View(view) => ctx.children(|c| c.child(&*view)),
+                WindowContent::Make(make) => {
+                    let view = make();
+                    ctx.children(|c| c.child(&view));
+                }
+            }
+        }
+        phase.default_effect()
     }
 
     fn hit_test(&self, _: Bounds, _: MouseRay, _: &mut Context) -> bool {
@@ -97,9 +137,5 @@ impl<V: View> Widget for WindowWidget<V> {
     fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutEffect {
         // Window content is laid out independently of this zero-size declaration.
         LayoutEffect::Unchanged
-    }
-
-    fn render(&self, _: Bounds, _: &mut Context) -> Draw {
-        Draw::default()
     }
 }

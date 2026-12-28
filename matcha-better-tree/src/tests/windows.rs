@@ -14,7 +14,7 @@ use crate::app::window_ui::WindowedUi;
 use crate::window::Window;
 use crate::window::config::{Apply, WindowConfig};
 
-pub(super) fn headless_factory(
+pub(crate) fn headless_factory(
     event_loop: &HeadlessEventLoop,
 ) -> impl FnMut(&WindowConfig) -> Result<OsWindow, WindowError> + '_ {
     |declaration| {
@@ -51,12 +51,50 @@ fn measure_content(ui: &mut WindowedUi, window: NodeId, now: Instant) -> Bounds 
         .node_ref(window)
         .unwrap()
         .body()
+        .branch()
         .child_ids()
         .next()
         .unwrap();
     let id = native_id(ui, window);
     ui.measure_window_node(id, child, Constraints::default(), now)
         .preferred
+}
+
+#[test]
+fn resizing_during_a_frame_affects_only_the_next_frame() {
+    let events = HeadlessEventLoop::new();
+    let log = Arc::new(Mutex::new(Observations::default()));
+    let view = Window::new(ProbeView(log.clone()))
+        .with_config(config("viewport", Some(Apply::Init([100, 80].into()))));
+    let mut ui = WindowedUi::new();
+    let now = Instant::now();
+    ui.declare(&view, now);
+    let (ready, err) = ui.flush_windows(now, &mut headless_factory(&events));
+    assert!(err.is_none());
+    let id = ready.into_iter().next().unwrap();
+
+    let env = ui.begin_frame(id, now).unwrap();
+    ui.window(id).unwrap().request_inner_size(150, 120);
+    let _ = ui.poll_frame(id, &env).unwrap();
+    ui.window(id).unwrap().request_inner_size(200, 160);
+    assert!(ui.layout_frame(id, &env));
+    ui.window(id).unwrap().request_inner_size(250, 200);
+    ui.render_frame(id, &env).unwrap().unwrap();
+    ui.end_frame(id, env);
+    let _ = ui.input_window(id, &mouse_event(2.0, 2.0), now);
+    assert_eq!(
+        log.lock().unwrap().scopes,
+        ["build", "layout", "render", "input"].map(|stage| (stage, [100.0, 80.0]))
+    );
+
+    present(&mut ui, id, now);
+    let _ = ui.input_window(id, &mouse_event(3.0, 3.0), now);
+    let log = log.lock().unwrap();
+    assert_eq!(log.layout_bounds, [Bounds::xy(100.0, 80.0), Bounds::xy(250.0, 200.0)]);
+    assert_eq!(
+        &log.scopes[4..],
+        ["layout", "render", "input"].map(|stage| (stage, [250.0, 200.0]))
+    );
 }
 
 #[test]
@@ -148,7 +186,10 @@ fn retrying_a_failed_mount_uses_the_current_declaration_and_retains_live_windows
     assert!(ui.tree().node_ref(inner_node).unwrap().is_window());
 
     let mut open = headless_factory(&event_loop);
-    ui.try_update(&view("retry"), now, &mut open).unwrap();
+    let NextPoll::WaitUntil(retry) = ui.window_retry() else {
+        panic!("failed open should be scheduled for retry");
+    };
+    ui.try_update(&view("retry"), retry, &mut open).unwrap();
     let [first, inner]: [_; 2] = event_loop.created_window_ids().try_into().unwrap();
     assert_eq!(outer, first);
     assert_eq!(ui.window(inner).unwrap().title(), "retry");
@@ -308,7 +349,7 @@ fn keyed_windows_reorder_without_recreation_and_removal_invalidates_old_ids() {
     assert_eq!(event_loop.created_window_ids().len(), 2);
     let root = ui.tree().node_ref(ui.tree().root().unwrap()).unwrap();
     assert_eq!(
-        root.body().child_ids().collect::<Vec<_>>(),
+        root.body().branch().child_ids().collect::<Vec<_>>(),
         [second_location, first_location]
     );
     ui.try_update(&view(&[2, 3]), now, &mut open).unwrap();
@@ -327,11 +368,29 @@ fn platform_getters_default_outside_window_scope_and_reflect_declarative_ime() {
     }
 
     impl View for ImeProbe {
+        type W = ImeProbeWidget;
         type ChildData = ();
 
-        fn build(&self, ctx: &mut BuildContext) -> impl Widget<V = Self> {
-            (self.inspect)(ctx.context());
-            ImeProbeWidget { ime: self.ime }
+        fn apply(
+            &self,
+            widget: Option<Box<Self::W>>,
+            mut ctx: TreeContext<'_>,
+        ) -> (Box<Self::W>, Dirty) {
+            let widget = if let Some(mut widget) = widget {
+                let cx = &mut ctx.context();
+                widget.ime = self.ime;
+                (self.inspect)(cx);
+                widget
+            } else {
+                (self.inspect)(&mut ctx.context());
+                Box::new(ImeProbeWidget { ime: self.ime })
+            };
+            ctx.children(|ctx| {
+                for window in &self.windows {
+                    ctx.child(window);
+                }
+            });
+            (widget, Dirty::empty())
         }
     }
 
@@ -341,17 +400,6 @@ fn platform_getters_default_outside_window_scope_and_reflect_declarative_ime() {
     impl Widget for ImeProbeWidget {
         type V = ImeProbe;
 
-        fn children<'a>(&'a self, view: &'a Self::V, ctx: &mut DeclContext<'a>) {
-            for window in &view.windows {
-                ctx.child(window);
-            }
-        }
-
-        fn update(&mut self, view: &Self::V, ctx: &mut Context) -> Dirty {
-            self.ime = view.ime;
-            (view.inspect)(ctx);
-            Dirty::empty()
-        }
         fn hit_policy(&self) -> HitPolicy {
             HitPolicy::OPAQUE
         }
@@ -431,20 +479,25 @@ fn platform_getters_default_outside_window_scope_and_reflect_declarative_ime() {
 fn nested_windows_share_application_resources() {
     struct ServiceProbe(std::sync::mpsc::Sender<Arc<String>>);
     impl View for ServiceProbe {
+        type W = ServiceWidget;
         type ChildData = ();
-        fn build(&self, ctx: &mut BuildContext) -> impl Widget<V = Self> {
-            self.0
-                .send(ctx.context().resource::<String>().unwrap())
-                .unwrap();
-            ServiceWidget
+        fn apply(
+            &self,
+            widget: Option<Box<Self::W>>,
+            mut ctx: TreeContext<'_>,
+        ) -> (Box<Self::W>, Dirty) {
+            let widget = widget.unwrap_or_else(|| {
+                self.0
+                    .send(ctx.context().resource::<String>().unwrap())
+                    .unwrap();
+                Box::new(ServiceWidget)
+            });
+            (widget, Dirty::empty())
         }
     }
     struct ServiceWidget;
     impl Widget for ServiceWidget {
         type V = ServiceProbe;
-        fn update(&mut self, _: &Self::V, _: &mut Context) -> Dirty {
-            Dirty::empty()
-        }
         fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
             Measured::default()
         }
@@ -519,6 +572,40 @@ fn parent_passes_do_not_visit_window_content_even_with_existing_placement() {
     assert_content_skipped(&mut ui);
 }
 
+pub(super) fn present(ui: &mut WindowedUi, id: WindowId, now: Instant) {
+    let env = ui.begin_frame(id, now).unwrap();
+    let _ = ui.poll_frame(id, &env).unwrap();
+    assert!(ui.layout_frame(id, &env));
+    ui.render_frame(id, &env).unwrap().unwrap();
+    ui.end_frame(id, env);
+}
+
+#[test]
+fn input_keeps_the_presented_viewport_until_the_next_successful_frame() {
+    let events = HeadlessEventLoop::new();
+    let log = Arc::new(Mutex::new(Observations::default()));
+    let view = Window::new(ProbeView(log.clone()))
+        .with_config(config("viewport", Some(Apply::Init([100, 80].into()))));
+    let mut ui = WindowedUi::new();
+    let now = Instant::now();
+    ui.try_update(&view, now, &mut headless_factory(&events))
+        .unwrap();
+    let id = ui.window_ids()[0];
+    present(&mut ui, id, now);
+    ui.window(id).unwrap().request_inner_size(200, 160);
+    let _ = ui.input_window(id, &mouse_event(2.0, 2.0), now);
+    present(&mut ui, id, now);
+    let _ = ui.input_window(id, &mouse_event(3.0, 3.0), now);
+    let inputs: Vec<_> = log
+        .lock()
+        .unwrap()
+        .scopes
+        .iter()
+        .filter_map(|(stage, size)| (*stage == "input").then_some(*size))
+        .collect();
+    assert_eq!(inputs, [[100.0, 80.0], [200.0, 160.0]]);
+}
+
 #[test]
 fn native_events_refresh_only_the_target_window_and_selected_caches() {
     let a = Arc::new(Mutex::new(Observations::default()));
@@ -541,6 +628,7 @@ fn native_events_refresh_only_the_target_window_and_selected_caches() {
         .node_ref(ui.tree().root().unwrap())
         .unwrap()
         .body()
+        .branch()
         .child_ids()
         .collect::<Vec<_>>();
     let native_a = native_id(&ui, nodes[0]);
@@ -866,17 +954,24 @@ fn declarative_cursor_resolution_is_isolated_per_window() {
         icon: Option<CursorIcon>,
     }
     impl View for CursorView {
+        type W = CursorWidget;
         type ChildData = ();
-        fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
-            CursorWidget { icon: self.icon }
+        fn apply(
+            &self,
+            widget: Option<Box<Self::W>>,
+            _: TreeContext<'_>,
+        ) -> (Box<Self::W>, Dirty) {
+            let widget = if let Some(mut widget) = widget {
+                widget.icon = self.icon;
+                widget
+            } else {
+                Box::new(CursorWidget { icon: self.icon })
+            };
+            (widget, Dirty::empty())
         }
     }
     impl Widget for CursorWidget {
         type V = CursorView;
-        fn update(&mut self, view: &Self::V, _: &mut Context) -> Dirty {
-            self.icon = view.icon;
-            Dirty::empty()
-        }
         fn hit_policy(&self) -> HitPolicy {
             HitPolicy::OPAQUE
         }
@@ -959,20 +1054,27 @@ fn window_focus_loss_releases_capture_and_resets_cursor_for_that_window_only() {
         events: Arc<Mutex<Vec<WidgetEvent>>>,
     }
     impl View for CaptureView {
+        type W = CaptureWidget;
         type ChildData = ();
-        fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
-            CaptureWidget {
-                icon: self.icon,
-                events: Arc::clone(&self.events),
-            }
+        fn apply(
+            &self,
+            widget: Option<Box<Self::W>>,
+            _: TreeContext<'_>,
+        ) -> (Box<Self::W>, Dirty) {
+            let widget = if let Some(mut widget) = widget {
+                widget.icon = self.icon;
+                widget
+            } else {
+                Box::new(CaptureWidget {
+                    icon: self.icon,
+                    events: Arc::clone(&self.events),
+                })
+            };
+            (widget, Dirty::empty())
         }
     }
     impl Widget for CaptureWidget {
         type V = CaptureView;
-        fn update(&mut self, view: &Self::V, _: &mut Context) -> Dirty {
-            self.icon = view.icon;
-            Dirty::empty()
-        }
         fn hit_policy(&self) -> HitPolicy {
             HitPolicy::OPAQUE
         }
@@ -1048,18 +1150,23 @@ fn window_focus_events_retain_and_restore_widget_focus() {
         events: Arc<Mutex<Vec<WidgetEvent>>>,
     }
     impl View for FocusView {
+        type W = FocusWidget;
         type ChildData = ();
-        fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
-            FocusWidget {
-                events: Arc::clone(&self.events),
-            }
+        fn apply(
+            &self,
+            widget: Option<Box<Self::W>>,
+            _: TreeContext<'_>,
+        ) -> (Box<Self::W>, Dirty) {
+            let widget = widget.unwrap_or_else(|| {
+                Box::new(FocusWidget {
+                    events: Arc::clone(&self.events),
+                })
+            });
+            (widget, Dirty::empty())
         }
     }
     impl Widget for FocusWidget {
         type V = FocusView;
-        fn update(&mut self, _: &Self::V, _: &mut Context) -> Dirty {
-            Dirty::empty()
-        }
         fn hit_policy(&self) -> HitPolicy {
             HitPolicy::OPAQUE
         }

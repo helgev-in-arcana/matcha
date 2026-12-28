@@ -12,6 +12,7 @@ use crate::widget::lifecycle::NextPoll;
 pub(super) struct PollSchedule {
     // Each full window traversal replaces its request. No widget identities are retained here.
     requests: HashMap<WindowId, NextPoll>,
+    root: NextPoll,
 }
 
 impl PollSchedule {
@@ -23,6 +24,14 @@ impl PollSchedule {
         }
     }
 
+    pub fn record_root(&mut self, next: NextPoll) {
+        self.root = next;
+    }
+
+    pub fn is_root_due(&self, now: Instant) -> bool {
+        self.root.is_due(now)
+    }
+
     pub fn remove(&mut self, id: WindowId) {
         self.requests.remove(&id);
     }
@@ -31,18 +40,18 @@ impl PollSchedule {
         self.requests.retain(|&id, _| is_live(id));
     }
 
-    pub fn ready_windows(&self, now: Instant) -> Vec<WindowId> {
+    /// A due request is consumed once. The next frame supplies a new deadline.
+    pub fn take_ready_windows(&mut self, now: Instant) -> impl Iterator<Item = WindowId> + '_ {
         self.requests
-            .iter()
-            .filter_map(|(&id, &next)| next.is_due(now).then_some(id))
-            .collect()
+            .extract_if(move |_, next| next.is_due(now))
+            .map(|(id, _)| id)
     }
 
     pub fn control_flow(&self) -> ControlFlow {
         self.requests
             .values()
             .copied()
-            .fold(NextPoll::Wait, NextPoll::merge)
+            .fold(self.root, NextPoll::merge)
             .into()
     }
 }

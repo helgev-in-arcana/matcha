@@ -1,16 +1,10 @@
 //! Wrapping flow multi-child container (`Wrap`) arranging children into sequential runs
 //! along [`Axis::Horizontal`] or [`Axis::Vertical`].
-//!
-//! The internal `Widget` state (`WrapWidget`) is kept private behind [`View::build`]
-//! returning `impl Widget<V = Self>` so callers construct only declarative [`Wrap`] views
-//! and cannot bypass `matcha-better-tree` reconciliation, cache invalidation, or retained
-//! child-link ownership.
 
-use matcha_better_tree::context::{BuildContext, Context};
+use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
-use matcha_better_tree::tree::reconcile::DeclContext;
 use matcha_better_tree::widget::{
-    AnyView, Children, Dirty, Draw, LayoutEffect, MeasureChildren, View, Widget,
+    AnyView, Children, Dirty, LayoutEffect, MeasureChildren, TreeContext, View, Widget,
 };
 use nalgebra::{Matrix4, Vector3};
 
@@ -151,6 +145,7 @@ impl Wrap {
 }
 
 impl View for Wrap {
+    type W = WrapWidget;
     type ChildData = ();
 
     fn label(&self) -> Option<&str> {
@@ -161,18 +156,46 @@ impl View for Wrap {
         self.key
     }
 
-    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        WrapWidget {
-            axis: self.axis,
-            spacing: self.spacing,
-            run_spacing: self.run_spacing,
-            main_align: self.main_align,
-            cross_align: self.cross_align,
-        }
+    fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        let (widget, dirty) = if let Some(mut widget) = widget {
+            let changed = widget.axis != self.axis
+                || widget.spacing != self.spacing
+                || widget.run_spacing != self.run_spacing
+                || widget.main_align != self.main_align
+                || widget.cross_align != self.cross_align;
+            widget.axis = self.axis;
+            widget.spacing = self.spacing;
+            widget.run_spacing = self.run_spacing;
+            widget.main_align = self.main_align;
+            widget.cross_align = self.cross_align;
+            let dirty = if changed {
+                Dirty::LAYOUT
+            } else {
+                Dirty::empty()
+            };
+            (widget, dirty)
+        } else {
+            (
+                Box::new(WrapWidget {
+                    axis: self.axis,
+                    spacing: self.spacing,
+                    run_spacing: self.run_spacing,
+                    main_align: self.main_align,
+                    cross_align: self.cross_align,
+                }),
+                Dirty::empty(),
+            )
+        };
+        ctx.children(|children| {
+            for child in &self.children {
+                children.child_with_z_index(&*child.view, (), child.z_index);
+            }
+        });
+        (widget, dirty)
     }
 }
 
-struct WrapWidget {
+pub struct WrapWidget {
     axis: Axis,
     spacing: f32,
     run_spacing: f32,
@@ -244,30 +267,6 @@ fn pack_runs(items: &[MeasuredChild], main_limit: f32, spacing: f32) -> Vec<Run>
 
 impl Widget for WrapWidget {
     type V = Wrap;
-
-    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-        for child in &view.children {
-            children.child_with_z_index(&*child.view, (), child.z_index);
-        }
-    }
-
-    fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-        let changed = self.axis != view.axis
-            || self.spacing != view.spacing
-            || self.run_spacing != view.run_spacing
-            || self.main_align != view.main_align
-            || self.cross_align != view.cross_align;
-        self.axis = view.axis;
-        self.spacing = view.spacing;
-        self.run_spacing = view.run_spacing;
-        self.main_align = view.main_align;
-        self.cross_align = view.cross_align;
-        if changed {
-            Dirty::LAYOUT
-        } else {
-            Dirty::empty()
-        }
-    }
 
     fn measure(
         &self,
@@ -415,10 +414,6 @@ impl Widget for WrapWidget {
 
         LayoutEffect::Unchanged
     }
-
-    fn render(&self, _bounds: Bounds, _ctx: &mut Context<'_>) -> Draw {
-        Draw::default()
-    }
 }
 
 #[cfg(test)]
@@ -426,11 +421,11 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use matcha_better_tree::StandaloneUi;
-    use matcha_better_tree::context::{BuildContext, Context};
+    use matcha_better_tree::context::Context;
     use matcha_better_tree::env::FrameEnv;
     use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
     use matcha_better_tree::widget::{
-        Children, Dirty, Draw, LayoutEffect, MeasureChildren, Paint, View, Widget,
+        Children, Dirty, Draw, LayoutEffect, MeasureChildren, Paint, TreeContext, View, Widget,
     };
     use nalgebra::Matrix4;
     use render_interface::{
@@ -472,29 +467,34 @@ mod tests {
     }
 
     impl View for BoxLeaf {
+        type W = BoxLeafWidget;
         type ChildData = ();
 
         fn key(&self) -> Option<u64> {
             Some(self.key)
         }
 
-        fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-            BoxLeafWidget { view: self.clone() }
+        fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+            if let Some(mut widget) = widget {
+                let changed = widget.view.size != self.size;
+                widget.view = self.clone();
+                let dirty = if changed {
+                    Dirty::LAYOUT | Dirty::RENDER
+                } else {
+                    Dirty::empty()
+                };
+                (widget, dirty)
+            } else {
+                (
+                    Box::new(BoxLeafWidget { view: self.clone() }),
+                    Dirty::empty(),
+                )
+            }
         }
     }
 
     impl Widget for BoxLeafWidget {
         type V = BoxLeaf;
-
-        fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-            let changed = self.view.size != view.size;
-            self.view = view.clone();
-            if changed {
-                Dirty::LAYOUT | Dirty::RENDER
-            } else {
-                Dirty::empty()
-            }
-        }
 
         fn measure(
             &self,
@@ -549,29 +549,35 @@ mod tests {
     }
 
     impl<V: View> View for MeasureProbe<V> {
+        type W = MeasureProbeWidget<V>;
         type ChildData = ();
 
-        fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-            MeasureProbeWidget::<V> {
-                constraints: self.constraints,
-                measured_out: Arc::clone(&self.measured_out),
-                _marker: std::marker::PhantomData,
-            }
+        fn apply(
+            &self,
+            widget: Option<Box<Self::W>>,
+            ctx: TreeContext<'_>,
+        ) -> (Box<Self::W>, Dirty) {
+            let (widget, dirty) = if let Some(mut widget) = widget {
+                widget.constraints = self.constraints;
+                widget.measured_out = Arc::clone(&self.measured_out);
+                (widget, Dirty::LAYOUT)
+            } else {
+                (
+                    Box::new(MeasureProbeWidget::<V> {
+                        constraints: self.constraints,
+                        measured_out: Arc::clone(&self.measured_out),
+                        _marker: std::marker::PhantomData,
+                    }),
+                    Dirty::empty(),
+                )
+            };
+            ctx.children(|children| children.child(&self.child));
+            (widget, dirty)
         }
     }
 
     impl<V: View> Widget for MeasureProbeWidget<V> {
         type V = MeasureProbe<V>;
-
-        fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-            children.child(&view.child);
-        }
-
-        fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-            self.constraints = view.constraints;
-            self.measured_out = Arc::clone(&view.measured_out);
-            Dirty::LAYOUT
-        }
 
         fn measure(
             &self,

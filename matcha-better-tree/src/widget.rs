@@ -5,24 +5,26 @@ pub(crate) mod input;
 pub(crate) mod layout;
 pub(crate) mod lifecycle;
 
-pub use crate::tree::mount::AnyView;
-pub use draw::{Paint, Draw, Mask};
+pub use crate::tree::mount::{AnyView, TreeContext};
+pub use draw::{Draw, Mask, Paint};
 pub use input::{
     FocusHandle, FocusPolicy, FocusReason, FocusScope, HitPolicy, ImeConfig, InputEffect,
     PointerCapture, Presence, Propagation, UiId, WidgetEvent,
 };
 pub use layout::{Child, Children, LayoutEffect, MeasureChild, MeasureChildren};
-pub use lifecycle::{Dirty, PollEffect, NextPoll, PollInfo, WidgetPhase};
+pub use lifecycle::{AppLifecycle, Dirty, NextPoll, PollEffect, WidgetPhase};
 pub use matcha_window::event::device_event::{DeviceEvent, MouseRay};
 pub use matcha_window::window::CursorIcon;
 
 use std::any::Any;
 
-use crate::context::{BuildContext, Context};
+use crate::context::Context;
 use crate::metrics::{Bounds, Constraints, Measured};
-use crate::tree::reconcile::DeclContext;
 
-pub trait View: Any {
+pub trait View: Any + utils::MaybeSendSync {
+    /// State owned by each independent mount of this view.
+    type W: Widget<V = Self>;
+
     /// Properties this parent associates with each child. Equal values must be
     /// interchangeable for measurement and layout. Use `()` for ordinary children.
     type ChildData: PartialEq + utils::MaybeSendSync + 'static;
@@ -36,32 +38,27 @@ pub trait View: Any {
         None
     }
 
-    /// Create the retained state for one mount. The same view can be mounted
-    /// more than once, so initialize private interaction state here.
-    fn build(&self, ctx: &mut BuildContext<'_>) -> impl Widget<V = Self>;
+    /// When `true`, a newly mounted widget starts in [`WidgetPhase::PendingEnter`]
+    /// inside a host that supports transitions, waiting for [`PollEffect::Enter`]
+    /// before participating in layout, drawing, or hit testing.
+    fn starts_inactive(&self) -> bool {
+        false
+    }
+
+    /// Receive the previous widget when this mount is reused, or `None` on creation.
+    /// Return the widget to retain and its local [Dirty] flags. New mounts have no
+    /// caches, so return [Dirty::empty] on creation. The tree combines these flags
+    /// with layout changes detected by [TreeContext::children]. Omitting the
+    /// declaration keeps existing children, including on an early return.
+    fn apply(
+        &self,
+        widget: Option<Box<Self::W>>,
+        ctx: TreeContext<'_, Self::ChildData>,
+    ) -> (Box<Self::W>, Dirty);
 }
 
 pub trait Widget: Any + utils::MaybeSendSync {
-    type V: View;
-
-    /// Declare all children in sibling order using this widget's retained state and
-    /// the current view. Reconciliation calls this once after [`View::build`] or
-    /// [`Widget::update`], including updates that return empty flags.
-    ///
-    /// Borrow existing child views or pass newly constructed ones by value.
-    /// The tree consumes the declarations before reconciliation returns.
-    fn children<'a>(
-        &'a self,
-        _view: &'a Self::V,
-        _children: &mut DeclContext<'a, <Self::V as View>::ChildData>,
-    ) {
-    }
-
-    /// Update this widget's retained state from the current declaration.
-    /// Report LAYOUT for changes affecting measurement/child layout, RENDER for changes to
-    /// this widget's drawing, or LAYOUT | RENDER for both. Descendant layout caches are retained until
-    /// their own update or Constraints/Bounds keys require work.
-    fn update(&mut self, view: &Self::V, ctx: &mut Context<'_>) -> Dirty;
+    type V: View<W = Self>;
 
     /// Observe or intercept an event from root to target (inclusive), before normal input.
     /// `mouse_position()` is widget-local. Stop cancels the rest of preview and normal input.
@@ -89,6 +86,14 @@ pub trait Widget: Any + utils::MaybeSendSync {
     fn notify(&mut self, event: WidgetEvent, ctx: &mut Context) -> Dirty {
         let _ = (event, ctx);
         Dirty::empty()
+    }
+
+    /// Receive application lifecycle transitions (`Resumed`, `Suspended`, `Exiting`).
+    ///
+    /// Delivered across all live nodes in the tree (parents before children, crossing
+    /// nested windows and detached layer portals). Defaults to a no-op.
+    fn lifecycle(&mut self, event: AppLifecycle, ctx: &mut Context) {
+        let _ = (event, ctx);
     }
 
     /// Pointer hit-testing policy for this widget.
@@ -158,8 +163,9 @@ pub trait Widget: Any + utils::MaybeSendSync {
     }
 
     /// Advance local state before measurement, layout, and rendering.
-    /// Every retained widget in the current window is polled, children first, even while
-    /// awaiting entry or exit. Read the shared pass time through `ctx.frame_time()`.
+    /// Every retained widget in the current window is polled, parents first, even while
+    /// awaiting entry or exit. A child declaration here replaces the full list from apply.
+    /// New children participate immediately. Read time through `ctx.context().frame_time()`.
     /// Each full pass replaces previous requests, so an early poll must repeat any deadline
     /// that still matters. `WaitUntil` requests a wakeup; execution may occur later.
     ///
@@ -167,14 +173,21 @@ pub trait Widget: Any + utils::MaybeSendSync {
     /// [`WidgetPhase::Exiting`]. Return [`PollEffect::FinishExit`] to drop it on this pass,
     /// or [`PollEffect::Keep`] to keep it in layout and drawing. A new declaration with
     /// the same explicit key and view type updates that widget and cancels its exit.
-    /// Use [`WidgetPhase::default_effect`] for phases this widget does not customize.
-    fn poll(&mut self, info: PollInfo, _ctx: &mut Context) -> PollEffect {
-        info.phase.default_effect()
+    /// Use [`WidgetPhase::effect`] to report work with the default transitions,
+    /// or [`WidgetPhase::default_effect`] when there is no work.
+    fn poll(
+        &mut self,
+        phase: WidgetPhase,
+        ctx: TreeContext<'_, <Self::V as View>::ChildData>,
+    ) -> PollEffect {
+        let _ = ctx;
+        phase.default_effect()
     }
 
     /// Measure local bounds range (`min`..=`max`) and `preferred` size within `constraints`.
     /// A cached result includes the environment dependencies of every child result used by
     /// this call, including repeated or cached measurements.
+    /// A transparent wrapper can use [`MeasureChildren::measure_passthrough`].
     fn measure(
         &self,
         constraints: Constraints,
@@ -190,6 +203,7 @@ pub trait Widget: Any + utils::MaybeSendSync {
     /// the inputs to this widget's own sizing and measurement. Return
     /// [`LayoutEffect::RenderChanged`] when it changes this widget's own drawing at
     /// the same bounds. Changes to this widget's bounds already invalidate its drawing.
+    /// See [`Children::layout_passthrough`] for a transparent wrapper.
     fn layout(
         &mut self,
         bounds: Bounds,
@@ -201,5 +215,8 @@ pub trait Widget: Any + utils::MaybeSendSync {
     /// IDs and retains them while the draw cache is valid. Generators must capture immutable
     /// parameters; mutable external resources require an explicit update result.
     /// Any color generator reading the phase-start snapshot must mark `Color::reads_backdrop`.
-    fn render(&self, bounds: Bounds, ctx: &mut Context) -> Draw;
+    /// The default draws nothing locally. Children still render normally.
+    fn render(&self, _bounds: Bounds, _ctx: &mut Context) -> Draw {
+        Draw::default()
+    }
 }

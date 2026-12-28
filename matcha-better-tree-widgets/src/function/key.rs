@@ -14,16 +14,14 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-use matcha_better_tree::context::{BuildContext, Context};
-use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
-use matcha_better_tree::tree::reconcile::DeclContext;
+use matcha_better_tree::context::Context;
+use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
     Children, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy, InputEffect,
-    LayoutEffect, MeasureChildren, MouseRay, PointerCapture, Presence, Propagation, View, Widget,
-    WidgetEvent,
+    LayoutEffect, MeasureChildren, MouseRay, PointerCapture, Presence, Propagation, TreeContext,
+    View, Widget, WidgetEvent,
 };
 use matcha_window::event::device_event::{DeviceEventData, ElementState, KeyInput, Modifiers};
-use nalgebra::Matrix4;
 
 use crate::model::{EmptyVisual, ShapeStyle, Visual};
 
@@ -148,7 +146,7 @@ impl<V: View, R: Visual> KeyArea<V, R> {
 
     /// Attaches a state-driven [`Visual`] resolver painted behind `child`.
     ///
-    /// The resolver is evaluated on build, view updates, and [`KeyState`] transitions.
+    /// The resolver is evaluated on mount, view updates, and [`KeyState`] transitions.
     /// Re-rendering is triggered only when the resolved visual compares unequal to the
     /// previously painted one.
     #[must_use]
@@ -248,6 +246,7 @@ impl<V: View, R: Visual> KeyArea<V, R> {
 }
 
 impl<V: View, R: Visual> View for KeyArea<V, R> {
+    type W = KeyAreaWidget<V, R>;
     type ChildData = ();
 
     fn label(&self) -> Option<&str> {
@@ -258,34 +257,63 @@ impl<V: View, R: Visual> View for KeyArea<V, R> {
         self.key
     }
 
-    fn build(&self, ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        if self.auto_focus && !self.disabled && self.focus_policy.is_focusable() {
-            ctx.context().request_focus();
-        }
-        let initial_state = KeyState {
-            focused: false,
-            focus_visible: false,
-            disabled: self.disabled,
+    fn apply(
+        &self,
+        widget: Option<Box<Self::W>>,
+        mut ctx: TreeContext<'_>,
+    ) -> (Box<Self::W>, Dirty) {
+        let (widget, dirty) = if let Some(mut widget) = widget {
+            let clip_changed = widget.clip != self.clip;
+            widget.focus_policy = self.focus_policy;
+            widget.hit_policy = self.hit_policy;
+            widget.disabled = self.disabled;
+            widget.clip = self.clip;
+            widget.on_preview_key_down = self.on_preview_key_down.clone();
+            widget.on_key_down = self.on_key_down.clone();
+            widget.on_key_up = self.on_key_up.clone();
+            widget.on_modifiers_change = self.on_modifiers_change.clone();
+            widget.on_focus_change = self.on_focus_change.clone();
+            let mut dirty = widget
+                .visual
+                .sync_resolver(self.visual.clone(), widget.current_state());
+            if clip_changed {
+                dirty |= Dirty::RENDER;
+            }
+            (widget, dirty)
+        } else {
+            if self.auto_focus && !self.disabled && self.focus_policy.is_focusable() {
+                ctx.context().request_focus();
+            }
+            let initial_state = KeyState {
+                focused: false,
+                focus_visible: false,
+                disabled: self.disabled,
+            };
+            (
+                Box::new(KeyAreaWidget::<V, R> {
+                    focus_policy: self.focus_policy,
+                    hit_policy: self.hit_policy,
+                    disabled: self.disabled,
+                    clip: self.clip,
+                    focus_presence: Presence::None,
+                    focus_reason: None,
+                    visual: VisualSlot::build(self.visual.clone(), initial_state),
+                    on_preview_key_down: self.on_preview_key_down.clone(),
+                    on_key_down: self.on_key_down.clone(),
+                    on_key_up: self.on_key_up.clone(),
+                    on_modifiers_change: self.on_modifiers_change.clone(),
+                    on_focus_change: self.on_focus_change.clone(),
+                    _marker: PhantomData,
+                }),
+                Dirty::empty(),
+            )
         };
-        KeyAreaWidget::<V, R> {
-            focus_policy: self.focus_policy,
-            hit_policy: self.hit_policy,
-            disabled: self.disabled,
-            clip: self.clip,
-            focus_presence: Presence::None,
-            focus_reason: None,
-            visual: VisualSlot::build(self.visual.clone(), initial_state),
-            on_preview_key_down: self.on_preview_key_down.clone(),
-            on_key_down: self.on_key_down.clone(),
-            on_key_up: self.on_key_up.clone(),
-            on_modifiers_change: self.on_modifiers_change.clone(),
-            on_focus_change: self.on_focus_change.clone(),
-            _marker: PhantomData,
-        }
+        ctx.children(|children| children.child(&self.child));
+        (widget, dirty)
     }
 }
 
-struct KeyAreaWidget<V: View, R: Visual> {
+pub struct KeyAreaWidget<V: View, R: Visual> {
     focus_policy: FocusPolicy,
     hit_policy: HitPolicy,
     disabled: bool,
@@ -323,30 +351,6 @@ impl<V: View, R: Visual> KeyAreaWidget<V, R> {
 
 impl<V: View, R: Visual> Widget for KeyAreaWidget<V, R> {
     type V = KeyArea<V, R>;
-
-    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-        children.child(&view.child);
-    }
-
-    fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-        let clip_changed = self.clip != view.clip;
-        self.focus_policy = view.focus_policy;
-        self.hit_policy = view.hit_policy;
-        self.disabled = view.disabled;
-        self.clip = view.clip;
-        self.on_preview_key_down = view.on_preview_key_down.clone();
-        self.on_key_down = view.on_key_down.clone();
-        self.on_key_up = view.on_key_up.clone();
-        self.on_modifiers_change = view.on_modifiers_change.clone();
-        self.on_focus_change = view.on_focus_change.clone();
-        let mut dirty = self
-            .visual
-            .sync_resolver(view.visual.clone(), self.current_state());
-        if clip_changed {
-            dirty |= Dirty::RENDER;
-        }
-        dirty
-    }
 
     fn hit_policy(&self) -> HitPolicy {
         if self.clip {
@@ -463,19 +467,10 @@ impl<V: View, R: Visual> Widget for KeyAreaWidget<V, R> {
     fn layout(
         &mut self,
         bounds: Bounds,
-        mut children: Children<'_, ()>,
+        children: Children<'_, ()>,
         ctx: &mut Context<'_>,
     ) -> LayoutEffect {
-        children.for_each(|_, mut child| {
-            child.layout(
-                Position {
-                    bounds,
-                    affine: Matrix4::identity(),
-                },
-                ctx,
-            );
-        });
-        LayoutEffect::Unchanged
+        children.layout_passthrough(bounds, ctx)
     }
 
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
@@ -489,10 +484,12 @@ mod tests {
     use super::*;
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
+    use matcha_better_tree::metrics::Position;
     use matcha_better_tree::widget::{FocusReason, Presence};
     use matcha_window::event::device_event::{
         Code, DeviceEventState, Key, KeyboardState, Location, NamedKey,
     };
+    use nalgebra::Matrix4;
     use std::sync::Mutex;
 
     #[derive(Clone)]
@@ -515,21 +512,22 @@ mod tests {
     }
 
     impl View for Leaf {
+        type W = Self;
         type ChildData = ();
 
-        fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-            self.clone()
+        fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+            if let Some(mut widget) = widget {
+                widget.reported = self.reported;
+                widget.layout_bounds = Arc::clone(&self.layout_bounds);
+                (widget, Dirty::empty())
+            } else {
+                (Box::new(self.clone()), Dirty::empty())
+            }
         }
     }
 
     impl Widget for Leaf {
         type V = Self;
-
-        fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-            self.reported = view.reported;
-            self.layout_bounds = Arc::clone(&view.layout_bounds);
-            Dirty::empty()
-        }
 
         fn measure(
             &self,
@@ -561,10 +559,20 @@ mod tests {
     }
 
     impl<A: View, B: View> View for Pair<A, B> {
+        type W = PairWidget<A, B>;
         type ChildData = ();
 
-        fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-            PairWidget::<A, B>(PhantomData)
+        fn apply(
+            &self,
+            widget: Option<Box<Self::W>>,
+            ctx: TreeContext<'_>,
+        ) -> (Box<Self::W>, Dirty) {
+            let widget = widget.unwrap_or_else(|| Box::new(PairWidget::<A, B>(PhantomData)));
+            ctx.children(|children| {
+                children.child(&self.first);
+                children.child(&self.second);
+            });
+            (widget, Dirty::empty())
         }
     }
 
@@ -572,15 +580,6 @@ mod tests {
 
     impl<A: View, B: View> Widget for PairWidget<A, B> {
         type V = Pair<A, B>;
-
-        fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-            children.child(&view.first);
-            children.child(&view.second);
-        }
-
-        fn update(&mut self, _view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-            Dirty::empty()
-        }
 
         fn measure(
             &self,
@@ -897,7 +896,7 @@ mod tests {
         let mut ui = StandaloneUi::new();
         let mut device = DeviceEventState::default();
 
-        // auto_focus + disabled on build must not acquire focus.
+        // auto_focus + disabled on mount must not acquire focus.
         {
             let fl = Arc::clone(&focus_log);
             let (leaf, _) = Leaf::new(Measured::exact(Bounds::xy(100.0, 100.0)));
@@ -1143,20 +1142,25 @@ mod tests {
         }
 
         impl View for ClickCountingLeaf {
+            type W = Self;
             type ChildData = ();
 
-            fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-                self.clone()
+            fn apply(
+                &self,
+                widget: Option<Box<Self::W>>,
+                _: TreeContext<'_>,
+            ) -> (Box<Self::W>, Dirty) {
+                if let Some(mut widget) = widget {
+                    widget.clicks = Arc::clone(&self.clicks);
+                    (widget, Dirty::empty())
+                } else {
+                    (Box::new(self.clone()), Dirty::empty())
+                }
             }
         }
 
         impl Widget for ClickCountingLeaf {
             type V = Self;
-
-            fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-                self.clicks = Arc::clone(&view.clicks);
-                Dirty::empty()
-            }
 
             fn hit_policy(&self) -> HitPolicy {
                 HitPolicy::OPAQUE

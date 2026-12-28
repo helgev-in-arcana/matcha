@@ -4,16 +4,14 @@ use std::any::{Any, TypeId};
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-use nalgebra::Matrix4;
 use smallvec::SmallVec;
 
 use crate::arena::Id as NodeId;
-use crate::context::{BuildContext, Context};
-use crate::metrics::{Bounds, Constraints, Measured, Position};
+use crate::context::Context;
+use crate::metrics::{Bounds, Constraints, Measured};
 use crate::tree::Tree;
-use crate::tree::reconcile::DeclContext;
 use crate::widget::{
-    Children, Dirty, Draw, HitPolicy, LayoutEffect, MeasureChildren, View, Widget,
+    Children, Dirty, HitPolicy, LayoutEffect, MeasureChildren, TreeContext, View, Widget,
 };
 
 #[cfg(not(web))]
@@ -104,21 +102,29 @@ impl InheritedScope {
     ///
     /// Allocates nothing when no logical ancestor is a [`Provide`] node.
     pub fn resolve_ancestors(tree: &Tree, id: NodeId) -> Self {
+        Self::collect_ancestors(tree, id, None)
+    }
+
+    pub(crate) fn resolve_in_window(&self, tree: &Tree, id: NodeId) -> Self {
+        Self::collect_ancestors(tree, id, Some(self))
+    }
+
+    fn collect_ancestors(tree: &Tree, id: NodeId, window_scope: Option<&Self>) -> Self {
         let mut provided = SmallVec::<[ProvidedValue; 8]>::new();
         let mut current = tree.node_ref(id).and_then(|node| node.parent());
         while let Some(ancestor_id) = current {
             let Some(ancestor) = tree.node_ref(ancestor_id) else {
                 break;
             };
+            if window_scope.is_some() && ancestor.is_window() {
+                break;
+            }
             if let Some(value) = ancestor.provided_value() {
                 provided.push(value);
             }
             current = ancestor.parent();
         }
-        if provided.is_empty() {
-            return Self::empty();
-        }
-        let mut scope = Self::empty();
+        let mut scope = window_scope.cloned().unwrap_or_default();
         for value in provided.into_iter().rev() {
             scope = scope.push(value);
         }
@@ -137,6 +143,11 @@ impl InheritedScope {
 /// When updated, equal values (`PartialEq`) preserve all descendant caches without
 /// invalidation. Distinct values selectively invalidate only descendant caches that
 /// observed `T`, pruning at inner shadowing `Provide<T, _>` nodes.
+///
+/// Each window inheriting a changed type requests its own redraw, even if
+/// only input callbacks use the value. A nested window can receive the latest
+/// value before its parent redraws. The window applies pending invalidations
+/// on redraw and switches input to the new scope after successful presentation.
 pub struct Provide<T: PartialEq + utils::MaybeSendSync + 'static, V: View> {
     label: Option<String>,
     key: Option<u64>,
@@ -174,6 +185,7 @@ impl<T: PartialEq + utils::MaybeSendSync + 'static, V: View> Provide<T, V> {
 }
 
 impl<T: PartialEq + utils::MaybeSendSync + 'static, V: View> View for Provide<T, V> {
+    type W = ProvideWidget<T, V>;
     type ChildData = ();
 
     fn label(&self) -> Option<&str> {
@@ -184,25 +196,21 @@ impl<T: PartialEq + utils::MaybeSendSync + 'static, V: View> View for Provide<T,
         self.key
     }
 
-    fn build(&self, _: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        ProvideWidget::<T, V>(PhantomData)
+    fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        let widget = widget.unwrap_or_else(|| Box::new(ProvideWidget::<T, V>(PhantomData)));
+        ctx.children(|children| {
+            children.declare_provided(ProvidedValue::new(Arc::clone(&self.value)), &self.child);
+        });
+        (widget, Dirty::empty())
     }
 }
 
-struct ProvideWidget<T: PartialEq + utils::MaybeSendSync + 'static, V: View>(
+pub struct ProvideWidget<T: PartialEq + utils::MaybeSendSync + 'static, V: View>(
     PhantomData<fn() -> (T, V)>,
 );
 
 impl<T: PartialEq + utils::MaybeSendSync + 'static, V: View> Widget for ProvideWidget<T, V> {
     type V = Provide<T, V>;
-
-    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-        children.declare_provided(ProvidedValue::new(Arc::clone(&view.value)), &view.child);
-    }
-
-    fn update(&mut self, _: &Self::V, _: &mut Context<'_>) -> Dirty {
-        Dirty::empty()
-    }
 
     fn hit_policy(&self) -> HitPolicy {
         HitPolicy::PASSTHROUGH
@@ -211,33 +219,18 @@ impl<T: PartialEq + utils::MaybeSendSync + 'static, V: View> Widget for ProvideW
     fn measure(
         &self,
         constraints: Constraints,
-        mut children: MeasureChildren<'_>,
+        children: MeasureChildren<'_>,
         ctx: &mut Context,
     ) -> Measured {
-        let mut measured = Measured::default();
-        children.for_each(|_, mut child| {
-            measured = child.measure(constraints, ctx);
-        });
-        measured
+        children.measure_passthrough(constraints, ctx)
     }
 
     fn layout(
         &mut self,
         bounds: Bounds,
-        mut children: Children<'_>,
+        children: Children<'_>,
         ctx: &mut Context,
     ) -> LayoutEffect {
-        let position = Position {
-            bounds,
-            affine: Matrix4::identity(),
-        };
-        children.for_each(|_, mut child| {
-            child.layout(position, ctx);
-        });
-        LayoutEffect::Unchanged
-    }
-
-    fn render(&self, _: Bounds, _: &mut Context) -> Draw {
-        Draw::default()
+        children.layout_passthrough(bounds, ctx)
     }
 }

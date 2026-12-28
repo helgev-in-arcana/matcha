@@ -2,20 +2,19 @@
 
 use std::sync::Arc;
 
-use matcha_better_tree::context::{BuildContext, Context};
+use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, HitPolicy, InputEffect,
-    LayoutEffect, Mask, MeasureChildren, MouseRay, PointerCapture, PollEffect, PollInfo,
-    Propagation, View, Widget, WidgetEvent,
+    LayoutEffect, Mask, MeasureChildren, MouseRay, NextPoll, PointerCapture, PollEffect,
+    Propagation, TreeContext, View, Widget, WidgetEvent, WidgetPhase,
 };
-use matcha_window::event::device_event::mouse_input::ScrollDelta;
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
 };
 use nalgebra::{Matrix4, Vector3};
 
-use crate::function::SharedCallback;
+use crate::function::{SharedCallback, extract_scroll_delta};
 use crate::metrics::{
     sanitize_bounds, sanitize_finite, sanitize_measured, sanitize_non_negative, sanitize_range,
 };
@@ -28,7 +27,7 @@ use super::paint::{
     paint_visual_at_masked, rounded_box_shape, select_text_style,
 };
 use super::state::{
-    PopupState, combine_poll_dirty, first_enabled_option, has_command_modifier, is_confirm_key,
+    PopupState, first_enabled_option, has_command_modifier, is_confirm_key,
     is_option_enabled, last_enabled_option, next_enabled_option, prev_enabled_option,
     rect_hit_test, sanitize_active_index,
 };
@@ -36,7 +35,6 @@ use super::{SelectOption, SelectStyle, apply_select_palette};
 
 const CHECK_BOX_SIZE: f32 = 14.0;
 const CHECK_GAP: f32 = 8.0;
-const PIXELS_PER_LINE_FALLBACK: f32 = 40.0;
 const SCROLL_EPSILON: f32 = 1e-4;
 
 pub struct SelectMenu {
@@ -70,30 +68,39 @@ impl SelectMenu {
 }
 
 impl View for SelectMenu {
+    type W = SelectMenuWidget;
     type ChildData = ();
 
-    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        SelectMenuWidget {
-            popup: self.popup.clone(),
-            options: Arc::clone(&self.options),
-            selected: self.selected,
-            style: self.style,
-            explicit_palette: self.explicit_palette,
-            on_change: self.on_change.clone(),
-            last_open: false,
-            active_index: None,
-            hovered_index: None,
-            pressed_index: None,
-            scroll_offset: 0.0,
-            max_scroll: 0.0,
-            menu_bounds: Bounds::default(),
-            pending_scroll_to_active: false,
-            font_version: None,
+    fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        if let Some(mut widget) = widget {
+            let dirty = widget.update(self);
+            (widget, dirty)
+        } else {
+            (
+                Box::new(SelectMenuWidget {
+                    popup: self.popup.clone(),
+                    options: Arc::clone(&self.options),
+                    selected: self.selected,
+                    style: self.style,
+                    explicit_palette: self.explicit_palette,
+                    on_change: self.on_change.clone(),
+                    last_open: false,
+                    active_index: None,
+                    hovered_index: None,
+                    pressed_index: None,
+                    scroll_offset: 0.0,
+                    max_scroll: 0.0,
+                    menu_bounds: Bounds::default(),
+                    pending_scroll_to_active: false,
+                    font_version: None,
+                }),
+                Dirty::empty(),
+            )
         }
     }
 }
 
-struct SelectMenuWidget {
+pub struct SelectMenuWidget {
     popup: PopupState,
     options: Arc<[SelectOption]>,
     selected: Option<usize>,
@@ -493,11 +500,9 @@ impl SelectMenuWidget {
     }
 }
 
-impl Widget for SelectMenuWidget {
-    type V = SelectMenu;
-
-    fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-        // Preserve `self.popup` created at `build()` so open state survives `View` rebuilds.
+impl SelectMenuWidget {
+    fn update(&mut self, view: &SelectMenu) -> Dirty {
+        // Preserve `self.popup` created at mount so open state survives `View` rebuilds.
         let layout_changed = self.last_open
             && (self.options != view.options
                 || sanitize_non_negative(self.style.menu_padding)
@@ -543,8 +548,13 @@ impl Widget for SelectMenuWidget {
         }
         dirty
     }
+}
 
-    fn poll(&mut self, info: PollInfo, ctx: &mut Context<'_>) -> PollEffect {
+impl Widget for SelectMenuWidget {
+    type V = SelectMenu;
+
+    fn poll(&mut self, phase: WidgetPhase, mut pass: TreeContext<'_>) -> PollEffect {
+        let ctx = &mut pass.context();
         let (open, shared_active, take_focus) = self.popup.poll_menu();
 
         let mut extra_dirty = Dirty::empty();
@@ -579,7 +589,7 @@ impl Widget for SelectMenuWidget {
             }
         }
 
-        combine_poll_dirty(info.phase.default_effect(), extra_dirty)
+        phase.effect(extra_dirty, NextPoll::Wait)
     }
 
     fn input(
@@ -811,25 +821,5 @@ impl Widget for SelectMenuWidget {
         }
 
         draw
-    }
-}
-
-fn extract_scroll_delta(event: &DeviceEvent) -> Option<[f32; 2]> {
-    match event.event() {
-        DeviceEventData::MouseInput {
-            event: Some(MouseInput::Scroll { delta }),
-            ..
-        } => Some(*delta),
-        DeviceEventData::MouseInput {
-            event: Some(MouseInput::ScrollRaw { delta }),
-            ..
-        } => Some(match *delta {
-            ScrollDelta::PixelDelta(d) => d,
-            ScrollDelta::LineDelta(lx, ly) => [
-                lx * PIXELS_PER_LINE_FALLBACK,
-                ly * PIXELS_PER_LINE_FALLBACK,
-            ],
-        }),
-        _ => None,
     }
 }

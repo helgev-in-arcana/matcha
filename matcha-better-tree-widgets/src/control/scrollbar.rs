@@ -3,7 +3,7 @@
 //!
 //! [`Scrollbar`] binds directly to an existing [`ScrollState`] single source of truth
 //! (owned externally and shared with a [`ScrollView`]) with zero idle polling: external
-//! scroll or layout metric updates are observed in `update`, `poll` (returning
+//! scroll or layout metric updates are observed in `apply`, `poll` (returning
 //! `NextPoll::Wait`), and `layout` (returning [`LayoutEffect::RenderChanged`] so sibling
 //! scrollbars stay in sync on the very same frame as [`ScrollView`]).
 //!
@@ -15,13 +15,12 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-use matcha_better_tree::context::{BuildContext, Context};
+use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
-use matcha_better_tree::tree::reconcile::DeclContext;
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, HitPolicy, InputEffect,
-    LayoutEffect, MeasureChildren, MouseRay, PointerCapture, PollEffect, PollInfo, Propagation,
-    View, Widget, WidgetEvent,
+    LayoutEffect, MeasureChildren, MouseRay, NextPoll, PointerCapture, PollEffect, Propagation,
+    TreeContext, View, Widget, WidgetEvent, WidgetPhase,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, MouseInput, MouseLogicalButton,
@@ -187,6 +186,7 @@ impl Scrollbar {
 }
 
 impl View for Scrollbar {
+    type W = ScrollbarWidget;
     type ChildData = ();
 
     fn label(&self) -> Option<&str> {
@@ -197,17 +197,25 @@ impl View for Scrollbar {
         self.key
     }
 
-    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        let last_metrics = self.state.metrics();
-        ScrollbarWidget {
-            axis: self.axis,
-            state: self.state.clone(),
-            style: self.style,
-            auto_hide: self.auto_hide,
-            on_scroll: self.on_scroll.clone(),
-            last_metrics,
-            hovered: false,
-            drag: None,
+    fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        if let Some(mut widget) = widget {
+            let dirty = widget.update(self);
+            (widget, dirty)
+        } else {
+            let last_metrics = self.state.metrics();
+            (
+                Box::new(ScrollbarWidget {
+                    axis: self.axis,
+                    state: self.state.clone(),
+                    style: self.style,
+                    auto_hide: self.auto_hide,
+                    on_scroll: self.on_scroll.clone(),
+                    last_metrics,
+                    hovered: false,
+                    drag: None,
+                }),
+                Dirty::empty(),
+            )
         }
     }
 }
@@ -313,7 +321,7 @@ impl ThumbGeometry {
     }
 }
 
-struct ScrollbarWidget {
+pub struct ScrollbarWidget {
     axis: Axis,
     state: ScrollState,
     style: Option<ScrollbarStyle>,
@@ -461,10 +469,8 @@ impl ScrollbarWidget {
     }
 }
 
-impl Widget for ScrollbarWidget {
-    type V = Scrollbar;
-
-    fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
+impl ScrollbarWidget {
+    fn update(&mut self, view: &Scrollbar) -> Dirty {
         self.on_scroll = view.on_scroll.clone();
         self.state = view.state.clone();
 
@@ -495,32 +501,18 @@ impl Widget for ScrollbarWidget {
         }
         dirty
     }
+}
 
-    fn poll(&mut self, info: PollInfo, _ctx: &mut Context<'_>) -> PollEffect {
+impl Widget for ScrollbarWidget {
+    type V = Scrollbar;
+
+    fn poll(&mut self, phase: WidgetPhase, _: TreeContext<'_>) -> PollEffect {
         let metrics = self.state.metrics();
-        let changed = metrics != self.last_metrics;
-        if changed {
-            self.last_metrics = metrics;
+        if metrics == self.last_metrics {
+            return phase.default_effect();
         }
-        match info.phase.default_effect() {
-            PollEffect::Keep { dirty, next_poll } => PollEffect::Keep {
-                dirty: if changed {
-                    dirty | Dirty::RENDER
-                } else {
-                    dirty
-                },
-                next_poll,
-            },
-            PollEffect::Enter { dirty, next_poll } => PollEffect::Enter {
-                dirty: if changed {
-                    dirty | Dirty::RENDER
-                } else {
-                    dirty
-                },
-                next_poll,
-            },
-            PollEffect::FinishExit => PollEffect::FinishExit,
-        }
+        self.last_metrics = metrics;
+        phase.effect(Dirty::RENDER, NextPoll::Wait)
     }
 
     fn hit_policy(&self) -> HitPolicy {
@@ -847,6 +839,7 @@ impl<V: View> ScrollArea<V> {
 }
 
 impl<V: View> View for ScrollArea<V> {
+    type W = ScrollAreaWidget<V>;
     type ChildData = ();
 
     fn label(&self) -> Option<&str> {
@@ -857,15 +850,38 @@ impl<V: View> View for ScrollArea<V> {
         self.key
     }
 
-    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        ScrollAreaWidget::<V> {
-            axis: self.axis,
-            _marker: PhantomData,
-        }
+    fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        let (widget, dirty) = if let Some(mut widget) = widget {
+            let dirty = if widget.axis != self.axis {
+                widget.axis = self.axis;
+                Dirty::LAYOUT
+            } else {
+                Dirty::empty()
+            };
+            (widget, dirty)
+        } else {
+            (
+                Box::new(ScrollAreaWidget::<V> {
+                    axis: self.axis,
+                    _marker: PhantomData,
+                }),
+                Dirty::empty(),
+            )
+        };
+        ctx.children(|children| {
+            children.child(&self.scroll_view);
+            if self.axis.allows_y() {
+                children.child(&self.v_bar);
+            }
+            if self.axis.allows_x() {
+                children.child(&self.h_bar);
+            }
+        });
+        (widget, dirty)
     }
 }
 
-struct ScrollAreaWidget<V: View> {
+pub struct ScrollAreaWidget<V: View> {
     axis: ScrollAxis,
     _marker: PhantomData<fn() -> V>,
 }
@@ -883,25 +899,6 @@ impl<V: View> ScrollAreaWidget<V> {
 
 impl<V: View> Widget for ScrollAreaWidget<V> {
     type V = ScrollArea<V>;
-
-    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-        children.child(&view.scroll_view);
-        if view.axis.allows_y() {
-            children.child(&view.v_bar);
-        }
-        if view.axis.allows_x() {
-            children.child(&view.h_bar);
-        }
-    }
-
-    fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-        if self.axis != view.axis {
-            self.axis = view.axis;
-            Dirty::LAYOUT
-        } else {
-            Dirty::empty()
-        }
-    }
 
     fn measure(
         &self,
@@ -1015,10 +1012,6 @@ impl<V: View> Widget for ScrollAreaWidget<V> {
 
         LayoutEffect::Unchanged
     }
-
-    fn render(&self, _bounds: Bounds, _ctx: &mut Context<'_>) -> Draw {
-        Draw::default()
-    }
 }
 
 fn deflate_constraints_xy(c: Constraints, sub_x: f32, sub_y: f32) -> Constraints {
@@ -1062,8 +1055,8 @@ mod tests {
 
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
-    use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
     use matcha_window::event::device_event::DeviceEventState;
+    use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
 
     #[derive(Clone)]
     struct FixedLeaf {
@@ -1079,24 +1072,26 @@ mod tests {
     }
 
     impl View for FixedLeaf {
+        type W = Self;
         type ChildData = ();
 
-        fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-            self.clone()
+        fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+            if let Some(mut widget) = widget {
+                let dirty = if widget.size != self.size {
+                    widget.size = self.size;
+                    Dirty::LAYOUT
+                } else {
+                    Dirty::empty()
+                };
+                (widget, dirty)
+            } else {
+                (Box::new(self.clone()), Dirty::empty())
+            }
         }
     }
 
     impl Widget for FixedLeaf {
         type V = Self;
-
-        fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-            if self.size != view.size {
-                self.size = view.size;
-                Dirty::LAYOUT
-            } else {
-                Dirty::empty()
-            }
-        }
 
         fn measure(
             &self,

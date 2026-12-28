@@ -1,15 +1,15 @@
 //! Styled rounded surface container with padding ([`Card`] and [`CardStyle`]).
 //!
 //! `Card` combines inner [`EdgeInsets`] padding with a rounded background and optional
-//! border in a single lightweight retained `Widget` hidden behind [`View::build`].
+//! border in a single lightweight retained `Widget`.
 
 use std::marker::PhantomData;
 
-use matcha_better_tree::context::{BuildContext, Context};
+use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
-use matcha_better_tree::tree::reconcile::DeclContext;
 use matcha_better_tree::widget::{
-    Children, Dirty, Draw, HitPolicy, LayoutEffect, MeasureChildren, MouseRay, View, Widget,
+    Children, Dirty, Draw, HitPolicy, LayoutEffect, MeasureChildren, MouseRay, TreeContext, View,
+    Widget,
 };
 use nalgebra::{Matrix4, Vector3};
 
@@ -195,6 +195,7 @@ impl<V: View> Card<V> {
 }
 
 impl<V: View> View for Card<V> {
+    type W = CardWidget<V>;
     type ChildData = ();
 
     fn label(&self) -> Option<&str> {
@@ -205,15 +206,36 @@ impl<V: View> View for Card<V> {
         self.key
     }
 
-    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        CardWidget::<V> {
-            appearance: self.appearance,
-            _marker: PhantomData,
-        }
+    fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        let (widget, dirty) = if let Some(mut widget) = widget {
+            let layout_changed = widget.appearance.padding() != self.appearance.padding();
+            let render_changed = widget.appearance != self.appearance;
+
+            widget.appearance = self.appearance;
+
+            let mut dirty = Dirty::empty();
+            if layout_changed {
+                dirty |= Dirty::LAYOUT;
+            }
+            if render_changed {
+                dirty |= Dirty::RENDER;
+            }
+            (widget, dirty)
+        } else {
+            (
+                Box::new(CardWidget::<V> {
+                    appearance: self.appearance,
+                    _marker: PhantomData,
+                }),
+                Dirty::empty(),
+            )
+        };
+        ctx.children(|children| children.child(&self.child));
+        (widget, dirty)
     }
 }
 
-struct CardWidget<V: View> {
+pub struct CardWidget<V: View> {
     appearance: CardAppearance,
     _marker: PhantomData<fn() -> V>,
 }
@@ -231,26 +253,6 @@ impl<V: View> CardWidget<V> {
 
 impl<V: View> Widget for CardWidget<V> {
     type V = Card<V>;
-
-    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-        children.child(&view.child);
-    }
-
-    fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-        let layout_changed = self.appearance.padding() != view.appearance.padding();
-        let render_changed = self.appearance != view.appearance;
-
-        self.appearance = view.appearance;
-
-        let mut dirty = Dirty::empty();
-        if layout_changed {
-            dirty |= Dirty::LAYOUT;
-        }
-        if render_changed {
-            dirty |= Dirty::RENDER;
-        }
-        dirty
-    }
 
     fn hit_policy(&self) -> HitPolicy {
         HitPolicy::PASSTHROUGH
@@ -326,20 +328,21 @@ mod tests {
     }
 
     impl View for FixedLeaf {
+        type W = Self;
         type ChildData = ();
 
-        fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-            self.clone()
+        fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+            if let Some(mut widget) = widget {
+                widget.size = self.size;
+                (widget, Dirty::empty())
+            } else {
+                (Box::new(self.clone()), Dirty::empty())
+            }
         }
     }
 
     impl Widget for FixedLeaf {
         type V = Self;
-
-        fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-            self.size = view.size;
-            Dirty::empty()
-        }
 
         fn measure(
             &self,

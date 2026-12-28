@@ -2,22 +2,20 @@
 //!
 //! `Dialog` mounts a centered modal panel over a full-viewport translucent scrim in
 //! [`Layer::Overlay`](matcha_better_tree::layer::Layer::Overlay) whenever `open` is `true`,
-//! and unmounts cleanly with zero overlay overhead when `open` is `false`. Its retained
-//! `Widget` implementations stay private behind [`View::build`].
+//! and unmounts cleanly with zero overlay overhead when `open` is `false`.
 
 use std::f32::consts::FRAC_1_SQRT_2;
 use std::fmt;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-use matcha_better_tree::context::{BuildContext, Context};
+use matcha_better_tree::context::Context;
 use matcha_better_tree::layer::Overlay;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
-use matcha_better_tree::tree::reconcile::DeclContext;
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusScope, HitPolicy,
-    InputEffect, LayoutEffect, MeasureChildren, MouseRay, Paint, PointerCapture, PollEffect,
-    PollInfo, Propagation, View, Widget, WidgetEvent,
+    InputEffect, LayoutEffect, MeasureChildren, MouseRay, NextPoll, Paint, PointerCapture,
+    PollEffect, Propagation, TreeContext, View, Widget, WidgetEvent, WidgetPhase,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -280,6 +278,7 @@ impl<C: View> fmt::Debug for Dialog<C> {
 }
 
 impl<C: View> View for Dialog<C> {
+    type W = DialogHostWidget<C>;
     type ChildData = ();
 
     fn label(&self) -> Option<&str> {
@@ -290,25 +289,21 @@ impl<C: View> View for Dialog<C> {
         self.key
     }
 
-    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        DialogHostWidget::<C>(PhantomData)
+    fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        let widget = widget.unwrap_or_else(|| Box::new(DialogHostWidget::<C>(PhantomData)));
+        ctx.children(|children| {
+            if self.open {
+                children.child(&self.overlay);
+            }
+        });
+        (widget, Dirty::empty())
     }
 }
 
-struct DialogHostWidget<C: View>(PhantomData<fn() -> C>);
+pub struct DialogHostWidget<C: View>(PhantomData<fn() -> C>);
 
 impl<C: View> Widget for DialogHostWidget<C> {
     type V = Dialog<C>;
-
-    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-        if view.open {
-            children.child(&view.overlay);
-        }
-    }
-
-    fn update(&mut self, _view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-        Dirty::empty()
-    }
 
     fn hit_policy(&self) -> HitPolicy {
         HitPolicy::PASSTHROUGH
@@ -335,10 +330,6 @@ impl<C: View> Widget for DialogHostWidget<C> {
     ) -> LayoutEffect {
         LayoutEffect::Unchanged
     }
-
-    fn render(&self, _bounds: Bounds, _ctx: &mut Context<'_>) -> Draw {
-        Draw::default()
-    }
 }
 
 struct DialogSurface<C: View> {
@@ -347,25 +338,40 @@ struct DialogSurface<C: View> {
 }
 
 impl<C: View> View for DialogSurface<C> {
+    type W = DialogSurfaceWidget<C>;
     type ChildData = ();
 
-    fn build(&self, ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        ctx.context().request_focus_within();
-        let props = &self.props;
-        DialogSurfaceWidget::<C> {
-            title: props.title.clone(),
-            description: props.description.clone(),
-            style: props.style,
-            explicit_palette: props.explicit_palette,
-            dismiss_on_backdrop: props.dismiss_on_backdrop,
-            dismiss_on_escape: props.dismiss_on_escape,
-            on_dismiss: props.on_dismiss.clone(),
-            layout: DialogLayout::default(),
-            font_version: None,
-            close_hovered: false,
-            press: DialogPress::None,
-            _marker: PhantomData,
-        }
+    fn apply(
+        &self,
+        widget: Option<Box<Self::W>>,
+        mut ctx: TreeContext<'_>,
+    ) -> (Box<Self::W>, Dirty) {
+        let (widget, dirty) = if let Some(mut widget) = widget {
+            let dirty = widget.update(self);
+            (widget, dirty)
+        } else {
+            ctx.context().request_focus_within();
+            let props = &self.props;
+            (
+                Box::new(DialogSurfaceWidget::<C> {
+                    title: props.title.clone(),
+                    description: props.description.clone(),
+                    style: props.style,
+                    explicit_palette: props.explicit_palette,
+                    dismiss_on_backdrop: props.dismiss_on_backdrop,
+                    dismiss_on_escape: props.dismiss_on_escape,
+                    on_dismiss: props.on_dismiss.clone(),
+                    layout: DialogLayout::default(),
+                    font_version: None,
+                    close_hovered: false,
+                    press: DialogPress::None,
+                    _marker: PhantomData,
+                }),
+                Dirty::empty(),
+            )
+        };
+        ctx.children(|children| children.child(&self.content));
+        (widget, dirty)
     }
 }
 
@@ -620,14 +626,8 @@ impl<C: View> DialogSurfaceWidget<C> {
     }
 }
 
-impl<C: View> Widget for DialogSurfaceWidget<C> {
-    type V = DialogSurface<C>;
-
-    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-        children.child(&view.content);
-    }
-
-    fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
+impl<C: View> DialogSurfaceWidget<C> {
+    fn update(&mut self, view: &DialogSurface<C>) -> Dirty {
         let next = &view.props;
         let was_dismissible = self.on_dismiss.is_some();
         let now_dismissible = next.on_dismiss.is_some();
@@ -677,24 +677,22 @@ impl<C: View> Widget for DialogSurfaceWidget<C> {
         }
         dirty
     }
+}
 
-    fn poll(&mut self, info: PollInfo, ctx: &mut Context<'_>) -> PollEffect {
-        let mut effect = info.phase.default_effect();
+impl<C: View> Widget for DialogSurfaceWidget<C> {
+    type V = DialogSurface<C>;
+
+    fn poll(&mut self, phase: WidgetPhase, mut pass: TreeContext<'_>) -> PollEffect {
         if self.has_header_text()
-            && let Some(engine) = ctx.resource::<TextEngine>()
+            && let Some(engine) = pass.context().resource::<TextEngine>()
         {
             let version = engine.version();
             if self.font_version.is_some() && self.font_version != Some(version) {
                 self.font_version = Some(version);
-                match &mut effect {
-                    PollEffect::Keep { dirty, .. } | PollEffect::Enter { dirty, .. } => {
-                        *dirty |= Dirty::LAYOUT | Dirty::RENDER;
-                    }
-                    PollEffect::FinishExit => {}
-                }
+                return phase.effect(Dirty::LAYOUT | Dirty::RENDER, NextPoll::Wait);
             }
         }
-        effect
+        phase.default_effect()
     }
 
     fn input(
@@ -1198,20 +1196,21 @@ mod tests {
     }
 
     impl View for LayoutProbe {
+        type W = Self;
         type ChildData = ();
 
-        fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-            self.clone()
+        fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+            if let Some(mut widget) = widget {
+                widget.size = self.size;
+                (widget, Dirty::empty())
+            } else {
+                (Box::new(self.clone()), Dirty::empty())
+            }
         }
     }
 
     impl Widget for LayoutProbe {
         type V = Self;
-
-        fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-            self.size = view.size;
-            Dirty::empty()
-        }
 
         fn measure(
             &self,
@@ -1243,10 +1242,17 @@ mod tests {
     }
 
     impl<V: View> View for OverlayHost<V> {
+        type W = OverlayHostWidget<V>;
         type ChildData = ();
 
-        fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-            OverlayHostWidget::<V>(PhantomData)
+        fn apply(
+            &self,
+            widget: Option<Box<Self::W>>,
+            ctx: TreeContext<'_>,
+        ) -> (Box<Self::W>, Dirty) {
+            let widget = widget.unwrap_or_else(|| Box::new(OverlayHostWidget::<V>(PhantomData)));
+            ctx.children(|children| children.child(&self.inner));
+            (widget, Dirty::empty())
         }
     }
 
@@ -1254,14 +1260,6 @@ mod tests {
 
     impl<V: View> Widget for OverlayHostWidget<V> {
         type V = OverlayHost<V>;
-
-        fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-            children.child(&view.inner);
-        }
-
-        fn update(&mut self, _view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-            Dirty::empty()
-        }
 
         fn measure(
             &self,
@@ -1294,14 +1292,30 @@ mod tests {
     }
 
     impl<V: View> View for FixedOverlayBox<V> {
+        type W = FixedOverlayBoxWidget<V>;
         type ChildData = ();
 
-        fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-            FixedOverlayBoxWidget::<V> {
-                origin: self.origin,
-                size: self.size,
-                _marker: PhantomData,
-            }
+        fn apply(
+            &self,
+            widget: Option<Box<Self::W>>,
+            ctx: TreeContext<'_>,
+        ) -> (Box<Self::W>, Dirty) {
+            let (widget, dirty) = if let Some(mut widget) = widget {
+                widget.origin = self.origin;
+                widget.size = self.size;
+                (widget, Dirty::empty())
+            } else {
+                (
+                    Box::new(FixedOverlayBoxWidget::<V> {
+                        origin: self.origin,
+                        size: self.size,
+                        _marker: PhantomData,
+                    }),
+                    Dirty::empty(),
+                )
+            };
+            ctx.children(|children| children.child(&self.child));
+            (widget, dirty)
         }
     }
 
@@ -1313,16 +1327,6 @@ mod tests {
 
     impl<V: View> Widget for FixedOverlayBoxWidget<V> {
         type V = FixedOverlayBox<V>;
-
-        fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-            children.child(&view.child);
-        }
-
-        fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-            self.origin = view.origin;
-            self.size = view.size;
-            Dirty::empty()
-        }
 
         fn hit_policy(&self) -> HitPolicy {
             HitPolicy::PASSTHROUGH

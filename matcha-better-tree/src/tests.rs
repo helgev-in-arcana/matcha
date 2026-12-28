@@ -9,7 +9,7 @@ use nalgebra::{Matrix4, Point3, Vector3, Vector4};
 
 use crate::StandaloneUi;
 use crate::arena::Id as NodeId;
-use crate::context::{BuildContext, Context};
+use crate::context::Context;
 use crate::env::{EnvMask, FrameEnv};
 use crate::metrics::{Bounds, Constraints, Measured, Position};
 use crate::pass::input;
@@ -18,7 +18,6 @@ use crate::pass::poll::PollSummary;
 use crate::pass::render::RenderError;
 use crate::services::Services;
 use crate::tree::Tree;
-use crate::tree::reconcile::DeclContext;
 use crate::widget::*;
 
 mod cache;
@@ -38,6 +37,7 @@ mod presence;
 mod render_tests;
 mod updates;
 mod windows;
+pub(crate) use windows::headless_factory;
 
 #[derive(Default)]
 struct Observations {
@@ -61,22 +61,29 @@ fn record_scope(observations: &Arc<Mutex<Observations>>, stage: &'static str, ct
 struct ProbeView(Arc<Mutex<Observations>>);
 
 impl View for ProbeView {
+    type W = Self;
     type ChildData = ();
 
-    fn build(&self, ctx: &mut BuildContext) -> impl Widget<V = Self> {
-        record_scope(&self.0, "build", ctx.context());
-        self.clone()
+    fn apply(
+        &self,
+        widget: Option<Box<Self::W>>,
+        mut ctx: TreeContext<'_>,
+    ) -> (Box<Self::W>, Dirty) {
+        let widget = if let Some(mut widget) = widget {
+            let cx = &mut ctx.context();
+            widget.0 = Arc::clone(&self.0);
+            record_scope(&widget.0, "update", cx);
+            widget
+        } else {
+            record_scope(&self.0, "build", &mut ctx.context());
+            Box::new(self.clone())
+        };
+        (widget, Dirty::empty())
     }
 }
 
 impl Widget for ProbeView {
     type V = Self;
-
-    fn update(&mut self, view: &Self::V, ctx: &mut Context) -> Dirty {
-        self.0 = Arc::clone(&view.0);
-        record_scope(&self.0, "update", ctx);
-        Dirty::empty()
-    }
 
     fn input(&mut self, _: Bounds, event: &DeviceEvent, ctx: &mut Context) -> InputEffect {
         record_scope(&self.0, "input", ctx);
@@ -113,20 +120,22 @@ impl Widget for ProbeView {
 struct ViewportWidthView(Arc<Mutex<Observations>>);
 
 impl View for ViewportWidthView {
+    type W = Self;
     type ChildData = ();
 
-    fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
-        self.clone()
+    fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        let widget = if let Some(mut widget) = widget {
+            widget.0 = Arc::clone(&self.0);
+            widget
+        } else {
+            Box::new(self.clone())
+        };
+        (widget, Dirty::empty())
     }
 }
 
 impl Widget for ViewportWidthView {
     type V = Self;
-
-    fn update(&mut self, view: &Self::V, _: &mut Context) -> Dirty {
-        self.0 = Arc::clone(&view.0);
-        Dirty::empty()
-    }
 
     fn measure(&self, _: Constraints, _: MeasureChildren<'_>, ctx: &mut Context) -> Measured {
         record_scope(&self.0, "measure", ctx);
@@ -162,25 +171,28 @@ struct ContainerWidget<V> {
 }
 
 impl<V: View> View for ContainerView<V> {
+    type W = ContainerWidget<V>;
     type ChildData = Position;
 
-    fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
-        ContainerWidget::<V> {
-            view_type: PhantomData,
-        }
+    fn apply(
+        &self,
+        widget: Option<Box<Self::W>>,
+        ctx: TreeContext<'_, Position>,
+    ) -> (Box<Self::W>, Dirty) {
+        let widget = widget.unwrap_or_else(|| {
+            Box::new(ContainerWidget::<V> {
+                view_type: PhantomData,
+            })
+        });
+        ctx.children(|ctx| {
+            ctx.child_with(&self.child, self.child_position);
+        });
+        (widget, Dirty::empty())
     }
 }
 
 impl<V: View> Widget for ContainerWidget<V> {
     type V = ContainerView<V>;
-
-    fn children<'a>(&'a self, view: &'a Self::V, ctx: &mut DeclContext<'a, Position>) {
-        ctx.child_with(&view.child, view.child_position);
-    }
-
-    fn update(&mut self, _: &Self::V, _: &mut Context) -> Dirty {
-        Dirty::empty()
-    }
 
     fn measure(
         &self,
@@ -237,7 +249,7 @@ fn quarter_turn() -> Matrix4<f32> {
 }
 
 fn child_at(tree: &Tree, parent: NodeId, index: usize) -> NodeId {
-    tree.node_ref(parent).unwrap().body().child_id(index)
+    tree.node_ref(parent).unwrap().body().branch().child_id(index)
 }
 
 fn with_ctx<R>(env: FrameEnv, services: &mut Services, f: impl FnOnce(&mut Context<'_>) -> R) -> R {
@@ -278,10 +290,8 @@ fn layout_node_test(ui: &mut StandaloneUi, id: NodeId, pos: Position, env: Frame
 
 // Exercise the passes outside any native window, keeping the window registry intact.
 fn with_outer_ui(tree: &mut Tree, run: impl FnOnce(&mut StandaloneUi)) {
-    let mut outer = StandaloneUi {
-        tree: std::mem::take(tree),
-        ..StandaloneUi::default()
-    };
+    let mut outer = StandaloneUi::new();
+    outer.tree = std::mem::take(tree);
     run(&mut outer);
     *tree = outer.tree;
 }
@@ -638,27 +648,24 @@ fn unfocused_child_does_not_receive_modifier_events() {
 pub(crate) struct WindowList<V: View>(pub Vec<crate::window::Window<V>>);
 
 impl<V: View> View for WindowList<V> {
+    type W = WindowListWidget<V>;
     type ChildData = ();
 
-    fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
-        WindowListWidget(PhantomData)
+    fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        let widget = widget.unwrap_or_else(|| Box::new(WindowListWidget(PhantomData)));
+        ctx.children(|ctx| {
+            for window in &self.0 {
+                ctx.child(window);
+            }
+        });
+        (widget, Dirty::empty())
     }
 }
 
-struct WindowListWidget<V>(PhantomData<fn() -> V>);
+pub(crate) struct WindowListWidget<V>(PhantomData<fn() -> V>);
 
 impl<V: View> Widget for WindowListWidget<V> {
     type V = WindowList<V>;
-
-    fn children<'a>(&'a self, view: &'a Self::V, ctx: &mut DeclContext<'a>) {
-        for window in &view.0 {
-            ctx.child(window);
-        }
-    }
-
-    fn update(&mut self, _: &Self::V, _: &mut Context) -> Dirty {
-        Dirty::empty()
-    }
 
     fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
         Measured::default()

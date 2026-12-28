@@ -16,18 +16,16 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-use matcha_better_tree::context::{BuildContext, Context};
-use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
-use matcha_better_tree::tree::reconcile::DeclContext;
+use matcha_better_tree::context::Context;
+use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, HitPolicy, InputEffect,
-    LayoutEffect, MeasureChildren, MouseRay, PointerCapture, Propagation, View, Widget,
-    WidgetEvent,
+    LayoutEffect, MeasureChildren, MouseRay, PointerCapture, Propagation, TreeContext, View,
+    Widget, WidgetEvent,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, MouseInput, MouseLogicalButton,
 };
-use nalgebra::Matrix4;
 
 use crate::metrics::sanitize_non_negative;
 use crate::model::{EmptyVisual, ShapeStyle, Visual};
@@ -291,6 +289,7 @@ impl<V: View + fmt::Debug, M: Visual + fmt::Debug, R: Visual> fmt::Debug for Dra
 }
 
 impl<V: View, M: Visual, R: Visual> View for DragArea<V, M, R> {
+    type W = DragAreaWidget<V, M, R>;
     type ChildData = ();
 
     fn label(&self) -> Option<&str> {
@@ -301,28 +300,38 @@ impl<V: View, M: Visual, R: Visual> View for DragArea<V, M, R> {
         self.key
     }
 
-    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        let initial_state = DragState {
-            disabled: self.disabled,
-            ..DragState::default()
+    fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        let (widget, dirty) = if let Some(mut widget) = widget {
+            let dirty = widget.update(self);
+            (widget, dirty)
+        } else {
+            let initial_state = DragState {
+                disabled: self.disabled,
+                ..DragState::default()
+            };
+            (
+                Box::new(DragAreaWidget::<V, M, R> {
+                    hit_shape: self.hit_shape.clone(),
+                    visual: VisualSlot::build(self.visual.clone(), initial_state),
+                    clip: self.clip,
+                    button: self.button,
+                    threshold: self.threshold,
+                    disabled: self.disabled,
+                    cursor: self.cursor,
+                    dragging_cursor: self.dragging_cursor,
+                    on_drag_start: self.on_drag_start.clone(),
+                    on_drag_move: self.on_drag_move.clone(),
+                    on_drag_end: self.on_drag_end.clone(),
+                    on_drag_cancel: self.on_drag_cancel.clone(),
+                    hovered: false,
+                    phase: DragPhase::Idle,
+                    _marker: PhantomData,
+                }),
+                Dirty::empty(),
+            )
         };
-        DragAreaWidget::<V, M, R> {
-            hit_shape: self.hit_shape.clone(),
-            visual: VisualSlot::build(self.visual.clone(), initial_state),
-            clip: self.clip,
-            button: self.button,
-            threshold: self.threshold,
-            disabled: self.disabled,
-            cursor: self.cursor,
-            dragging_cursor: self.dragging_cursor,
-            on_drag_start: self.on_drag_start.clone(),
-            on_drag_move: self.on_drag_move.clone(),
-            on_drag_end: self.on_drag_end.clone(),
-            on_drag_cancel: self.on_drag_cancel.clone(),
-            hovered: false,
-            phase: DragPhase::Idle,
-            _marker: PhantomData,
-        }
+        ctx.children(|children| children.child(&self.child));
+        (widget, dirty)
     }
 }
 
@@ -342,7 +351,7 @@ enum DragPhase {
     Dragging(DragSession),
 }
 
-struct DragAreaWidget<V: View, M: Visual, R: Visual> {
+pub struct DragAreaWidget<V: View, M: Visual, R: Visual> {
     hit_shape: Option<M>,
     visual: VisualSlot<DragState, R>,
     clip: bool,
@@ -648,15 +657,10 @@ impl<V: View, M: Visual, R: Visual> DragAreaWidget<V, M, R> {
     }
 }
 
-impl<V: View, M: Visual, R: Visual> Widget for DragAreaWidget<V, M, R> {
-    type V = DragArea<V, M, R>;
-
-    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-        children.child(&view.child);
-    }
-
-    fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-        let clip_changed = self.clip != view.clip || (view.clip && self.hit_shape != view.hit_shape);
+impl<V: View, M: Visual, R: Visual> DragAreaWidget<V, M, R> {
+    fn update(&mut self, view: &DragArea<V, M, R>) -> Dirty {
+        let clip_changed =
+            self.clip != view.clip || (view.clip && self.hit_shape != view.hit_shape);
         let becoming_disabled = !self.disabled && view.disabled;
         let prev_button = self.button;
         let button_changed = prev_button != view.button;
@@ -686,13 +690,12 @@ impl<V: View, M: Visual, R: Visual> Widget for DragAreaWidget<V, M, R> {
             visual_dirty
         }
     }
+}
 
-    fn input(
-        &mut self,
-        bounds: Bounds,
-        event: &DeviceEvent,
-        ctx: &mut Context<'_>,
-    ) -> InputEffect {
+impl<V: View, M: Visual, R: Visual> Widget for DragAreaWidget<V, M, R> {
+    type V = DragArea<V, M, R>;
+
+    fn input(&mut self, bounds: Bounds, event: &DeviceEvent, ctx: &mut Context<'_>) -> InputEffect {
         let DeviceEventData::MouseInput {
             event: mouse_event, ..
         } = event.event()
@@ -780,19 +783,10 @@ impl<V: View, M: Visual, R: Visual> Widget for DragAreaWidget<V, M, R> {
     fn layout(
         &mut self,
         bounds: Bounds,
-        mut children: Children<'_, ()>,
+        children: Children<'_, ()>,
         ctx: &mut Context<'_>,
     ) -> LayoutEffect {
-        children.for_each(|_, mut child| {
-            child.layout(
-                Position {
-                    bounds,
-                    affine: Matrix4::identity(),
-                },
-                ctx,
-            );
-        });
-        LayoutEffect::Unchanged
+        children.layout_passthrough(bounds, ctx)
     }
 
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
@@ -804,6 +798,8 @@ impl<V: View, M: Visual, R: Visual> Widget for DragAreaWidget<V, M, R> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use matcha_better_tree::metrics::Position;
+    use nalgebra::Matrix4;
     use std::sync::{Arc, Mutex};
 
     use matcha_better_tree::StandaloneUi;
@@ -828,21 +824,22 @@ mod tests {
     }
 
     impl View for Leaf {
+        type W = Self;
         type ChildData = ();
 
-        fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-            self.clone()
+        fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+            if let Some(mut widget) = widget {
+                widget.measured = self.measured;
+                widget.hit_policy = self.hit_policy;
+                (widget, Dirty::empty())
+            } else {
+                (Box::new(self.clone()), Dirty::empty())
+            }
         }
     }
 
     impl Widget for Leaf {
         type V = Self;
-
-        fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-            self.measured = view.measured;
-            self.hit_policy = view.hit_policy;
-            Dirty::empty()
-        }
 
         fn hit_policy(&self) -> HitPolicy {
             self.hit_policy
@@ -879,15 +876,37 @@ mod tests {
     }
 
     impl<V: View> View for MovableBox<V> {
+        type W = MovableBoxWidget<V>;
         type ChildData = ();
 
-        fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-            MovableBoxWidget::<V> {
-                offset: self.offset,
-                child_size: self.child_size,
-                observed: Arc::clone(&self.observed),
-                _marker: PhantomData,
-            }
+        fn apply(
+            &self,
+            widget: Option<Box<Self::W>>,
+            ctx: TreeContext<'_>,
+        ) -> (Box<Self::W>, Dirty) {
+            let (widget, dirty) = if let Some(mut widget) = widget {
+                let dirty = if widget.offset != self.offset || widget.child_size != self.child_size
+                {
+                    widget.offset = self.offset;
+                    widget.child_size = self.child_size;
+                    Dirty::LAYOUT
+                } else {
+                    Dirty::empty()
+                };
+                (widget, dirty)
+            } else {
+                (
+                    Box::new(MovableBoxWidget::<V> {
+                        offset: self.offset,
+                        child_size: self.child_size,
+                        observed: Arc::clone(&self.observed),
+                        _marker: PhantomData,
+                    }),
+                    Dirty::empty(),
+                )
+            };
+            ctx.children(|children| children.child(&self.child));
+            (widget, dirty)
         }
     }
 
@@ -900,20 +919,6 @@ mod tests {
 
     impl<V: View> Widget for MovableBoxWidget<V> {
         type V = MovableBox<V>;
-
-        fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-            children.child(&view.child);
-        }
-
-        fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-            if self.offset != view.offset || self.child_size != view.child_size {
-                self.offset = view.offset;
-                self.child_size = view.child_size;
-                Dirty::LAYOUT
-            } else {
-                Dirty::empty()
-            }
-        }
 
         fn measure(
             &self,

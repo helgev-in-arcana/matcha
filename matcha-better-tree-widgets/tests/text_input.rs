@@ -2,7 +2,7 @@
 //! `matcha_better_tree_widgets`, covering reentrancy, value synchronization modes,
 //! IME lifecycle, single-line & multiline editing, outer `ScrollView` handoff,
 //! pointer/keyboard/Tab/read-only/disabled semantics, caret blinking, `PlainRenderer`
-//! (Atlas & Dedicated), and `ComponentPod` + `EventSenderExt` + `prelude::*` E2E.
+//! (Atlas & Dedicated), and `ComponentView` + `EventSenderExt` + `prelude::*` E2E.
 
 use std::path::Path;
 use std::sync::{
@@ -11,29 +11,31 @@ use std::sync::{
 };
 use std::time::Duration;
 
-use gpu_utils::gpu::{Gpu, GpuDescriptor};
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+use {
+    gpu_utils::gpu::{Gpu, GpuDescriptor},
+    matcha_better_tree::app::App,
+    matcha_better_tree::component::{Component, ComponentView, EventSender},
+    matcha_better_tree::window::Window,
+    matcha_window::adapter::Adapter,
+    matcha_window::headless_interface::{HeadlessEventLoop, HeadlessEventLoopProxy},
+};
+
 use matcha_better_tree::StandaloneUi;
-use matcha_better_tree::app::App;
-use matcha_better_tree::app::model::ModelContext;
-use matcha_better_tree::component::{Component, ComponentPod, EventSender};
-use matcha_better_tree::context::{BuildContext, Context};
+use matcha_better_tree::context::Context;
 use matcha_better_tree::env::FrameEnv;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
-use matcha_better_tree::tree::reconcile::DeclContext;
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusReason, InputEffect, LayoutEffect,
-    MeasureChildren, NextPoll, Presence, Propagation, View, Widget,
+    MeasureChildren, NextPoll, Presence, Propagation, TreeContext, View, Widget,
 };
-use matcha_better_tree::window::Window;
 use matcha_better_tree_widgets::model::TextEngine;
 use matcha_better_tree_widgets::prelude::*;
-use matcha_window::adapter::Adapter;
 use matcha_window::event::device_event::mouse_input::{PhysicalMouseButton, ScrollDelta};
 use matcha_window::event::device_event::{
     Code, DeviceEventData, DeviceEventState, ElementState, ImeEvent, Key, KeyInput, KeyboardState,
     Location, Modifiers, MouseInput, MouseLogicalButton, NamedKey,
 };
-use matcha_window::headless_interface::{HeadlessEventLoop, HeadlessEventLoopProxy};
 use nalgebra::{Matrix4, Vector3};
 use plain_renderer::{PlacementMode, PlainRenderer, PlainTarget};
 use render_interface::TextureRegion;
@@ -302,13 +304,24 @@ struct LayoutCounter<V: View> {
 }
 
 impl<V: View> View for LayoutCounter<V> {
+    type W = LayoutCounterWidget<V>;
     type ChildData = ();
 
-    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        LayoutCounterWidget::<V> {
-            layouts: Arc::clone(&self.layouts),
-            _marker: std::marker::PhantomData,
-        }
+    fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        let (widget, dirty) = if let Some(mut widget) = widget {
+            widget.layouts = Arc::clone(&self.layouts);
+            (widget, Dirty::empty())
+        } else {
+            (
+                Box::new(LayoutCounterWidget::<V> {
+                    layouts: Arc::clone(&self.layouts),
+                    _marker: std::marker::PhantomData,
+                }),
+                Dirty::empty(),
+            )
+        };
+        ctx.children(|children| children.child(&self.child));
+        (widget, dirty)
     }
 }
 
@@ -319,15 +332,6 @@ struct LayoutCounterWidget<V: View> {
 
 impl<V: View> Widget for LayoutCounterWidget<V> {
     type V = LayoutCounter<V>;
-
-    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-        children.child(&view.child);
-    }
-
-    fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-        self.layouts = Arc::clone(&view.layouts);
-        Dirty::empty()
-    }
 
     fn measure(
         &self,
@@ -1241,8 +1245,9 @@ fn plain_renderer_renders_text_input_states_and_zero_area_in_atlas_and_dedicated
     }
 }
 
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 #[test]
-fn component_pod_search_box_e2e_with_event_sender_ext_and_prelude() {
+fn component_view_search_box_e2e_with_event_sender_ext_and_prelude() {
     #[derive(Debug, Clone, PartialEq, Eq)]
     enum SearchMsg {
         QueryChanged(String),
@@ -1250,6 +1255,7 @@ fn component_pod_search_box_e2e_with_event_sender_ext_and_prelude() {
         Clear,
     }
 
+    #[derive(Clone)]
     struct SearchBoxApp {
         query: TextState,
         log: Arc<Mutex<Vec<SearchMsg>>>,
@@ -1257,11 +1263,16 @@ fn component_pod_search_box_e2e_with_event_sender_ext_and_prelude() {
 
     impl Component for SearchBoxApp {
         type Message = SearchMsg;
+        type Props = Self;
+
+        fn new(props: &Self) -> Self {
+            props.clone()
+        }
 
         fn update(
             &mut self,
             message: SearchMsg,
-            _ctx: &ModelContext<'_>,
+            _ctx: &mut Context<'_>,
             _events: &EventSender<SearchMsg>,
         ) {
             if matches!(message, SearchMsg::Clear) {
@@ -1270,7 +1281,7 @@ fn component_pod_search_box_e2e_with_event_sender_ext_and_prelude() {
             self.log.lock().expect("log lock").push(message);
         }
 
-        fn view(&mut self, _ctx: &ModelContext<'_>, events: EventSender<SearchMsg>) -> impl View {
+        fn view(&mut self, _ctx: &mut Context<'_>, events: EventSender<SearchMsg>) -> impl View {
             let input_field = TextInput::with_state(self.query.clone())
                 .placeholder("Search...")
                 .font_size(14.0)
@@ -1287,13 +1298,11 @@ fn component_pod_search_box_e2e_with_event_sender_ext_and_prelude() {
                 .on_click(events.emit_any(SearchMsg::Clear))
                 .sized_px(70.0, 36.0);
 
-            Window::new(
-                row()
-                    .gap(8.0)
-                    .child(input_field)
-                    .child(clear_button)
-                    .padding_all(8.0),
-            )
+            row()
+                .gap(8.0)
+                .child(input_field)
+                .child(clear_button)
+                .padding_all(8.0)
         }
     }
 
@@ -1302,10 +1311,10 @@ fn component_pod_search_box_e2e_with_event_sender_ext_and_prelude() {
     let gpu = futures::executor::block_on(Gpu::new(GpuDescriptor::noop()))
         .expect("noop gpu initializes");
     let mut adapter = Adapter::new(App::new(
-        ComponentPod::new(SearchBoxApp {
+        Window::new(ComponentView::<SearchBoxApp>::new(SearchBoxApp {
             query: query.clone(),
             log: Arc::clone(&log),
-        }),
+        })),
         gpu,
     ));
     let event_loop = HeadlessEventLoop::new();
@@ -1393,6 +1402,7 @@ fn component_pod_search_box_e2e_with_event_sender_ext_and_prelude() {
     for cmd in proxy.drain_commands() {
         adapter.ui_command(&event_loop, cmd);
     }
+    adapter.render(window);
     assert_eq!(query.text(), "hi");
     {
         let msgs = log.lock().expect("log lock");

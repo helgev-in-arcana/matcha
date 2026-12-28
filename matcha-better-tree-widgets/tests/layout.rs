@@ -4,12 +4,11 @@ use std::f32::consts::FRAC_PI_2;
 use std::sync::{Arc, Mutex};
 
 use matcha_better_tree::StandaloneUi;
-use matcha_better_tree::context::{BuildContext, Context};
+use matcha_better_tree::context::Context;
 use matcha_better_tree::env::FrameEnv;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
-use matcha_better_tree::tree::reconcile::DeclContext;
 use matcha_better_tree::widget::{
-    Children, Dirty, Draw, LayoutEffect, MeasureChildren, Paint, View, Widget,
+    Children, Dirty, Draw, LayoutEffect, MeasureChildren, Paint, TreeContext, View, Widget,
 };
 use matcha_better_tree_widgets::layout::{
     Align, Empty, FlexItem, Padding, SizedBox, Stack, StackItem, Transform, column, row,
@@ -47,31 +46,32 @@ impl TaggedLeaf {
 }
 
 impl View for TaggedLeaf {
+    type W = Self;
     type ChildData = ();
 
     fn key(&self) -> Option<u64> {
         Some(u64::from(self.id))
     }
 
-    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        self.clone()
+    fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        if let Some(mut widget) = widget {
+            let dirty = if widget.reported != self.reported {
+                Dirty::LAYOUT
+            } else {
+                Dirty::empty()
+            };
+            widget.id = self.id;
+            widget.reported = self.reported;
+            widget.records = Arc::clone(&self.records);
+            (widget, dirty)
+        } else {
+            (Box::new(self.clone()), Dirty::empty())
+        }
     }
 }
 
 impl Widget for TaggedLeaf {
     type V = Self;
-
-    fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-        let dirty = if self.reported != view.reported {
-            Dirty::LAYOUT
-        } else {
-            Dirty::empty()
-        };
-        self.id = view.id;
-        self.reported = view.reported;
-        self.records = Arc::clone(&view.records);
-        dirty
-    }
 
     fn measure(
         &self,
@@ -126,14 +126,25 @@ struct MeasureProbe<V: View> {
 }
 
 impl<V: View> View for MeasureProbe<V> {
+    type W = MeasureProbeWidget<V>;
     type ChildData = ();
 
-    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        MeasureProbeWidget::<V> {
-            constraints: self.constraints,
-            measured_out: Arc::clone(&self.measured_out),
-            _marker: std::marker::PhantomData,
-        }
+    fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        let (widget, dirty) = if let Some(mut widget) = widget {
+            widget.constraints = self.constraints;
+            (widget, Dirty::LAYOUT)
+        } else {
+            (
+                Box::new(MeasureProbeWidget::<V> {
+                    constraints: self.constraints,
+                    measured_out: Arc::clone(&self.measured_out),
+                    _marker: std::marker::PhantomData,
+                }),
+                Dirty::empty(),
+            )
+        };
+        ctx.children(|children| children.child(&self.child));
+        (widget, dirty)
     }
 }
 
@@ -145,15 +156,6 @@ struct MeasureProbeWidget<V: View> {
 
 impl<V: View> Widget for MeasureProbeWidget<V> {
     type V = MeasureProbe<V>;
-
-    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-        children.child(&view.child);
-    }
-
-    fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-        self.constraints = view.constraints;
-        Dirty::LAYOUT
-    }
 
     fn measure(
         &self,
@@ -473,27 +475,28 @@ struct WrappingLeaf {
 }
 
 impl View for WrappingLeaf {
+    type W = Self;
     type ChildData = ();
 
     fn key(&self) -> Option<u64> {
         Some(u64::from(self.id))
     }
 
-    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        self.clone()
+    fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        if let Some(mut widget) = widget {
+            widget.id = self.id;
+            widget.content_width = self.content_width;
+            widget.line_height = self.line_height;
+            widget.records = Arc::clone(&self.records);
+            (widget, Dirty::empty())
+        } else {
+            (Box::new(self.clone()), Dirty::empty())
+        }
     }
 }
 
 impl Widget for WrappingLeaf {
     type V = Self;
-
-    fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-        self.id = view.id;
-        self.content_width = view.content_width;
-        self.line_height = view.line_height;
-        self.records = Arc::clone(&view.records);
-        Dirty::empty()
-    }
 
     fn measure(
         &self,
@@ -771,8 +774,9 @@ fn nested_flex_finite_max_and_non_growing_align_do_not_over_allocate() {
 }
 
 #[test]
-fn space_evenly_does_not_overflow_at_usize_max_and_exiting_child_does_not_override_active_measure() {
-    use matcha_better_tree::widget::{NextPoll, PollEffect, PollInfo, WidgetPhase};
+fn space_evenly_does_not_overflow_at_usize_max_and_exiting_child_does_not_override_active_measure()
+{
+    use matcha_better_tree::widget::{NextPoll, PollEffect, WidgetPhase};
 
     // L6: SpaceEvenly must not integer-overflow `count + 1` at `usize::MAX`.
     let dist = MainAlign::SpaceEvenly.distribute(100.0, 0.0, usize::MAX, 0.0);
@@ -787,28 +791,30 @@ fn space_evenly_does_not_overflow_at_usize_max_and_exiting_child_does_not_overri
         width: f32,
     }
     impl View for KeepExitLeaf {
+        type W = Self;
         type ChildData = ();
         fn key(&self) -> Option<u64> {
             Some(self.key)
         }
-        fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-            self.clone()
+        fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+            if let Some(mut widget) = widget {
+                widget.width = self.width;
+                (widget, Dirty::empty())
+            } else {
+                (Box::new(self.clone()), Dirty::empty())
+            }
         }
     }
     impl Widget for KeepExitLeaf {
         type V = Self;
-        fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-            self.width = view.width;
-            Dirty::empty()
-        }
-        fn poll(&mut self, info: PollInfo, _ctx: &mut Context<'_>) -> PollEffect {
-            if info.phase == WidgetPhase::Exiting {
+        fn poll(&mut self, phase: WidgetPhase, _: TreeContext<'_>) -> PollEffect {
+            if phase == WidgetPhase::Exiting {
                 PollEffect::Keep {
                     dirty: Dirty::empty(),
                     next_poll: NextPoll::Wait,
                 }
             } else {
-                info.phase.default_effect()
+                phase.default_effect()
             }
         }
         fn measure(
@@ -841,24 +847,32 @@ fn space_evenly_does_not_overflow_at_usize_max_and_exiting_child_does_not_overri
         _marker: std::marker::PhantomData<fn() -> V>,
     }
     impl<V: View> View for ProbeHost<V> {
+        type W = ProbeHostWidget<V>;
         type ChildData = ();
-        fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-            ProbeHostWidget::<V> {
-                measured: Arc::clone(&self.measured),
-                _marker: std::marker::PhantomData,
-            }
+        fn apply(
+            &self,
+            widget: Option<Box<Self::W>>,
+            ctx: TreeContext<'_>,
+        ) -> (Box<Self::W>, Dirty) {
+            let (widget, dirty) = if let Some(mut widget) = widget {
+                widget.measured = Arc::clone(&self.measured);
+                (widget, Dirty::LAYOUT)
+            } else {
+                (
+                    Box::new(ProbeHostWidget::<V> {
+                        measured: Arc::clone(&self.measured),
+                        _marker: std::marker::PhantomData,
+                    }),
+                    Dirty::empty(),
+                )
+            };
+            ctx.children(|children| children.child(&self.child));
+            (widget, dirty)
         }
     }
     impl<V: View> Widget for ProbeHostWidget<V> {
         type V = ProbeHost<V>;
 
-        fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-            children.child(&view.child);
-        }
-        fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-            self.measured = Arc::clone(&view.measured);
-            Dirty::LAYOUT
-        }
         fn measure(
             &self,
             _constraints: Constraints,

@@ -3,7 +3,7 @@
 //! Widget callbacks in `matcha-better-tree-widgets` take `Fn(T) + MaybeSendSync + 'static`
 //! closures rather than component channels directly. [`EventSenderExt`] bridges
 //! [`EventSender`] to those callbacks with uniform error handling: full queues emit a
-//! `log::warn!` diagnostic instead of panicking, and closed channels (after a component pod
+//! `log::warn!` diagnostic instead of panicking, and closed channels (after a component
 //! is dropped during teardown) are ignored silently.
 
 use matcha_better_tree::component::{EventSender, TryEmitError};
@@ -81,73 +81,28 @@ mod tests {
     use std::num::NonZeroUsize;
     use std::sync::{Arc, Mutex, mpsc};
 
+    use crate::layout::Empty;
     use gpu_utils::gpu::{Gpu, GpuDescriptor};
     use matcha_better_tree::app::App;
-    use matcha_better_tree::app::model::{Model, ModelContext};
-    use matcha_better_tree::component::{Component, ComponentPod, EventSender};
-    use matcha_better_tree::context::{BuildContext, Context};
-    use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
-    use matcha_better_tree::widget::{
-        Children, Dirty, Draw, LayoutEffect, MeasureChildren, View, Widget,
-    };
+    use matcha_better_tree::component::{Component, ComponentView, EventSender};
+    use matcha_better_tree::context::Context;
+    use matcha_better_tree::widget::View;
     use matcha_window::adapter::Adapter;
     use matcha_window::headless_interface::{HeadlessEventLoop, HeadlessEventLoopProxy};
 
     use super::EventSenderExt;
 
-    struct DummyView;
-
-    impl View for DummyView {
-        type ChildData = ();
-
-        fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-            DummyWidget
-        }
-    }
-
-    struct DummyWidget;
-
-    impl Widget for DummyWidget {
-        type V = DummyView;
-
-        fn update(&mut self, _view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-            Dirty::empty()
-        }
-
-        fn measure(
-            &self,
-            _constraints: Constraints,
-            _children: MeasureChildren<'_, ()>,
-            _ctx: &mut Context<'_>,
-        ) -> Measured {
-            Measured::default()
-        }
-
-        fn layout(
-            &mut self,
-            _bounds: Bounds,
-            _children: Children<'_, ()>,
-            _ctx: &mut Context<'_>,
-        ) -> LayoutEffect {
-            LayoutEffect::Unchanged
-        }
-
-        fn render(&self, _bounds: Bounds, _ctx: &mut Context<'_>) -> Draw {
-            Draw::default()
-        }
-    }
-
-    struct Host<M: Model + utils::MaybeSendSync + 'static> {
-        adapter: Adapter<App<M>>,
+    struct Host<V: View> {
+        adapter: Adapter<App<V>>,
         event_loop: HeadlessEventLoop,
-        proxy: HeadlessEventLoopProxy<App<M>>,
+        proxy: HeadlessEventLoopProxy<App<V>>,
     }
 
-    impl<M: Model + utils::MaybeSendSync + 'static> Host<M> {
-        fn mount(model: M) -> Self {
+    impl<V: View> Host<V> {
+        fn mount(view: V) -> Self {
             let gpu = futures::executor::block_on(Gpu::new(GpuDescriptor::noop()))
                 .expect("noop gpu initializes");
-            let mut adapter = Adapter::new(App::new(model, gpu));
+            let mut adapter = Adapter::new(App::new(view, gpu));
             let event_loop = HeadlessEventLoop::new();
             let proxy = HeadlessEventLoopProxy::new();
             adapter.init(Box::new(proxy.clone()), &event_loop);
@@ -173,6 +128,7 @@ mod tests {
         Payload(String),
     }
 
+    #[derive(Clone)]
     struct Collector {
         sender_out: mpsc::Sender<EventSender<Msg>>,
         received: Arc<Mutex<Vec<Msg>>>,
@@ -180,42 +136,42 @@ mod tests {
 
     impl Component for Collector {
         type Message = Msg;
+        type Props = Self;
 
-        fn init(&mut self, _ctx: &ModelContext<'_>, events: &EventSender<Msg>) {
+        fn new(props: &Self) -> Self {
+            props.clone()
+        }
+
+        fn init(&mut self, _ctx: &mut Context<'_>, events: &EventSender<Msg>) {
             self.sender_out
                 .send(events.clone())
                 .expect("test probe receives sender");
         }
 
-        fn update(&mut self, message: Msg, _ctx: &ModelContext<'_>, _events: &EventSender<Msg>) {
-            self.received
-                .lock()
-                .expect("collector lock")
-                .push(message);
+        fn update(&mut self, message: Msg, _ctx: &mut Context<'_>, _events: &EventSender<Msg>) {
+            self.received.lock().expect("collector lock").push(message);
         }
 
-        fn view(&mut self, _ctx: &ModelContext<'_>, _events: EventSender<Msg>) -> impl View {
-            DummyView
+        fn view(&mut self, _ctx: &mut Context<'_>, _events: EventSender<Msg>) -> impl View {
+            Empty::new()
         }
     }
 
     fn mount_collector(
         capacity: usize,
     ) -> (
-        Host<ComponentPod<Collector>>,
+        Host<ComponentView<Collector>>,
         EventSender<Msg>,
         Arc<Mutex<Vec<Msg>>>,
     ) {
         let (tx, rx) = mpsc::channel();
         let received = Arc::new(Mutex::new(Vec::new()));
-        let pod = ComponentPod::with_capacity(
-            Collector {
-                sender_out: tx,
-                received: Arc::clone(&received),
-            },
-            NonZeroUsize::new(capacity).expect("capacity must be non-zero"),
-        );
-        let host = Host::mount(pod);
+        let view = ComponentView::<Collector>::new(Collector {
+            sender_out: tx,
+            received: Arc::clone(&received),
+        })
+        .with_capacity(NonZeroUsize::new(capacity).expect("capacity must be non-zero"));
+        let host = Host::mount(view);
         let sender = rx.try_recv().expect("init captured EventSender");
         (host, sender, received)
     }
@@ -272,7 +228,7 @@ mod tests {
             vec![Msg::Tagged(1)]
         );
 
-        // Drop the host/pod to close the channel; callbacks must remain no-ops without panicking.
+        // Drop the host to close the channel; callbacks must remain no-ops without panicking.
         drop(host);
         on_first();
         on_overflow_any(1);
@@ -284,6 +240,7 @@ mod tests {
     fn map_accepts_non_clone_non_sync_message_type() {
         struct SendOnlyMsg(Cell<u32>);
 
+        #[derive(Clone)]
         struct SendOnlyComponent {
             sender_out: mpsc::Sender<EventSender<SendOnlyMsg>>,
             values: Arc<Mutex<Vec<u32>>>,
@@ -291,8 +248,13 @@ mod tests {
 
         impl Component for SendOnlyComponent {
             type Message = SendOnlyMsg;
+            type Props = Self;
 
-            fn init(&mut self, _ctx: &ModelContext<'_>, events: &EventSender<SendOnlyMsg>) {
+            fn new(props: &Self) -> Self {
+                props.clone()
+            }
+
+            fn init(&mut self, _ctx: &mut Context<'_>, events: &EventSender<SendOnlyMsg>) {
                 self.sender_out
                     .send(events.clone())
                     .expect("test probe receives sender");
@@ -301,7 +263,7 @@ mod tests {
             fn update(
                 &mut self,
                 message: SendOnlyMsg,
-                _ctx: &ModelContext<'_>,
+                _ctx: &mut Context<'_>,
                 _events: &EventSender<SendOnlyMsg>,
             ) {
                 self.values
@@ -312,16 +274,16 @@ mod tests {
 
             fn view(
                 &mut self,
-                _ctx: &ModelContext<'_>,
+                _ctx: &mut Context<'_>,
                 _events: EventSender<SendOnlyMsg>,
             ) -> impl View {
-                DummyView
+                Empty::new()
             }
         }
 
         let (tx, rx) = mpsc::channel();
         let values = Arc::new(Mutex::new(Vec::new()));
-        let mut host = Host::mount(ComponentPod::new(SendOnlyComponent {
+        let mut host = Host::mount(ComponentView::<SendOnlyComponent>::new(SendOnlyComponent {
             sender_out: tx,
             values: Arc::clone(&values),
         }));

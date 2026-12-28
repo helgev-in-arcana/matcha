@@ -52,27 +52,27 @@ struct LeafWidget {
 }
 
 impl View for Leaf {
+    type W = LeafWidget;
     type ChildData = ();
 
     fn key(&self) -> Option<u64> {
         Some(self.key)
     }
 
-    fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
-        self.log.lock().unwrap().builds += 1;
-        LeafWidget {
-            width: self.natural_width,
-            log: self.log.clone(),
-        }
+    fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        let widget = widget.unwrap_or_else(|| {
+            self.log.lock().unwrap().builds += 1;
+            Box::new(LeafWidget {
+                width: self.natural_width,
+                log: self.log.clone(),
+            })
+        });
+        (widget, Dirty::empty())
     }
 }
 
 impl Widget for LeafWidget {
     type V = Leaf;
-
-    fn update(&mut self, _: &Leaf, _: &mut Context) -> Dirty {
-        Dirty::empty()
-    }
 
     fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
         self.log.lock().unwrap().measures += 1;
@@ -123,28 +123,31 @@ struct RowWidget<V, P> {
 }
 
 impl<V: View, P: Allocation> View for Row<V, P> {
+    type W = RowWidget<V, P>;
     type ChildData = P;
 
-    fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
-        RowWidget::<V, P> {
-            log: self.log.clone(),
-            view_type: PhantomData,
-        }
+    fn apply(
+        &self,
+        widget: Option<Box<Self::W>>,
+        ctx: TreeContext<'_, P>,
+    ) -> (Box<Self::W>, Dirty) {
+        let widget = widget.unwrap_or_else(|| {
+            Box::new(RowWidget::<V, P> {
+                log: self.log.clone(),
+                view_type: PhantomData,
+            })
+        });
+        ctx.children(|ctx| {
+            for (label, child) in &self.slots {
+                ctx.child_with(child, P::from_label(label));
+            }
+        });
+        (widget, Dirty::empty())
     }
 }
 
 impl<V: View, P: Allocation> Widget for RowWidget<V, P> {
     type V = Row<V, P>;
-
-    fn children<'a>(&'a self, view: &'a Self::V, ctx: &mut DeclContext<'a, P>) {
-        for (label, child) in &view.slots {
-            ctx.child_with(child, P::from_label(label));
-        }
-    }
-
-    fn update(&mut self, _: &Self::V, _: &mut Context) -> Dirty {
-        Dirty::empty()
-    }
 
     fn measure(
         &self,
@@ -287,40 +290,51 @@ fn owned_and_borrowed_children_share_identity_and_follow_retained_parent_state()
     struct PairWidget(bool);
 
     impl View for Pair {
+        type W = PairWidget;
         type ChildData = f32;
 
-        fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
-            PairWidget(false)
+        fn apply(
+            &self,
+            widget: Option<Box<Self::W>>,
+            ctx: TreeContext<'_, f32>,
+        ) -> (Box<Self::W>, Dirty) {
+            let widget = if let Some(mut widget) = widget {
+                widget.0 = !widget.0;
+                widget
+            } else {
+                Box::new(PairWidget(false))
+            };
+            let flipped = widget.0;
+            ctx.children(|ctx| {
+                let (first, second) = if flipped {
+                    (&self.1, &self.0)
+                } else {
+                    (&self.0, &self.1)
+                };
+                ctx.child_owned_with_z_index(
+                    Leaf {
+                        key: first.key,
+                        natural_width: first.natural_width,
+                        log: Arc::clone(&first.log),
+                    },
+                    first.natural_width,
+                    1,
+                );
+                ctx.child_with(second, second.natural_width);
+            });
+            (widget, Dirty::empty())
         }
     }
 
     impl Widget for PairWidget {
         type V = Pair;
 
-        fn update(&mut self, _: &Pair, _: &mut Context) -> Dirty {
-            self.0 = !self.0;
-            Dirty::empty()
-        }
-
-        fn children<'a>(&'a self, view: &'a Pair, ctx: &mut DeclContext<'a, f32>) {
-            let (first, second) = if self.0 {
-                (&view.1, &view.0)
-            } else {
-                (&view.0, &view.1)
-            };
-            ctx.child_owned_with_z_index(
-                Leaf {
-                    key: first.key,
-                    natural_width: first.natural_width,
-                    log: Arc::clone(&first.log),
-                },
-                first.natural_width,
-                1,
-            );
-            ctx.child_with(second, second.natural_width);
-        }
-
-        fn measure(&self, _: Constraints, _: MeasureChildren<'_, f32>, _: &mut Context) -> Measured {
+        fn measure(
+            &self,
+            _: Constraints,
+            _: MeasureChildren<'_, f32>,
+            _: &mut Context,
+        ) -> Measured {
             Measured::default()
         }
 
@@ -352,12 +366,23 @@ fn owned_and_borrowed_children_share_identity_and_follow_retained_parent_state()
     let env = FrameEnv::default();
     ui.update(&pair, env);
     let root = ui.tree.root().expect("pair mounted");
-    let first = ui.tree.node_ref(root).expect("pair").body().child_id(0);
+    let first = ui
+        .tree
+        .node_ref(root)
+        .expect("pair")
+        .body()
+        .branch()
+        .child_id(0);
     ui.layout(bounds(), env);
     for expected_index in [1, 0] {
         ui.update(&pair, env);
         ui.layout(bounds(), env);
-        let parent = ui.tree.node_ref(root).expect("retained pair").body();
+        let parent = ui
+            .tree
+            .node_ref(root)
+            .expect("retained pair")
+            .body()
+            .branch();
         assert_eq!(parent.child_id(expected_index), first);
         assert_eq!(parent.child_id_at_z_order_index(1), parent.child_id(0));
         assert_eq!(Arc::strong_count(&pair.0.log), 2);

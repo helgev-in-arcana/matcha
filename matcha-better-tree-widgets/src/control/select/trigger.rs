@@ -4,11 +4,10 @@ use std::sync::Arc;
 
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
-use matcha_better_tree::tree::reconcile::DeclContext;
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy,
-    InputEffect, LayoutEffect, MeasureChildren, MouseRay, PointerCapture, PollEffect, PollInfo,
-    Presence, Propagation, UiId, Widget, WidgetEvent,
+    InputEffect, LayoutEffect, MeasureChildren, MouseRay, NextPoll, PointerCapture, PollEffect,
+    Presence, Propagation, TreeContext, UiId, View, Widget, WidgetEvent, WidgetPhase,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -25,13 +24,45 @@ use super::paint::{
     rounded_box_shape, select_text_style,
 };
 use super::state::{
-    PopupState, combine_poll_dirty, has_command_modifier, initial_active_index, is_confirm_key,
+    PopupState, has_command_modifier, initial_active_index, is_confirm_key,
     rect_hit_test,
 };
 use super::{Select, SelectOption, SelectStyle, apply_select_palette};
 
 const CHEVRON_BOX_SIZE: f32 = 12.0;
 const CHEVRON_GAP: f32 = 8.0;
+
+impl View for Select {
+    type W = SelectWidget;
+    type ChildData = ();
+
+    fn label(&self) -> Option<&str> {
+        self.label.as_deref()
+    }
+
+    fn key(&self) -> Option<u64> {
+        self.key
+    }
+
+    fn apply(
+        &self,
+        widget: Option<Box<Self::W>>,
+        mut ctx: TreeContext<'_>,
+    ) -> (Box<Self::W>, Dirty) {
+        let (widget, dirty) = if let Some(mut widget) = widget {
+            let dirty = widget.update(self);
+            (widget, dirty)
+        } else {
+            (
+                Box::new(SelectWidget::from_view(self, ctx.context().node_id())),
+                Dirty::empty(),
+            )
+        };
+        let overlay = self.overlay(&widget.popup);
+        ctx.children(|children| children.child(&overlay));
+        (widget, dirty)
+    }
+}
 
 pub struct SelectWidget {
     options: Arc<[SelectOption]>,
@@ -52,7 +83,7 @@ pub struct SelectWidget {
 
 impl SelectWidget {
     #[must_use]
-    pub(super) fn from_view(view: &Select, trigger_id: Option<UiId>) -> Self {
+    fn from_view(view: &Select, trigger_id: Option<UiId>) -> Self {
         let popup = PopupState::new();
         popup.set_trigger_id(trigger_id);
         Self {
@@ -224,14 +255,8 @@ impl SelectWidget {
     }
 }
 
-impl Widget for SelectWidget {
-    type V = Select;
-
-    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-        children.child_owned(view.overlay(&self.popup));
-    }
-
-    fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
+impl SelectWidget {
+    fn update(&mut self, view: &Select) -> Dirty {
         let prev_text = self.display_text().0;
         let next_text = view
             .selected
@@ -279,8 +304,12 @@ impl Widget for SelectWidget {
         }
         dirty
     }
+}
 
-    fn poll(&mut self, info: PollInfo, ctx: &mut Context<'_>) -> PollEffect {
+impl Widget for SelectWidget {
+    type V = Select;
+
+    fn poll(&mut self, phase: WidgetPhase, mut pass: TreeContext<'_>) -> PollEffect {
         let open = self.popup.is_open();
 
         let mut extra_dirty = Dirty::empty();
@@ -289,7 +318,7 @@ impl Widget for SelectWidget {
             extra_dirty |= Dirty::RENDER;
         }
 
-        if let Some(engine) = ctx.resource::<TextEngine>() {
+        if let Some(engine) = pass.context().resource::<TextEngine>() {
             let version = engine.version();
             if self.font_version.is_some() && self.font_version != Some(version) {
                 self.font_version = Some(version);
@@ -297,7 +326,7 @@ impl Widget for SelectWidget {
             }
         }
 
-        combine_poll_dirty(info.phase.default_effect(), extra_dirty)
+        phase.effect(extra_dirty, NextPoll::Wait)
     }
 
     fn input(

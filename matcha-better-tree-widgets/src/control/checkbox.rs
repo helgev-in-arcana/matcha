@@ -3,34 +3,34 @@
 //! `Checkbox` renders a rounded check indicator (empty, crisp checkmark mesh, or
 //! indeterminate horizontal bar) alongside an optional text label. The entire row is
 //! clickable and keyboard-focusable (`TabStop`), emitting the next boolean state on
-//! activation. Its retained `Widget` stays private behind [`View::build`].
+//! activation.
 
 use std::borrow::Cow;
 use std::fmt;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use matcha_better_tree::context::{BuildContext, Context};
+use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
-use matcha_better_tree::tree::reconcile::DeclContext;
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, HitPolicy, InputEffect,
-    LayoutEffect, MeasureChildren, MouseRay, Paint, PollEffect, PollInfo, View, Widget,
-    WidgetEvent,
+    LayoutEffect, MeasureChildren, MouseRay, Paint, PollEffect, TreeContext, View, Widget,
+    WidgetEvent, WidgetPhase,
 };
 use nalgebra::{Matrix4, Vector3};
-use render_interface::Vertex;
 
 use crate::function::SharedCallback;
 use crate::metrics::{
     sanitize_limit, sanitize_measured, sanitize_non_negative, sanitize_range,
 };
-use crate::model::resources::{has_positive_xy, mesh_from_triangles, solid_texture};
+use crate::model::resources::has_positive_xy;
 use crate::model::text::TextContent;
 use crate::model::{
-    Color, CornerRadius, PaintSink, ShapeStyle, TextAlign, TextEngine, TextStyle, TextVisual,
+    Color, CornerRadius, PaintSink, ShapeStyle, TextAlign, TextStyle, TextVisual,
     TextWrap, Visual,
 };
 
+use super::style::LabelFontVersion;
+use super::style::build_mitered_polyline_paint;
 use super::style::{
     ControlPalette, FOCUS_RING_WIDTH, PressableState, control_text_style, paint_visual_at,
     resolve_axis_fit,
@@ -267,6 +267,7 @@ impl fmt::Debug for Checkbox {
 }
 
 impl View for Checkbox {
+    type W = CheckboxWidget;
     type ChildData = ();
 
     fn label(&self) -> Option<&str> {
@@ -277,13 +278,45 @@ impl View for Checkbox {
         self.key
     }
 
-    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        CheckboxWidget {
-            state: self.state,
-            appearance: self.content.appearance.clone(),
-            pressable: PressableState::new(self.content.disabled),
-            on_change: self.on_change.clone(),
-        }
+    fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        let (widget, dirty) = if let Some(mut widget) = widget {
+            let prev_layout = widget.appearance.layout_style();
+            let next_layout = self.content.appearance.layout_style();
+            let layout_changed = sanitize_non_negative(prev_layout.box_size)
+                != sanitize_non_negative(next_layout.box_size)
+                || sanitize_non_negative(prev_layout.gap) != sanitize_non_negative(next_layout.gap);
+            let render_changed =
+                widget.state != self.state || widget.appearance != self.content.appearance;
+
+            widget.state = self.state;
+            widget.appearance = self.content.appearance.clone();
+            widget.on_change = self.on_change.clone();
+
+            let mut dirty = widget.pressable.set_disabled(self.content.disabled);
+            if layout_changed {
+                dirty |= Dirty::LAYOUT;
+            }
+            if render_changed {
+                dirty |= Dirty::RENDER;
+            }
+            (widget, dirty)
+        } else {
+            (
+                Box::new(CheckboxWidget {
+                    state: self.state,
+                    appearance: self.content.appearance.clone(),
+                    pressable: PressableState::new(self.content.disabled),
+                    on_change: self.on_change.clone(),
+                }),
+                Dirty::empty(),
+            )
+        };
+        ctx.children(|children| {
+            if self.content.text.is_some() {
+                children.child(&self.content);
+            }
+        });
+        (widget, dirty)
     }
 }
 
@@ -295,18 +328,45 @@ struct CheckboxLabel {
 }
 
 impl View for CheckboxLabel {
+    type W = CheckboxLabelWidget;
     type ChildData = ();
 
-    fn build(&self, ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        let initial_version = ctx
-            .context()
-            .resource::<TextEngine>()
-            .map(|engine| engine.version());
-        CheckboxLabelWidget {
-            text: self.text.clone().unwrap_or_default(),
-            disabled: self.disabled,
-            appearance: self.appearance.clone(),
-            font_version: Mutex::new(initial_version),
+    fn apply(
+        &self,
+        widget: Option<Box<Self::W>>,
+        mut ctx: TreeContext<'_>,
+    ) -> (Box<Self::W>, Dirty) {
+        if let Some(mut widget) = widget {
+            let font_changed = widget.font_version.changed(&ctx.context());
+            let text = self.text.as_deref().unwrap_or_default();
+            let text_changed = widget.text != text;
+            let layout_style_changed = widget.appearance.layout_style().text_style
+                != self.appearance.layout_style().text_style;
+            let visual_changed =
+                widget.appearance != self.appearance || widget.disabled != self.disabled;
+            text.clone_into(&mut widget.text);
+            widget.disabled = self.disabled;
+            widget.appearance = self.appearance.clone();
+
+            let dirty = if font_changed || text_changed || layout_style_changed {
+                Dirty::LAYOUT | Dirty::RENDER
+            } else if visual_changed {
+                Dirty::RENDER
+            } else {
+                Dirty::empty()
+            };
+            (widget, dirty)
+        } else {
+            let font_version = LabelFontVersion::new(&ctx.context());
+            (
+                Box::new(CheckboxLabelWidget {
+                    text: self.text.clone().unwrap_or_default(),
+                    disabled: self.disabled,
+                    appearance: self.appearance.clone(),
+                    font_version,
+                }),
+                Dirty::empty(),
+            )
         }
     }
 }
@@ -315,74 +375,14 @@ struct CheckboxLabelWidget {
     text: String,
     disabled: bool,
     appearance: CheckboxAppearance,
-    font_version: Mutex<Option<(u64, u64)>>,
-}
-
-impl CheckboxLabelWidget {
-    fn check_font_generation(&self, ctx: &Context<'_>) -> bool {
-        let Some(engine) = ctx.resource::<TextEngine>() else {
-            return false;
-        };
-        let current = engine.version();
-        let mut version = self
-            .font_version
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if *version != Some(current) {
-            let had_prev = version.is_some();
-            *version = Some(current);
-            had_prev
-        } else {
-            false
-        }
-    }
+    font_version: LabelFontVersion,
 }
 
 impl Widget for CheckboxLabelWidget {
     type V = CheckboxLabel;
 
-    fn update(&mut self, view: &Self::V, ctx: &mut Context<'_>) -> Dirty {
-        let font_changed = self.check_font_generation(ctx);
-        let text = view.text.as_deref().unwrap_or_default();
-        let text_changed = self.text != text;
-        let layout_style_changed =
-            self.appearance.layout_style().text_style != view.appearance.layout_style().text_style;
-        let visual_changed =
-            self.appearance != view.appearance || self.disabled != view.disabled;
-        text.clone_into(&mut self.text);
-        self.disabled = view.disabled;
-        self.appearance = view.appearance.clone();
-
-        if font_changed || text_changed || layout_style_changed {
-            Dirty::LAYOUT | Dirty::RENDER
-        } else if visual_changed {
-            Dirty::RENDER
-        } else {
-            Dirty::empty()
-        }
-    }
-
-    fn poll(&mut self, info: PollInfo, ctx: &mut Context<'_>) -> PollEffect {
-        let font_changed = self.check_font_generation(ctx);
-        match info.phase.default_effect() {
-            PollEffect::Keep { dirty, next_poll } => PollEffect::Keep {
-                dirty: if font_changed {
-                    dirty | Dirty::LAYOUT | Dirty::RENDER
-                } else {
-                    dirty
-                },
-                next_poll,
-            },
-            PollEffect::Enter { dirty, next_poll } => PollEffect::Enter {
-                dirty: if font_changed {
-                    dirty | Dirty::LAYOUT | Dirty::RENDER
-                } else {
-                    dirty
-                },
-                next_poll,
-            },
-            PollEffect::FinishExit => PollEffect::FinishExit,
-        }
+    fn poll(&mut self, phase: WidgetPhase, mut pass: TreeContext<'_>) -> PollEffect {
+        self.font_version.poll(phase, &pass.context())
     }
 
     fn hit_policy(&self) -> HitPolicy {
@@ -398,16 +398,7 @@ impl Widget for CheckboxLabelWidget {
         if self.text.is_empty() {
             return Measured::exact(Bounds::xy(0.0, 0.0));
         }
-        let engine = ctx.get_or_init_resource(TextEngine::new);
-        {
-            let mut version = self
-                .font_version
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if version.is_none() {
-                *version = Some(engine.version());
-            }
-        }
+        let engine = self.font_version.for_measure(ctx);
         let style = self.appearance.layout_style();
         let content = TextContent::Plain(self.text.clone());
         let mut shaped = engine.shape_content(&content, &style.text_style, TextWrap::Wrap);
@@ -450,7 +441,7 @@ impl Widget for CheckboxLabelWidget {
     }
 }
 
-struct CheckboxWidget {
+pub struct CheckboxWidget {
     state: CheckState,
     appearance: CheckboxAppearance,
     pressable: PressableState,
@@ -505,34 +496,6 @@ impl CheckboxWidget {
 
 impl Widget for CheckboxWidget {
     type V = Checkbox;
-
-    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-        if view.content.text.is_some() {
-            children.child(&view.content);
-        }
-    }
-
-    fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-        let prev_layout = self.appearance.layout_style();
-        let next_layout = view.content.appearance.layout_style();
-        let layout_changed = sanitize_non_negative(prev_layout.box_size)
-            != sanitize_non_negative(next_layout.box_size)
-            || sanitize_non_negative(prev_layout.gap) != sanitize_non_negative(next_layout.gap);
-        let render_changed = self.state != view.state || self.appearance != view.content.appearance;
-
-        self.state = view.state;
-        self.appearance = view.content.appearance.clone();
-        self.on_change = view.on_change.clone();
-
-        let mut dirty = self.pressable.set_disabled(view.content.disabled);
-        if layout_changed {
-            dirty |= Dirty::LAYOUT;
-        }
-        if render_changed {
-            dirty |= Dirty::RENDER;
-        }
-        dirty
-    }
 
     fn input(
         &mut self,
@@ -724,68 +687,7 @@ fn build_checkmark_paint(
     let p2 = [origin[0] + box_size * 0.78, origin[1] + box_size * 0.30];
     let half_w = (box_size * 0.075).clamp(0.85, 2.5);
 
-    let d1 = [p1[0] - p0[0], p1[1] - p0[1]];
-    let len1 = d1[0].hypot(d1[1]);
-    let d2 = [p2[0] - p1[0], p2[1] - p1[1]];
-    let len2 = d2[0].hypot(d2[1]);
-    if len1 <= 1e-4 || len2 <= 1e-4 {
-        return None;
-    }
-
-    let t1 = [d1[0] / len1, d1[1] / len1];
-    let t2 = [d2[0] / len2, d2[1] / len2];
-    // Left-of-travel normals in Y-down screen space point into the interior of the V.
-    let n1 = [t1[1], -t1[0]];
-    let n2 = [t2[1], -t2[0]];
-
-    let bis = [n1[0] + n2[0], n1[1] + n2[1]];
-    let bis_len = bis[0].hypot(bis[1]);
-    if bis_len <= 1e-4 {
-        return None;
-    }
-    let bis_unit = [bis[0] / bis_len, bis[1] / bis_len];
-    let cos_half = bis_unit[0] * n1[0] + bis_unit[1] * n1[1];
-    if cos_half.abs() <= 1e-4 {
-        return None;
-    }
-    let miter = half_w / cos_half;
-
-    let pts = [
-        [p0[0] + n1[0] * half_w, p0[1] + n1[1] * half_w],
-        [p0[0] - n1[0] * half_w, p0[1] - n1[1] * half_w],
-        [p1[0] + bis_unit[0] * miter, p1[1] + bis_unit[1] * miter],
-        [p1[0] - bis_unit[0] * miter, p1[1] - bis_unit[1] * miter],
-        [p2[0] + n2[0] * half_w, p2[1] + n2[1] * half_w],
-        [p2[0] - n2[0] * half_w, p2[1] - n2[1] * half_w],
-    ];
-
-    let vertices: Vec<Vertex> = pts
-        .into_iter()
-        .map(|[x, y]| Vertex {
-            position: [x, y, 0.0],
-            uv: [0.5, 0.5],
-        })
-        .collect();
-    // Strictly clockwise in Y-down, sharing the miter diagonal (2, 3) with zero overlap.
-    let indices = vec![0, 2, 3, 0, 3, 1, 2, 4, 5, 2, 5, 3];
-    let mesh = mesh_from_triangles(
-        vertices,
-        indices,
-        Some([
-            [origin[0], origin[1], 0.0],
-            [origin[0] + box_size, origin[1] + box_size, 0.0],
-        ]),
-        true,
-    )?;
-
-    Some(Paint {
-        mesh,
-        texture: solid_texture(color, ctx),
-        transform: Matrix4::identity(),
-        opacity: 1.0,
-        mask: None,
-        reads_backdrop: false,
-    })
+    build_mitered_polyline_paint([p0, p1, p2], half_w, origin, box_size, color, ctx)
 }
 
 #[cfg(test)]

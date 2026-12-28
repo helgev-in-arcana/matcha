@@ -2,7 +2,7 @@
 
 use crate::arena::Id as NodeId;
 use crate::context::Context;
-use crate::metrics::{Constraints, Measured, Position};
+use crate::metrics::{Bounds, Constraints, Measured, Position};
 use crate::pass::layout::ChildGeometry;
 use crate::tree::Tree;
 use crate::tree::mount::ChildLink;
@@ -44,6 +44,15 @@ impl<'a, P> MeasureChildren<'a, P> {
 
     pub fn is_empty(&self) -> bool {
         self.tree.parent_layout_ids(self.links).next().is_none()
+    }
+
+    /// Forward constraints through a single-child wrapper. Returns the default
+    /// measurement if empty. During a transition, measure all participating
+    /// children in order and return the last measurement.
+    pub fn measure_passthrough(mut self, constraints: Constraints, ctx: &mut Context) -> Measured {
+        let mut measured = Measured::default();
+        self.for_each(|_, mut child| measured = child.measure(constraints, ctx));
+        measured
     }
 
     /// The order is stable across multiple passes within a widget callback. A child handle
@@ -110,6 +119,17 @@ impl<'a, P> Children<'a, P> {
 
     pub fn is_empty(&self) -> bool {
         self.inner.is_empty()
+    }
+
+    /// Fill a transparent wrapper with its child, including any retiring
+    /// children. All receive the same bounds and an identity transform.
+    pub fn layout_passthrough(mut self, bounds: Bounds, ctx: &mut Context) -> LayoutEffect {
+        let position = Position {
+            bounds,
+            ..Position::default()
+        };
+        self.for_each(|_, mut child| child.layout(position, ctx));
+        LayoutEffect::Unchanged
     }
 
     /// The order is stable across multiple passes within a widget callback. A child handle

@@ -4,3 +4,64 @@ pub(crate) mod input;
 pub(crate) mod layout;
 pub mod poll;
 pub mod render;
+
+use crate::arena::Id as NodeId;
+use crate::context::Context;
+use crate::env::FrameEnv;
+use crate::metrics::Position;
+use crate::provide::InheritedScope;
+use crate::services::{PlatformState, SharedServices};
+use crate::tree::node::UiNode;
+
+/// Environment at a window's content root. All passes use the same snapshot.
+/// Input retains the last successful presentation and refreshes only the time.
+#[derive(Clone)]
+pub(crate) struct WindowEnv {
+    pub scale: f64,
+    pub frame: FrameEnv,
+    pub inherited: InheritedScope,
+}
+
+impl WindowEnv {
+    fn context<'a>(
+        &self,
+        platform: &'a PlatformState,
+        services: &'a mut SharedServices,
+    ) -> Context<'a> {
+        Context::new(self.frame, Some(platform), services).with_inherited(self.inherited.clone())
+    }
+}
+
+impl From<FrameEnv> for WindowEnv {
+    fn from(frame: FrameEnv) -> Self {
+        Self {
+            // Standalone hosts supply logical coordinates.
+            scale: 1.0,
+            frame,
+            inherited: InheritedScope::empty(),
+        }
+    }
+}
+
+/// An independent visual subtree in window coordinates.
+struct LayerRoot {
+    node: NodeId,
+    anchor: Option<Position>,
+    inherited: InheritedScope,
+}
+
+fn portal_roots<'a>(
+    portal: &'a UiNode,
+    anchor: Option<Position>,
+    inherited: &'a InheritedScope,
+) -> impl Iterator<Item = LayerRoot> + 'a {
+    portal
+        .body()
+        .branch()
+        .child_ids()
+        .map(move |node| LayerRoot {
+            node,
+            anchor,
+            inherited: inherited.clone(),
+        })
+}

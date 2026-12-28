@@ -3,19 +3,18 @@
 //! `ToggleButton` renders a pressable button representing a binary toggled state (`pressed`),
 //! supporting labeled text ([`ToggleButton::new`]) or arbitrary child content
 //! ([`ToggleButton::with_child`]). Clicking or pressing `Enter`/`Space` while focused emits
-//! `!pressed` via [`ToggleButton::on_change`]. Its retained `Widget` stays private behind
-//! [`View::build`].
+//! `!pressed` via [`ToggleButton::on_change`].
 
 use std::fmt;
 use std::marker::PhantomData;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use matcha_better_tree::context::{BuildContext, Context};
+use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
-use matcha_better_tree::tree::reconcile::DeclContext;
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, HitPolicy, InputEffect,
-    LayoutEffect, MeasureChildren, MouseRay, PollEffect, PollInfo, View, Widget, WidgetEvent,
+    LayoutEffect, MeasureChildren, MouseRay, PollEffect, TreeContext, View, Widget, WidgetEvent,
+    WidgetPhase,
 };
 use nalgebra::{Matrix4, Vector3};
 
@@ -23,10 +22,11 @@ use crate::function::SharedCallback;
 use crate::metrics::{EdgeInsets, sanitize_bounds, sanitize_non_negative};
 use crate::model::text::TextContent;
 use crate::model::{
-    Color, CornerRadius, FontWeight, PaintSink, ShapeStyle, Text, TextAlign, TextEngine,
+    Color, CornerRadius, FontWeight, PaintSink, ShapeStyle, Text, TextAlign,
     TextVisual, TextWrap, Visual,
 };
 
+use super::style::LabelFontVersion;
 use super::style::{
     ControlPalette, FOCUS_RING_WIDTH, PressableState, control_text_style, resolve_axis_fit,
 };
@@ -279,6 +279,7 @@ impl<V: View + fmt::Debug> fmt::Debug for ToggleButton<V> {
 }
 
 impl<V: View> View for ToggleButton<V> {
+    type W = ToggleButtonWidget<V>;
     type ChildData = ();
 
     fn label(&self) -> Option<&str> {
@@ -289,15 +290,43 @@ impl<V: View> View for ToggleButton<V> {
         self.key
     }
 
-    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        let props = self.props();
-        ToggleButtonWidget::<V> {
-            pressed: props.pressed,
-            appearance: props.appearance.clone(),
-            pressable: PressableState::new(props.disabled),
-            on_change: self.on_change.clone(),
-            _marker: PhantomData,
-        }
+    fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        let (widget, dirty) = if let Some(mut widget) = widget {
+            let props = self.props();
+            let layout_changed =
+                widget.appearance.layout_style().padding != props.appearance.layout_style().padding;
+            let render_changed =
+                widget.appearance != props.appearance || widget.pressed != props.pressed;
+            widget.pressed = props.pressed;
+            widget.appearance = props.appearance.clone();
+            widget.on_change = self.on_change.clone();
+
+            let mut dirty = widget.pressable.set_disabled(props.disabled);
+            if layout_changed {
+                dirty |= Dirty::LAYOUT;
+            }
+            if render_changed {
+                dirty |= Dirty::RENDER;
+            }
+            (widget, dirty)
+        } else {
+            let props = self.props();
+            (
+                Box::new(ToggleButtonWidget::<V> {
+                    pressed: props.pressed,
+                    appearance: props.appearance.clone(),
+                    pressable: PressableState::new(props.disabled),
+                    on_change: self.on_change.clone(),
+                    _marker: PhantomData,
+                }),
+                Dirty::empty(),
+            )
+        };
+        ctx.children(|children| match &self.content {
+            ToggleButtonContent::Label(label) => children.child(label),
+            ToggleButtonContent::Custom(child, _) => children.child(child),
+        });
+        (widget, dirty)
     }
 }
 
@@ -308,17 +337,41 @@ struct ThemedToggleLabel {
 }
 
 impl View for ThemedToggleLabel {
+    type W = ThemedToggleLabelWidget;
     type ChildData = ();
 
-    fn build(&self, ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        let initial_version = ctx
-            .context()
-            .resource::<TextEngine>()
-            .map(|engine| engine.version());
-        ThemedToggleLabelWidget {
-            text: self.text.clone(),
-            props: self.props.clone(),
-            font_version: Mutex::new(initial_version),
+    fn apply(
+        &self,
+        widget: Option<Box<Self::W>>,
+        mut ctx: TreeContext<'_>,
+    ) -> (Box<Self::W>, Dirty) {
+        if let Some(mut widget) = widget {
+            let font_changed = widget.font_version.changed(&ctx.context());
+            let text_changed = widget.text != self.text;
+            let visual_changed = widget.props != self.props;
+            widget.text.clone_from(&self.text);
+            if visual_changed {
+                widget.props.clone_from(&self.props);
+            }
+
+            let dirty = if font_changed || text_changed {
+                Dirty::LAYOUT | Dirty::RENDER
+            } else if visual_changed {
+                Dirty::RENDER
+            } else {
+                Dirty::empty()
+            };
+            (widget, dirty)
+        } else {
+            let font_version = LabelFontVersion::new(&ctx.context());
+            (
+                Box::new(ThemedToggleLabelWidget {
+                    text: self.text.clone(),
+                    props: self.props.clone(),
+                    font_version,
+                }),
+                Dirty::empty(),
+            )
         }
     }
 }
@@ -326,71 +379,14 @@ impl View for ThemedToggleLabel {
 struct ThemedToggleLabelWidget {
     text: String,
     props: ToggleButtonProps,
-    font_version: Mutex<Option<(u64, u64)>>,
-}
-
-impl ThemedToggleLabelWidget {
-    fn check_font_generation(&self, ctx: &Context<'_>) -> bool {
-        let Some(engine) = ctx.resource::<TextEngine>() else {
-            return false;
-        };
-        let current = engine.version();
-        let mut version = self
-            .font_version
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if *version != Some(current) {
-            let had_prev = version.is_some();
-            *version = Some(current);
-            had_prev
-        } else {
-            false
-        }
-    }
+    font_version: LabelFontVersion,
 }
 
 impl Widget for ThemedToggleLabelWidget {
     type V = ThemedToggleLabel;
 
-    fn update(&mut self, view: &Self::V, ctx: &mut Context<'_>) -> Dirty {
-        let font_changed = self.check_font_generation(ctx);
-        let text_changed = self.text != view.text;
-        let visual_changed = self.props != view.props;
-        self.text.clone_from(&view.text);
-        if visual_changed {
-            self.props.clone_from(&view.props);
-        }
-
-        if font_changed || text_changed {
-            Dirty::LAYOUT | Dirty::RENDER
-        } else if visual_changed {
-            Dirty::RENDER
-        } else {
-            Dirty::empty()
-        }
-    }
-
-    fn poll(&mut self, info: PollInfo, ctx: &mut Context<'_>) -> PollEffect {
-        let font_changed = self.check_font_generation(ctx);
-        match info.phase.default_effect() {
-            PollEffect::Keep { dirty, next_poll } => PollEffect::Keep {
-                dirty: if font_changed {
-                    dirty | Dirty::LAYOUT | Dirty::RENDER
-                } else {
-                    dirty
-                },
-                next_poll,
-            },
-            PollEffect::Enter { dirty, next_poll } => PollEffect::Enter {
-                dirty: if font_changed {
-                    dirty | Dirty::LAYOUT | Dirty::RENDER
-                } else {
-                    dirty
-                },
-                next_poll,
-            },
-            PollEffect::FinishExit => PollEffect::FinishExit,
-        }
+    fn poll(&mut self, phase: WidgetPhase, mut pass: TreeContext<'_>) -> PollEffect {
+        self.font_version.poll(phase, &pass.context())
     }
 
     fn hit_policy(&self) -> HitPolicy {
@@ -406,16 +402,7 @@ impl Widget for ThemedToggleLabelWidget {
         if self.text.is_empty() {
             return Measured::exact(Bounds::xy(0.0, 0.0));
         }
-        let engine = ctx.get_or_init_resource(TextEngine::new);
-        {
-            let mut version = self
-                .font_version
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if version.is_none() {
-                *version = Some(engine.version());
-            }
-        }
+        let engine = self.font_version.for_measure(ctx);
         let style = control_text_style(Color::WHITE).font_weight(FontWeight::MEDIUM);
         let content = TextContent::Plain(self.text.clone());
         let mut shaped = engine.shape_content(&content, &style, TextWrap::NoWrap);
@@ -445,7 +432,7 @@ impl Widget for ThemedToggleLabelWidget {
     }
 }
 
-struct ToggleButtonWidget<V: View> {
+pub struct ToggleButtonWidget<V: View> {
     pressed: bool,
     appearance: ToggleButtonAppearance,
     pressable: PressableState,
@@ -505,38 +492,7 @@ impl<V: View> ToggleButtonWidget<V> {
 impl<V: View> Widget for ToggleButtonWidget<V> {
     type V = ToggleButton<V>;
 
-    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-        match &view.content {
-            ToggleButtonContent::Label(label) => children.child(label),
-            ToggleButtonContent::Custom(child, _) => children.child(child),
-        }
-    }
-
-    fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-        let props = view.props();
-        let layout_changed =
-            self.appearance.layout_style().padding != props.appearance.layout_style().padding;
-        let render_changed = self.appearance != props.appearance || self.pressed != props.pressed;
-        self.pressed = props.pressed;
-        self.appearance = props.appearance.clone();
-        self.on_change = view.on_change.clone();
-
-        let mut dirty = self.pressable.set_disabled(props.disabled);
-        if layout_changed {
-            dirty |= Dirty::LAYOUT;
-        }
-        if render_changed {
-            dirty |= Dirty::RENDER;
-        }
-        dirty
-    }
-
-    fn input(
-        &mut self,
-        bounds: Bounds,
-        event: &DeviceEvent,
-        ctx: &mut Context<'_>,
-    ) -> InputEffect {
+    fn input(&mut self, bounds: Bounds, event: &DeviceEvent, ctx: &mut Context<'_>) -> InputEffect {
         let shape = ShapeStyle::rounded_corners(self.appearance.layout_style().radius);
         let next = !self.pressed;
         let on_change = &self.on_change;

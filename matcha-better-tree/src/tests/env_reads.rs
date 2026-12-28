@@ -46,33 +46,39 @@ struct ReadWidget {
 }
 
 impl View for ReadView {
+    type W = ReadWidget;
     type ChildData = ();
     fn key(&self) -> Option<u64> {
         Some(self.key)
     }
 
-    fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
-        ReadWidget {
-            reads: self.reads,
-            draw: self.draw.clone(),
-        }
+    fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        let (widget, dirty) = if let Some(mut widget) = widget {
+            widget.reads = self.reads;
+            widget.draw = self.draw.clone();
+            // Changing which getters this fixture reads must not change cache policy.
+            (widget, self.update_result)
+        } else {
+            (
+                Box::new(ReadWidget {
+                    reads: self.reads,
+                    draw: self.draw.clone(),
+                }),
+                Dirty::empty(),
+            )
+        };
+        ctx.children(|ctx| {
+            for child in &self.children {
+                ctx.child(child);
+            }
+        });
+        (widget, dirty)
     }
 }
 
 impl Widget for ReadWidget {
     type V = ReadView;
 
-    fn children<'a>(&'a self, view: &'a Self::V, ctx: &mut DeclContext<'a>) {
-        for child in &view.children {
-            ctx.child(child);
-        }
-    }
-    fn update(&mut self, view: &ReadView, _: &mut Context) -> Dirty {
-        self.reads = view.reads;
-        self.draw = view.draw.clone();
-        // Changing which getters this fixture reads must not change cache policy.
-        view.update_result
-    }
     fn input(&mut self, _: Bounds, _: &DeviceEvent, ctx: &mut Context) -> InputEffect {
         read(EnvMask::all(), ctx);
         InputEffect::default()

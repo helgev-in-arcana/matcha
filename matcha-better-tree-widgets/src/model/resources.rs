@@ -260,70 +260,8 @@ fn f16_bits_to_le_bytes([r, g, b, a]: [u16; 4]) -> [u8; 8] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use matcha_better_tree::StandaloneUi;
-    use matcha_better_tree::context::BuildContext;
-    use matcha_better_tree::env::FrameEnv;
-    use matcha_better_tree::metrics::{Constraints, Measured};
-    use matcha_better_tree::widget::{Children, Dirty, Draw, LayoutEffect, MeasureChildren, View, Widget};
+    use crate::test_support::run_with_context;
     use render_interface::TextureExtent;
-
-    fn run_with_context(f: impl FnOnce(&mut Context<'_>) + Send + Sync + 'static) {
-        struct ProbeView<F>(Mutex<Option<F>>);
-        struct ProbeWidget<F>(std::marker::PhantomData<fn() -> F>);
-
-        impl<F: FnOnce(&mut Context<'_>) + Send + Sync + 'static> View for ProbeView<F> {
-            type ChildData = ();
-
-            fn build(&self, ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-                if let Some(callback) = self.0.lock().expect("probe lock").take() {
-                    callback(ctx.context());
-                }
-                ProbeWidget(std::marker::PhantomData)
-            }
-        }
-
-        impl<F: FnOnce(&mut Context<'_>) + Send + Sync + 'static> Widget for ProbeWidget<F> {
-            type V = ProbeView<F>;
-
-            fn update(&mut self, _view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-                Dirty::empty()
-            }
-
-            fn measure(
-                &self,
-                _constraints: Constraints,
-                _children: MeasureChildren<'_, ()>,
-                _ctx: &mut Context<'_>,
-            ) -> Measured {
-                Measured::default()
-            }
-
-            fn layout(
-                &mut self,
-                _bounds: Bounds,
-                _children: Children<'_, ()>,
-                _ctx: &mut Context<'_>,
-            ) -> LayoutEffect {
-                LayoutEffect::Unchanged
-            }
-
-            fn render(&self, _bounds: Bounds, _ctx: &mut Context<'_>) -> Draw {
-                Draw::default()
-            }
-        }
-
-        let ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let ran_clone = std::sync::Arc::clone(&ran);
-        let mut ui = StandaloneUi::new();
-        ui.update(
-            &ProbeView(Mutex::new(Some(move |ctx: &mut Context<'_>| {
-                ran_clone.store(true, Ordering::Relaxed);
-                f(ctx);
-            }))),
-            FrameEnv::default(),
-        );
-        assert!(ran.load(Ordering::Relaxed), "probe callback must execute");
-    }
 
     #[test]
     fn has_positive_xy_and_rect_mask_validate_bounds() {

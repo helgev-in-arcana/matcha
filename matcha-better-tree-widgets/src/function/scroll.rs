@@ -11,19 +11,19 @@
 //!   offset; wheel input proposes the clamped next offset to [`ScrollView::on_scroll`]
 //!   without mutating local state directly.
 //! - **Shared SSoT** ([`ScrollView::state`]): an external [`ScrollState`] owns the offset
-//!   and layout metrics; `update` and `poll` check its revision counter in O(1) to trigger
+//!   and layout metrics; `apply` and `poll` check its revision counter in O(1) to trigger
 //!   relayout when mutated externally.
 
 use std::fmt;
 use std::marker::PhantomData;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use matcha_better_tree::context::{BuildContext, Context};
+use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
-use matcha_better_tree::tree::reconcile::DeclContext;
 use matcha_better_tree::widget::{
     Children, DeviceEvent, Dirty, Draw, HitPolicy, InputEffect, LayoutEffect, MeasureChildren,
-    MouseRay, PointerCapture, PollEffect, PollInfo, Propagation, View, Widget,
+    MouseRay, NextPoll, PointerCapture, PollEffect, Propagation, TreeContext, View, Widget,
+    WidgetPhase,
 };
 use matcha_window::event::device_event::mouse_input::ScrollDelta;
 use matcha_window::event::device_event::{DeviceEventData, MouseInput};
@@ -131,7 +131,7 @@ impl ScrollStateInner {
 /// of truth for a [`ScrollView`].
 ///
 /// Mutating a `ScrollState` externally increments an internal revision counter that the
-/// bound [`ScrollView`] observes in O(1) during `update` and `poll`. External mutations
+/// bound [`ScrollView`] observes in O(1) during `apply` and `poll`. External mutations
 /// performed from background tasks require waking the host window/event loop (e.g. a
 /// view rebuild or poll wake) if the window is currently idle.
 ///
@@ -334,6 +334,7 @@ impl<V: View> ScrollView<V> {
 }
 
 impl<V: View> View for ScrollView<V> {
+    type W = ScrollViewWidget<V>;
     type ChildData = ();
 
     fn label(&self) -> Option<&str> {
@@ -344,40 +345,50 @@ impl<V: View> View for ScrollView<V> {
         self.key
     }
 
-    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        let scroll = match &self.source {
-            ScrollSource::Init(offset) => RetainedScroll::Uncontrolled(ScrollMetrics {
-                offset: sanitize_offset(*offset),
-                content_size: [0.0, 0.0],
-                viewport_size: [0.0, 0.0],
-            }),
-            ScrollSource::Always(offset) => {
-                let requested = sanitize_offset(*offset);
-                RetainedScroll::Controlled {
-                    requested,
-                    metrics: ScrollMetrics {
-                        offset: requested,
-                        content_size: [0.0, 0.0],
-                        viewport_size: [0.0, 0.0],
-                    },
+    fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        let (widget, dirty) = if let Some(mut widget) = widget {
+            let dirty = widget.update(self);
+            (widget, dirty)
+        } else {
+            let scroll = match &self.source {
+                ScrollSource::Init(offset) => RetainedScroll::Uncontrolled(ScrollMetrics {
+                    offset: sanitize_offset(*offset),
+                    content_size: [0.0, 0.0],
+                    viewport_size: [0.0, 0.0],
+                }),
+                ScrollSource::Always(offset) => {
+                    let requested = sanitize_offset(*offset);
+                    RetainedScroll::Controlled {
+                        requested,
+                        metrics: ScrollMetrics {
+                            offset: requested,
+                            content_size: [0.0, 0.0],
+                            viewport_size: [0.0, 0.0],
+                        },
+                    }
                 }
-            }
-            ScrollSource::Shared(state) => {
-                let seen_revision = state.revision();
-                RetainedScroll::Shared {
-                    state: state.clone(),
-                    seen_revision,
+                ScrollSource::Shared(state) => {
+                    let seen_revision = state.revision();
+                    RetainedScroll::Shared {
+                        state: state.clone(),
+                        seen_revision,
+                    }
                 }
-            }
-        };
+            };
 
-        ScrollViewWidget::<V> {
-            axis: self.axis,
-            scroll,
-            wheel_swap_for_horizontal: self.wheel_swap_for_horizontal,
-            on_scroll: self.on_scroll.clone(),
-            _marker: PhantomData,
-        }
+            (
+                Box::new(ScrollViewWidget::<V> {
+                    axis: self.axis,
+                    scroll,
+                    wheel_swap_for_horizontal: self.wheel_swap_for_horizontal,
+                    on_scroll: self.on_scroll.clone(),
+                    _marker: PhantomData,
+                }),
+                Dirty::empty(),
+            )
+        };
+        ctx.children(|children| children.child(&self.child));
+        (widget, dirty)
     }
 }
 
@@ -402,7 +413,7 @@ impl RetainedScroll {
     }
 }
 
-struct ScrollViewWidget<V: View> {
+pub struct ScrollViewWidget<V: View> {
     axis: ScrollAxis,
     scroll: RetainedScroll,
     wheel_swap_for_horizontal: bool,
@@ -474,14 +485,8 @@ impl<V: View> ScrollViewWidget<V> {
     }
 }
 
-impl<V: View> Widget for ScrollViewWidget<V> {
-    type V = ScrollView<V>;
-
-    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-        children.child(&view.child);
-    }
-
-    fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
+impl<V: View> ScrollViewWidget<V> {
+    fn update(&mut self, view: &ScrollView<V>) -> Dirty {
         self.on_scroll = view.on_scroll.clone();
         self.wheel_swap_for_horizontal = view.wheel_swap_for_horizontal;
 
@@ -553,27 +558,16 @@ impl<V: View> Widget for ScrollViewWidget<V> {
 
         dirty
     }
+}
 
-    fn poll(&mut self, info: PollInfo, _ctx: &mut Context<'_>) -> PollEffect {
-        let state_changed = self.check_shared_revision();
-        match info.phase.default_effect() {
-            PollEffect::Keep { dirty, next_poll } => PollEffect::Keep {
-                dirty: if state_changed {
-                    dirty | Dirty::LAYOUT
-                } else {
-                    dirty
-                },
-                next_poll,
-            },
-            PollEffect::Enter { dirty, next_poll } => PollEffect::Enter {
-                dirty: if state_changed {
-                    dirty | Dirty::LAYOUT
-                } else {
-                    dirty
-                },
-                next_poll,
-            },
-            PollEffect::FinishExit => PollEffect::FinishExit,
+impl<V: View> Widget for ScrollViewWidget<V> {
+    type V = ScrollView<V>;
+
+    fn poll(&mut self, phase: WidgetPhase, _: TreeContext<'_>) -> PollEffect {
+        if self.check_shared_revision() {
+            phase.effect(Dirty::LAYOUT, NextPoll::Wait)
+        } else {
+            phase.default_effect()
         }
     }
 
@@ -868,7 +862,7 @@ fn offset_moved(a: ScrollOffset, b: ScrollOffset) -> bool {
     (b.x - a.x).abs() > SCROLL_EPSILON || (b.y - a.y).abs() > SCROLL_EPSILON
 }
 
-fn extract_scroll_delta(event: &DeviceEvent) -> Option<[f32; 2]> {
+pub(crate) fn extract_scroll_delta(event: &DeviceEvent) -> Option<[f32; 2]> {
     match event.event() {
         DeviceEventData::MouseInput {
             event: Some(MouseInput::Scroll { delta }),
@@ -879,10 +873,9 @@ fn extract_scroll_delta(event: &DeviceEvent) -> Option<[f32; 2]> {
             ..
         } => Some(match *delta {
             ScrollDelta::PixelDelta(d) => d,
-            ScrollDelta::LineDelta(lx, ly) => [
-                lx * PIXELS_PER_LINE_FALLBACK,
-                ly * PIXELS_PER_LINE_FALLBACK,
-            ],
+            ScrollDelta::LineDelta(lx, ly) => {
+                [lx * PIXELS_PER_LINE_FALLBACK, ly * PIXELS_PER_LINE_FALLBACK]
+            }
         }),
         _ => None,
     }
@@ -911,26 +904,28 @@ mod tests {
     }
 
     impl View for ProbeLeaf {
+        type W = Self;
         type ChildData = ();
 
-        fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-            self.clone()
+        fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+            if let Some(mut widget) = widget {
+                let changed = widget.reported != self.reported;
+                widget.reported = self.reported;
+                widget.data = Arc::clone(&self.data);
+                let dirty = if changed {
+                    Dirty::LAYOUT
+                } else {
+                    Dirty::empty()
+                };
+                (widget, dirty)
+            } else {
+                (Box::new(self.clone()), Dirty::empty())
+            }
         }
     }
 
     impl Widget for ProbeLeaf {
         type V = Self;
-
-        fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-            let changed = self.reported != view.reported;
-            self.reported = view.reported;
-            self.data = Arc::clone(&view.data);
-            if changed {
-                Dirty::LAYOUT
-            } else {
-                Dirty::empty()
-            }
-        }
 
         fn hit_policy(&self) -> HitPolicy {
             HitPolicy::OPAQUE
@@ -988,14 +983,29 @@ mod tests {
     }
 
     impl<V: View> View for MeasureDriver<V> {
+        type W = MeasureDriverWidget<V>;
         type ChildData = ();
 
-        fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-            MeasureDriverWidget::<V> {
-                constraints: self.constraints,
-                data: Arc::clone(&self.data),
-                _marker: PhantomData,
-            }
+        fn apply(
+            &self,
+            widget: Option<Box<Self::W>>,
+            ctx: TreeContext<'_>,
+        ) -> (Box<Self::W>, Dirty) {
+            let (widget, dirty) = if let Some(mut widget) = widget {
+                widget.constraints = self.constraints;
+                (widget, Dirty::LAYOUT)
+            } else {
+                (
+                    Box::new(MeasureDriverWidget::<V> {
+                        constraints: self.constraints,
+                        data: Arc::clone(&self.data),
+                        _marker: PhantomData,
+                    }),
+                    Dirty::empty(),
+                )
+            };
+            ctx.children(|children| children.child(&self.child));
+            (widget, dirty)
         }
     }
 
@@ -1007,15 +1017,6 @@ mod tests {
 
     impl<V: View> Widget for MeasureDriverWidget<V> {
         type V = MeasureDriver<V>;
-
-        fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-            children.child(&view.child);
-        }
-
-        fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-            self.constraints = view.constraints;
-            Dirty::LAYOUT
-        }
 
         fn measure(
             &self,
@@ -1061,13 +1062,33 @@ mod tests {
     }
 
     impl<V: View> View for FixedBox<V> {
+        type W = FixedBoxWidget<V>;
         type ChildData = ();
 
-        fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-            FixedBoxWidget::<V> {
-                size: self.size,
-                _marker: PhantomData,
-            }
+        fn apply(
+            &self,
+            widget: Option<Box<Self::W>>,
+            ctx: TreeContext<'_>,
+        ) -> (Box<Self::W>, Dirty) {
+            let (widget, dirty) = if let Some(mut widget) = widget {
+                let dirty = if widget.size != self.size {
+                    widget.size = self.size;
+                    Dirty::LAYOUT
+                } else {
+                    Dirty::empty()
+                };
+                (widget, dirty)
+            } else {
+                (
+                    Box::new(FixedBoxWidget::<V> {
+                        size: self.size,
+                        _marker: PhantomData,
+                    }),
+                    Dirty::empty(),
+                )
+            };
+            ctx.children(|children| children.child(&self.child));
+            (widget, dirty)
         }
     }
 
@@ -1078,19 +1099,6 @@ mod tests {
 
     impl<V: View> Widget for FixedBoxWidget<V> {
         type V = FixedBox<V>;
-
-        fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-            children.child(&view.child);
-        }
-
-        fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-            if self.size != view.size {
-                self.size = view.size;
-                Dirty::LAYOUT
-            } else {
-                Dirty::empty()
-            }
-        }
 
         fn measure(
             &self,

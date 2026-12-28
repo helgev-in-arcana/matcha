@@ -199,51 +199,33 @@ impl NodeCaches {
 
     /// Each entry records the environment used to compute that particular result.
     pub fn invalidate_env(&mut self, changed: EnvMask, affected: &mut InvalidatedCaches) {
-        if changed.is_empty() {
-            return;
-        }
-        if self
-            .measure
-            .take_if(|(inputs, _)| inputs.reads.env().intersects(changed))
-            .is_some()
-        {
-            affected.insert(InvalidatedCaches::MEASURE);
-        }
-        // A child's current placement can survive a more recent parent layout that did not
-        // place it. Reopen the layout path even when that parent observed no dependency.
-        if self
-            .layout
-            .take_if(|layout| {
-                affected.contains(InvalidatedCaches::LAYOUT)
-                    || layout.reads.env().intersects(changed)
-            })
-            .is_some()
-        {
-            affected.insert(InvalidatedCaches::LAYOUT);
-        }
-        if self
-            .render
-            .take_if(|cached| cached.reads.env().intersects(changed))
-            .is_some()
-        {
-            affected.insert(InvalidatedCaches::RENDER);
+        if !changed.is_empty() {
+            self.invalidate_reads(affected, |reads| reads.env().intersects(changed));
         }
     }
 
-    /// Selectively invalidate entries whose recorded inherited dependencies contain `ty`.
     pub fn invalidate_inherited(&mut self, ty: TypeId, affected: &mut InvalidatedCaches) {
+        self.invalidate_reads(affected, |reads| reads.contains_inherited(ty));
+    }
+
+    fn invalidate_reads(
+        &mut self,
+        affected: &mut InvalidatedCaches,
+        matches: impl Fn(&ReadDeps) -> bool,
+    ) {
         if self
             .measure
-            .take_if(|(inputs, _)| inputs.reads.contains_inherited(ty))
+            .take_if(|(inputs, _)| matches(&inputs.reads))
             .is_some()
         {
             affected.insert(InvalidatedCaches::MEASURE);
         }
+        // A child's placement can survive a parent layout that did not place it.
+        // Reopen the layout path even when the parent observed no dependency.
         if self
             .layout
             .take_if(|layout| {
-                affected.contains(InvalidatedCaches::LAYOUT)
-                    || layout.reads.contains_inherited(ty)
+                affected.contains(InvalidatedCaches::LAYOUT) || matches(&layout.reads)
             })
             .is_some()
         {
@@ -251,7 +233,7 @@ impl NodeCaches {
         }
         if self
             .render
-            .take_if(|cached| cached.reads.contains_inherited(ty))
+            .take_if(|cached| matches(&cached.reads))
             .is_some()
         {
             affected.insert(InvalidatedCaches::RENDER);

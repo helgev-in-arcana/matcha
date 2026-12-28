@@ -22,7 +22,6 @@ wgpu.workspace = true
 plain-renderer.workspace = true
 futures.workspace = true
 gpu-utils.workspace = true
-matcha-window = { path = "../matcha-window", default-features = false, features = ["headless"] }
 
 [target.'cfg(not(all(target_arch = "wasm32", target_os = "unknown")))'.dependencies]
 image = { workspace = true, features = ["rayon"] }

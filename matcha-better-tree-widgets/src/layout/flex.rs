@@ -1,14 +1,12 @@
 //! Linear multi-child container (`Row` / `Column`) using [`Axis`](crate::metrics::Axis).
 //!
-//! The internal `Widget` state (`FlexWidget`) is kept private behind [`View::build`]
-//! returning `impl Widget<V = Self>` so callers construct only declarative [`Flex`] views
-//! and cannot bypass `matcha-better-tree` reconciliation, cache invalidation, or retained
-//! child-link ownership.
+//! Each [`Flex`] mount retains its own [`FlexWidget`].
 
-use matcha_better_tree::context::{BuildContext, Context};
+use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
-use matcha_better_tree::tree::reconcile::DeclContext;
-use matcha_better_tree::widget::{AnyView, Children, Dirty, Draw, LayoutEffect, MeasureChildren, View, Widget};
+use matcha_better_tree::widget::{
+    AnyView, Children, Dirty, LayoutEffect, MeasureChildren, TreeContext, View, Widget,
+};
 use nalgebra::{Matrix4, Vector3};
 
 use crate::metrics::{
@@ -252,6 +250,7 @@ pub fn column() -> Flex {
 }
 
 impl View for Flex {
+    type W = FlexWidget;
     type ChildData = FlexItem;
 
     fn label(&self) -> Option<&str> {
@@ -262,17 +261,36 @@ impl View for Flex {
         self.key
     }
 
-    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        FlexWidget {
+    fn apply(
+        &self,
+        widget: Option<Box<Self::W>>,
+        ctx: TreeContext<'_, FlexItem>,
+    ) -> (Box<Self::W>, Dirty) {
+        let next = FlexWidget {
             axis: self.axis,
             gap: self.gap,
             main_align: self.main_align,
             cross_align: self.cross_align,
-        }
+        };
+        let (widget, dirty) = match widget {
+            None => (Box::new(next), Dirty::empty()),
+            Some(w) if *w == next => (w, Dirty::empty()),
+            Some(mut w) => {
+                *w = next;
+                (w, Dirty::LAYOUT)
+            }
+        };
+        ctx.children(|children| {
+            for child in &self.children {
+                children.child_with_z_index(&*child.view, child.item, child.z_index);
+            }
+        });
+        (widget, dirty)
     }
 }
 
-struct FlexWidget {
+#[derive(Clone, Copy, PartialEq)]
+pub struct FlexWidget {
     axis: Axis,
     gap: f32,
     main_align: MainAlign,
@@ -280,14 +298,45 @@ struct FlexWidget {
 }
 
 struct ChildPass {
-    item: FlexItem,
-    eff_align: CrossAlign,
-    min_main: f32,
-    pref_main: f32,
-    max_main: f32,
+    sizing: FlexSizing,
+    align: CrossAlign,
+    main: AxisMeasured,
     cross: AxisMeasured,
     z: AxisMeasured,
     assigned_main: f32,
+}
+
+impl ChildPass {
+    fn new(axis: Axis, sizing: FlexSizing, align: CrossAlign, raw: Measured) -> Self {
+        let m = sanitize_measured(raw.min, raw.preferred, raw.max);
+        Self {
+            sizing,
+            align,
+            main: axis.main_measured(m),
+            cross: axis.cross_measured(m),
+            z: AxisMeasured::new(m.min.z, m.preferred.z, m.max.z),
+            assigned_main: 0.0,
+        }
+    }
+
+    fn needs_refinement(&self) -> bool {
+        self.assigned_main < self.main.preferred
+            || (self.assigned_main - self.main.preferred).abs() > EPSILON
+    }
+
+    fn refine(&mut self, axis: Axis, raw: Measured) {
+        let m = sanitize_measured(raw.min, raw.preferred, raw.max);
+        self.cross = axis.cross_measured(m);
+        self.z = AxisMeasured::new(m.min.z, m.preferred.z, m.max.z);
+    }
+}
+
+fn layout_cross_range(align: CrossAlign, size: f32) -> [f32; 2] {
+    if align == CrossAlign::Stretch {
+        [size, size]
+    } else {
+        [0.0, size]
+    }
 }
 
 struct WaterSlot {
@@ -337,8 +386,8 @@ fn water_fill(budget: f32, slots: &mut [WaterSlot]) {
 /// Resolves `assigned_main` for every child in `passes` given `available_main` (gaps excluded).
 fn allocate_main(available_main: f32, passes: &mut [ChildPass]) {
     for p in passes.iter_mut() {
-        p.assigned_main = match p.item.sizing {
-            FlexSizing::Content { .. } => p.pref_main,
+        p.assigned_main = match p.sizing {
+            FlexSizing::Content { .. } => p.main.preferred,
             FlexSizing::Expand(_) => 0.0,
         };
     }
@@ -346,55 +395,36 @@ fn allocate_main(available_main: f32, passes: &mut [ChildPass]) {
     let base_sum: f32 = passes.iter().map(|p| p.assigned_main).sum();
     let delta = available_main - base_sum;
 
-    if delta > 0.0 {
-        let mut slots: Vec<WaterSlot> = passes
-            .iter()
-            .map(|p| {
-                let (weight, headroom) = match p.item.sizing {
-                    FlexSizing::Content { grow, .. } => {
-                        let w = sanitize_non_negative(grow);
-                        let room = if p.max_main.is_finite() {
-                            (p.max_main - p.assigned_main).max(0.0)
-                        } else {
-                            f32::INFINITY
-                        };
-                        (w, room)
-                    }
-                    FlexSizing::Expand(w) => (sanitize_non_negative(w), f32::INFINITY),
-                };
-                WaterSlot {
-                    weight,
-                    headroom,
-                    allocated: 0.0,
-                    frozen: weight <= 0.0 || headroom <= 0.0,
+    if delta == 0.0 || delta.is_nan() {
+        return;
+    }
+
+    let growing = delta > 0.0;
+    let mut slots: Vec<_> = passes
+        .iter()
+        .map(|p| {
+            let (weight, headroom) = match p.sizing {
+                FlexSizing::Content { grow, .. } if growing => {
+                    (grow, p.main.max - p.main.preferred)
                 }
-            })
-            .collect();
-        water_fill(delta, &mut slots);
-        for (p, slot) in passes.iter_mut().zip(slots) {
+                FlexSizing::Content { shrink, .. } => (shrink, p.main.preferred - p.main.min),
+                FlexSizing::Expand(weight) if growing => (weight, f32::INFINITY),
+                FlexSizing::Expand(_) => (0.0, 0.0),
+            };
+            let weight = sanitize_non_negative(weight);
+            WaterSlot {
+                weight,
+                headroom,
+                allocated: 0.0,
+                frozen: weight <= 0.0 || headroom <= 0.0,
+            }
+        })
+        .collect();
+    water_fill(delta.abs(), &mut slots);
+    for (p, slot) in passes.iter_mut().zip(slots) {
+        if growing {
             p.assigned_main += slot.allocated;
-        }
-    } else if delta < 0.0 {
-        let mut slots: Vec<WaterSlot> = passes
-            .iter()
-            .map(|p| {
-                let (weight, headroom) = match p.item.sizing {
-                    FlexSizing::Content { shrink, .. } => (
-                        sanitize_non_negative(shrink),
-                        (p.assigned_main - p.min_main).max(0.0),
-                    ),
-                    FlexSizing::Expand(_) => (0.0, 0.0),
-                };
-                WaterSlot {
-                    weight,
-                    headroom,
-                    allocated: 0.0,
-                    frozen: weight <= 0.0 || headroom <= 0.0,
-                }
-            })
-            .collect();
-        water_fill(-delta, &mut slots);
-        for (p, slot) in passes.iter_mut().zip(slots) {
+        } else {
             p.assigned_main -= slot.allocated;
         }
     }
@@ -402,28 +432,6 @@ fn allocate_main(available_main: f32, passes: &mut [ChildPass]) {
 
 impl Widget for FlexWidget {
     type V = Flex;
-
-    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a, FlexItem>) {
-        for child in &view.children {
-            children.child_with_z_index(&*child.view, child.item, child.z_index);
-        }
-    }
-
-    fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-        let changed = self.axis != view.axis
-            || self.gap != view.gap
-            || self.main_align != view.main_align
-            || self.cross_align != view.cross_align;
-        self.axis = view.axis;
-        self.gap = view.gap;
-        self.main_align = view.main_align;
-        self.cross_align = view.cross_align;
-        if changed {
-            Dirty::LAYOUT
-        } else {
-            Dirty::empty()
-        }
-    }
 
     fn measure(
         &self,
@@ -457,10 +465,9 @@ impl Widget for FlexWidget {
 
         children.for_each(|&item, mut child| {
             let raw = child.measure(child_constraints, ctx);
-            let m = sanitize_measured(raw.min, raw.preferred, raw.max);
-            let c_main = self.axis.main_measured(m);
-            let c_cross = self.axis.cross_measured(m);
-            let c_z = AxisMeasured::sanitized(m.min.z, m.preferred.z, m.max.z);
+            let align = item.align.unwrap_or(self.cross_align);
+            let pass = ChildPass::new(self.axis, item.sizing, align, raw);
+            let c_main = pass.main;
 
             match item.sizing {
                 FlexSizing::Content { grow, shrink } => {
@@ -489,16 +496,7 @@ impl Widget for FlexWidget {
                 }
             }
 
-            passes.push(ChildPass {
-                item,
-                eff_align: item.align.unwrap_or(self.cross_align),
-                min_main: c_main.min,
-                pref_main: c_main.preferred,
-                max_main: c_main.max,
-                cross: c_cross,
-                z: c_z,
-                assigned_main: 0.0,
-            });
+            passes.push(pass);
         });
 
         let main_pref = if main_limit.is_finite() {
@@ -508,17 +506,13 @@ impl Widget for FlexWidget {
             children.for_each(|_, mut child| {
                 let p = &mut passes[idx];
                 idx += 1;
-                if p.assigned_main < p.pref_main || (p.assigned_main - p.pref_main).abs() > EPSILON
-                {
+                if p.needs_refinement() {
                     let refine_c = self.axis.constraints(
                         [p.assigned_main, p.assigned_main],
                         [0.0, cross_limit],
                         constraints.z,
                     );
-                    let raw = child.measure(refine_c, ctx);
-                    let m = sanitize_measured(raw.min, raw.preferred, raw.max);
-                    p.cross = self.axis.cross_measured(m);
-                    p.z = AxisMeasured::sanitized(m.min.z, m.preferred.z, m.max.z);
+                    p.refine(self.axis, child.measure(refine_c, ctx));
                 }
             });
 
@@ -528,16 +522,16 @@ impl Widget for FlexWidget {
             let mut expand_weight_sum = 0.0f32;
             let mut max_expand_unit = 0.0f32;
             for p in &passes {
-                match p.item.sizing {
+                match p.sizing {
                     FlexSizing::Expand(w) => {
                         let w = sanitize_non_negative(w);
                         if w > 0.0 {
                             expand_weight_sum += w;
-                            max_expand_unit = max_expand_unit.max(p.pref_main / w);
+                            max_expand_unit = max_expand_unit.max(p.main.preferred / w);
                         }
                     }
                     FlexSizing::Content { .. } => {
-                        content_sum += p.pref_main;
+                        content_sum += p.main.preferred;
                     }
                 }
             }
@@ -594,29 +588,12 @@ impl Widget for FlexWidget {
         let mut passes = Vec::with_capacity(n);
         children.for_each(|&item, mut child| {
             let eff_align = item.align.unwrap_or(self.cross_align);
-            let cross_range = if eff_align == CrossAlign::Stretch {
-                [cross_size, cross_size]
-            } else {
-                [0.0, cross_size]
-            };
+            let cross_range = layout_cross_range(eff_align, cross_size);
             let child_c = self
                 .axis
                 .constraints([0.0, available_main], cross_range, [0.0, z_limit]);
             let raw = child.measure(child_c, ctx);
-            let m = sanitize_measured(raw.min, raw.preferred, raw.max);
-            let c_main = self.axis.main_measured(m);
-            let c_cross = self.axis.cross_measured(m);
-            let c_z = AxisMeasured::sanitized(m.min.z, m.preferred.z, m.max.z);
-            passes.push(ChildPass {
-                item,
-                eff_align,
-                min_main: c_main.min,
-                pref_main: c_main.preferred,
-                max_main: c_main.max,
-                cross: c_cross,
-                z: c_z,
-                assigned_main: 0.0,
-            });
+            passes.push(ChildPass::new(self.axis, item.sizing, eff_align, raw));
         });
 
         allocate_main(available_main, &mut passes);
@@ -629,43 +606,34 @@ impl Widget for FlexWidget {
         let mut idx = 0usize;
 
         children.for_each(|_, mut child| {
-            let p = &passes[idx];
+            let p = &mut passes[idx];
             idx += 1;
 
-            let (final_pref_cross, child_z) = if p.assigned_main < p.pref_main
-                || (p.assigned_main - p.pref_main).abs() > EPSILON
-            {
-                let cross_range = if p.eff_align == CrossAlign::Stretch {
-                    [cross_size, cross_size]
-                } else {
-                    [0.0, cross_size]
-                };
+            if p.needs_refinement() {
                 let refine_c = self.axis.constraints(
                     [p.assigned_main, p.assigned_main],
-                    cross_range,
+                    layout_cross_range(p.align, cross_size),
                     [0.0, z_limit],
                 );
-                let raw = child.measure(refine_c, ctx);
-                let m = sanitize_measured(raw.min, raw.preferred, raw.max);
-                (self.axis.cross_measured(m).preferred, m.preferred.z)
-            } else {
-                (p.cross.preferred, p.z.preferred)
-            };
+                p.refine(self.axis, child.measure(refine_c, ctx));
+            }
 
-            let assigned_cross = if p.eff_align == CrossAlign::Stretch {
+            let assigned_cross = if p.align == CrossAlign::Stretch {
                 cross_size
             } else {
-                final_pref_cross
+                p.cross.preferred
             };
 
-            let cross_offset = match p.eff_align {
+            let cross_offset = match p.align {
                 CrossAlign::Start | CrossAlign::Stretch => 0.0,
                 CrossAlign::Center => (cross_size - assigned_cross) * 0.5,
                 CrossAlign::End => cross_size - assigned_cross,
             };
 
             let origin = self.axis.bounds(cursor, cross_offset, 0.0);
-            let child_bounds = self.axis.bounds(p.assigned_main, assigned_cross, child_z);
+            let child_bounds = self
+                .axis
+                .bounds(p.assigned_main, assigned_cross, p.z.preferred);
             child.layout(
                 Position {
                     bounds: child_bounds,
@@ -678,10 +646,6 @@ impl Widget for FlexWidget {
 
         LayoutEffect::Unchanged
     }
-
-    fn render(&self, _bounds: Bounds, _ctx: &mut Context) -> Draw {
-        Draw::default()
-    }
 }
 
 #[cfg(test)]
@@ -689,7 +653,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use matcha_better_tree::StandaloneUi;
-    use matcha_better_tree::context::{BuildContext, Context};
+    use matcha_better_tree::context::Context;
     use matcha_better_tree::env::FrameEnv;
     use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
     use matcha_better_tree::widget::{Children, Dirty, Draw, LayoutEffect, MeasureChildren, Paint, View, Widget};
@@ -767,34 +731,48 @@ mod tests {
     }
 
     impl View for BoxLeaf {
+        type W = BoxLeafWidget;
         type ChildData = ();
 
         fn key(&self) -> Option<u64> {
             Some(self.key)
         }
 
-        fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-            BoxLeafWidget { view: self.clone() }
+        fn apply(
+            &self,
+            widget: Option<Box<Self::W>>,
+            _: TreeContext<'_>,
+        ) -> (Box<Self::W>, Dirty) {
+            if let Some(mut widget) = widget {
+                let changed = widget.view.min != self.min
+                    || widget.view.preferred != self.preferred
+                    || widget.view.max != self.max
+                    || widget.view.height_for_width != self.height_for_width;
+                widget.view = self.clone();
+                let dirty = if changed {
+                    Dirty::LAYOUT | Dirty::RENDER
+                } else {
+                    Dirty::empty()
+                };
+                (widget, dirty)
+            } else {
+                (
+                    Box::new(BoxLeafWidget { view: self.clone() }),
+                    Dirty::empty(),
+                )
+            }
         }
     }
 
     impl Widget for BoxLeafWidget {
         type V = BoxLeaf;
 
-        fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-            let changed = self.view.min != view.min
-                || self.view.preferred != view.preferred
-                || self.view.max != view.max
-                || self.view.height_for_width != view.height_for_width;
-            self.view = view.clone();
-            if changed {
-                Dirty::LAYOUT | Dirty::RENDER
-            } else {
-                Dirty::empty()
-            }
-        }
-
-        fn measure(&self, c: Constraints, _children: MeasureChildren<'_>, _ctx: &mut Context) -> Measured {
+        fn measure(
+            &self,
+            c: Constraints,
+            _children: MeasureChildren<'_>,
+            _ctx: &mut Context,
+        ) -> Measured {
             self.view.log.lock().expect("lock").measures.push(c);
             if self.view.height_for_width {
                 // Models area-preserving wrapped text: area = 2000 when width is bounded.
@@ -851,28 +829,36 @@ mod tests {
     }
 
     impl View for MeasureProbeParent {
+        type W = MeasureProbeWidget;
         type ChildData = ();
 
-        fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-            MeasureProbeWidget {
-                constraints: self.constraints,
-                measured_out: Arc::clone(&self.measured_out),
-            }
+        fn apply(
+            &self,
+            widget: Option<Box<Self::W>>,
+            ctx: TreeContext<'_>,
+        ) -> (Box<Self::W>, Dirty) {
+            let (widget, dirty) = if let Some(mut widget) = widget {
+                widget.constraints = self.constraints;
+                widget.measured_out = Arc::clone(&self.measured_out);
+                (widget, Dirty::LAYOUT)
+            } else {
+                (
+                    Box::new(MeasureProbeWidget {
+                        constraints: self.constraints,
+                        measured_out: Arc::clone(&self.measured_out),
+                    }),
+                    Dirty::empty(),
+                )
+            };
+            ctx.children(|children| {
+                children.child(&self.child);
+            });
+            (widget, dirty)
         }
     }
 
     impl Widget for MeasureProbeWidget {
         type V = MeasureProbeParent;
-
-        fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-            children.child(&view.child);
-        }
-
-        fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-            self.constraints = view.constraints;
-            self.measured_out = Arc::clone(&view.measured_out);
-            Dirty::LAYOUT
-        }
 
         fn measure(
             &self,
@@ -1416,17 +1402,24 @@ mod tests {
             layouts: Arc<Mutex<Vec<Bounds>>>,
         }
         impl View for WidthDependentZLeaf {
+            type W = Self;
             type ChildData = ();
-            fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-                self.clone()
+            fn apply(
+                &self,
+                widget: Option<Box<Self::W>>,
+                _: TreeContext<'_>,
+            ) -> (Box<Self::W>, Dirty) {
+                let widget = if let Some(mut widget) = widget {
+                    widget.layouts = Arc::clone(&self.layouts);
+                    widget
+                } else {
+                    Box::new(self.clone())
+                };
+                (widget, Dirty::empty())
             }
         }
         impl Widget for WidthDependentZLeaf {
             type V = Self;
-            fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-                self.layouts = Arc::clone(&view.layouts);
-                Dirty::empty()
-            }
             fn measure(
                 &self,
                 constraints: Constraints,

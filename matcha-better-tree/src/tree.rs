@@ -8,13 +8,28 @@ pub mod reconcile;
 use std::any::TypeId;
 
 use caches::InvalidatedCaches;
-use mount::{AnyWidget, ChildLink};
+use mount::{AnyWidget, ChildLink, NodeBody};
 use node::UiNode;
+use reconcile::host::ReconcileHost;
 
 use crate::arena::{Arena, Id as NodeId};
+#[cfg(test)]
 use crate::env::EnvMask;
 use crate::metrics::Bounds;
+use crate::provide::InheritedScope;
 use crate::widget::Dirty;
+
+#[derive(Default)]
+struct InheritedChanges {
+    in_layout: InvalidatedCaches,
+    in_layers: Dirty,
+}
+
+impl InheritedChanges {
+    fn dirty(&self) -> Dirty {
+        self.in_layout.update_result() | self.in_layers
+    }
+}
 
 /// Owns a UI tree of retained widget nodes.
 /// Widget callbacks that panic can leave reconciliation incomplete; discard the tree
@@ -49,7 +64,7 @@ impl Tree {
     pub(crate) fn with_body<R>(
         &mut self,
         id: NodeId,
-        f: impl FnOnce(&mut Self, &dyn AnyWidget) -> R,
+        f: impl FnOnce(&mut Self, &NodeBody) -> R,
     ) -> R {
         self.with_body_mut(id, |tree, body| f(tree, body))
     }
@@ -57,14 +72,53 @@ impl Tree {
     pub(crate) fn with_body_mut<R>(
         &mut self,
         id: NodeId,
-        f: impl FnOnce(&mut Self, &mut dyn AnyWidget) -> R,
+        f: impl FnOnce(&mut Self, &mut NodeBody) -> R,
     ) -> R {
         let mut body = self.node_ref_mut(id).expect("live node").take_body();
-        let result = f(self, body.as_mut());
+        let result = f(self, &mut body);
         self.node_ref_mut(id)
             .expect("tree node must remain alive during callback")
             .restore_body(body);
         result
+    }
+
+    /// Visit every live node in parent-before-child DFS order, crossing window and portal boundaries.
+    pub(crate) fn visit_all_widgets_mut(
+        &mut self,
+        mut visit: impl FnMut(
+            &mut dyn AnyWidget,
+            NodeId,
+            Option<matcha_window::window::WindowId>,
+            &InheritedScope,
+        ),
+    ) {
+        fn visit_node(
+            tree: &mut Tree,
+            id: NodeId,
+            inherited: &InheritedScope,
+            visit: &mut impl FnMut(
+                &mut dyn AnyWidget,
+                NodeId,
+                Option<matcha_window::window::WindowId>,
+                &InheritedScope,
+            ),
+        ) {
+            let Some(node) = tree.node_ref_mut(id) else {
+                return;
+            };
+            let window = node.window();
+            let provided = node.provided_value();
+            visit(node.body_mut().widget_mut(), id, window, inherited);
+
+            let child_inherited = inherited.push_if_provided(provided);
+            tree.for_each_child(id, |tree, child| {
+                visit_node(tree, child, &child_inherited, visit);
+            });
+        }
+
+        if let Some(root) = self.root {
+            visit_node(self, root, &InheritedScope::empty(), &mut visit);
+        }
     }
 
     /// Remove `id` and all of its descendants in child-before-parent order so an ancestor
@@ -73,7 +127,7 @@ impl Tree {
         let Some(node) = self.nodes.remove(id) else {
             return;
         };
-        for child in node.body().child_ids().rev() {
+        for child in node.body().branch().child_ids().rev() {
             self.remove_subtree(child, on_remove_window);
         }
         if node.is_window() {
@@ -123,12 +177,14 @@ impl Tree {
 
     /// Propagate observed environment changes through a window content root without
     /// crossing nested window boundaries.
+    #[cfg(test)]
     pub(crate) fn apply_env_changes_subtree(&mut self, root: NodeId, changed: EnvMask) {
         if !changed.is_empty() && !self.node_ref(root).expect("live content").is_window() {
             self.invalidate_env_from(root, changed);
         }
     }
 
+    #[cfg(test)]
     fn invalidate_env_from(&mut self, id: NodeId, changed: EnvMask) -> InvalidatedCaches {
         let mut affected = InvalidatedCaches::empty();
         let is_detached = self
@@ -146,12 +202,44 @@ impl Tree {
         affected
     }
 
-    /// Inherited values cross window and portal boundaries. Geometry changes only
-    /// propagate back to parents in the same layout scope.
-    pub(crate) fn invalidate_inherited_from(&mut self, root: NodeId, ty: TypeId) {
-        let affected = self.invalidate_inherited_children(root, ty);
+    /// A window inherits from the changed ancestor unless a closer provider
+    /// shadows it. The ancestor may itself have just replaced a provider.
+    pub(crate) fn inherits_from(&self, id: NodeId, provider: NodeId, ty: TypeId) -> bool {
+        let mut current = self.node_ref(id).and_then(UiNode::parent);
+        while let Some(id) = current {
+            if id == provider {
+                return true;
+            }
+            let Some(node) = self.node_ref(id) else {
+                break;
+            };
+            if node
+                .provided_value()
+                .is_some_and(|value| value.type_id() == ty)
+            {
+                break;
+            }
+            current = node.parent();
+        }
+        false
+    }
+
+    /// Notify all affected windows directly. Only touch caches in the current scope.
+    pub(crate) fn invalidate_inherited_from(
+        &mut self,
+        root: NodeId,
+        ty: TypeId,
+        host: &mut dyn ReconcileHost,
+    ) -> Dirty {
+        host.inherited_changed(self, root, ty);
+        self.invalidate_inherited_in_scope(root, ty)
+    }
+
+    pub(crate) fn invalidate_inherited_in_scope(&mut self, root: NodeId, ty: TypeId) -> Dirty {
+        let changes = self.invalidate_inherited_children(root, ty);
+        let affected = changes.in_layout;
         if !affected.intersects(InvalidatedCaches::MEASURE | InvalidatedCaches::LAYOUT) {
-            return;
+            return changes.dirty();
         }
 
         let mut current = Some(root);
@@ -172,40 +260,51 @@ impl Tree {
             }
             current = node.parent();
         }
+        changes.dirty()
     }
 
-    fn invalidate_inherited_children(&mut self, id: NodeId, ty: TypeId) -> InvalidatedCaches {
-        let mut result = InvalidatedCaches::empty();
-        let child_count = self.node_ref(id).expect("live parent").body().child_count();
-        for index in 0..child_count {
-            let child = self
-                .node_ref(id)
-                .expect("live parent")
-                .body()
-                .child_id(index);
-            let node = self.node_ref(child).expect("live child");
+    fn invalidate_inherited_children(&mut self, id: NodeId, ty: TypeId) -> InheritedChanges {
+        let mut result = InheritedChanges::default();
+        self.for_each_child_in_scope(id, |tree, child| {
+            let node = tree.node_ref(child).expect("live child");
             if node
                 .provided_value()
                 .is_some_and(|value| value.type_id() == ty)
             {
-                continue;
+                return;
             }
-            let mut affected = self.invalidate_inherited_children(child, ty);
-            let node = self.node_ref_mut(child).expect("live child");
-            if node.is_window() {
-                continue;
-            }
-            node.caches_mut().invalidate_inherited(ty, &mut affected);
+            let mut affected = tree.invalidate_inherited_children(child, ty);
+            let node = tree.node_ref_mut(child).expect("live child");
+            node.caches_mut()
+                .invalidate_inherited(ty, &mut affected.in_layout);
             if node.participates_in_parent_layout() {
-                result |= affected;
+                result.in_layout |= affected.in_layout;
+                result.in_layers |= affected.in_layers;
+            } else if node.is_detached_layer() {
+                result.in_layers |= affected.dirty();
             }
-        }
+        });
         result
+    }
+
+    // On native window recreation, keep live widget handles targeting the new OS id.
+    pub(crate) fn bind_window_content(
+        &mut self,
+        root: NodeId,
+        id: Option<matcha_window::window::WindowId>,
+    ) {
+        self.for_each_child(root, |tree, child| {
+            let node = tree.node_ref_mut(child).expect("live child link");
+            node.set_window(id);
+            if !node.is_window() {
+                tree.bind_window_content(child, id);
+            }
+        });
     }
 
     pub(crate) fn window_content(&self, window_node: NodeId) -> NodeId {
         let node = self.node_ref(window_node).expect("live window");
-        let mut children = node.body().child_ids();
+        let mut children = node.body().branch().child_ids();
         let (Some(content), None) = (children.next(), children.next()) else {
             unreachable!("a Window declares exactly one content child");
         };
@@ -218,7 +317,7 @@ impl Tree {
             return false;
         }
         if node.is_detached_layer() {
-            return node.body().child_ids().any(|child| {
+            return node.body().branch().child_ids().any(|child| {
                 let child_node = self.node_ref(child).expect("live portal content");
                 child_node.is_participating()
                     && !child_node.is_window()
@@ -231,22 +330,31 @@ impl Tree {
             .is_some_and(|placed| placed.bounds() != bounds)
     }
 
-    /// Descend within this scope without holding a borrow across a recursive call.
     fn for_each_child_in_scope(&mut self, id: NodeId, mut visit: impl FnMut(&mut Self, NodeId)) {
-        let child_count = self
+        self.for_each_child(id, |tree, child| {
+            if !tree.node_ref(child).expect("live child").is_window() {
+                visit(tree, child);
+            }
+        });
+    }
+
+    /// Traverse stable links without holding an arena borrow across the callback.
+    /// The visitor may mutate descendants, but must not change this child list.
+    pub(crate) fn for_each_child(&mut self, id: NodeId, mut visit: impl FnMut(&mut Self, NodeId)) {
+        let count = self
             .node_ref(id)
-            .expect("live invalidation root")
+            .expect("live parent")
             .body()
+            .branch()
             .child_count();
-        for index in 0..child_count {
+        for index in 0..count {
             let child = self
                 .node_ref(id)
-                .expect("live invalidation root")
+                .expect("live parent")
                 .body()
+                .branch()
                 .child_id(index);
-            if !self.node_ref(child).expect("live child").is_window() {
-                visit(self, child);
-            }
+            visit(self, child);
         }
     }
 

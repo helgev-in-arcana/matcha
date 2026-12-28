@@ -5,19 +5,17 @@
 //! secondary caption) inside a styled container designed to work standalone or inside a
 //! [`ScrollArea`](super::ScrollArea). Selection mode is enforced internally via a single
 //! `ListSelection` state enum so single-select ([`ListBox::single`]) and multi-select
-//! ([`ListBox::multi`]) states and callbacks can never conflict. Its retained `Widget` stays
-//! private behind [`View::build`].
+//! ([`ListBox::multi`]) states and callbacks can never conflict.
 
 use std::fmt;
 use std::sync::Arc;
 
-use matcha_better_tree::context::{BuildContext, Context};
+use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
-use matcha_better_tree::tree::reconcile::DeclContext;
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy,
     InputEffect, LayoutEffect, MeasureChildren, MouseRay, PointerCapture, Presence, Propagation,
-    View, Widget, WidgetEvent,
+    TreeContext, View, Widget, WidgetEvent,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -263,12 +261,35 @@ struct ListBoxText {
 }
 
 impl View for ListBoxText {
+    type W = ListBoxTextWidget;
     type ChildData = ();
 
-    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        ListBoxTextWidget {
-            content: self.content.clone(),
-            style: self.style.clone(),
+    fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        if let Some(mut widget) = widget {
+            let prev_layout = widget.style.layout_style().color(Color::TRANSPARENT);
+            let next_layout = self.style.layout_style().color(Color::TRANSPARENT);
+            let layout_changed = widget.content != self.content || prev_layout != next_layout;
+            let render_changed = layout_changed || widget.style != self.style;
+
+            widget.content = self.content.clone();
+            widget.style = self.style.clone();
+
+            let mut dirty = Dirty::empty();
+            if layout_changed {
+                dirty |= Dirty::LAYOUT;
+            }
+            if render_changed {
+                dirty |= Dirty::RENDER;
+            }
+            (widget, dirty)
+        } else {
+            (
+                Box::new(ListBoxTextWidget {
+                    content: self.content.clone(),
+                    style: self.style.clone(),
+                }),
+                Dirty::empty(),
+            )
         }
     }
 }
@@ -280,25 +301,6 @@ struct ListBoxTextWidget {
 
 impl Widget for ListBoxTextWidget {
     type V = ListBoxText;
-
-    fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-        let prev_layout = self.style.layout_style().color(Color::TRANSPARENT);
-        let next_layout = view.style.layout_style().color(Color::TRANSPARENT);
-        let layout_changed = self.content != view.content || prev_layout != next_layout;
-        let render_changed = layout_changed || self.style != view.style;
-
-        self.content = view.content.clone();
-        self.style = view.style.clone();
-
-        let mut dirty = Dirty::empty();
-        if layout_changed {
-            dirty |= Dirty::LAYOUT;
-        }
-        if render_changed {
-            dirty |= Dirty::RENDER;
-        }
-        dirty
-    }
 
     fn hit_policy(&self) -> HitPolicy {
         HitPolicy::PASSTHROUGH
@@ -515,9 +517,11 @@ impl ListBox {
             let is_selected = self.selection.is_selected(idx);
 
             entry.primary.style = match &self.style {
-                Some(style) => {
-                    ListBoxTextStyle::Explicit(resolve_primary_style(style, row_disabled, is_selected))
-                }
+                Some(style) => ListBoxTextStyle::Explicit(resolve_primary_style(
+                    style,
+                    row_disabled,
+                    is_selected,
+                )),
                 None => ListBoxTextStyle::Inherited(ListBoxTextRole {
                     secondary: false,
                     disabled: row_disabled,
@@ -583,6 +587,7 @@ impl fmt::Debug for ListBox {
 }
 
 impl View for ListBox {
+    type W = ListBoxWidget;
     type ChildData = ();
 
     fn label(&self) -> Option<&str> {
@@ -593,33 +598,50 @@ impl View for ListBox {
         self.key
     }
 
-    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        let items: Vec<ListItemMeta> = self
-            .entries
-            .iter()
-            .map(|e| ListItemMeta {
-                disabled: e.disabled,
-                has_secondary: e.secondary.is_some(),
-            })
-            .collect();
-        let active_index = self
-            .selection
-            .first_selected()
-            .filter(|&i| items.get(i).is_some_and(|m| !m.disabled));
-        ListBoxWidget {
-            items,
-            selection: self.selection.clone(),
-            disabled: self.disabled,
-            style: self.style.clone(),
-            row_rects: Vec::new(),
-            hovered_index: None,
-            pressed_index: None,
-            active_index,
-            focus_presence: Presence::None,
-            focus_reason: None,
-            keyboard_navigated: false,
-            space_pressed: false,
-        }
+    fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        let (widget, dirty) = if let Some(mut widget) = widget {
+            let dirty = widget.update(self);
+            (widget, dirty)
+        } else {
+            let items: Vec<ListItemMeta> = self
+                .entries
+                .iter()
+                .map(|e| ListItemMeta {
+                    disabled: e.disabled,
+                    has_secondary: e.secondary.is_some(),
+                })
+                .collect();
+            let active_index = self
+                .selection
+                .first_selected()
+                .filter(|&i| items.get(i).is_some_and(|m| !m.disabled));
+            (
+                Box::new(ListBoxWidget {
+                    items,
+                    selection: self.selection.clone(),
+                    disabled: self.disabled,
+                    style: self.style.clone(),
+                    row_rects: Vec::new(),
+                    hovered_index: None,
+                    pressed_index: None,
+                    active_index,
+                    focus_presence: Presence::None,
+                    focus_reason: None,
+                    keyboard_navigated: false,
+                    space_pressed: false,
+                }),
+                Dirty::empty(),
+            )
+        };
+        ctx.children(|children| {
+            for entry in &self.entries {
+                children.child(&entry.primary);
+                if let Some(secondary) = &entry.secondary {
+                    children.child(secondary);
+                }
+            }
+        });
+        (widget, dirty)
     }
 }
 
@@ -652,7 +674,7 @@ impl RowRect {
     }
 }
 
-struct ListBoxWidget {
+pub struct ListBoxWidget {
     items: Vec<ListItemMeta>,
     selection: ListSelection,
     disabled: bool,
@@ -1073,19 +1095,8 @@ impl ListBoxWidget {
     }
 }
 
-impl Widget for ListBoxWidget {
-    type V = ListBox;
-
-    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-        for entry in &view.entries {
-            children.child(&entry.primary);
-            if let Some(secondary) = &entry.secondary {
-                children.child(secondary);
-            }
-        }
-    }
-
-    fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
+impl ListBoxWidget {
+    fn update(&mut self, view: &ListBox) -> Dirty {
         let next_items: Vec<ListItemMeta> = view
             .entries
             .iter()
@@ -1155,6 +1166,10 @@ impl Widget for ListBoxWidget {
         }
         dirty
     }
+}
+
+impl Widget for ListBoxWidget {
+    type V = ListBox;
 
     fn input(
         &mut self,

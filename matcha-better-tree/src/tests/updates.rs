@@ -36,44 +36,52 @@ struct NodeWidget {
 }
 
 impl View for NodeView {
+    type W = NodeWidget;
     type ChildData = ();
     fn key(&self) -> Option<u64> {
         Some(self.key)
     }
 
-    fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
-        self.calls.lock().unwrap().builds += 1;
-        NodeWidget {
-            width: self.width,
-            calls: Arc::clone(&self.calls),
-        }
+    fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        let (widget, dirty) = if let Some(mut widget) = widget {
+            let mut dirty = Dirty::empty();
+            widget.calls.lock().unwrap().updates += 1;
+            let changed = widget.width != self.width;
+            widget.width = self.width;
+            // Deliberately report only local changes: the framework must detect child changes.
+            if changed {
+                dirty = Dirty::LAYOUT;
+            }
+            (widget, dirty)
+        } else {
+            self.calls.lock().unwrap().builds += 1;
+            (
+                Box::new(NodeWidget {
+                    width: self.width,
+                    calls: Arc::clone(&self.calls),
+                }),
+                Dirty::empty(),
+            )
+        };
+        ctx.children(|ctx| {
+            self.calls
+                .lock()
+                .expect("declaration log")
+                .child_declarations += 1;
+            for child in &self.children {
+                ctx.child(child);
+            }
+            if let Some(child) = &self.alternate_child {
+                ctx.child(child);
+            }
+        });
+        (widget, dirty)
     }
 }
 
 impl Widget for NodeWidget {
     type V = NodeView;
 
-    fn children<'a>(&'a self, view: &'a Self::V, ctx: &mut DeclContext<'a>) {
-        view.calls.lock().expect("declaration log").child_declarations += 1;
-        for child in &view.children {
-            ctx.child(child);
-        }
-        if let Some(child) = &view.alternate_child {
-            ctx.child(child);
-        }
-    }
-
-    fn update(&mut self, view: &Self::V, _: &mut Context) -> Dirty {
-        self.calls.lock().unwrap().updates += 1;
-        let changed = self.width != view.width;
-        self.width = view.width;
-        // Deliberately report only local changes: the framework must detect child changes.
-        if changed {
-            Dirty::LAYOUT
-        } else {
-            Dirty::empty()
-        }
-    }
     fn measure(
         &self,
         constraints: Constraints,
@@ -135,6 +143,107 @@ fn assert_cached(tree: &Tree, id: NodeId, expected: bool) {
     let node = tree.node_ref(id).unwrap();
     assert_eq!(node.caches().has_measure(), expected);
     assert_eq!(node.caches().has_layout(), expected);
+}
+
+enum LocalParent {
+    Declare(NodeView),
+    Keep,
+    Clear,
+}
+
+struct LocalParentWidget;
+
+impl View for LocalParent {
+    type W = LocalParentWidget;
+    type ChildData = ();
+
+    fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        let widget = widget.unwrap_or_else(|| Box::new(LocalParentWidget));
+        match self {
+            Self::Declare(leaf) => {
+                let before = leaf.calls.lock().unwrap().child_declarations;
+                let local = NodeView::new(1, 0.0, vec![leaf.clone()]);
+                ctx.children(|c| c.child(&local));
+                // The grandchild must have been visited before apply returns.
+                assert_eq!(leaf.calls.lock().unwrap().child_declarations, before + 1);
+            }
+            Self::Keep => return (widget, Dirty::empty()),
+            Self::Clear => {
+                ctx.children(|_| {});
+                return (widget, Dirty::RENDER);
+            }
+        }
+        (widget, Dirty::empty())
+    }
+}
+
+impl Widget for LocalParentWidget {
+    type V = LocalParent;
+
+    fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
+        Measured::default()
+    }
+
+    fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutEffect {
+        LayoutEffect::Unchanged
+    }
+
+    fn render(&self, _: Bounds, _: &mut Context) -> Draw {
+        Draw::default()
+    }
+}
+
+#[test]
+fn clean_parent_still_applies_locally_borrowed_subtree() {
+    let mut ui = StandaloneUi::new();
+    let env = FrameEnv::default();
+    let mut leaf = NodeView::new(2, 10.0, vec![]);
+    ui.update(&LocalParent::Declare(leaf.clone()), env);
+    let child = child_at(&ui.tree, ui.tree.root().unwrap(), 0);
+    assert_eq!(warm(&mut ui, child).x, 10.0);
+    leaf.width = 20.0;
+    ui.update(&LocalParent::Declare(leaf.clone()), env);
+    assert_eq!(warm(&mut ui, child).x, 20.0);
+    let calls = leaf.calls.lock().unwrap();
+    assert_eq!((calls.builds, calls.updates), (1, 1));
+}
+
+#[test]
+fn keep_preserves_children_but_empty_declaration_retires_them() {
+    let mut ui = StandaloneUi::new();
+    let env = FrameEnv::default();
+    let leaf = NodeView::new(2, 10.0, vec![]);
+    ui.update(&LocalParent::Declare(leaf.clone()), env);
+    let root = ui.tree.root().unwrap();
+    let child = child_at(&ui.tree, root, 0);
+    let grandchild = child_at(&ui.tree, child, 0);
+    ui.update(&LocalParent::Keep, env);
+    let _ = ui.poll(env);
+    assert_eq!(child_at(&ui.tree, root, 0), child);
+    assert_eq!(child_at(&ui.tree, child, 0), grandchild);
+    assert_eq!(leaf.calls.lock().unwrap().updates, 0);
+
+    ui.update(&LocalParent::Clear, env);
+    assert!(ui.tree.node_ref(child).unwrap().is_exiting());
+    let _ = ui.poll(env);
+    assert!(ui.tree.node_ref(child).is_none());
+    assert!(ui.tree.node_ref(grandchild).is_none());
+}
+
+#[test]
+fn keep_on_a_replacement_drops_unclaimed_subtrees() {
+    let mut ui = StandaloneUi::new();
+    let env = FrameEnv::default();
+    ui.update(
+        &NodeView::new(0, 0.0, vec![NodeView::new(1, 1.0, vec![])]),
+        env,
+    );
+    let old = ui.tree.root().unwrap();
+    let child = child_at(&ui.tree, old, 0);
+    ui.update(&LocalParent::Keep, env);
+    assert!(ui.tree.node_ref(old).is_none());
+    assert!(ui.tree.node_ref(child).is_none());
+    assert_eq!(ui.tree.nodes().iter().count(), 1);
 }
 
 #[test]
@@ -320,6 +429,7 @@ fn reordering_keyed_children_repositions_them_without_relaying_out_children() {
         .node_ref(parent)
         .unwrap()
         .body()
+        .branch()
         .child_ids()
         .collect::<Vec<_>>();
     view.children.swap(0, 1);
@@ -330,6 +440,7 @@ fn reordering_keyed_children_repositions_them_without_relaying_out_children() {
             .node_ref(parent)
             .unwrap()
             .body()
+            .branch()
             .child_ids()
             .collect::<Vec<_>>(),
         [previous[1], previous[0]]
@@ -361,26 +472,22 @@ struct AlternateView {
 struct AlternateWidget(f32);
 
 impl View for AlternateView {
+    type W = AlternateWidget;
     type ChildData = ();
     fn key(&self) -> Option<u64> {
         Some(self.key)
     }
-    fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
-        AlternateWidget(self.width)
+    fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        match widget {
+            Some(w) if w.0 == self.width => (w, Dirty::empty()),
+            Some(_) => (Box::new(AlternateWidget(self.width)), Dirty::LAYOUT),
+            None => (Box::new(AlternateWidget(self.width)), Dirty::empty()),
+        }
     }
 }
 
 impl Widget for AlternateWidget {
     type V = AlternateView;
-    fn update(&mut self, view: &Self::V, _: &mut Context) -> Dirty {
-        let changed = self.0 != view.width;
-        self.0 = view.width;
-        if changed {
-            Dirty::LAYOUT
-        } else {
-            Dirty::empty()
-        }
-    }
     fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
         Measured::exact(Bounds {
             x: self.0,
@@ -393,6 +500,27 @@ impl Widget for AlternateWidget {
     fn render(&self, _: Bounds, _: &mut Context) -> Draw {
         Draw::default()
     }
+}
+
+#[test]
+fn returning_a_new_box_retains_the_mount_and_supplies_the_next_update() {
+    let mut ui = StandaloneUi::new();
+    let env = FrameEnv::default();
+    let mut view = AlternateView {
+        key: 1,
+        width: 10.0,
+    };
+    ui.update(&view, env);
+    let root = ui.tree.root().unwrap();
+    assert_eq!(warm(&mut ui, root).x, 10.0);
+
+    view.width = 20.0;
+    ui.update(&view, env);
+    assert_eq!(ui.tree.root(), Some(root));
+    assert_eq!(warm(&mut ui, root).x, 20.0);
+
+    ui.update(&view, env);
+    assert_cached(&ui.tree, root, true);
 }
 
 #[test]
@@ -423,25 +551,22 @@ struct DynHost(Vec<Box<dyn AnyView>>);
 struct DynHostWidget;
 
 impl View for DynHost {
+    type W = DynHostWidget;
     type ChildData = ();
 
-    fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
-        DynHostWidget
+    fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        let widget = widget.unwrap_or_else(|| Box::new(DynHostWidget));
+        ctx.children(|ctx| {
+            for child in &self.0 {
+                ctx.child(child.as_ref());
+            }
+        });
+        (widget, Dirty::empty())
     }
 }
 
 impl Widget for DynHostWidget {
     type V = DynHost;
-
-    fn children<'a>(&'a self, view: &'a Self::V, ctx: &mut DeclContext<'a>) {
-        for child in &view.0 {
-            ctx.child(child.as_ref());
-        }
-    }
-
-    fn update(&mut self, _: &Self::V, _: &mut Context) -> Dirty {
-        Dirty::empty()
-    }
 
     fn measure(
         &self,
@@ -606,7 +731,14 @@ fn retiring_sibling_stays_anchored_before_type_replaced_successor() {
         ]),
         env,
     );
-    let children: Vec<_> = ui.tree.node_ref(root).unwrap().body().child_ids().collect();
+    let children: Vec<_> = ui
+        .tree
+        .node_ref(root)
+        .unwrap()
+        .body()
+        .branch()
+        .child_ids()
+        .collect();
     assert_eq!(children.len(), 3);
     assert_eq!(children[0], retiring_id);
     assert!(ui.tree.node_ref(retiring_id).unwrap().is_exiting());
@@ -623,24 +755,25 @@ fn borrowing_one_view_twice_retains_two_distinct_siblings() {
     struct TwiceWidget;
 
     impl View for Twice {
+        type W = TwiceWidget;
         type ChildData = ();
 
-        fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
-            TwiceWidget
+        fn apply(
+            &self,
+            widget: Option<Box<Self::W>>,
+            ctx: TreeContext<'_>,
+        ) -> (Box<Self::W>, Dirty) {
+            let widget = widget.unwrap_or_else(|| Box::new(TwiceWidget));
+            ctx.children(|ctx| {
+                ctx.child(&self.0);
+                ctx.child(&self.0);
+            });
+            (widget, Dirty::empty())
         }
     }
 
     impl Widget for TwiceWidget {
         type V = Twice;
-
-        fn children<'a>(&'a self, view: &'a Twice, ctx: &mut DeclContext<'a>) {
-            ctx.child(&view.0);
-            ctx.child(&view.0);
-        }
-
-        fn update(&mut self, _: &Twice, _: &mut Context) -> Dirty {
-            Dirty::empty()
-        }
 
         fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
             Measured::default()
@@ -696,6 +829,7 @@ fn unkeyed_siblings_follow_type_order_and_cannot_revive_a_retiring_instance() {
         tree.node_ref(root)
             .unwrap()
             .body()
+            .branch()
             .child_ids()
             .collect::<Vec<_>>()
     };

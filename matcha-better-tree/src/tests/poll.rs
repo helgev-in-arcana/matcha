@@ -1,6 +1,6 @@
 use super::*;
 use crate::app::window_ui::WindowedUi;
-use crate::widget::{PollEffect, NextPoll, PollInfo};
+use crate::widget::{NextPoll, PollEffect, WidgetPhase};
 use crate::window::Window;
 use crate::window::config::{Apply, WindowConfig};
 use matcha_window::headless_interface::HeadlessEventLoop;
@@ -9,6 +9,7 @@ use web_time::Instant;
 
 #[derive(Default)]
 struct PollState {
+    replace: Option<Vec<PollView>>,
     response: PollSummary,
     width: f32,
     scopes: Vec<(Instant, [f32; 2])>,
@@ -19,6 +20,7 @@ struct PollState {
 
 struct PollView {
     name: &'static str,
+    apply_dirty: Dirty,
     z_index: i32,
     children: Vec<PollView>,
     state: Arc<Mutex<PollState>>,
@@ -29,6 +31,7 @@ impl PollView {
     fn new(name: &'static str, children: Vec<Self>, order: &Arc<Mutex<Vec<&'static str>>>) -> Self {
         Self {
             name,
+            apply_dirty: Dirty::empty(),
             z_index: 0,
             children,
             state: Arc::new(Mutex::new(PollState {
@@ -48,46 +51,56 @@ struct PollWidget {
 }
 
 impl View for PollView {
+    type W = PollWidget;
     type ChildData = ();
 
     fn label(&self) -> Option<&str> {
         Some(self.name)
     }
 
-    fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
-        PollWidget {
-            name: self.name,
-            width: self.state.lock().unwrap().width,
-            state: Arc::clone(&self.state),
-            order: Arc::clone(&self.order),
-        }
+    fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        let widget = widget.unwrap_or_else(|| {
+            Box::new(PollWidget {
+                name: self.name,
+                width: self.state.lock().unwrap().width,
+                state: Arc::clone(&self.state),
+                order: Arc::clone(&self.order),
+            })
+        });
+        ctx.children(|ctx| {
+            for child in &self.children {
+                ctx.child_with_z_index(child, (), child.z_index);
+            }
+        });
+        (widget, self.apply_dirty)
     }
 }
 
 impl Widget for PollWidget {
     type V = PollView;
 
-    fn children<'a>(&'a self, view: &'a Self::V, ctx: &mut DeclContext<'a>) {
-        for child in &view.children {
-            ctx.child_with_z_index(child, (), child.z_index);
-        }
-    }
-
-    fn update(&mut self, _: &Self::V, _: &mut Context) -> Dirty {
-        Dirty::empty()
-    }
-
-    fn poll(&mut self, info: PollInfo, ctx: &mut Context) -> PollEffect {
-        if info.phase != WidgetPhase::Active {
-            return info.phase.default_effect();
+    fn poll(&mut self, phase: WidgetPhase, mut pass: TreeContext<'_>) -> PollEffect {
+        let ctx = &mut pass.context();
+        if phase != WidgetPhase::Active {
+            return phase.default_effect();
         }
         self.order.lock().unwrap().push(self.name);
         let mut state = self.state.lock().unwrap();
         self.width = state.width;
         state.scopes.push((ctx.frame_time(), ctx.viewport_size()));
+        let response = state.response;
+        let replace = state.replace.take();
+        drop(state);
+        if let Some(children) = replace {
+            pass.children(|c| {
+                for child in &children {
+                    c.child_with_z_index(child, (), child.z_index);
+                }
+            });
+        }
         PollEffect::Keep {
-            dirty: state.response.dirty,
-            next_poll: state.response.next_poll,
+            dirty: response.dirty,
+            next_poll: response.next_poll,
         }
     }
 
@@ -141,7 +154,41 @@ fn tree_view(order: &Arc<Mutex<Vec<&'static str>>>) -> PollView {
 }
 
 #[test]
-fn full_poll_visits_cached_widgets_in_postorder_without_invalidating_them() {
+fn poll_reports_descendant_apply_and_stacking_changes_without_invalidating_parent_draws() {
+    let order = Arc::default();
+    let root = PollView::new("root", vec![tree_view(&order)], &order);
+    let mut ui = StandaloneUi::new();
+    let env = FrameEnv::default();
+    ui.update(&root, env);
+    ui.layout(bounds(), env);
+    ui.render(env).unwrap();
+
+    let mut updated = tree_view(&order);
+    updated.children[0].apply_dirty = Dirty::RENDER;
+    root.state.lock().unwrap().replace = Some(vec![updated]);
+    assert_eq!(ui.poll(env).dirty, Dirty::RENDER);
+    ui.render(env).unwrap();
+
+    let mut reordered = tree_view(&order);
+    reordered.children[0].z_index = 1;
+    root.state.lock().unwrap().replace = Some(vec![reordered]);
+    assert_eq!(ui.poll(env).dirty, Dirty::RENDER);
+    ui.render(env).unwrap();
+    let parent = &root.children[0];
+    for (view, renders) in [
+        (&root, 1),
+        (parent, 1),
+        (&parent.children[0], 2),
+        (&parent.children[1], 1),
+    ] {
+        let state = view.state.lock().unwrap();
+        assert_eq!((state.layouts, state.renders), (1, renders));
+    }
+    assert_eq!(ui.poll(env).dirty, Dirty::empty());
+}
+
+#[test]
+fn full_poll_visits_cached_widgets_in_preorder_without_invalidating_them() {
     let order = Arc::default();
     let mut view = tree_view(&order);
     view.children[0].z_index = 1;
@@ -156,7 +203,7 @@ fn full_poll_visits_cached_widgets_in_postorder_without_invalidating_them() {
 
     let result = ui.poll(env);
     assert_eq!(result, PollSummary::default());
-    assert_eq!(*order.lock().unwrap(), ["leaf", "sibling", "parent"]);
+    assert_eq!(*order.lock().unwrap(), ["parent", "leaf", "sibling"]);
     let first = child_at(&ui.tree, root, 0);
     let first_placement = ui.tree.node_ref(first).unwrap().placement().unwrap();
     assert_eq!(first_placement.affine()[(0, 3)], 0.0);
@@ -295,10 +342,7 @@ fn native_poll_uses_window_scope_and_skips_nested_windows() {
     assert!(order.lock().unwrap().is_empty());
 
     state.lock().unwrap().response.dirty = Dirty::LAYOUT;
-    assert_eq!(
-        ui.poll_window(inner_id, now).unwrap().dirty,
-        Dirty::LAYOUT
-    );
+    assert_eq!(ui.poll_window(inner_id, now).unwrap().dirty, Dirty::LAYOUT);
     assert_eq!(*order.lock().unwrap(), ["inner"]);
     assert_eq!(state.lock().unwrap().scopes, [(now, [240.0, 120.0])]);
     assert!(!ui.tree().node_ref(inner).unwrap().caches().has_layout());
@@ -325,26 +369,29 @@ fn parent_draw_follows_the_child_width_resolved_during_layout() {
     }
 
     impl View for Parent {
+        type W = ParentWidget;
         type ChildData = ();
 
-        fn build(&self, _: &mut BuildContext) -> impl Widget<V = Self> {
-            ParentWidget {
-                child_width: 0.0,
-                drawn_widths: Arc::clone(&self.drawn_widths),
-            }
+        fn apply(
+            &self,
+            widget: Option<Box<Self::W>>,
+            ctx: TreeContext<'_>,
+        ) -> (Box<Self::W>, Dirty) {
+            let widget = widget.unwrap_or_else(|| {
+                Box::new(ParentWidget {
+                    child_width: 0.0,
+                    drawn_widths: Arc::clone(&self.drawn_widths),
+                })
+            });
+            ctx.children(|ctx| {
+                ctx.child(&self.child);
+            });
+            (widget, Dirty::empty())
         }
     }
 
     impl Widget for ParentWidget {
         type V = Parent;
-
-        fn children<'a>(&'a self, view: &'a Self::V, ctx: &mut DeclContext<'a>) {
-            ctx.child(&view.child);
-        }
-
-        fn update(&mut self, _: &Parent, _: &mut Context) -> Dirty {
-            Dirty::empty()
-        }
 
         fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
             Measured::exact(bounds())
@@ -408,4 +455,35 @@ fn parent_draw_follows_the_child_width_resolved_during_layout() {
     assert_eq!(frame(), Dirty::LAYOUT);
     assert_eq!(parent.child.state.lock().unwrap().measures, 3);
     assert_eq!(*parent.drawn_widths.lock().unwrap(), [10.0, 25.0]);
+}
+
+#[test]
+fn poll_reconciles_before_descent_and_collects_the_new_subtree_deadline() {
+    let order = Arc::default();
+    let mut ui = StandaloneUi::new();
+    let env = FrameEnv::default();
+    let root = PollView::new("root", vec![PollView::new("old", vec![], &order)], &order);
+    ui.update(&root, env);
+    ui.layout(bounds(), env);
+    let id = ui.tree.root().unwrap();
+    let old = child_at(&ui.tree, id, 0);
+    let next = PollView::new(
+        "new",
+        vec![PollView::new("grandchild", vec![], &order)],
+        &order,
+    );
+    next.children[0].state.lock().unwrap().response.next_poll = NextPoll::Poll;
+    // Same view type matches by occurrence, so clear the old list first.
+    root.state.lock().unwrap().replace = Some(Vec::new());
+    assert!(ui.poll(env).dirty.contains(Dirty::LAYOUT));
+    assert!(ui.tree.node_ref(old).is_none());
+    order.lock().unwrap().clear();
+    root.state.lock().unwrap().replace = Some(vec![next]);
+    let summary = ui.poll(env);
+    assert_eq!(*order.lock().unwrap(), ["root", "new", "grandchild"]);
+    assert_eq!(summary.next_poll, NextPoll::Poll);
+    assert!(summary.dirty.contains(Dirty::LAYOUT));
+    assert!(!ui.tree.node_ref(id).unwrap().caches().has_layout());
+    ui.layout(bounds(), env);
+    ui.render(env).unwrap();
 }

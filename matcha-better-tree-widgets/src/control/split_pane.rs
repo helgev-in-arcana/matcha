@@ -10,13 +10,12 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-use matcha_better_tree::context::{BuildContext, Context};
+use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
-use matcha_better_tree::tree::reconcile::DeclContext;
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy,
     InputEffect, LayoutEffect, MeasureChildren, MouseRay, PointerCapture, Presence, Propagation,
-    View, Widget, WidgetEvent,
+    TreeContext, View, Widget, WidgetEvent,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -154,7 +153,7 @@ impl<A: View, B: View> SplitPane<A, B> {
         Self::new(Axis::Vertical, first, second)
     }
 
-    /// Configures uncontrolled initial split ratio in `0.0..=1.0` (applied on initial build;
+    /// Configures uncontrolled initial split ratio in `0.0..=1.0` (applied on mount,
     /// subsequent user drags persist across view rebuilds).
     #[must_use]
     pub fn initial_ratio(mut self, ratio: f32) -> Self {
@@ -226,6 +225,7 @@ impl<A: View, B: View> SplitPane<A, B> {
 }
 
 impl<A: View, B: View> View for SplitPane<A, B> {
+    type W = SplitPaneWidget<A, B>;
     type ChildData = ();
 
     fn label(&self) -> Option<&str> {
@@ -236,25 +236,38 @@ impl<A: View, B: View> View for SplitPane<A, B> {
         self.key
     }
 
-    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        let (ratio, controlled_ratio) = match self.ratio {
-            RatioMode::Initial(r) => (r, None),
-            RatioMode::Controlled(r) => (r, Some(r)),
+    fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        let (widget, dirty) = if let Some(mut widget) = widget {
+            let dirty = widget.update(self);
+            (widget, dirty)
+        } else {
+            let (ratio, controlled_ratio) = match self.ratio {
+                RatioMode::Initial(r) => (r, None),
+                RatioMode::Controlled(r) => (r, Some(r)),
+            };
+            (
+                Box::new(SplitPaneWidget {
+                    axis: self.axis,
+                    ratio,
+                    controlled_ratio,
+                    min_first: self.min_first,
+                    min_second: self.min_second,
+                    style: self.style,
+                    on_ratio_change: self.on_ratio_change.clone(),
+                    divider_hovered: false,
+                    focus_presence: Presence::None,
+                    focus_reason: None,
+                    drag: None,
+                    _views: PhantomData,
+                }),
+                Dirty::empty(),
+            )
         };
-        SplitPaneWidget {
-            axis: self.axis,
-            ratio,
-            controlled_ratio,
-            min_first: self.min_first,
-            min_second: self.min_second,
-            style: self.style,
-            on_ratio_change: self.on_ratio_change.clone(),
-            divider_hovered: false,
-            focus_presence: Presence::None,
-            focus_reason: None,
-            drag: None,
-            _views: PhantomData,
-        }
+        ctx.children(|children| {
+            children.child(&self.first);
+            children.child(&self.second);
+        });
+        (widget, dirty)
     }
 }
 
@@ -350,7 +363,7 @@ impl SplitGeometry {
     }
 }
 
-struct SplitPaneWidget<A: View, B: View> {
+pub struct SplitPaneWidget<A: View, B: View> {
     axis: Axis,
     ratio: f32,
     controlled_ratio: Option<f32>,
@@ -584,15 +597,8 @@ impl<A: View, B: View> SplitPaneWidget<A, B> {
     }
 }
 
-impl<A: View, B: View> Widget for SplitPaneWidget<A, B> {
-    type V = SplitPane<A, B>;
-
-    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-        children.child(&view.first);
-        children.child(&view.second);
-    }
-
-    fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
+impl<A: View, B: View> SplitPaneWidget<A, B> {
+    fn update(&mut self, view: &SplitPane<A, B>) -> Dirty {
         self.on_ratio_change = view.on_ratio_change.clone();
 
         let prev_divider = self.layout_style().divider_thickness;
@@ -630,6 +636,10 @@ impl<A: View, B: View> Widget for SplitPaneWidget<A, B> {
         }
         dirty
     }
+}
+
+impl<A: View, B: View> Widget for SplitPaneWidget<A, B> {
+    type V = SplitPane<A, B>;
 
     fn hit_policy(&self) -> HitPolicy {
         HitPolicy::OPAQUE
@@ -1165,14 +1175,30 @@ mod tests {
     }
 
     impl<V: View> View for MeasureProbe<V> {
+        type W = MeasureProbeWidget<V>;
         type ChildData = ();
 
-        fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-            MeasureProbeWidget::<V> {
-                constraints: self.constraints,
-                observed: Arc::clone(&self.observed),
-                _marker: PhantomData,
-            }
+        fn apply(
+            &self,
+            widget: Option<Box<Self::W>>,
+            ctx: TreeContext<'_>,
+        ) -> (Box<Self::W>, Dirty) {
+            let (widget, dirty) = if let Some(mut widget) = widget {
+                widget.constraints = self.constraints;
+                widget.observed = Arc::clone(&self.observed);
+                (widget, Dirty::LAYOUT)
+            } else {
+                (
+                    Box::new(MeasureProbeWidget::<V> {
+                        constraints: self.constraints,
+                        observed: Arc::clone(&self.observed),
+                        _marker: PhantomData,
+                    }),
+                    Dirty::empty(),
+                )
+            };
+            ctx.children(|children| children.child(&self.child));
+            (widget, dirty)
         }
     }
 
@@ -1184,16 +1210,6 @@ mod tests {
 
     impl<V: View> Widget for MeasureProbeWidget<V> {
         type V = MeasureProbe<V>;
-
-        fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-            children.child(&view.child);
-        }
-
-        fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-            self.constraints = view.constraints;
-            self.observed = Arc::clone(&view.observed);
-            Dirty::LAYOUT
-        }
 
         fn measure(
             &self,

@@ -97,7 +97,7 @@ struct TextStateInner {
 /// Shared, thread-safe handle holding text content and selection as a single source of truth.
 ///
 /// Mutating a `TextState` externally bumps an internal revision counter that bound widgets observe
-/// in O(1) during `update` and `poll`.
+/// in O(1) during `apply` and `poll`.
 #[derive(Clone, Debug)]
 pub struct TextState {
     inner: Arc<Mutex<TextStateInner>>,

@@ -1,6 +1,6 @@
 //! Non-virtual hierarchical tree control ([`TreeView`], [`TreeNode`], and [`TreeViewStyle`]).
 //!
-//! `TreeView` is a leaf [`View`] backed by a private retained `Widget` for file, scene, and layer
+//! `TreeView` is a leaf [`View`] backed by a retained `Widget` for file, scene, and layer
 //! hierarchies, usable standalone or inside a [`ScrollArea`](super::ScrollArea). Expansion and
 //! selection state are strictly controlled by the caller (single source of truth), emitting
 //! mutations through [`TreeView::on_toggle`] and [`TreeView::on_select`].
@@ -9,29 +9,27 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::Arc;
 
-use matcha_better_tree::context::{BuildContext, Context};
+use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy,
     InputEffect, LayoutEffect, Mask, MeasureChildren, MouseRay, Paint, PointerCapture, Presence,
-    Propagation, View, Widget, WidgetEvent,
+    Propagation, TreeContext, View, Widget, WidgetEvent,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
 };
 use nalgebra::{Matrix4, Vector3};
-use render_interface::Vertex;
 
 use crate::function::SharedCallback;
 use crate::metrics::{EdgeInsets, sanitize_measured, sanitize_non_negative};
-use crate::model::resources::{
-    has_positive_xy, mesh_from_triangles, solid_mask_source, solid_texture,
-};
+use crate::model::resources::{has_positive_xy, solid_mask_source};
 use crate::model::text::{TextContent, build_text_paint};
 use crate::model::{
     Color, CornerRadius, ShapeStyle, TextAlign, TextEngine, TextStyle, TextWrap, Visual,
 };
 
+use super::style::build_mitered_polyline_paint;
 use super::style::{ControlPalette, FOCUS_RING_WIDTH, control_text_style, paint_visual_at};
 
 const ROW_HORIZONTAL_PAD: f32 = 6.0;
@@ -294,6 +292,7 @@ impl TreeView {
 }
 
 impl View for TreeView {
+    type W = TreeViewWidget;
     type ChildData = ();
 
     fn label(&self) -> Option<&str> {
@@ -304,21 +303,29 @@ impl View for TreeView {
         self.key
     }
 
-    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        let flat_rows = flatten_visible_nodes(&self.roots, &self.expanded);
-        TreeViewWidget {
-            roots: self.roots.clone(),
-            expanded: self.expanded.clone(),
-            flat_rows,
-            selected: self.selected,
-            show_guides: self.show_guides,
-            style: self.style.clone(),
-            on_toggle: self.on_toggle.clone(),
-            on_select: self.on_select.clone(),
-            hovered_row: None,
-            last_body_click: None,
-            focus_presence: Presence::None,
-            focus_reason: None,
+    fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        if let Some(mut widget) = widget {
+            let dirty = widget.update(self);
+            (widget, dirty)
+        } else {
+            let flat_rows = flatten_visible_nodes(&self.roots, &self.expanded);
+            (
+                Box::new(TreeViewWidget {
+                    roots: self.roots.clone(),
+                    expanded: self.expanded.clone(),
+                    flat_rows,
+                    selected: self.selected,
+                    show_guides: self.show_guides,
+                    style: self.style.clone(),
+                    on_toggle: self.on_toggle.clone(),
+                    on_select: self.on_select.clone(),
+                    hovered_row: None,
+                    last_body_click: None,
+                    focus_presence: Presence::None,
+                    focus_reason: None,
+                }),
+                Dirty::empty(),
+            )
         }
     }
 }
@@ -378,7 +385,7 @@ enum TreeRowHit {
     Body(usize),
 }
 
-struct TreeViewWidget {
+pub struct TreeViewWidget {
     roots: Vec<TreeNode>,
     expanded: BTreeSet<u64>,
     flat_rows: Vec<FlatRow>,
@@ -783,10 +790,8 @@ impl TreeViewWidget {
     }
 }
 
-impl Widget for TreeViewWidget {
-    type V = TreeView;
-
-    fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
+impl TreeViewWidget {
+    fn update(&mut self, view: &TreeView) -> Dirty {
         self.on_toggle = view.on_toggle.clone();
         self.on_select = view.on_select.clone();
 
@@ -833,6 +838,10 @@ impl Widget for TreeViewWidget {
         }
         dirty
     }
+}
+
+impl Widget for TreeViewWidget {
+    type V = TreeView;
 
     fn hit_policy(&self) -> HitPolicy {
         HitPolicy::OPAQUE
@@ -1175,68 +1184,7 @@ fn build_chevron_paint(
     };
     let half_w = (size * 0.08).clamp(0.75, 2.0);
 
-    let d1 = [p1[0] - p0[0], p1[1] - p0[1]];
-    let len1 = d1[0].hypot(d1[1]);
-    let d2 = [p2[0] - p1[0], p2[1] - p1[1]];
-    let len2 = d2[0].hypot(d2[1]);
-    if len1 <= 1e-4 || len2 <= 1e-4 {
-        return None;
-    }
-
-    let t1 = [d1[0] / len1, d1[1] / len1];
-    let t2 = [d2[0] / len2, d2[1] / len2];
-    // Left-of-travel normals in Y-down screen space.
-    let n1 = [t1[1], -t1[0]];
-    let n2 = [t2[1], -t2[0]];
-
-    let bis = [n1[0] + n2[0], n1[1] + n2[1]];
-    let bis_len = bis[0].hypot(bis[1]);
-    if bis_len <= 1e-4 {
-        return None;
-    }
-    let bis_unit = [bis[0] / bis_len, bis[1] / bis_len];
-    let cos_half = bis_unit[0] * n1[0] + bis_unit[1] * n1[1];
-    if cos_half.abs() <= 1e-4 {
-        return None;
-    }
-    let miter = half_w / cos_half;
-
-    let pts = [
-        [p0[0] + n1[0] * half_w, p0[1] + n1[1] * half_w],
-        [p0[0] - n1[0] * half_w, p0[1] - n1[1] * half_w],
-        [p1[0] + bis_unit[0] * miter, p1[1] + bis_unit[1] * miter],
-        [p1[0] - bis_unit[0] * miter, p1[1] - bis_unit[1] * miter],
-        [p2[0] + n2[0] * half_w, p2[1] + n2[1] * half_w],
-        [p2[0] - n2[0] * half_w, p2[1] - n2[1] * half_w],
-    ];
-
-    let vertices: Vec<Vertex> = pts
-        .into_iter()
-        .map(|[x, y]| Vertex {
-            position: [x, y, 0.0],
-            uv: [0.5, 0.5],
-        })
-        .collect();
-    // Strictly clockwise in Y-down, sharing the miter diagonal (2, 3) with zero overlap.
-    let indices = vec![0, 2, 3, 0, 3, 1, 2, 4, 5, 2, 5, 3];
-    let mesh = mesh_from_triangles(
-        vertices,
-        indices,
-        Some([
-            [origin[0], origin[1], 0.0],
-            [origin[0] + size, origin[1] + size, 0.0],
-        ]),
-        true,
-    )?;
-
-    Some(Paint {
-        mesh,
-        texture: solid_texture(color, ctx),
-        transform: Matrix4::identity(),
-        opacity: 1.0,
-        mask: None,
-        reads_backdrop: false,
-    })
+    build_mitered_polyline_paint([p0, p1, p2], half_w, origin, size, color, ctx)
 }
 
 #[cfg(test)]
@@ -1247,7 +1195,6 @@ mod tests {
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
     use matcha_better_tree::metrics::Position;
-    use matcha_better_tree::tree::reconcile::DeclContext;
     use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
     use matcha_window::event::device_event::{
         Code, DeviceEventData, DeviceEventState, ElementState, Key, KeyInput, KeyboardState,
@@ -1545,25 +1492,33 @@ mod tests {
             _marker: std::marker::PhantomData<fn() -> V>,
         }
         impl<V: View> View for MeasureProbe<V> {
+            type W = MeasureProbeWidget<V>;
             type ChildData = ();
-            fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-                MeasureProbeWidget {
-                    constraints: self.constraints,
-                    out: Arc::clone(&self.out),
-                    _marker: std::marker::PhantomData,
-                }
+            fn apply(
+                &self,
+                widget: Option<Box<Self::W>>,
+                ctx: TreeContext<'_>,
+            ) -> (Box<Self::W>, Dirty) {
+                let (widget, dirty) = if let Some(mut widget) = widget {
+                    widget.constraints = self.constraints;
+                    (widget, Dirty::LAYOUT)
+                } else {
+                    (
+                        Box::new(MeasureProbeWidget {
+                            constraints: self.constraints,
+                            out: Arc::clone(&self.out),
+                            _marker: std::marker::PhantomData,
+                        }),
+                        Dirty::empty(),
+                    )
+                };
+                ctx.children(|children| children.child(&self.child));
+                (widget, dirty)
             }
         }
         impl<V: View> Widget for MeasureProbeWidget<V> {
             type V = MeasureProbe<V>;
 
-            fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-                children.child(&view.child);
-            }
-            fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-                self.constraints = view.constraints;
-                Dirty::LAYOUT
-            }
             fn measure(
                 &self,
                 constraints: Constraints,

@@ -22,7 +22,7 @@ pub(crate) struct ReadDeps {
     env: EnvMask,
     // The ANCHOR bit distinguishes reading None from never reading the anchor.
     anchor: Option<Box<PositionBits>>,
-    inherited: Option<Box<[TypeId]>>,
+    inherited: Box<[TypeId]>,
 }
 
 impl ReadDeps {
@@ -35,11 +35,11 @@ impl ReadDeps {
     }
 
     pub fn contains_inherited(&self, ty: TypeId) -> bool {
-        self.inherited.as_deref().is_some_and(|tys| tys.contains(&ty))
+        self.inherited.contains(&ty)
     }
 
     pub fn inherited_types(&self) -> &[TypeId] {
-        self.inherited.as_deref().unwrap_or(&[])
+        &self.inherited
     }
 }
 
@@ -90,19 +90,14 @@ impl ReadRecorder {
     }
 
     pub fn into_deps(mut self, anchor: Option<PositionBits>) -> ReadDeps {
-        let inherited = if self.inherited.is_empty() {
-            None
-        } else {
-            self.inherited.sort_unstable();
-            self.inherited.dedup();
-            Some(self.inherited.into_vec().into_boxed_slice())
-        };
+        // record_inherited already ensures uniqueness. Keep equality independent of read order.
+        self.inherited.sort_unstable();
         ReadDeps {
             env: self.env,
             anchor: anchor
                 .filter(|_| self.env.contains(EnvMask::ANCHOR))
                 .map(Box::new),
-            inherited,
+            inherited: self.inherited.into_boxed_slice(),
         }
     }
 }

@@ -3,17 +3,14 @@
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::Bounds;
 use matcha_better_tree::widget::{Draw, Mask, Paint};
-use nalgebra::Matrix4;
-use render_interface::Vertex;
 
 use crate::metrics::sanitize_non_negative;
-use crate::model::resources::{mesh_from_triangles, solid_texture};
 use crate::model::{
     Color, FontFamily, LineHeight, ShapeStyle, TextAlign, TextEngine, TextStyle, TextVisual,
     TextWrap, Visual,
 };
 
-use super::super::style::paint_visual_at;
+use super::super::style::{build_mitered_polyline_paint, paint_visual_at};
 
 #[must_use]
 pub fn select_text_style(font_size: f32, color: Color) -> TextStyle {
@@ -130,7 +127,7 @@ pub fn build_trigger_chevron_paint(
         )
     };
     let half_w = (box_size * 0.075).clamp(0.75, 1.5);
-    build_mitered_polyline_paint(p0, p1, p2, half_w, origin, box_size, color, ctx)
+    build_mitered_polyline_paint([p0, p1, p2], half_w, origin, box_size, color, ctx)
 }
 
 /// Tessellates a crisp, non-overlapping 2-segment mitered checkmark glyph inside a
@@ -148,79 +145,5 @@ pub fn build_checkmark_paint(
     let p1 = [origin[0] + box_size * 0.40, origin[1] + box_size * 0.74];
     let p2 = [origin[0] + box_size * 0.82, origin[1] + box_size * 0.28];
     let half_w = (box_size * 0.075).clamp(0.8, 2.0);
-    build_mitered_polyline_paint(p0, p1, p2, half_w, origin, box_size, color, ctx)
-}
-
-/// Shared 2-segment mitered stroke tessellator with strictly clockwise winding in Y-down space.
-#[allow(clippy::too_many_arguments)]
-fn build_mitered_polyline_paint(
-    p0: [f32; 2],
-    p1: [f32; 2],
-    p2: [f32; 2],
-    half_w: f32,
-    origin: [f32; 2],
-    box_size: f32,
-    color: Color,
-    ctx: &mut Context<'_>,
-) -> Option<Paint> {
-    let d1 = [p1[0] - p0[0], p1[1] - p0[1]];
-    let len1 = d1[0].hypot(d1[1]);
-    let d2 = [p2[0] - p1[0], p2[1] - p1[1]];
-    let len2 = d2[0].hypot(d2[1]);
-    if len1 <= 1e-4 || len2 <= 1e-4 {
-        return None;
-    }
-
-    let t1 = [d1[0] / len1, d1[1] / len1];
-    let t2 = [d2[0] / len2, d2[1] / len2];
-    let n1 = [t1[1], -t1[0]];
-    let n2 = [t2[1], -t2[0]];
-
-    let bis = [n1[0] + n2[0], n1[1] + n2[1]];
-    let bis_len = bis[0].hypot(bis[1]);
-    if bis_len <= 1e-4 {
-        return None;
-    }
-    let bis_unit = [bis[0] / bis_len, bis[1] / bis_len];
-    let cos_half = bis_unit[0] * n1[0] + bis_unit[1] * n1[1];
-    if cos_half.abs() <= 1e-4 {
-        return None;
-    }
-    let miter = half_w / cos_half;
-
-    let pts = [
-        [p0[0] + n1[0] * half_w, p0[1] + n1[1] * half_w],
-        [p0[0] - n1[0] * half_w, p0[1] - n1[1] * half_w],
-        [p1[0] + bis_unit[0] * miter, p1[1] + bis_unit[1] * miter],
-        [p1[0] - bis_unit[0] * miter, p1[1] - bis_unit[1] * miter],
-        [p2[0] + n2[0] * half_w, p2[1] + n2[1] * half_w],
-        [p2[0] - n2[0] * half_w, p2[1] - n2[1] * half_w],
-    ];
-
-    let vertices: Vec<Vertex> = pts
-        .into_iter()
-        .map(|[x, y]| Vertex {
-            position: [x, y, 0.0],
-            uv: [0.5, 0.5],
-        })
-        .collect();
-    let indices = vec![0, 2, 3, 0, 3, 1, 2, 4, 5, 2, 5, 3];
-    let mesh = mesh_from_triangles(
-        vertices,
-        indices,
-        Some([
-            [origin[0], origin[1], 0.0],
-            [origin[0] + box_size, origin[1] + box_size, 0.0],
-        ]),
-        true,
-    )?;
-
-    Some(Paint {
-        mesh,
-        texture: solid_texture(color, ctx),
-        transform: Matrix4::identity(),
-        opacity: 1.0,
-        mask: None,
-        reads_backdrop: false,
-    })
+    build_mitered_polyline_paint([p0, p1, p2], half_w, origin, box_size, color, ctx)
 }

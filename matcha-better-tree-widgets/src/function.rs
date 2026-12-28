@@ -39,6 +39,7 @@ pub use focus_region::FocusRegion;
 pub use focus_target::FocusTarget;
 pub use hover::{HoverArea, HoverState};
 pub use key::{KeyArea, KeyState};
+pub(crate) use scroll::extract_scroll_delta;
 pub use scroll::{ScrollAxis, ScrollMetrics, ScrollOffset, ScrollState, ScrollView};
 pub use text_input::{TextInput, TextSelection, TextState};
 

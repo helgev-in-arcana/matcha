@@ -1,7 +1,7 @@
 use std::future::Future;
 
 #[cfg(not(web))]
-pub(super) struct Runtime(Option<tokio::runtime::Runtime>);
+pub(crate) struct Runtime(Option<tokio::runtime::Runtime>);
 
 #[cfg(not(web))]
 impl Runtime {
@@ -31,7 +31,7 @@ impl Drop for Runtime {
 }
 
 #[cfg(web)]
-pub(super) struct Runtime;
+pub(crate) struct Runtime;
 
 #[cfg(web)]
 impl Runtime {

@@ -3,23 +3,20 @@
 //! `Tooltip` wraps any trigger [`View`] and presents a non-modal text pill in
 //! [`Layer::Overlay`](matcha_better_tree::layer::Layer::Overlay) anchored to the trigger
 //! via [`Anchored`]. Hover visibility is managed internally without requiring caller state
-//! and with zero idle polling (`NextPoll::Wait` whenever idle or already shown). Its
-//! retained `Widget` types stay private behind [`View::build`].
+//! and with zero idle polling (`NextPoll::Wait` whenever idle or already shown).
 
 use std::fmt;
 use std::marker::PhantomData;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use matcha_better_tree::context::{BuildContext, Context};
+use matcha_better_tree::context::Context;
 use matcha_better_tree::layer::Overlay;
-use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
-use matcha_better_tree::tree::reconcile::DeclContext;
+use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
     Children, Dirty, Draw, FocusPolicy, HitPolicy, LayoutEffect, MeasureChildren, NextPoll,
-    PollEffect, PollInfo, Presence, View, Widget, WidgetEvent, WidgetPhase,
+    PollEffect, Presence, TreeContext, View, Widget, WidgetEvent, WidgetPhase,
 };
-use nalgebra::Matrix4;
 
 use crate::layout::{AnchorPlacement, Anchored};
 use crate::metrics::{sanitize_bounds, sanitize_limit, sanitize_measured, sanitize_non_negative};
@@ -91,7 +88,6 @@ struct TooltipShared {
     hovered: bool,
     /// Encodes `Option<Instant>` via `NextPoll::WaitUntil(t)` / `NextPoll::Wait`.
     hover_since: NextPoll,
-    shown: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -236,6 +232,7 @@ const fn apply_tooltip_palette(base: TooltipStyle, palette: &ControlPalette) -> 
 }
 
 impl<T: View> View for Tooltip<T> {
+    type W = TooltipWidget<T>;
     type ChildData = ();
 
     fn label(&self) -> Option<&str> {
@@ -246,17 +243,41 @@ impl<T: View> View for Tooltip<T> {
         self.key
     }
 
-    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        TooltipWidget::<T> {
-            disabled: self.props.disabled,
-            hover_presence: Presence::None,
-            shared: Arc::new(Mutex::new(TooltipShared::default())),
-            _marker: PhantomData,
-        }
+    fn apply(
+        &self,
+        widget: Option<Box<Self::W>>,
+        mut ctx: TreeContext<'_>,
+    ) -> (Box<Self::W>, Dirty) {
+        let (widget, dirty) = if let Some(mut widget) = widget {
+            let mut dirty = Dirty::empty();
+            if widget.disabled != self.props.disabled {
+                widget.disabled = self.props.disabled;
+                if widget.sync_hover_state(&mut ctx.context()) {
+                    dirty = Dirty::RENDER;
+                }
+            }
+            (widget, dirty)
+        } else {
+            (
+                Box::new(TooltipWidget::<T> {
+                    disabled: self.props.disabled,
+                    hover_presence: Presence::None,
+                    shared: Arc::new(Mutex::new(TooltipShared::default())),
+                    _marker: PhantomData,
+                }),
+                Dirty::empty(),
+            )
+        };
+        let overlay = build_tooltip_overlay::<T>(&self.props, Arc::clone(&widget.shared));
+        ctx.children(|children| {
+            children.child(&self.trigger);
+            children.child(&overlay);
+        });
+        (widget, dirty)
     }
 }
 
-struct TooltipWidget<T: View> {
+pub struct TooltipWidget<T: View> {
     disabled: bool,
     hover_presence: Presence,
     shared: Arc<Mutex<TooltipShared>>,
@@ -275,7 +296,6 @@ impl<T: View> TooltipWidget<T> {
             shared.hover_since = NextPoll::WaitUntil(ctx.frame_time());
         } else {
             shared.hover_since = NextPoll::Wait;
-            shared.shown = false;
         }
         true
     }
@@ -283,25 +303,6 @@ impl<T: View> TooltipWidget<T> {
 
 impl<T: View> Widget for TooltipWidget<T> {
     type V = Tooltip<T>;
-
-    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-        children.child(&view.trigger);
-        children.child_owned(build_tooltip_overlay::<T>(
-            &view.props,
-            Arc::clone(&self.shared),
-        ));
-    }
-
-    fn update(&mut self, view: &Self::V, ctx: &mut Context<'_>) -> Dirty {
-        // Keep `self.shared` from initial `build()` so hover/shown state survives rebuilds.
-        if self.disabled != view.props.disabled {
-            self.disabled = view.props.disabled;
-            if self.sync_hover_state(ctx) {
-                return Dirty::RENDER;
-            }
-        }
-        Dirty::empty()
-    }
 
     fn hit_policy(&self) -> HitPolicy {
         // Children are hit-tested first, while non-opaque triggers (e.g. `Text`) still receive hover.
@@ -338,24 +339,10 @@ impl<T: View> Widget for TooltipWidget<T> {
     fn layout(
         &mut self,
         bounds: Bounds,
-        mut children: Children<'_, ()>,
+        children: Children<'_, ()>,
         ctx: &mut Context<'_>,
     ) -> LayoutEffect {
-        let safe_bounds = sanitize_bounds(bounds);
-        children.for_each(|_, mut child| {
-            child.layout(
-                Position {
-                    bounds: safe_bounds,
-                    affine: Matrix4::identity(),
-                },
-                ctx,
-            );
-        });
-        LayoutEffect::Unchanged
-    }
-
-    fn render(&self, _bounds: Bounds, _ctx: &mut Context<'_>) -> Draw {
-        Draw::default()
+        children.layout_passthrough(sanitize_bounds(bounds), ctx)
     }
 }
 
@@ -372,19 +359,52 @@ struct TooltipBubble<T: View> {
 }
 
 impl<T: View> View for TooltipBubble<T> {
+    type W = TooltipBubbleWidget<T>;
     type ChildData = ();
 
-    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        TooltipBubbleWidget::<T> {
-            text: Arc::clone(&self.text),
-            style: self.style,
-            explicit_palette: self.explicit_palette,
-            delay: self.delay,
-            disabled: self.disabled,
-            shown: false,
-            font_version: None,
-            shared: Arc::clone(&self.shared),
-            _marker: PhantomData,
+    fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        if let Some(mut widget) = widget {
+            let text_changed = widget.text.as_ref() != self.text.as_ref();
+            let style_changed =
+                widget.style != self.style || widget.explicit_palette != self.explicit_palette;
+            let disabled_changed = widget.disabled != self.disabled;
+
+            widget.text = Arc::clone(&self.text);
+            widget.style = self.style;
+            widget.explicit_palette = self.explicit_palette;
+            widget.delay = self.delay;
+            widget.disabled = self.disabled;
+
+            let mut dirty = Dirty::empty();
+            if (disabled_changed && widget.disabled) || widget.text.is_empty() {
+                let mut shared = widget.shared.lock().unwrap_or_else(PoisonError::into_inner);
+                if widget.disabled {
+                    shared.hovered = false;
+                    shared.hover_since = NextPoll::Wait;
+                }
+                if widget.shown {
+                    widget.shown = false;
+                    dirty |= Dirty::LAYOUT | Dirty::RENDER;
+                }
+            } else if widget.shown && (text_changed || style_changed) {
+                dirty |= Dirty::LAYOUT | Dirty::RENDER;
+            }
+            (widget, dirty)
+        } else {
+            (
+                Box::new(TooltipBubbleWidget::<T> {
+                    text: Arc::clone(&self.text),
+                    style: self.style,
+                    explicit_palette: self.explicit_palette,
+                    delay: self.delay,
+                    disabled: self.disabled,
+                    shown: false,
+                    font_version: None,
+                    shared: Arc::clone(&self.shared),
+                    _marker: PhantomData,
+                }),
+                Dirty::empty(),
+            )
         }
     }
 }
@@ -417,37 +437,6 @@ impl<T: View> TooltipBubbleWidget<T> {
 impl<T: View> Widget for TooltipBubbleWidget<T> {
     type V = TooltipBubble<T>;
 
-    fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-        // Keep `self.shared` from initial `build()` so hover/shown state survives rebuilds.
-        let text_changed = self.text.as_ref() != view.text.as_ref();
-        let style_changed =
-            self.style != view.style || self.explicit_palette != view.explicit_palette;
-        let disabled_changed = self.disabled != view.disabled;
-
-        self.text = Arc::clone(&view.text);
-        self.style = view.style;
-        self.explicit_palette = view.explicit_palette;
-        self.delay = view.delay;
-        self.disabled = view.disabled;
-
-        let mut dirty = Dirty::empty();
-        if (disabled_changed && self.disabled) || self.text.is_empty() {
-            let mut shared = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
-            shared.shown = false;
-            if self.disabled {
-                shared.hovered = false;
-                shared.hover_since = NextPoll::Wait;
-            }
-            if self.shown {
-                self.shown = false;
-                dirty |= Dirty::LAYOUT | Dirty::RENDER;
-            }
-        } else if self.shown && (text_changed || style_changed) {
-            dirty |= Dirty::LAYOUT | Dirty::RENDER;
-        }
-        dirty
-    }
-
     fn hit_policy(&self) -> HitPolicy {
         HitPolicy::PASSTHROUGH
     }
@@ -456,16 +445,13 @@ impl<T: View> Widget for TooltipBubbleWidget<T> {
         FocusPolicy::None
     }
 
-    fn poll(&mut self, info: PollInfo, ctx: &mut Context<'_>) -> PollEffect {
-        let mut dirty = Dirty::empty();
-        let next_poll;
-
-        {
+    fn poll(&mut self, phase: WidgetPhase, mut pass: TreeContext<'_>) -> PollEffect {
+        let ctx = &mut pass.context();
+        let (shown, next_poll) = {
             let mut shared = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
             if self.disabled || !shared.hovered || self.text.is_empty() {
                 shared.hover_since = NextPoll::Wait;
-                shared.shown = false;
-                next_poll = NextPoll::Wait;
+                (false, NextPoll::Wait)
             } else {
                 let now = ctx.frame_time();
                 let start = match shared.hover_since {
@@ -477,20 +463,19 @@ impl<T: View> Widget for TooltipBubbleWidget<T> {
                 };
                 let elapsed = now.saturating_duration_since(start);
                 if elapsed >= self.delay {
-                    shared.shown = true;
-                    next_poll = NextPoll::Wait;
+                    (true, NextPoll::Wait)
                 } else {
-                    shared.shown = false;
                     let remaining = self.delay.saturating_sub(elapsed);
                     let deadline = now.checked_add(remaining).unwrap_or(now);
-                    next_poll = NextPoll::WaitUntil(deadline);
+                    (false, NextPoll::WaitUntil(deadline))
                 }
             }
+        };
 
-            if self.shown != shared.shown {
-                self.shown = shared.shown;
-                dirty |= Dirty::LAYOUT | Dirty::RENDER;
-            }
+        let mut dirty = Dirty::empty();
+        if self.shown != shown {
+            self.shown = shown;
+            dirty |= Dirty::LAYOUT | Dirty::RENDER;
         }
 
         if self.shown
@@ -502,7 +487,7 @@ impl<T: View> Widget for TooltipBubbleWidget<T> {
             }
         }
 
-        merge_poll_effect(info, dirty, next_poll)
+        phase.effect(dirty, next_poll)
     }
 
     fn measure(
@@ -594,15 +579,6 @@ fn tooltip_text_style(style: &TooltipStyle) -> TextStyle {
         .font_weight(FontWeight::MEDIUM)
         .color(style.text_color)
         .line_height(LineHeight::font_size_relative(1.3))
-}
-
-#[inline]
-fn merge_poll_effect(info: PollInfo, dirty: Dirty, next_poll: NextPoll) -> PollEffect {
-    match info.phase {
-        WidgetPhase::PendingEnter => PollEffect::Enter { dirty, next_poll },
-        WidgetPhase::Active => PollEffect::Keep { dirty, next_poll },
-        WidgetPhase::Exiting => PollEffect::FinishExit,
-    }
 }
 
 #[cfg(test)]

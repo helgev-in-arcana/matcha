@@ -71,25 +71,30 @@ impl WidgetPhase {
 
     /// Enter or finish exiting on this poll; while active, request no work.
     pub fn default_effect(self) -> PollEffect {
+        self.effect(Dirty::empty(), NextPoll::Wait)
+    }
+
+    /// Report work while following the default entry and exit behavior.
+    /// Exiting widgets finish immediately, discarding both requests. Return
+    /// [`PollEffect::Keep`] explicitly to continue an exit animation.
+    pub fn effect(self, dirty: Dirty, next_poll: NextPoll) -> PollEffect {
         match self {
-            Self::PendingEnter => PollEffect::Enter {
-                dirty: Dirty::empty(),
-                next_poll: NextPoll::Wait,
-            },
-            Self::Active => PollEffect::default(),
+            Self::PendingEnter => PollEffect::Enter { dirty, next_poll },
+            Self::Active => PollEffect::Keep { dirty, next_poll },
             Self::Exiting => PollEffect::FinishExit,
         }
     }
 }
 
-/// Tree state observed after polling this widget's children.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PollInfo {
-    pub phase: WidgetPhase,
-    /// A direct child joined, left, or changed position in the active child list since
-    /// mounting or the previous poll. Multiple changes are reported once. Descendant
-    /// cache changes and updates to a child's properties alone do not set this flag.
-    pub active_children_changed: bool,
+/// Application lifecycle transition delivered to [`super::Widget::lifecycle`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AppLifecycle {
+    /// The application resumed (before the host creates or reattaches surfaces).
+    Resumed,
+    /// The application was suspended.
+    Suspended,
+    /// The application is exiting, delivered before the widget tree is cleared.
+    Exiting,
 }
 
 /// This widget's requested action. Only the cache and timing requests are aggregated;
@@ -98,16 +103,10 @@ pub struct PollInfo {
 #[must_use]
 pub enum PollEffect {
     /// Keep the current phase. In particular, `NextPoll::Wait` does not remove a widget.
-    Keep {
-        dirty: Dirty,
-        next_poll: NextPoll,
-    },
+    Keep { dirty: Dirty, next_poll: NextPoll },
     /// Join the active children. The tree handles relayout. In any other phase
     /// this behaves like `Keep` with the same work.
-    Enter {
-        dirty: Dirty,
-        next_poll: NextPoll,
-    },
+    Enter { dirty: Dirty, next_poll: NextPoll },
     /// Release this subtree, including its wake requests. In any phase other than
     /// `Exiting`, this has no effect.
     FinishExit,
@@ -120,4 +119,22 @@ impl Default for PollEffect {
             next_poll: NextPoll::Wait,
         }
     }
+}
+
+#[test]
+fn phase_effect_preserves_work_until_exit() {
+    let dirty = Dirty::LAYOUT | Dirty::RENDER;
+    let next_poll = NextPoll::WaitUntil(Instant::now());
+    assert_eq!(
+        WidgetPhase::PendingEnter.effect(dirty, next_poll),
+        PollEffect::Enter { dirty, next_poll }
+    );
+    assert_eq!(
+        WidgetPhase::Active.effect(dirty, next_poll),
+        PollEffect::Keep { dirty, next_poll }
+    );
+    assert_eq!(
+        WidgetPhase::Exiting.effect(dirty, next_poll),
+        PollEffect::FinishExit
+    );
 }

@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::Bounds;
-use matcha_better_tree::widget::{Dirty, MouseRay, NextPoll, PollEffect, UiId};
+use matcha_better_tree::widget::{MouseRay, UiId};
 use matcha_window::event::device_event::{Key, KeyInput, NamedKey};
 
 use crate::model::resources::has_positive_xy;
@@ -210,21 +210,6 @@ pub fn is_space_key(key: &Key) -> bool {
 #[must_use]
 pub fn is_confirm_key(key: &Key) -> bool {
     matches!(key, Key::Named(NamedKey::Enter)) || is_space_key(key)
-}
-
-#[inline]
-pub fn combine_poll_dirty(effect: PollEffect, extra_dirty: Dirty) -> PollEffect {
-    match effect {
-        PollEffect::Keep { dirty, .. } => PollEffect::Keep {
-            dirty: dirty | extra_dirty,
-            next_poll: NextPoll::Wait,
-        },
-        PollEffect::Enter { dirty, .. } => PollEffect::Enter {
-            dirty: dirty | extra_dirty,
-            next_poll: NextPoll::Wait,
-        },
-        PollEffect::FinishExit => PollEffect::FinishExit,
-    }
 }
 
 #[inline]
