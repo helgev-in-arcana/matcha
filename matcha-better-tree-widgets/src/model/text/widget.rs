@@ -3,15 +3,15 @@
 //! Keeping text presentation orthogonal to clipping (`Clip` / `Surface::clip`) and keeping
 //! [`Text`]'s `Measured` output strictly independent of `ellipsis` lets text compose cleanly
 //! with `layout` containers without special-casing. Retained shaping and line-breaking caches
-//! stay private inside `TextWidget` behind [`View::build`].
+//! stay private inside `TextWidget`.
 
 use std::sync::{Arc, Mutex};
 
-use matcha_better_tree::context::{BuildContext, Context};
+use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
-    Children, Dirty, Draw, HitPolicy, LayoutEffect, MeasureChildren, MouseRay, NextPoll, PollEffect,
-    PollInfo, View, Widget,
+    Children, Dirty, Draw, HitPolicy, LayoutEffect, MeasureChildren, MouseRay, NextPoll,
+    PollEffect, TreeContext, View, Widget, WidgetPhase,
 };
 
 use crate::metrics::{
@@ -450,6 +450,7 @@ impl Text {
 }
 
 impl View for Text {
+    type W = TextWidget;
     type ChildData = ();
 
     fn label(&self) -> Option<&str> {
@@ -460,14 +461,26 @@ impl View for Text {
         self.key
     }
 
-    fn build(&self, ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        let initial_version = ctx
-            .context()
-            .resource::<TextEngine>()
-            .map(|engine| engine.version());
-        TextWidget {
-            visual: self.visual.clone(),
-            cache: Mutex::new(TextLayoutCache::with_version(initial_version)),
+    fn apply(
+        &self,
+        widget: Option<Box<Self::W>>,
+        mut ctx: TreeContext<'_>,
+    ) -> (Box<Self::W>, Dirty) {
+        if let Some(mut widget) = widget {
+            let dirty = widget.update(self, &mut ctx.context());
+            (widget, dirty)
+        } else {
+            let initial_version = ctx
+                .context()
+                .resource::<TextEngine>()
+                .map(|engine| engine.version());
+            (
+                Box::new(TextWidget {
+                    visual: self.visual.clone(),
+                    cache: Mutex::new(TextLayoutCache::with_version(initial_version)),
+                }),
+                Dirty::empty(),
+            )
         }
     }
 }
@@ -541,8 +554,9 @@ impl TextLayoutCache {
         if self.notified_version.is_none() {
             self.notified_version = Some(current);
         }
-        self.shaped
-            .get_or_insert_with(|| engine.shape_content(&visual.content, &visual.style, visual.wrap))
+        self.shaped.get_or_insert_with(|| {
+            engine.shape_content(&visual.content, &visual.style, visual.wrap)
+        })
     }
 
     /// Ensures `laid_out` matches `bounds` and `engine.version()`.
@@ -601,7 +615,7 @@ impl TextLayoutCache {
     }
 }
 
-struct TextWidget {
+pub struct TextWidget {
     visual: TextVisual,
     cache: Mutex<TextLayoutCache>,
 }
@@ -626,10 +640,8 @@ impl TextWidget {
     }
 }
 
-impl Widget for TextWidget {
-    type V = Text;
-
-    fn update(&mut self, view: &Self::V, ctx: &mut Context<'_>) -> Dirty {
+impl TextWidget {
+    fn update(&mut self, view: &Text, ctx: &mut Context<'_>) -> Dirty {
         let font_changed = self.check_font_generation(ctx);
         if self.visual == view.visual {
             return if font_changed {
@@ -657,12 +669,16 @@ impl Widget for TextWidget {
             Dirty::LAYOUT | Dirty::RENDER
         }
     }
+}
 
-    fn poll(&mut self, info: PollInfo, ctx: &mut Context<'_>) -> PollEffect {
-        if self.check_font_generation(ctx) {
-            info.phase.effect(Dirty::LAYOUT | Dirty::RENDER, NextPoll::Wait)
+impl Widget for TextWidget {
+    type V = Text;
+
+    fn poll(&mut self, phase: WidgetPhase, mut pass: TreeContext<'_>) -> PollEffect {
+        if self.check_font_generation(&pass.context()) {
+            phase.effect(Dirty::LAYOUT | Dirty::RENDER, NextPoll::Wait)
         } else {
-            info.phase.default_effect()
+            phase.default_effect()
         }
     }
 
@@ -838,7 +854,6 @@ mod tests {
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
     use matcha_better_tree::metrics::Position;
-    use matcha_better_tree::tree::reconcile::DeclContext;
     use nalgebra::Matrix4;
 
     use super::super::engine::GenericFamily;
@@ -868,14 +883,29 @@ mod tests {
     }
 
     impl<V: View> View for MeasureDriver<V> {
+        type W = MeasureDriverWidget<V>;
         type ChildData = ();
 
-        fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-            MeasureDriverWidget::<V> {
-                constraints: self.constraints,
-                recorded: Arc::clone(&self.recorded),
-                _marker: PhantomData,
-            }
+        fn apply(
+            &self,
+            widget: Option<Box<Self::W>>,
+            ctx: TreeContext<'_>,
+        ) -> (Box<Self::W>, Dirty) {
+            let (widget, dirty) = if let Some(mut widget) = widget {
+                widget.constraints = self.constraints;
+                (widget, Dirty::LAYOUT)
+            } else {
+                (
+                    Box::new(MeasureDriverWidget::<V> {
+                        constraints: self.constraints,
+                        recorded: Arc::clone(&self.recorded),
+                        _marker: PhantomData,
+                    }),
+                    Dirty::empty(),
+                )
+            };
+            ctx.children(|children| children.child(&self.child));
+            (widget, dirty)
         }
     }
 
@@ -887,15 +917,6 @@ mod tests {
 
     impl<V: View> Widget for MeasureDriverWidget<V> {
         type V = MeasureDriver<V>;
-
-        fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-            children.child(&view.child);
-        }
-
-        fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-            self.constraints = view.constraints;
-            Dirty::LAYOUT
-        }
 
         fn measure(
             &self,
@@ -1098,71 +1119,39 @@ mod tests {
 
     #[test]
     fn text_widget_dirty_flags_and_hit_policy_match_contract() {
-        struct UpdateProbe;
-        struct UpdateProbeWidget;
+        crate::test_support::with_tree_context(&mut test_ui(), |mut ctx| {
+            let ctx = &mut ctx.context();
+            let base = Text::new("Hello").font_size(16.0).color(Color::BLACK);
+            let mut widget = TextWidget {
+                visual: base.visual.clone(),
+                cache: Mutex::new(TextLayoutCache::default()),
+            };
+            assert_eq!(widget.hit_policy(), HitPolicy::PASSTHROUGH);
+            assert_eq!(widget.update(&base, ctx), Dirty::empty());
 
-        impl View for UpdateProbe {
-            type ChildData = ();
+            let opacity_only = base.clone().opacity(0.5);
+            assert_eq!(widget.update(&opacity_only, ctx), Dirty::RENDER);
 
-            fn build(&self, ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-                let ctx = ctx.context();
-                let base = Text::new("Hello").font_size(16.0).color(Color::BLACK);
-                let mut widget = TextWidget {
-                    visual: base.visual.clone(),
-                    cache: Mutex::new(TextLayoutCache::default()),
-                };
-                assert_eq!(widget.hit_policy(), HitPolicy::PASSTHROUGH);
-                assert_eq!(widget.update(&base, ctx), Dirty::empty());
+            let color_only = opacity_only.clone().color(Color::rgb(1.0, 0.0, 0.0));
+            assert_eq!(widget.update(&color_only, ctx), Dirty::RENDER);
 
-                let opacity_only = base.clone().opacity(0.5);
-                assert_eq!(widget.update(&opacity_only, ctx), Dirty::RENDER);
+            let size_changed = color_only.clone().font_size(24.0);
+            assert_eq!(
+                widget.update(&size_changed, ctx),
+                Dirty::LAYOUT | Dirty::RENDER
+            );
 
-                let color_only = opacity_only.clone().color(Color::rgb(1.0, 0.0, 0.0));
-                assert_eq!(widget.update(&color_only, ctx), Dirty::RENDER);
+            let align_changed = size_changed.clone().align(TextAlign::End);
+            assert_eq!(
+                widget.update(&align_changed, ctx),
+                Dirty::LAYOUT | Dirty::RENDER
+            );
 
-                let size_changed = color_only.clone().font_size(24.0);
-                assert_eq!(
-                    widget.update(&size_changed, ctx),
-                    Dirty::LAYOUT | Dirty::RENDER
-                );
-
-                let align_changed = size_changed.clone().align(TextAlign::End);
-                assert_eq!(
-                    widget.update(&align_changed, ctx),
-                    Dirty::LAYOUT | Dirty::RENDER
-                );
-
-                let ellipsis_changed = align_changed.clone().ellipsis(true);
-                assert_eq!(
-                    widget.update(&ellipsis_changed, ctx),
-                    Dirty::LAYOUT | Dirty::RENDER
-                );
-
-                UpdateProbeWidget
-            }
-        }
-
-        impl Widget for UpdateProbeWidget {
-            type V = UpdateProbe;
-
-            fn update(&mut self, _: &Self::V, _: &mut Context<'_>) -> Dirty {
-                Dirty::empty()
-            }
-
-            fn measure(&self, _: Constraints, _: MeasureChildren<'_, ()>, _: &mut Context<'_>) -> Measured {
-                Measured::default()
-            }
-
-            fn layout(&mut self, _: Bounds, _: Children<'_, ()>, _: &mut Context<'_>) -> LayoutEffect {
-                LayoutEffect::Unchanged
-            }
-
-            fn render(&self, _: Bounds, _: &mut Context<'_>) -> Draw {
-                Draw::default()
-            }
-        }
-
-        let mut ui = test_ui();
-        ui.update(&UpdateProbe, FrameEnv::default());
+            let ellipsis_changed = align_changed.clone().ellipsis(true);
+            assert_eq!(
+                widget.update(&ellipsis_changed, ctx),
+                Dirty::LAYOUT | Dirty::RENDER
+            );
+        });
     }
 }

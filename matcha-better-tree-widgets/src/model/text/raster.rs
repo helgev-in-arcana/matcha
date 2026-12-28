@@ -298,10 +298,9 @@ fn rasterize_glyph(
     let transform = match (nonuniform_x, skew_x) {
         (false, None) => None,
         (true, None) => Some(Transform::scale(aspect_x, 1.0)),
-        (false, Some(angle_deg)) => Some(Transform::skew(
-            Angle::from_degrees(angle_deg),
-            Angle::ZERO,
-        )),
+        (false, Some(angle_deg)) => {
+            Some(Transform::skew(Angle::from_degrees(angle_deg), Angle::ZERO))
+        }
         (true, Some(angle_deg)) => Some(
             Transform::skew(Angle::from_degrees(angle_deg), Angle::ZERO)
                 .then_scale(aspect_x, 1.0),
@@ -336,7 +335,9 @@ fn rasterize_glyph(
                 return CachedGlyph::empty();
             }
             match image.source {
-                Source::ColorOutline(_) => CachedGlyphContent::ColorPremulSrgb(Arc::from(image.data)),
+                Source::ColorOutline(_) => {
+                    CachedGlyphContent::ColorPremulSrgb(Arc::from(image.data))
+                }
                 _ => CachedGlyphContent::ColorStraightSrgb(Arc::from(image.data)),
             }
         }
@@ -414,9 +415,7 @@ fn pack_synthesis(synthesis: Synthesis) -> u32 {
     let skew_q8 = synthesis
         .skew()
         .filter(|deg| deg.is_finite() && *deg != 0.0)
-        .map_or(0i16, |deg| {
-            (deg.clamp(-90.0, 90.0) * 256.0).round() as i16
-        });
+        .map_or(0i16, |deg| (deg.clamp(-90.0, 90.0) * 256.0).round() as i16);
     (u32::from(skew_q8 as u16) << 1) | embolden
 }
 
@@ -1057,11 +1056,7 @@ mod tests {
     use super::*;
     use std::path::Path;
 
-    use matcha_better_tree::StandaloneUi;
-    use matcha_better_tree::context::BuildContext;
-    use matcha_better_tree::env::FrameEnv;
-    use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
-    use matcha_better_tree::widget::{Children, Dirty, Draw, LayoutEffect, MeasureChildren, View, Widget};
+    use crate::test_support::run_with_context;
     use render_interface::TextureExtent;
 
     use super::super::engine::{GenericFamily, TextEngine};
@@ -1082,55 +1077,6 @@ mod tests {
         } else {
             TextEngine::new()
         }
-    }
-
-    fn run_with_context(f: impl FnOnce(&mut Context<'_>) + Send + Sync + 'static) {
-        struct ProbeView<F>(Mutex<Option<F>>);
-        struct ProbeWidget<F>(std::marker::PhantomData<fn() -> F>);
-
-        impl<F: FnOnce(&mut Context<'_>) + Send + Sync + 'static> View for ProbeView<F> {
-            type ChildData = ();
-
-            fn build(&self, ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-                if let Some(callback) = self.0.lock().expect("probe lock").take() {
-                    callback(ctx.context());
-                }
-                ProbeWidget(std::marker::PhantomData)
-            }
-        }
-
-        impl<F: FnOnce(&mut Context<'_>) + Send + Sync + 'static> Widget for ProbeWidget<F> {
-            type V = ProbeView<F>;
-
-            fn update(&mut self, _view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-                Dirty::empty()
-            }
-
-            fn measure(
-                &self,
-                _constraints: Constraints,
-                _children: MeasureChildren<'_, ()>,
-                _ctx: &mut Context<'_>,
-            ) -> Measured {
-                Measured::default()
-            }
-
-            fn layout(
-                &mut self,
-                _bounds: Bounds,
-                _children: Children<'_, ()>,
-                _ctx: &mut Context<'_>,
-            ) -> LayoutEffect {
-                LayoutEffect::Unchanged
-            }
-
-            fn render(&self, _bounds: Bounds, _ctx: &mut Context<'_>) -> Draw {
-                Draw::default()
-            }
-        }
-
-        let mut ui = StandaloneUi::new();
-        ui.update(&ProbeView(Mutex::new(Some(f))), FrameEnv::default());
     }
 
     #[test]

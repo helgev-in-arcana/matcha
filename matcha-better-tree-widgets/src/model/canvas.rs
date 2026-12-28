@@ -9,10 +9,11 @@
 use std::fmt;
 use std::sync::Arc;
 
-use matcha_better_tree::context::{BuildContext, Context};
+use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
-    Children, Dirty, Draw, HitPolicy, LayoutEffect, MeasureChildren, MouseRay, View, Widget,
+    Children, Dirty, Draw, HitPolicy, LayoutEffect, MeasureChildren, MouseRay, TreeContext, View,
+    Widget,
 };
 
 use super::resources::{has_positive_xy, next_visual_id};
@@ -150,6 +151,7 @@ impl Canvas {
 }
 
 impl View for Canvas {
+    type W = CanvasWidget;
     type ChildData = ();
 
     fn label(&self) -> Option<&str> {
@@ -160,28 +162,32 @@ impl View for Canvas {
         self.key
     }
 
-    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        CanvasWidget {
-            visual: self.visual.clone(),
+    fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        if let Some(mut widget) = widget {
+            let dirty = if widget.visual != self.visual {
+                widget.visual = self.visual.clone();
+                Dirty::RENDER
+            } else {
+                Dirty::empty()
+            };
+            (widget, dirty)
+        } else {
+            (
+                Box::new(CanvasWidget {
+                    visual: self.visual.clone(),
+                }),
+                Dirty::empty(),
+            )
         }
     }
 }
 
-struct CanvasWidget {
+pub struct CanvasWidget {
     visual: CanvasVisual,
 }
 
 impl Widget for CanvasWidget {
     type V = Canvas;
-
-    fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-        if self.visual != view.visual {
-            self.visual = view.visual.clone();
-            Dirty::RENDER
-        } else {
-            Dirty::empty()
-        }
-    }
 
     fn hit_policy(&self) -> HitPolicy {
         HitPolicy::PASSTHROUGH
@@ -228,7 +234,6 @@ mod tests {
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
     use matcha_better_tree::metrics::Position;
-    use matcha_better_tree::tree::reconcile::DeclContext;
     use matcha_better_tree::widget::Paint;
     use nalgebra::{Matrix4, Vector3};
     use std::sync::{
@@ -263,12 +268,26 @@ mod tests {
         }
 
         impl View for DirectPaintProbe {
+            type W = DirectPaintProbeWidget;
             type ChildData = ();
 
-            fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-                DirectPaintProbeWidget {
-                    visual: self.visual.clone(),
-                    bounds_list: self.bounds_list.clone(),
+            fn apply(
+                &self,
+                widget: Option<Box<Self::W>>,
+                _: TreeContext<'_>,
+            ) -> (Box<Self::W>, Dirty) {
+                if let Some(mut widget) = widget {
+                    widget.visual = self.visual.clone();
+                    widget.bounds_list = self.bounds_list.clone();
+                    (widget, Dirty::RENDER)
+                } else {
+                    (
+                        Box::new(DirectPaintProbeWidget {
+                            visual: self.visual.clone(),
+                            bounds_list: self.bounds_list.clone(),
+                        }),
+                        Dirty::empty(),
+                    )
                 }
             }
         }
@@ -280,12 +299,6 @@ mod tests {
 
         impl Widget for DirectPaintProbeWidget {
             type V = DirectPaintProbe;
-
-            fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-                self.visual = view.visual.clone();
-                self.bounds_list = view.bounds_list.clone();
-                Dirty::RENDER
-            }
 
             fn measure(
                 &self,
@@ -409,12 +422,21 @@ mod tests {
         }
 
         impl View for ProbeParent {
+            type W = ProbeParentWidget;
             type ChildData = ();
 
-            fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-                ProbeParentWidget {
-                    measured: Arc::clone(&self.measured),
-                }
+            fn apply(
+                &self,
+                widget: Option<Box<Self::W>>,
+                ctx: TreeContext<'_>,
+            ) -> (Box<Self::W>, Dirty) {
+                let widget = widget.unwrap_or_else(|| {
+                    Box::new(ProbeParentWidget {
+                        measured: Arc::clone(&self.measured),
+                    })
+                });
+                ctx.children(|children| children.child(&self.child));
+                (widget, Dirty::empty())
             }
         }
 
@@ -424,14 +446,6 @@ mod tests {
 
         impl Widget for ProbeParentWidget {
             type V = ProbeParent;
-
-            fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-                children.child(&view.child);
-            }
-
-            fn update(&mut self, _: &Self::V, _: &mut Context<'_>) -> Dirty {
-                Dirty::empty()
-            }
 
             fn measure(
                 &self,

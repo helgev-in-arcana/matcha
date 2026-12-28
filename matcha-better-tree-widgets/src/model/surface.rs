@@ -2,16 +2,15 @@
 //!
 //! Keeping visual decoration, clipping, and standalone graphics orthogonal to layout
 //! containers lets any [`View`] compose with any [`Visual`] without baking background,
-//! border, or mask parameters into layout widgets. Retained `Widget` implementations
-//! stay private behind [`View::build`] so callers work purely with declarative views.
+//! border, or mask parameters into layout widgets.
 
 use std::marker::PhantomData;
 
-use matcha_better_tree::context::{BuildContext, Context};
+use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
-use matcha_better_tree::tree::reconcile::DeclContext;
 use matcha_better_tree::widget::{
-    Children, Dirty, Draw, HitPolicy, LayoutEffect, MeasureChildren, MouseRay, View, Widget,
+    Children, Dirty, Draw, HitPolicy, LayoutEffect, MeasureChildren, MouseRay, TreeContext, View,
+    Widget,
 };
 
 use super::resources::empty_clip_mask;
@@ -84,6 +83,7 @@ impl<V: View, M: Visual> Surface<V, M> {
 }
 
 impl<V: View, M: Visual> View for Surface<V, M> {
+    type W = SurfaceWidget<V, M>;
     type ChildData = ();
 
     fn label(&self) -> Option<&str> {
@@ -94,17 +94,37 @@ impl<V: View, M: Visual> View for Surface<V, M> {
         self.key
     }
 
-    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        SurfaceWidget::<V, M> {
-            visual: self.visual.clone(),
-            clip: self.clip,
-            clip_hit_test: self.clip_hit_test,
-            _marker: PhantomData,
-        }
+    fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        let (widget, dirty) = if let Some(mut widget) = widget {
+            let dirty = if widget.visual != self.visual
+                || widget.clip != self.clip
+                || widget.clip_hit_test != self.clip_hit_test
+            {
+                widget.visual = self.visual.clone();
+                widget.clip = self.clip;
+                widget.clip_hit_test = self.clip_hit_test;
+                Dirty::RENDER
+            } else {
+                Dirty::empty()
+            };
+            (widget, dirty)
+        } else {
+            (
+                Box::new(SurfaceWidget::<V, M> {
+                    visual: self.visual.clone(),
+                    clip: self.clip,
+                    clip_hit_test: self.clip_hit_test,
+                    _marker: PhantomData,
+                }),
+                Dirty::empty(),
+            )
+        };
+        ctx.children(|children| children.child(&self.child));
+        (widget, dirty)
     }
 }
 
-struct SurfaceWidget<V: View, M: Visual> {
+pub struct SurfaceWidget<V: View, M: Visual> {
     visual: M,
     clip: bool,
     clip_hit_test: bool,
@@ -113,24 +133,6 @@ struct SurfaceWidget<V: View, M: Visual> {
 
 impl<V: View, M: Visual> Widget for SurfaceWidget<V, M> {
     type V = Surface<V, M>;
-
-    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-        children.child(&view.child);
-    }
-
-    fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-        if self.visual != view.visual
-            || self.clip != view.clip
-            || self.clip_hit_test != view.clip_hit_test
-        {
-            self.visual = view.visual.clone();
-            self.clip = view.clip;
-            self.clip_hit_test = view.clip_hit_test;
-            Dirty::RENDER
-        } else {
-            Dirty::empty()
-        }
-    }
 
     fn hit_policy(&self) -> HitPolicy {
         if self.clip && self.clip_hit_test {
@@ -246,6 +248,7 @@ impl<V: View> Clip<V, ShapeStyle> {
 }
 
 impl<V: View, M: Visual> View for Clip<V, M> {
+    type W = ClipWidget<V, M>;
     type ChildData = ();
 
     fn label(&self) -> Option<&str> {
@@ -256,16 +259,32 @@ impl<V: View, M: Visual> View for Clip<V, M> {
         self.key
     }
 
-    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        ClipWidget::<V, M> {
-            mask: self.mask.clone(),
-            clip_hit_test: self.clip_hit_test,
-            _marker: PhantomData,
-        }
+    fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        let (widget, dirty) = if let Some(mut widget) = widget {
+            let dirty = if widget.mask != self.mask || widget.clip_hit_test != self.clip_hit_test {
+                widget.mask = self.mask.clone();
+                widget.clip_hit_test = self.clip_hit_test;
+                Dirty::RENDER
+            } else {
+                Dirty::empty()
+            };
+            (widget, dirty)
+        } else {
+            (
+                Box::new(ClipWidget::<V, M> {
+                    mask: self.mask.clone(),
+                    clip_hit_test: self.clip_hit_test,
+                    _marker: PhantomData,
+                }),
+                Dirty::empty(),
+            )
+        };
+        ctx.children(|children| children.child(&self.child));
+        (widget, dirty)
     }
 }
 
-struct ClipWidget<V: View, M: Visual> {
+pub struct ClipWidget<V: View, M: Visual> {
     mask: M,
     clip_hit_test: bool,
     _marker: PhantomData<fn() -> V>,
@@ -273,20 +292,6 @@ struct ClipWidget<V: View, M: Visual> {
 
 impl<V: View, M: Visual> Widget for ClipWidget<V, M> {
     type V = Clip<V, M>;
-
-    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-        children.child(&view.child);
-    }
-
-    fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-        if self.mask != view.mask || self.clip_hit_test != view.clip_hit_test {
-            self.mask = view.mask.clone();
-            self.clip_hit_test = view.clip_hit_test;
-            Dirty::RENDER
-        } else {
-            Dirty::empty()
-        }
-    }
 
     fn hit_policy(&self) -> HitPolicy {
         if self.clip_hit_test {
@@ -375,6 +380,7 @@ impl<M: Visual> Graphic<M> {
 }
 
 impl<M: Visual> View for Graphic<M> {
+    type W = GraphicWidget<M>;
     type ChildData = ();
 
     fn label(&self) -> Option<&str> {
@@ -385,28 +391,32 @@ impl<M: Visual> View for Graphic<M> {
         self.key
     }
 
-    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        GraphicWidget {
-            visual: self.visual.clone(),
+    fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        if let Some(mut widget) = widget {
+            let dirty = if widget.visual != self.visual {
+                widget.visual = self.visual.clone();
+                Dirty::RENDER
+            } else {
+                Dirty::empty()
+            };
+            (widget, dirty)
+        } else {
+            (
+                Box::new(GraphicWidget {
+                    visual: self.visual.clone(),
+                }),
+                Dirty::empty(),
+            )
         }
     }
 }
 
-struct GraphicWidget<M: Visual> {
+pub struct GraphicWidget<M: Visual> {
     visual: M,
 }
 
 impl<M: Visual> Widget for GraphicWidget<M> {
     type V = Graphic<M>;
-
-    fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-        if self.visual != view.visual {
-            self.visual = view.visual.clone();
-            Dirty::RENDER
-        } else {
-            Dirty::empty()
-        }
-    }
 
     fn hit_policy(&self) -> HitPolicy {
         HitPolicy::PASSTHROUGH
@@ -481,19 +491,18 @@ impl<V: View + Sized> ModelExt for V {}
 
 #[cfg(test)]
 mod tests {
-    use nalgebra::Matrix4;
-    use matcha_better_tree::metrics::Position;
     use super::*;
     use crate::model::color::Color;
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
+    use matcha_better_tree::metrics::Position;
     use matcha_better_tree::widget::{DeviceEvent, InputEffect, Paint, Propagation};
     use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
     use matcha_window::event::device_event::{
         DeviceEventData, DeviceEventState, ElementState, MouseInput,
     };
+    use nalgebra::Matrix4;
     use render_interface::{MeshDescriptor, MeshSource, TextureDescriptor, TextureSource};
-    use std::rc::Rc;
     use std::sync::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
@@ -516,23 +525,24 @@ mod tests {
     }
 
     impl View for ProbeLeaf {
+        type W = Self;
         type ChildData = ();
 
-        fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-            self.clone()
+        fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+            if let Some(mut widget) = widget {
+                widget.reported = self.reported;
+                widget.opaque_hit = self.opaque_hit;
+                widget.emit_paint = self.emit_paint;
+                widget.state = Arc::clone(&self.state);
+                (widget, Dirty::empty())
+            } else {
+                (Box::new(self.clone()), Dirty::empty())
+            }
         }
     }
 
     impl Widget for ProbeLeaf {
         type V = Self;
-
-        fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-            self.reported = view.reported;
-            self.opaque_hit = view.opaque_hit;
-            self.emit_paint = view.emit_paint;
-            self.state = Arc::clone(&view.state);
-            Dirty::empty()
-        }
 
         fn hit_policy(&self) -> HitPolicy {
             if self.opaque_hit {
@@ -613,14 +623,29 @@ mod tests {
     }
 
     impl<V: View> View for MeasureDriver<V> {
+        type W = MeasureDriverWidget<V>;
         type ChildData = ();
 
-        fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-            MeasureDriverWidget::<V> {
-                constraints: self.constraints,
-                state: Arc::clone(&self.state),
-                _marker: PhantomData,
-            }
+        fn apply(
+            &self,
+            widget: Option<Box<Self::W>>,
+            ctx: TreeContext<'_>,
+        ) -> (Box<Self::W>, Dirty) {
+            let (widget, dirty) = if let Some(mut widget) = widget {
+                widget.constraints = self.constraints;
+                (widget, Dirty::LAYOUT)
+            } else {
+                (
+                    Box::new(MeasureDriverWidget::<V> {
+                        constraints: self.constraints,
+                        state: Arc::clone(&self.state),
+                        _marker: PhantomData,
+                    }),
+                    Dirty::empty(),
+                )
+            };
+            ctx.children(|children| children.child(&self.child));
+            (widget, dirty)
         }
     }
 
@@ -632,15 +657,6 @@ mod tests {
 
     impl<V: View> Widget for MeasureDriverWidget<V> {
         type V = MeasureDriver<V>;
-
-        fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-            children.child(&view.child);
-        }
-
-        fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-            self.constraints = view.constraints;
-            Dirty::LAYOUT
-        }
 
         fn measure(
             &self,
@@ -950,53 +966,15 @@ mod tests {
     }
 
     #[test]
-    fn wrapper_widgets_remain_send_and_sync_even_for_non_send_view() {
-        struct LocalView(#[allow(dead_code)] Rc<()>);
-
-        impl View for LocalView {
-            type ChildData = ();
-
-            fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-                LocalWidget
-            }
-        }
-
-        struct LocalWidget;
-
-        impl Widget for LocalWidget {
-            type V = LocalView;
-
-            fn update(&mut self, _: &Self::V, _: &mut Context<'_>) -> Dirty {
-                Dirty::empty()
-            }
-
-            fn measure(
-                &self,
-                _: Constraints,
-                _: MeasureChildren<'_, ()>,
-                _: &mut Context<'_>,
-            ) -> Measured {
-                Measured::default()
-            }
-
-            fn layout(
-                &mut self,
-                _: Bounds,
-                _: Children<'_, ()>,
-                _: &mut Context<'_>,
-            ) -> LayoutEffect {
-                LayoutEffect::Unchanged
-            }
-
-            fn render(&self, _: Bounds, _: &mut Context<'_>) -> Draw {
-                Draw::default()
-            }
-        }
-
+    fn wrapper_widgets_are_send_and_sync_for_any_child_view() {
         fn assert_send_sync<T: Send + Sync>() {}
 
-        assert_send_sync::<SurfaceWidget<LocalView, ShapeStyle>>();
-        assert_send_sync::<ClipWidget<LocalView, ShapeStyle>>();
-        assert_send_sync::<GraphicWidget<ShapeStyle>>();
+        fn check_wrappers<V: View>() {
+            assert_send_sync::<<Surface<V, ShapeStyle> as View>::W>();
+            assert_send_sync::<<Clip<V, ShapeStyle> as View>::W>();
+        }
+
+        check_wrappers::<ProbeLeaf>();
+        assert_send_sync::<<Graphic<ShapeStyle> as View>::W>();
     }
 }

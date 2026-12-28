@@ -1,16 +1,15 @@
 //! Single-child 2D affine transform wrapper (`Transform`).
 //!
-//! `TransformWidget` is hidden behind `View::build -> impl Widget<V = Self>` so callers build
-//! declarative transform views without coupling to retained widget state. Measurement is a
-//! strict pass-through (transforms do not perturb parent layout sizing), while `layout`
+//! Measurement passes through to the child. During `layout`, the transform
 //! places the child at the same `bounds` with a pivot-centered affine matrix:
 //! `T(pivot + translate) * R_z(rotate) * S(sx, sy, 1.0) * T(-pivot)`.
 //! No raw tuples appear in the public API.
 
-use matcha_better_tree::context::{BuildContext, Context};
+use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
-use matcha_better_tree::tree::reconcile::DeclContext;
-use matcha_better_tree::widget::{Children, Dirty, LayoutEffect, MeasureChildren, View, Widget};
+use matcha_better_tree::widget::{
+    Children, Dirty, LayoutEffect, MeasureChildren, TreeContext, View, Widget,
+};
 use nalgebra::{Matrix4, Vector3};
 
 use crate::metrics::{Alignment, sanitize_bounds, sanitize_finite, sanitize_measured};
@@ -89,6 +88,7 @@ impl<V: View> Transform<V> {
 }
 
 impl<V: View> View for Transform<V> {
+    type W = TransformWidget<V>;
     type ChildData = ();
 
     fn label(&self) -> Option<&str> {
@@ -99,18 +99,40 @@ impl<V: View> View for Transform<V> {
         self.key
     }
 
-    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        TransformWidget::<V> {
-            translate: self.translate,
-            scale: self.scale,
-            rotate: self.rotate,
-            origin: self.origin,
-            _marker: std::marker::PhantomData,
-        }
+    fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        let (widget, dirty) = if let Some(mut widget) = widget {
+            let dirty = if widget.translate != self.translate
+                || widget.scale != self.scale
+                || widget.rotate != self.rotate
+                || widget.origin != self.origin
+            {
+                widget.translate = self.translate;
+                widget.scale = self.scale;
+                widget.rotate = self.rotate;
+                widget.origin = self.origin;
+                Dirty::LAYOUT
+            } else {
+                Dirty::empty()
+            };
+            (widget, dirty)
+        } else {
+            (
+                Box::new(TransformWidget::<V> {
+                    translate: self.translate,
+                    scale: self.scale,
+                    rotate: self.rotate,
+                    origin: self.origin,
+                    _marker: std::marker::PhantomData,
+                }),
+                Dirty::empty(),
+            )
+        };
+        ctx.children(|children| children.child(&self.child));
+        (widget, dirty)
     }
 }
 
-struct TransformWidget<V: View> {
+pub struct TransformWidget<V: View> {
     translate: [f32; 2],
     scale: [f32; 2],
     rotate: f32,
@@ -120,26 +142,6 @@ struct TransformWidget<V: View> {
 
 impl<V: View> Widget for TransformWidget<V> {
     type V = Transform<V>;
-
-    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-        children.child(&view.child);
-    }
-
-    fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-        if self.translate != view.translate
-            || self.scale != view.scale
-            || self.rotate != view.rotate
-            || self.origin != view.origin
-        {
-            self.translate = view.translate;
-            self.scale = view.scale;
-            self.rotate = view.rotate;
-            self.origin = view.origin;
-            Dirty::LAYOUT
-        } else {
-            Dirty::empty()
-        }
-    }
 
     fn measure(
         &self,
@@ -190,10 +192,10 @@ impl<V: View> Widget for TransformWidget<V> {
 
 #[cfg(test)]
 mod tests {
-    use matcha_better_tree::widget::Draw;
     use super::*;
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
+    use matcha_better_tree::widget::Draw;
     use matcha_better_tree::widget::Paint;
     use nalgebra::Point3;
     use render_interface::{MeshDescriptor, MeshSource, TextureDescriptor, TextureSource};
@@ -214,21 +216,22 @@ mod tests {
     }
 
     impl View for ProbeLeaf {
+        type W = Self;
         type ChildData = ();
 
-        fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-            self.clone()
+        fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+            if let Some(mut widget) = widget {
+                widget.reported = self.reported;
+                widget.state = Arc::clone(&self.state);
+                (widget, Dirty::empty())
+            } else {
+                (Box::new(self.clone()), Dirty::empty())
+            }
         }
     }
 
     impl Widget for ProbeLeaf {
         type V = Self;
-
-        fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-            self.reported = view.reported;
-            self.state = Arc::clone(&view.state);
-            Dirty::empty()
-        }
 
         fn measure(
             &self,
@@ -282,14 +285,29 @@ mod tests {
     }
 
     impl<V: View> View for MeasureDriver<V> {
+        type W = MeasureDriverWidget<V>;
         type ChildData = ();
 
-        fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-            MeasureDriverWidget::<V> {
-                constraints: self.constraints,
-                state: Arc::clone(&self.state),
-                _marker: std::marker::PhantomData,
-            }
+        fn apply(
+            &self,
+            widget: Option<Box<Self::W>>,
+            ctx: TreeContext<'_>,
+        ) -> (Box<Self::W>, Dirty) {
+            let (widget, dirty) = if let Some(mut widget) = widget {
+                widget.constraints = self.constraints;
+                (widget, Dirty::LAYOUT)
+            } else {
+                (
+                    Box::new(MeasureDriverWidget::<V> {
+                        constraints: self.constraints,
+                        state: Arc::clone(&self.state),
+                        _marker: std::marker::PhantomData,
+                    }),
+                    Dirty::empty(),
+                )
+            };
+            ctx.children(|children| children.child(&self.child));
+            (widget, dirty)
         }
     }
 
@@ -301,15 +319,6 @@ mod tests {
 
     impl<V: View> Widget for MeasureDriverWidget<V> {
         type V = MeasureDriver<V>;
-
-        fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-            children.child(&view.child);
-        }
-
-        fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-            self.constraints = view.constraints;
-            Dirty::LAYOUT
-        }
 
         fn measure(
             &self,

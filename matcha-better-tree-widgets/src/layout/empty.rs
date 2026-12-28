@@ -1,12 +1,10 @@
 //! Zero-size placeholder layout leaf (`Empty`).
-//!
-//! The internal `EmptyWidget` state struct is hidden behind `View::build -> impl Widget<V = Self>`
-//! so callers depend only on the declarative `Empty` view contract and cannot couple to or mutate
-//! retained tree state directly. No raw tuples appear in the public API.
 
-use matcha_better_tree::context::{BuildContext, Context};
+use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
-use matcha_better_tree::widget::{Children, Dirty, LayoutEffect, MeasureChildren, View, Widget};
+use matcha_better_tree::widget::{
+    Children, Dirty, LayoutEffect, MeasureChildren, TreeContext, View, Widget,
+};
 
 /// A zero-size leaf view with no children and no visual output.
 ///
@@ -41,6 +39,7 @@ impl Empty {
 }
 
 impl View for Empty {
+    type W = EmptyWidget;
     type ChildData = ();
 
     fn label(&self) -> Option<&str> {
@@ -51,19 +50,16 @@ impl View for Empty {
         self.key
     }
 
-    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        EmptyWidget
+    fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        let widget = widget.unwrap_or_else(|| Box::new(EmptyWidget));
+        (widget, Dirty::empty())
     }
 }
 
-struct EmptyWidget;
+pub struct EmptyWidget;
 
 impl Widget for EmptyWidget {
     type V = Empty;
-
-    fn update(&mut self, _view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-        Dirty::empty()
-    }
 
     fn measure(
         &self,
@@ -86,21 +82,27 @@ impl Widget for EmptyWidget {
 
 #[cfg(test)]
 mod tests {
-    use matcha_better_tree::widget::Draw;
     use super::*;
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
-    use matcha_better_tree::tree::reconcile::DeclContext;
+    use matcha_better_tree::widget::Draw;
     use matcha_better_tree::widget::{FocusPolicy, HitPolicy};
     use nalgebra::Matrix4;
 
     struct MeasureHarness(Empty);
 
     impl View for MeasureHarness {
+        type W = MeasureHarnessWidget;
         type ChildData = ();
 
-        fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-            MeasureHarnessWidget
+        fn apply(
+            &self,
+            widget: Option<Box<Self::W>>,
+            ctx: TreeContext<'_>,
+        ) -> (Box<Self::W>, Dirty) {
+            let widget = widget.unwrap_or_else(|| Box::new(MeasureHarnessWidget));
+            ctx.children(|children| children.child(&self.0));
+            (widget, Dirty::empty())
         }
     }
 
@@ -108,14 +110,6 @@ mod tests {
 
     impl Widget for MeasureHarnessWidget {
         type V = MeasureHarness;
-
-        fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-            children.child(&view.0);
-        }
-
-        fn update(&mut self, _view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-            Dirty::empty()
-        }
 
         fn measure(
             &self,
@@ -185,35 +179,7 @@ mod tests {
         let scene = ui.render(env).expect("render succeeds");
         assert!(scene.phases[0].objects.is_empty());
 
-        // Verify direct Widget contract traits via a single-use BuildContext probe.
-        struct CheckWrapper(Empty);
-        impl View for CheckWrapper {
-            type ChildData = ();
-            fn build(&self, ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-                let w = self.0.build(ctx);
-                assert_eq!(w.hit_policy(), HitPolicy::PASSTHROUGH);
-                assert_eq!(w.focus_policy(), FocusPolicy::None);
-                CheckWrapperWidget
-            }
-        }
-        struct CheckWrapperWidget;
-        impl Widget for CheckWrapperWidget {
-            type V = CheckWrapper;
-            fn update(&mut self, _: &Self::V, _: &mut Context<'_>) -> Dirty {
-                Dirty::empty()
-            }
-            fn measure(&self, _: Constraints, _: MeasureChildren<'_, ()>, _: &mut Context<'_>) -> Measured {
-                Measured::exact(Bounds::default())
-            }
-            fn layout(&mut self, _: Bounds, _: Children<'_, ()>, _: &mut Context<'_>) -> LayoutEffect {
-                LayoutEffect::Unchanged
-            }
-            fn render(&self, _: Bounds, _: &mut Context<'_>) -> Draw {
-                Draw::default()
-            }
-        }
-
-        let mut probe_ui = StandaloneUi::new();
-        probe_ui.update(&CheckWrapper(Empty::new()), env);
+        assert_eq!(EmptyWidget.hit_policy(), HitPolicy::PASSTHROUGH);
+        assert_eq!(EmptyWidget.focus_policy(), FocusPolicy::None);
     }
 }

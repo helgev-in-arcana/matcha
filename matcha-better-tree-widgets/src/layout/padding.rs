@@ -1,15 +1,14 @@
 //! Single-child XY inset wrapper (`Padding`).
 //!
-//! `PaddingWidget` is hidden behind `View::build -> impl Widget<V = Self>` so callers work
-//! strictly with declarative `Padding` views without touching retained node state. Measure
-//! deflates incoming XY constraints and inflates the child's `Measured` (preserving
+//! Measurement deflates incoming XY constraints and inflates the child's `Measured` (preserving
 //! `Constraints::UNBOUNDED` and Z bounds), while layout places the child inside the deflated
 //! bounds translated by `(left, top, 0.0)`. No raw tuples appear in the public API.
 
-use matcha_better_tree::context::{BuildContext, Context};
+use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
-use matcha_better_tree::tree::reconcile::DeclContext;
-use matcha_better_tree::widget::{Children, Dirty, LayoutEffect, MeasureChildren, View, Widget};
+use matcha_better_tree::widget::{
+    Children, Dirty, LayoutEffect, MeasureChildren, TreeContext, View, Widget,
+};
 use nalgebra::{Matrix4, Vector3};
 
 use crate::metrics::EdgeInsets;
@@ -69,6 +68,7 @@ impl<V: View> Padding<V> {
 }
 
 impl<V: View> View for Padding<V> {
+    type W = PaddingWidget<V>;
     type ChildData = ();
 
     fn label(&self) -> Option<&str> {
@@ -79,34 +79,36 @@ impl<V: View> View for Padding<V> {
         self.key
     }
 
-    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        PaddingWidget::<V> {
-            insets: self.insets,
-            _marker: std::marker::PhantomData,
-        }
+    fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        let (widget, dirty) = if let Some(mut widget) = widget {
+            let dirty = if widget.insets != self.insets {
+                widget.insets = self.insets;
+                Dirty::LAYOUT
+            } else {
+                Dirty::empty()
+            };
+            (widget, dirty)
+        } else {
+            (
+                Box::new(PaddingWidget::<V> {
+                    insets: self.insets,
+                    _marker: std::marker::PhantomData,
+                }),
+                Dirty::empty(),
+            )
+        };
+        ctx.children(|children| children.child(&self.child));
+        (widget, dirty)
     }
 }
 
-struct PaddingWidget<V: View> {
+pub struct PaddingWidget<V: View> {
     insets: EdgeInsets,
     _marker: std::marker::PhantomData<fn() -> V>,
 }
 
 impl<V: View> Widget for PaddingWidget<V> {
     type V = Padding<V>;
-
-    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-        children.child(&view.child);
-    }
-
-    fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-        if self.insets != view.insets {
-            self.insets = view.insets;
-            Dirty::LAYOUT
-        } else {
-            Dirty::empty()
-        }
-    }
 
     fn measure(
         &self,
@@ -149,10 +151,10 @@ impl<V: View> Widget for PaddingWidget<V> {
 
 #[cfg(test)]
 mod tests {
-    use matcha_better_tree::widget::Draw;
     use super::*;
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
+    use matcha_better_tree::widget::Draw;
     use matcha_better_tree::widget::Paint;
     use render_interface::{MeshDescriptor, MeshSource, TextureDescriptor, TextureSource};
     use std::sync::{Arc, Mutex};
@@ -171,21 +173,22 @@ mod tests {
     }
 
     impl View for ProbeLeaf {
+        type W = Self;
         type ChildData = ();
 
-        fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-            self.clone()
+        fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+            if let Some(mut widget) = widget {
+                widget.reported = self.reported;
+                widget.state = Arc::clone(&self.state);
+                (widget, Dirty::empty())
+            } else {
+                (Box::new(self.clone()), Dirty::empty())
+            }
         }
     }
 
     impl Widget for ProbeLeaf {
         type V = Self;
-
-        fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-            self.reported = view.reported;
-            self.state = Arc::clone(&view.state);
-            Dirty::empty()
-        }
 
         fn measure(
             &self,
@@ -239,14 +242,29 @@ mod tests {
     }
 
     impl<V: View> View for MeasureDriver<V> {
+        type W = MeasureDriverWidget<V>;
         type ChildData = ();
 
-        fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-            MeasureDriverWidget::<V> {
-                constraints: self.constraints,
-                state: Arc::clone(&self.state),
-                _marker: std::marker::PhantomData,
-            }
+        fn apply(
+            &self,
+            widget: Option<Box<Self::W>>,
+            ctx: TreeContext<'_>,
+        ) -> (Box<Self::W>, Dirty) {
+            let (widget, dirty) = if let Some(mut widget) = widget {
+                widget.constraints = self.constraints;
+                (widget, Dirty::LAYOUT)
+            } else {
+                (
+                    Box::new(MeasureDriverWidget::<V> {
+                        constraints: self.constraints,
+                        state: Arc::clone(&self.state),
+                        _marker: std::marker::PhantomData,
+                    }),
+                    Dirty::empty(),
+                )
+            };
+            ctx.children(|children| children.child(&self.child));
+            (widget, dirty)
         }
     }
 
@@ -258,15 +276,6 @@ mod tests {
 
     impl<V: View> Widget for MeasureDriverWidget<V> {
         type V = MeasureDriver<V>;
-
-        fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-            children.child(&view.child);
-        }
-
-        fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-            self.constraints = view.constraints;
-            Dirty::LAYOUT
-        }
 
         fn measure(
             &self,

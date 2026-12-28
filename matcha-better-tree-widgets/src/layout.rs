@@ -1,9 +1,8 @@
 //! Core layout widgets built on proposal-based [`Measured`](matcha_better_tree::metrics::Measured)
 //! negotiation and [`metrics`](crate::metrics) primitives.
 //!
-//! Each widget view hides its internal retained `Widget` state behind
-//! [`View::build`] returning `impl Widget<V = Self>`,
-//! keeping tree reconciliation, cache invalidation, and child-link invariants encapsulated.
+//! Layout views declare their children during [`View::apply`]. Each mount retains its own
+//! widget and layout caches.
 
 mod align;
 mod anchored;

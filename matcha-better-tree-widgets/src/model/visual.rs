@@ -103,77 +103,11 @@ impl<A: Visual, B: Visual> Visual for (A, B) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
 
-    use matcha_better_tree::StandaloneUi;
-    use matcha_better_tree::context::BuildContext;
-    use matcha_better_tree::env::FrameEnv;
-    use matcha_better_tree::metrics::{Constraints, Measured};
-    use matcha_better_tree::widget::{Children, Dirty, LayoutEffect, MeasureChildren, View, Widget};
+    use crate::test_support::run_with_context;
     use nalgebra::{Matrix4, Point3, Vector3};
 
     use super::super::color::Color;
-
-    fn run_with_context(f: impl FnOnce(&mut Context<'_>) + Send + Sync + 'static) {
-        struct ProbeView<F>(Mutex<Option<F>>);
-        struct ProbeWidget<F>(std::marker::PhantomData<fn() -> F>);
-
-        impl<F: FnOnce(&mut Context<'_>) + Send + Sync + 'static> View for ProbeView<F> {
-            type ChildData = ();
-
-            fn build(&self, ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-                if let Some(callback) = self.0.lock().expect("probe lock").take() {
-                    callback(ctx.context());
-                }
-                ProbeWidget(std::marker::PhantomData)
-            }
-        }
-
-        impl<F: FnOnce(&mut Context<'_>) + Send + Sync + 'static> Widget for ProbeWidget<F> {
-            type V = ProbeView<F>;
-
-            fn update(&mut self, _view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-                Dirty::empty()
-            }
-
-            fn measure(
-                &self,
-                _constraints: Constraints,
-                _children: MeasureChildren<'_, ()>,
-                _ctx: &mut Context<'_>,
-            ) -> Measured {
-                Measured::default()
-            }
-
-            fn layout(
-                &mut self,
-                _bounds: Bounds,
-                _children: Children<'_, ()>,
-                _ctx: &mut Context<'_>,
-            ) -> LayoutEffect {
-                LayoutEffect::Unchanged
-            }
-
-            fn render(&self, _bounds: Bounds, _ctx: &mut Context<'_>) -> Draw {
-                Draw::default()
-            }
-        }
-
-        let ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let ran_clone = std::sync::Arc::clone(&ran);
-        let mut ui = StandaloneUi::new();
-        ui.update(
-            &ProbeView(Mutex::new(Some(move |ctx: &mut Context<'_>| {
-                ran_clone.store(true, std::sync::atomic::Ordering::Relaxed);
-                f(ctx);
-            }))),
-            FrameEnv::default(),
-        );
-        assert!(
-            ran.load(std::sync::atomic::Ordering::Relaxed),
-            "probe callback must execute"
-        );
-    }
 
     #[derive(Clone, PartialEq)]
     struct TagVisual {

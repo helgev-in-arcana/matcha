@@ -1,7 +1,6 @@
 //! Viewport-aware anchor-positioning layout wrapper (`Anchored`).
 //!
-//! `AnchoredWidget` is kept private behind [`View::build`] returning `impl Widget<V = Self>`
-//! so retained widget state stays encapsulated. Designed for overlay popups, dropdowns,
+//! Designed for overlay popups, dropdowns,
 //! menus, and tooltips declared inside [`Overlay`](matcha_better_tree::layer::Overlay):
 //! during `layout`, it reads [`Context::anchor`] (recording `EnvMask::ANCHOR`), computes the
 //! anchor's window-space AABB, optionally matches the anchor's width, flips across the
@@ -11,11 +10,10 @@
 //! `AnchoredWidget` uses [`HitPolicy::PASSTHROUGH`] so pointer events outside the child pass
 //! through; callers wanting light-dismiss layer a backdrop sibling (e.g. via [`Stack`]).
 
-use matcha_better_tree::context::{BuildContext, Context};
+use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
-use matcha_better_tree::tree::reconcile::DeclContext;
 use matcha_better_tree::widget::{
-    Children, Dirty, HitPolicy, LayoutEffect, MeasureChildren, View, Widget,
+    Children, Dirty, HitPolicy, LayoutEffect, MeasureChildren, TreeContext, View, Widget,
 };
 use nalgebra::{Matrix4, Point3, Vector3};
 
@@ -397,6 +395,7 @@ impl<V: View> Anchored<V> {
 }
 
 impl<V: View> View for Anchored<V> {
+    type W = AnchoredWidget<V>;
     type ChildData = ();
 
     fn label(&self) -> Option<&str> {
@@ -407,34 +406,36 @@ impl<V: View> View for Anchored<V> {
         self.key
     }
 
-    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        AnchoredWidget::<V> {
-            config: self.config,
-            _marker: std::marker::PhantomData,
-        }
+    fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        let (widget, dirty) = if let Some(mut widget) = widget {
+            let dirty = if widget.config != self.config {
+                widget.config = self.config;
+                Dirty::LAYOUT
+            } else {
+                Dirty::empty()
+            };
+            (widget, dirty)
+        } else {
+            (
+                Box::new(AnchoredWidget::<V> {
+                    config: self.config,
+                    _marker: std::marker::PhantomData,
+                }),
+                Dirty::empty(),
+            )
+        };
+        ctx.children(|children| children.child(&self.child));
+        (widget, dirty)
     }
 }
 
-struct AnchoredWidget<V: View> {
+pub struct AnchoredWidget<V: View> {
     config: AnchoredConfig,
     _marker: std::marker::PhantomData<fn() -> V>,
 }
 
 impl<V: View> Widget for AnchoredWidget<V> {
     type V = Anchored<V>;
-
-    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-        children.child(&view.child);
-    }
-
-    fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-        if self.config != view.config {
-            self.config = view.config;
-            Dirty::LAYOUT
-        } else {
-            Dirty::empty()
-        }
-    }
 
     fn hit_policy(&self) -> HitPolicy {
         HitPolicy::PASSTHROUGH
@@ -544,8 +545,8 @@ impl<V: View> Widget for AnchoredWidget<V> {
 
 #[cfg(test)]
 mod tests {
-    use matcha_better_tree::widget::Draw;
     use super::*;
+    use matcha_better_tree::widget::Draw;
     use std::sync::{Arc, Mutex};
 
     use matcha_better_tree::StandaloneUi;
@@ -590,28 +591,30 @@ mod tests {
     }
 
     impl View for PopupBox {
+        type W = Self;
         type ChildData = ();
 
-        fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-            self.clone()
+        fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+            if let Some(mut widget) = widget {
+                let changed = widget.size != self.size;
+                widget.size = self.size;
+                widget.tag = self.tag;
+                widget.hit_policy = self.hit_policy;
+                widget.log = Arc::clone(&self.log);
+                let dirty = if changed {
+                    Dirty::LAYOUT
+                } else {
+                    Dirty::empty()
+                };
+                (widget, dirty)
+            } else {
+                (Box::new(self.clone()), Dirty::empty())
+            }
         }
     }
 
     impl Widget for PopupBox {
         type V = Self;
-
-        fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-            let changed = self.size != view.size;
-            self.size = view.size;
-            self.tag = view.tag;
-            self.hit_policy = view.hit_policy;
-            self.log = Arc::clone(&view.log);
-            if changed {
-                Dirty::LAYOUT
-            } else {
-                Dirty::empty()
-            }
-        }
 
         fn hit_policy(&self) -> HitPolicy {
             self.hit_policy
@@ -699,10 +702,19 @@ mod tests {
     }
 
     impl<V: View> View for TriggerWithOverlay<V> {
+        type W = TriggerWithOverlayWidget<V>;
         type ChildData = ();
 
-        fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-            TriggerWithOverlayWidget::<V>(std::marker::PhantomData)
+        fn apply(
+            &self,
+            widget: Option<Box<Self::W>>,
+            ctx: TreeContext<'_>,
+        ) -> (Box<Self::W>, Dirty) {
+            let widget = widget.unwrap_or_else(|| {
+                Box::new(TriggerWithOverlayWidget::<V>(std::marker::PhantomData))
+            });
+            ctx.children(|children| children.child(&self.overlay));
+            (widget, Dirty::empty())
         }
     }
 
@@ -710,14 +722,6 @@ mod tests {
 
     impl<V: View> Widget for TriggerWithOverlayWidget<V> {
         type V = TriggerWithOverlay<V>;
-
-        fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-            children.child(&view.overlay);
-        }
-
-        fn update(&mut self, _view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-            Dirty::empty()
-        }
 
         fn measure(
             &self,
@@ -760,14 +764,36 @@ mod tests {
     }
 
     impl<V: View> View for SceneWithOverlay<V> {
+        type W = SceneWithOverlayWidget<V>;
         type ChildData = ();
 
-        fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-            SceneWithOverlayWidget::<V> {
-                anchor_pos: self.anchor_pos,
-                backdrop_log: self.backdrop_log.clone(),
-                _marker: std::marker::PhantomData,
-            }
+        fn apply(
+            &self,
+            widget: Option<Box<Self::W>>,
+            ctx: TreeContext<'_>,
+        ) -> (Box<Self::W>, Dirty) {
+            let (widget, dirty) = if let Some(mut widget) = widget {
+                let changed = widget.anchor_pos != self.anchor_pos;
+                widget.anchor_pos = self.anchor_pos;
+                widget.backdrop_log = self.backdrop_log.clone();
+                let dirty = if changed {
+                    Dirty::LAYOUT
+                } else {
+                    Dirty::empty()
+                };
+                (widget, dirty)
+            } else {
+                (
+                    Box::new(SceneWithOverlayWidget::<V> {
+                        anchor_pos: self.anchor_pos,
+                        backdrop_log: self.backdrop_log.clone(),
+                        _marker: std::marker::PhantomData,
+                    }),
+                    Dirty::empty(),
+                )
+            };
+            ctx.children(|children| children.child(&self.trigger));
+            (widget, dirty)
         }
     }
 
@@ -779,21 +805,6 @@ mod tests {
 
     impl<V: View> Widget for SceneWithOverlayWidget<V> {
         type V = SceneWithOverlay<V>;
-
-        fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-            children.child(&view.trigger);
-        }
-
-        fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-            let changed = self.anchor_pos != view.anchor_pos;
-            self.anchor_pos = view.anchor_pos;
-            self.backdrop_log = view.backdrop_log.clone();
-            if changed {
-                Dirty::LAYOUT
-            } else {
-                Dirty::empty()
-            }
-        }
 
         fn hit_policy(&self) -> HitPolicy {
             if self.backdrop_log.is_some() {
@@ -1161,34 +1172,11 @@ mod tests {
         assert_eq!(View::key(&anchored), Some(42));
         assert_eq!(View::label(&anchored), Some("menu-anchor"));
 
-        // Verify HitPolicy::PASSTHROUGH directly on the built widget.
-        struct PolicyCheck(Anchored<PopupBox>);
-        impl View for PolicyCheck {
-            type ChildData = ();
-            fn build(&self, ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-                let widget = self.0.build(ctx);
-                assert_eq!(widget.hit_policy(), HitPolicy::PASSTHROUGH);
-                PolicyCheckWidget
-            }
-        }
-        struct PolicyCheckWidget;
-        impl Widget for PolicyCheckWidget {
-            type V = PolicyCheck;
-            fn update(&mut self, _: &Self::V, _: &mut Context<'_>) -> Dirty {
-                Dirty::empty()
-            }
-            fn measure(&self, _: Constraints, _: MeasureChildren<'_, ()>, _: &mut Context<'_>) -> Measured {
-                Measured::default()
-            }
-            fn layout(&mut self, _: Bounds, _: Children<'_, ()>, _: &mut Context<'_>) -> LayoutEffect {
-                LayoutEffect::Unchanged
-            }
-            fn render(&self, _: Bounds, _: &mut Context<'_>) -> Draw {
-                Draw::default()
-            }
-        }
-        let mut check_ui = StandaloneUi::new();
-        check_ui.update(&PolicyCheck(anchored.clone()), FrameEnv::default());
+        let check = anchored.clone();
+        crate::test_support::with_tree_context(&mut StandaloneUi::new(), move |ctx| {
+            let (widget, _) = check.apply(None, ctx);
+            assert_eq!(widget.hit_policy(), HitPolicy::PASSTHROUGH);
+        });
 
         // End-to-end hit-testing: click inside popup hits popup; click outside passes through to background.
         let scene_view =

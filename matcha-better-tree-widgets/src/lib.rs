@@ -11,3 +11,6 @@ pub mod layout;
 pub mod metrics;
 pub mod model;
 pub mod prelude;
+
+#[cfg(test)]
+mod test_support;
