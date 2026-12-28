@@ -93,6 +93,7 @@ impl Widget for NodeWidget {
         children.for_each(|_, mut child| x += child.measure(constraints, ctx).preferred.x);
         Measured::exact(Bounds { x, ..bounds() })
     }
+
     fn layout(
         &mut self,
         assigned: Bounds,
@@ -117,10 +118,11 @@ impl Widget for NodeWidget {
         });
         LayoutEffect::Unchanged
     }
-    fn render(&self, _: Bounds, _: &mut Context) -> Draw {
-        Draw::default()
-    }
 }
+
+impl WidgetInput for NodeWidget {}
+
+impl WidgetRender for NodeWidget {}
 
 fn refresh(ui: &mut StandaloneUi, view: &NodeView) {
     ui.update(
@@ -187,11 +189,11 @@ impl Widget for LocalParentWidget {
     fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutEffect {
         LayoutEffect::Unchanged
     }
-
-    fn render(&self, _: Bounds, _: &mut Context) -> Draw {
-        Draw::default()
-    }
 }
+
+impl WidgetInput for LocalParentWidget {}
+
+impl WidgetRender for LocalParentWidget {}
 
 #[test]
 fn clean_parent_still_applies_locally_borrowed_subtree() {
@@ -496,19 +498,18 @@ impl View for AlternateView {
 
 impl Widget for AlternateWidget {
     type V = AlternateView;
+
     fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
         Measured::exact(Bounds {
             x: self.0,
             ..bounds()
         })
     }
-    fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutEffect {
-        LayoutEffect::Unchanged
-    }
-    fn render(&self, _: Bounds, _: &mut Context) -> Draw {
-        Draw::default()
-    }
 }
+
+impl WidgetInput for AlternateWidget {}
+
+impl WidgetRender for AlternateWidget {}
 
 #[test]
 fn returning_a_new_box_retains_the_mount_and_supplies_the_next_update() {
@@ -592,11 +593,11 @@ impl Widget for DynHostWidget {
     fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutEffect {
         LayoutEffect::Unchanged
     }
-
-    fn render(&self, _: Bounds, _: &mut Context) -> Draw {
-        Draw::default()
-    }
 }
+
+impl WidgetInput for DynHostWidget {}
+
+impl WidgetRender for DynHostWidget {}
 
 #[test]
 fn dyn_view_preserves_identity_and_replaces_on_type_change_at_same_key() {
@@ -797,11 +798,11 @@ fn borrowing_one_view_twice_retains_two_distinct_siblings() {
         fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutEffect {
             LayoutEffect::Unchanged
         }
-
-        fn render(&self, _: Bounds, _: &mut Context) -> Draw {
-            Draw::default()
-        }
     }
+
+    impl WidgetInput for TwiceWidget {}
+
+    impl WidgetRender for TwiceWidget {}
 
     let mut ui = StandaloneUi::new();
     let view = Twice(ProbeView(Arc::default()));

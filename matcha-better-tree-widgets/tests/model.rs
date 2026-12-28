@@ -12,8 +12,8 @@ use matcha_better_tree::context::Context;
 use matcha_better_tree::env::FrameEnv;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
-    Children, DeviceEvent, Dirty, Draw, HitPolicy, InputEffect, LayoutEffect, MeasureChildren,
-    Paint, Propagation, TreeContext, View, Widget,
+    Children, DeviceEvent, Dirty, Draw, HitPolicy, InputEffect, InputPolicy, LayoutEffect,
+    MeasureChildren, Paint, Propagation, TreeContext, View, Widget, WidgetInput, WidgetRender,
 };
 use matcha_better_tree_widgets::layout::{Align, Empty, Padding, SizedBox, Stack, column, row};
 use matcha_better_tree_widgets::metrics::{Alignment, Length};
@@ -116,8 +116,22 @@ impl View for ClickLeaf {
 impl Widget for ClickLeaf {
     type V = Self;
 
-    fn hit_policy(&self) -> HitPolicy {
-        HitPolicy::OPAQUE
+    fn measure(
+        &self,
+        _constraints: Constraints,
+        _children: MeasureChildren<'_, ()>,
+        _ctx: &mut Context<'_>,
+    ) -> Measured {
+        Measured::exact(self.size)
+    }
+}
+
+impl WidgetInput for ClickLeaf {
+    fn input_policy(&self) -> InputPolicy {
+        InputPolicy {
+            hit: HitPolicy::OPAQUE,
+            ..Default::default()
+        }
     }
 
     fn input(
@@ -136,25 +150,9 @@ impl Widget for ClickLeaf {
         }
         InputEffect::default()
     }
+}
 
-    fn measure(
-        &self,
-        _constraints: Constraints,
-        _children: MeasureChildren<'_, ()>,
-        _ctx: &mut Context<'_>,
-    ) -> Measured {
-        Measured::exact(self.size)
-    }
-
-    fn layout(
-        &mut self,
-        _bounds: Bounds,
-        _children: Children<'_, ()>,
-        _ctx: &mut Context<'_>,
-    ) -> LayoutEffect {
-        LayoutEffect::Unchanged
-    }
-
+impl WidgetRender for ClickLeaf {
     fn render(&self, bounds: Bounds, _ctx: &mut Context<'_>) -> Draw {
         let mut draw = Draw::default();
         if self.emit_paint && bounds.x > 0.0 && bounds.y > 0.0 {
@@ -823,11 +821,11 @@ fn image_measure_preserves_aspect_ratio_across_layout_constraints() {
             });
             LayoutEffect::Unchanged
         }
-
-        fn render(&self, _bounds: Bounds, _ctx: &mut Context<'_>) -> Draw {
-            Draw::default()
-        }
     }
+
+    impl WidgetInput for ProbeHostWidget {}
+
+    impl WidgetRender for ProbeHostWidget {}
 
     let data = ImageData::from_rgba8_srgb(200, 100, vec![255; 200 * 100 * 4]).expect("200x100");
     let measured = Arc::new(Mutex::new(Vec::new()));

@@ -4,7 +4,6 @@ use matcha_window::window::{CursorIcon, Window};
 use render_interface::Scene;
 
 use crate::app::redraw::RedrawQueue;
-use crate::context::Context;
 use crate::env::{EnvMask, FrameEnv};
 use crate::metrics::Bounds;
 use crate::pass::poll::PollSummary;
@@ -78,12 +77,7 @@ impl StandaloneUi {
     /// Deliver an application lifecycle transition to all live widgets in the tree.
     pub fn lifecycle(&mut self, event: AppLifecycle, env: FrameEnv) {
         let (platform, shared) = self.services.parts();
-        self.tree.visit_all_widgets_mut(|widget, id, _, inherited| {
-            let mut ctx = Context::new(env, Some(platform), shared)
-                .with_focus_node(id)
-                .with_inherited(inherited.clone());
-            widget.lifecycle(event, &mut ctx);
-        });
+        self.tree.lifecycle(event, shared, |_| (env, Some(platform)));
     }
 
     /// Reconcile the root and its descendants, retaining matching widgets.

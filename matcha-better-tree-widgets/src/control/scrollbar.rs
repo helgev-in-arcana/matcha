@@ -18,16 +18,18 @@ use std::sync::Arc;
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
-    Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, HitPolicy, InputEffect,
+    Children, CursorIcon, DeviceEvent, Dirty, Draw, HitPolicy, InputEffect, InputPolicy,
     LayoutEffect, MeasureChildren, MouseRay, NextPoll, PointerCapture, PollEffect, Propagation,
-    TreeContext, View, Widget, WidgetEvent, WidgetState,
+    TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender, WidgetState,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, MouseInput, MouseLogicalButton,
 };
 use nalgebra::{Matrix4, Vector3};
 
-use crate::function::{ScrollAxis, ScrollMetrics, ScrollOffset, ScrollState, ScrollView, SharedCallback};
+use crate::function::{
+    ScrollAxis, ScrollMetrics, ScrollOffset, ScrollState, ScrollView, SharedCallback,
+};
 use crate::metrics::{
     Axis, sanitize_finite, sanitize_limit, sanitize_measured, sanitize_non_negative, sanitize_range,
 };
@@ -515,15 +517,57 @@ impl Widget for ScrollbarWidget {
         state.effect(Dirty::RENDER, NextPoll::Wait)
     }
 
-    fn hit_policy(&self) -> HitPolicy {
-        HitPolicy::OPAQUE
+    fn measure(
+        &self,
+        _constraints: Constraints,
+        _children: MeasureChildren<'_, ()>,
+        _ctx: &mut Context<'_>,
+    ) -> Measured {
+        let thickness = sanitize_non_negative(self.layout_style().thickness);
+        match self.axis {
+            Axis::Vertical => sanitize_measured(
+                Bounds::xy(thickness, 0.0),
+                Bounds::xy(thickness, 0.0),
+                Bounds::xy(thickness, Constraints::UNBOUNDED),
+            ),
+            Axis::Horizontal => sanitize_measured(
+                Bounds::xy(0.0, thickness),
+                Bounds::xy(0.0, thickness),
+                Bounds::xy(Constraints::UNBOUNDED, thickness),
+            ),
+        }
     }
 
-    fn focus_policy(&self) -> FocusPolicy {
-        FocusPolicy::None
+    fn layout(
+        &mut self,
+        _bounds: Bounds,
+        _children: Children<'_, ()>,
+        _ctx: &mut Context<'_>,
+    ) -> LayoutEffect {
+        let metrics = self.state.metrics();
+        if metrics != self.last_metrics {
+            self.last_metrics = metrics;
+            LayoutEffect::RenderChanged
+        } else {
+            LayoutEffect::Unchanged
+        }
+    }
+}
+
+impl WidgetInput for ScrollbarWidget {
+    fn input_policy(&self) -> InputPolicy {
+        InputPolicy {
+            hit: HitPolicy::OPAQUE,
+            ..Default::default()
+        }
     }
 
-    fn cursor(&self, _bounds: Bounds, _ray: MouseRay, _ctx: &mut Context<'_>) -> Option<CursorIcon> {
+    fn cursor(
+        &self,
+        _bounds: Bounds,
+        _ray: MouseRay,
+        _ctx: &mut Context<'_>,
+    ) -> Option<CursorIcon> {
         if self.drag.is_some() {
             Some(CursorIcon::Grabbing)
         } else if self.axis_max_offset(self.state.metrics()) > 0.0 {
@@ -593,6 +637,7 @@ impl Widget for ScrollbarWidget {
 
     fn notify(&mut self, event: WidgetEvent, _ctx: &mut Context<'_>) -> Dirty {
         match event {
+            WidgetEvent::AppLifecycle(_) => Dirty::empty(),
             WidgetEvent::HoverChanged(presence) => {
                 let hovered = presence.is_within();
                 if self.hovered != hovered {
@@ -612,43 +657,9 @@ impl Widget for ScrollbarWidget {
             WidgetEvent::ActiveChanged(_) | WidgetEvent::FocusChanged { .. } => Dirty::empty(),
         }
     }
+}
 
-    fn measure(
-        &self,
-        _constraints: Constraints,
-        _children: MeasureChildren<'_, ()>,
-        _ctx: &mut Context<'_>,
-    ) -> Measured {
-        let thickness = sanitize_non_negative(self.layout_style().thickness);
-        match self.axis {
-            Axis::Vertical => sanitize_measured(
-                Bounds::xy(thickness, 0.0),
-                Bounds::xy(thickness, 0.0),
-                Bounds::xy(thickness, Constraints::UNBOUNDED),
-            ),
-            Axis::Horizontal => sanitize_measured(
-                Bounds::xy(0.0, thickness),
-                Bounds::xy(0.0, thickness),
-                Bounds::xy(Constraints::UNBOUNDED, thickness),
-            ),
-        }
-    }
-
-    fn layout(
-        &mut self,
-        _bounds: Bounds,
-        _children: Children<'_, ()>,
-        _ctx: &mut Context<'_>,
-    ) -> LayoutEffect {
-        let metrics = self.state.metrics();
-        if metrics != self.last_metrics {
-            self.last_metrics = metrics;
-            LayoutEffect::RenderChanged
-        } else {
-            LayoutEffect::Unchanged
-        }
-    }
-
+impl WidgetRender for ScrollbarWidget {
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         let metrics = self.state.metrics();
         let style = self.resolve_render_style(ctx);
@@ -1014,6 +1025,10 @@ impl<V: View> Widget for ScrollAreaWidget<V> {
     }
 }
 
+impl<V: View> WidgetInput for ScrollAreaWidget<V> {}
+
+impl<V: View> WidgetRender for ScrollAreaWidget<V> {}
+
 fn deflate_constraints_xy(c: Constraints, sub_x: f32, sub_y: f32) -> Constraints {
     let [min_x, max_x] = sanitize_range(c.x);
     let [min_y, max_y] = sanitize_range(c.y);
@@ -1110,11 +1125,11 @@ mod tests {
         ) -> LayoutEffect {
             LayoutEffect::Unchanged
         }
-
-        fn render(&self, _bounds: Bounds, _ctx: &mut Context<'_>) -> Draw {
-            Draw::default()
-        }
     }
+
+    impl WidgetInput for FixedLeaf {}
+
+    impl WidgetRender for FixedLeaf {}
 
     fn setup_ui<V: View>(view: &V, bounds: Bounds) -> (StandaloneUi, FrameEnv) {
         let env = FrameEnv::default();
@@ -1311,7 +1326,10 @@ mod tests {
         // Mutate ScrollState externally and run poll -> tree updates without busy polling.
         state.set_offset(ScrollOffset::new(0.0, 120.0));
         let summary = ui.poll(env);
-        assert_eq!(summary.next_poll, matcha_better_tree::widget::NextPoll::Wait);
+        assert_eq!(
+            summary.next_poll,
+            matcha_better_tree::widget::NextPoll::Wait
+        );
         assert!(summary.dirty.contains(Dirty::RENDER));
         assert!(summary.dirty.contains(Dirty::LAYOUT));
         ui.layout(Bounds::xy(200.0, 200.0), env);

@@ -347,57 +347,6 @@ impl Widget for FocusWidget {
         }
     }
 
-    fn input(&mut self, _: Bounds, event: &DeviceEvent, ctx: &mut Context) -> InputEffect {
-        if matches!(event.event(), DeviceEventData::Keyboard(_)) {
-            self.log.lock().unwrap().keys_received.push(self.key);
-        }
-        if self.record_ids {
-            self.log
-                .lock()
-                .unwrap()
-                .node_ids
-                .push((self.key, "input", ctx.node_id(), ctx.focused_id()));
-        }
-        InputEffect::default()
-    }
-
-    fn notify(&mut self, event: WidgetEvent, ctx: &mut Context) -> Dirty {
-        if let WidgetEvent::FocusChanged { presence, reason } = event {
-            self.log
-                .lock()
-                .unwrap()
-                .focus_changes
-                .push((self.key, presence, reason, ctx.focused_id()));
-        }
-        Dirty::empty()
-    }
-
-    fn hit_policy(&self) -> HitPolicy {
-        self.hit_policy
-    }
-
-    fn focus_policy(&self) -> FocusPolicy {
-        self.focus_policy
-    }
-
-    fn focus_scope(&self) -> FocusScope {
-        self.focus_scope
-    }
-
-    fn focus_handle(&self) -> Option<FocusHandle> {
-        self.focus_handle
-    }
-
-    fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context) -> bool {
-        if let Some(f) = &self.on_hit_test {
-            f(ctx);
-        }
-        bounds.z >= 0.0
-            && ray.intersect_xy().is_some_and(|[x, y]| {
-                (0.0..=bounds.x).contains(&x) && (0.0..=bounds.y).contains(&y)
-            })
-    }
-
     fn measure(
         &self,
         constraints: Constraints,
@@ -429,14 +378,65 @@ impl Widget for FocusWidget {
         children.for_each(|pos, mut child| child.layout(*pos, ctx));
         LayoutEffect::Unchanged
     }
+}
 
+impl WidgetInput for FocusWidget {
+    fn input(&mut self, _: Bounds, event: &DeviceEvent, ctx: &mut Context) -> InputEffect {
+        if matches!(event.event(), DeviceEventData::Keyboard(_)) {
+            self.log.lock().unwrap().keys_received.push(self.key);
+        }
+        if self.record_ids {
+            self.log.lock().unwrap().node_ids.push((
+                self.key,
+                "input",
+                ctx.node_id(),
+                ctx.focused_id(),
+            ));
+        }
+        InputEffect::default()
+    }
+
+    fn notify(&mut self, event: WidgetEvent, ctx: &mut Context) -> Dirty {
+        if let WidgetEvent::FocusChanged { presence, reason } = event {
+            self.log.lock().unwrap().focus_changes.push((
+                self.key,
+                presence,
+                reason,
+                ctx.focused_id(),
+            ));
+        }
+        Dirty::empty()
+    }
+
+    fn input_policy(&self) -> InputPolicy {
+        InputPolicy {
+            hit: self.hit_policy,
+            focus: self.focus_policy,
+            scope: self.focus_scope,
+            handle: self.focus_handle,
+        }
+    }
+
+    fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context) -> bool {
+        if let Some(f) = &self.on_hit_test {
+            f(ctx);
+        }
+        bounds.z >= 0.0
+            && ray.intersect_xy().is_some_and(|[x, y]| {
+                (0.0..=bounds.x).contains(&x) && (0.0..=bounds.y).contains(&y)
+            })
+    }
+}
+
+impl WidgetRender for FocusWidget {
     fn render(&self, _: Bounds, ctx: &mut Context) -> Draw {
         if self.record_ids {
-            self.log
-                .lock()
-                .unwrap()
-                .node_ids
-                .push((self.key, "render", ctx.node_id(), ctx.focused_id()));
+            self.log.lock().unwrap().node_ids.push((
+                self.key,
+                "render",
+                ctx.node_id(),
+                ctx.focused_id(),
+            ));
         }
         if let Some(f) = &self.on_render {
             f(ctx);

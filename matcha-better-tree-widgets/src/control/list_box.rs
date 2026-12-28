@@ -14,8 +14,8 @@ use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy,
-    InputEffect, LayoutEffect, MeasureChildren, MouseRay, PointerCapture, Presence, Propagation,
-    TreeContext, View, Widget, WidgetEvent,
+    InputEffect, InputPolicy, LayoutEffect, MeasureChildren, MouseRay, PointerCapture, Presence,
+    Propagation, TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -302,10 +302,6 @@ struct ListBoxTextWidget {
 impl Widget for ListBoxTextWidget {
     type V = ListBoxText;
 
-    fn hit_policy(&self) -> HitPolicy {
-        HitPolicy::PASSTHROUGH
-    }
-
     fn measure(
         &self,
         constraints: Constraints,
@@ -334,16 +330,11 @@ impl Widget for ListBoxTextWidget {
             Bounds::xy(max_x, pref_h),
         )
     }
+}
 
-    fn layout(
-        &mut self,
-        _bounds: Bounds,
-        _children: Children<'_, ()>,
-        _ctx: &mut Context<'_>,
-    ) -> LayoutEffect {
-        LayoutEffect::Unchanged
-    }
+impl WidgetInput for ListBoxTextWidget {}
 
+impl WidgetRender for ListBoxTextWidget {
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         let mut draw = Draw::default();
         if !has_positive_xy(bounds) || self.content.is_empty() {
@@ -1171,89 +1162,6 @@ impl ListBoxWidget {
 impl Widget for ListBoxWidget {
     type V = ListBox;
 
-    fn input(
-        &mut self,
-        _bounds: Bounds,
-        event: &DeviceEvent,
-        _ctx: &mut Context<'_>,
-    ) -> InputEffect {
-        match event.event() {
-            DeviceEventData::MouseInput {
-                event: mouse_event, ..
-            } => self.handle_mouse(event, *mouse_event),
-            DeviceEventData::Keyboard(key) => self.handle_keyboard(key),
-            _ => InputEffect::default(),
-        }
-    }
-
-    fn notify(&mut self, event: WidgetEvent, _ctx: &mut Context<'_>) -> Dirty {
-        match event {
-            WidgetEvent::HoverChanged(presence) => {
-                if !presence.is_within() && self.hovered_index.take().is_some() {
-                    return Dirty::RENDER;
-                }
-                Dirty::empty()
-            }
-            WidgetEvent::FocusChanged { presence, reason } => {
-                let prev_ring = self.show_active_ring();
-                self.focus_presence = presence;
-                self.focus_reason = if presence.is_within() {
-                    Some(reason)
-                } else {
-                    None
-                };
-                if !presence.is_direct() || matches!(reason, FocusReason::Pointer) {
-                    self.keyboard_navigated = false;
-                }
-                if !presence.is_direct() {
-                    self.space_pressed = false;
-                }
-                if self.show_active_ring() != prev_ring {
-                    Dirty::RENDER
-                } else {
-                    Dirty::empty()
-                }
-            }
-            WidgetEvent::CaptureLost => {
-                if self.pressed_index.take().is_some() {
-                    Dirty::RENDER
-                } else {
-                    Dirty::empty()
-                }
-            }
-            WidgetEvent::ActiveChanged(_) => Dirty::empty(),
-        }
-    }
-
-    fn hit_policy(&self) -> HitPolicy {
-        HitPolicy::OPAQUE
-    }
-
-    fn focus_policy(&self) -> FocusPolicy {
-        if self.has_enabled_item() {
-            FocusPolicy::TabStop
-        } else {
-            FocusPolicy::None
-        }
-    }
-
-    fn cursor(&self, _bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> Option<CursorIcon> {
-        if self.disabled {
-            return None;
-        }
-        let pos = ray.intersect_xy()?;
-        self.enabled_row_at_point(pos)
-            .map(|_| CursorIcon::Pointer)
-    }
-
-    fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> bool {
-        has_positive_xy(bounds)
-            && bounds.z >= 0.0
-            && ray.intersect_xy().is_some_and(|[x, y]| {
-                (0.0..=bounds.x).contains(&x) && (0.0..=bounds.y).contains(&y)
-            })
-    }
-
     fn measure(
         &self,
         constraints: Constraints,
@@ -1436,7 +1344,95 @@ impl Widget for ListBoxWidget {
             LayoutEffect::Unchanged
         }
     }
+}
 
+impl WidgetInput for ListBoxWidget {
+    fn input(
+        &mut self,
+        _bounds: Bounds,
+        event: &DeviceEvent,
+        _ctx: &mut Context<'_>,
+    ) -> InputEffect {
+        match event.event() {
+            DeviceEventData::MouseInput {
+                event: mouse_event, ..
+            } => self.handle_mouse(event, *mouse_event),
+            DeviceEventData::Keyboard(key) => self.handle_keyboard(key),
+            _ => InputEffect::default(),
+        }
+    }
+
+    fn notify(&mut self, event: WidgetEvent, _ctx: &mut Context<'_>) -> Dirty {
+        match event {
+            WidgetEvent::AppLifecycle(_) => Dirty::empty(),
+            WidgetEvent::HoverChanged(presence) => {
+                if !presence.is_within() && self.hovered_index.take().is_some() {
+                    return Dirty::RENDER;
+                }
+                Dirty::empty()
+            }
+            WidgetEvent::FocusChanged { presence, reason } => {
+                let prev_ring = self.show_active_ring();
+                self.focus_presence = presence;
+                self.focus_reason = if presence.is_within() {
+                    Some(reason)
+                } else {
+                    None
+                };
+                if !presence.is_direct() || matches!(reason, FocusReason::Pointer) {
+                    self.keyboard_navigated = false;
+                }
+                if !presence.is_direct() {
+                    self.space_pressed = false;
+                }
+                if self.show_active_ring() != prev_ring {
+                    Dirty::RENDER
+                } else {
+                    Dirty::empty()
+                }
+            }
+            WidgetEvent::CaptureLost => {
+                if self.pressed_index.take().is_some() {
+                    Dirty::RENDER
+                } else {
+                    Dirty::empty()
+                }
+            }
+            WidgetEvent::ActiveChanged(_) => Dirty::empty(),
+        }
+    }
+
+    fn input_policy(&self) -> InputPolicy {
+        InputPolicy {
+            hit: HitPolicy::OPAQUE,
+            focus: if self.has_enabled_item() {
+                FocusPolicy::TabStop
+            } else {
+                FocusPolicy::None
+            },
+            ..Default::default()
+        }
+    }
+
+    fn cursor(&self, _bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> Option<CursorIcon> {
+        if self.disabled {
+            return None;
+        }
+        let pos = ray.intersect_xy()?;
+        self.enabled_row_at_point(pos)
+            .map(|_| CursorIcon::Pointer)
+    }
+
+    fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> bool {
+        has_positive_xy(bounds)
+            && bounds.z >= 0.0
+            && ray.intersect_xy().is_some_and(|[x, y]| {
+                (0.0..=bounds.x).contains(&x) && (0.0..=bounds.y).contains(&y)
+            })
+    }
+}
+
+impl WidgetRender for ListBoxWidget {
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         let mut draw = Draw::default();
         if !has_positive_xy(bounds) {

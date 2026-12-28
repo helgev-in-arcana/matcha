@@ -81,6 +81,7 @@ impl<V: View> Widget for BranchWidget<V> {
     ) -> crate::metrics::Measured {
         crate::metrics::Measured::default()
     }
+
     fn layout(
         &mut self,
         bounds: Bounds,
@@ -101,10 +102,11 @@ impl<V: View> Widget for BranchWidget<V> {
         });
         LayoutEffect::Unchanged
     }
-    fn render(&self, _: Bounds, _: &mut Context) -> Draw {
-        Draw::default()
-    }
 }
+
+impl<V: View> WidgetInput for BranchWidget<V> {}
+
+impl<V: View> WidgetRender for BranchWidget<V> {}
 
 enum DemoMsg {
     HideItem,

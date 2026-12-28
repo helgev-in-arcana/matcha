@@ -8,7 +8,8 @@
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
-    Children, Dirty, LayoutEffect, MeasureChildren, TreeContext, View, Widget,
+    Children, Dirty, LayoutEffect, MeasureChildren, TreeContext, View, Widget, WidgetInput,
+    WidgetRender,
 };
 use nalgebra::{Matrix4, Vector3};
 
@@ -190,6 +191,10 @@ impl<V: View> Widget for TransformWidget<V> {
     }
 }
 
+impl<V: View> WidgetInput for TransformWidget<V> {}
+
+impl<V: View> WidgetRender for TransformWidget<V> {}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -260,7 +265,11 @@ mod tests {
                 .push(bounds);
             LayoutEffect::Unchanged
         }
+    }
 
+    impl WidgetInput for ProbeLeaf {}
+
+    impl WidgetRender for ProbeLeaf {
         fn render(&self, _: Bounds, _: &mut Context<'_>) -> Draw {
             let mut draw = Draw::default();
             draw.color.push(Paint {
@@ -356,11 +365,11 @@ mod tests {
             });
             LayoutEffect::Unchanged
         }
-
-        fn render(&self, _: Bounds, _: &mut Context<'_>) -> Draw {
-            Draw::default()
-        }
     }
+
+    impl<V: View> WidgetInput for MeasureDriverWidget<V> {}
+
+    impl<V: View> WidgetRender for MeasureDriverWidget<V> {}
 
     fn assert_point_close(actual: Point3<f32>, expected: Point3<f32>) {
         assert!(

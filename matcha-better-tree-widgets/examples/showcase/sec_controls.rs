@@ -10,7 +10,8 @@ use matcha_better_tree::component::EventSender;
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
-    Children, Dirty, Draw, HitPolicy, LayoutEffect, MeasureChildren, TreeContext, View, Widget,
+    Children, Dirty, LayoutEffect, MeasureChildren, TreeContext, View, Widget, WidgetInput,
+    WidgetRender,
 };
 use matcha_better_tree_widgets::prelude::*;
 use nalgebra::Matrix4;
@@ -127,10 +128,6 @@ struct FocusJumpTriggerWidget<V: View> {
 impl<V: View> Widget for FocusJumpTriggerWidget<V> {
     type V = FocusJumpTrigger<V>;
 
-    fn hit_policy(&self) -> HitPolicy {
-        HitPolicy::PASSTHROUGH
-    }
-
     fn measure(
         &self,
         constraints: Constraints,
@@ -164,11 +161,11 @@ impl<V: View> Widget for FocusJumpTriggerWidget<V> {
         });
         LayoutEffect::Unchanged
     }
-
-    fn render(&self, _bounds: Bounds, _ctx: &mut Context<'_>) -> Draw {
-        Draw::default()
-    }
 }
+
+impl<V: View> WidgetInput for FocusJumpTriggerWidget<V> {}
+
+impl<V: View> WidgetRender for FocusJumpTriggerWidget<V> {}
 
 #[derive(Debug, Clone)]
 pub enum ControlsMsg {

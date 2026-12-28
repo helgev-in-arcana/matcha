@@ -72,7 +72,7 @@ impl WidgetState {
     }
 }
 
-/// Application lifecycle transition delivered to [`super::Widget::lifecycle`].
+/// Application lifecycle transition delivered to [`super::WidgetInput::notify`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AppLifecycle {
     /// The application resumed (before the host creates or reattaches surfaces).

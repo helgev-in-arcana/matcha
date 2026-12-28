@@ -79,17 +79,6 @@ impl View for ReadView {
 impl Widget for ReadWidget {
     type V = ReadView;
 
-    fn input(&mut self, _: Bounds, _: &DeviceEvent, ctx: &mut Context) -> InputEffect {
-        read(EnvMask::all(), ctx);
-        InputEffect::default()
-    }
-    fn hit_policy(&self) -> HitPolicy {
-        HitPolicy::OPAQUE
-    }
-    fn hit_test(&self, _: Bounds, _: MouseRay, ctx: &mut Context) -> bool {
-        read(EnvMask::all(), ctx);
-        true
-    }
     fn measure(
         &self,
         constraints: Constraints,
@@ -103,6 +92,7 @@ impl Widget for ReadWidget {
         read(self.reads[0] & EnvMask::FRAME_TIME, ctx);
         Measured::exact(bounds())
     }
+
     fn layout(&mut self, _: Bounds, mut children: Children<'_>, ctx: &mut Context) -> LayoutEffect {
         read(self.reads[1] & !EnvMask::FRAME_TIME, ctx);
         children.for_each(|_, mut child| {
@@ -112,6 +102,28 @@ impl Widget for ReadWidget {
         read(self.reads[1] & EnvMask::FRAME_TIME, ctx);
         LayoutEffect::Unchanged
     }
+}
+
+impl WidgetInput for ReadWidget {
+    fn input(&mut self, _: Bounds, _: &DeviceEvent, ctx: &mut Context) -> InputEffect {
+        read(EnvMask::all(), ctx);
+        InputEffect::default()
+    }
+
+    fn input_policy(&self) -> InputPolicy {
+        InputPolicy {
+            hit: HitPolicy::OPAQUE,
+            ..Default::default()
+        }
+    }
+
+    fn hit_test(&self, _: Bounds, _: MouseRay, ctx: &mut Context) -> bool {
+        read(EnvMask::all(), ctx);
+        true
+    }
+}
+
+impl WidgetRender for ReadWidget {
     fn render(&self, _: Bounds, ctx: &mut Context) -> Draw {
         read(self.reads[2], ctx);
         self.draw.clone()

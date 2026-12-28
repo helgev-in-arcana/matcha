@@ -13,9 +13,9 @@ use std::sync::Arc;
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
-    Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, HitPolicy, InputEffect,
+    Children, CursorIcon, DeviceEvent, Dirty, Draw, HitPolicy, InputEffect, InputPolicy,
     LayoutEffect, MeasureChildren, MouseRay, NextPoll, Paint, PollEffect, TreeContext, View,
-    Widget, WidgetEvent, WidgetState,
+    Widget, WidgetEvent, WidgetInput, WidgetRender, WidgetState,
 };
 use nalgebra::{Matrix4, Vector3};
 use render_interface::Vertex;
@@ -279,10 +279,6 @@ fn surface_shape(style: &CollapsibleStyle) -> ShapeStyle {
 impl<C: View> Widget for CollapsibleWidget<C> {
     type V = Collapsible<C>;
 
-    fn hit_policy(&self) -> HitPolicy {
-        HitPolicy::PASSTHROUGH
-    }
-
     fn measure(
         &self,
         constraints: Constraints,
@@ -391,7 +387,11 @@ impl<C: View> Widget for CollapsibleWidget<C> {
         });
         LayoutEffect::Unchanged
     }
+}
 
+impl<C: View> WidgetInput for CollapsibleWidget<C> {}
+
+impl<C: View> WidgetRender for CollapsibleWidget<C> {
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         let mut draw = Draw::default();
         if !has_positive_xy(bounds) {
@@ -527,45 +527,6 @@ impl Widget for CollapsibleHeaderWidget {
         state.default_effect()
     }
 
-    fn input(
-        &mut self,
-        bounds: Bounds,
-        event: &DeviceEvent,
-        _ctx: &mut Context<'_>,
-    ) -> InputEffect {
-        let next_open = !self.open;
-        let on_toggle = &self.on_toggle;
-        self.pressable.handle_input(
-            event,
-            |ray| rect_hit_test(bounds, ray),
-            || {
-                if let Some(cb) = on_toggle {
-                    cb(next_open);
-                }
-            },
-        )
-    }
-
-    fn notify(&mut self, event: WidgetEvent, _ctx: &mut Context<'_>) -> Dirty {
-        self.pressable.handle_notify(event)
-    }
-
-    fn hit_policy(&self) -> HitPolicy {
-        HitPolicy::OPAQUE
-    }
-
-    fn focus_policy(&self) -> FocusPolicy {
-        self.pressable.focus_policy()
-    }
-
-    fn cursor(&self, _bounds: Bounds, _ray: MouseRay, _ctx: &mut Context<'_>) -> Option<CursorIcon> {
-        self.pressable.cursor()
-    }
-
-    fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> bool {
-        rect_hit_test(bounds, ray)
-    }
-
     fn measure(
         &self,
         constraints: Constraints,
@@ -634,7 +595,55 @@ impl Widget for CollapsibleHeaderWidget {
             LayoutEffect::Unchanged
         }
     }
+}
 
+impl WidgetInput for CollapsibleHeaderWidget {
+    fn input(
+        &mut self,
+        bounds: Bounds,
+        event: &DeviceEvent,
+        _ctx: &mut Context<'_>,
+    ) -> InputEffect {
+        let next_open = !self.open;
+        let on_toggle = &self.on_toggle;
+        self.pressable.handle_input(
+            event,
+            |ray| rect_hit_test(bounds, ray),
+            || {
+                if let Some(cb) = on_toggle {
+                    cb(next_open);
+                }
+            },
+        )
+    }
+
+    fn notify(&mut self, event: WidgetEvent, _ctx: &mut Context<'_>) -> Dirty {
+        self.pressable.handle_notify(event)
+    }
+
+    fn input_policy(&self) -> InputPolicy {
+        InputPolicy {
+            hit: HitPolicy::OPAQUE,
+            focus: self.pressable.focus_policy(),
+            ..Default::default()
+        }
+    }
+
+    fn cursor(
+        &self,
+        _bounds: Bounds,
+        _ray: MouseRay,
+        _ctx: &mut Context<'_>,
+    ) -> Option<CursorIcon> {
+        self.pressable.cursor()
+    }
+
+    fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> bool {
+        rect_hit_test(bounds, ray)
+    }
+}
+
+impl WidgetRender for CollapsibleHeaderWidget {
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         let mut draw = Draw::default();
         if !has_positive_xy(bounds) {
@@ -867,19 +876,14 @@ mod tests {
             Measured::exact(self.size)
         }
 
-        fn layout(
-            &mut self,
-            _: Bounds,
-            _: Children<'_, ()>,
-            _: &mut Context<'_>,
-        ) -> LayoutEffect {
+        fn layout(&mut self, _: Bounds, _: Children<'_, ()>, _: &mut Context<'_>) -> LayoutEffect {
             LayoutEffect::Unchanged
         }
-
-        fn render(&self, _: Bounds, _: &mut Context<'_>) -> Draw {
-            Draw::default()
-        }
     }
+
+    impl WidgetInput for CountingPanel {}
+
+    impl WidgetRender for CountingPanel {}
 
     struct MeasureProbe<V: View> {
         constraints: Constraints,
@@ -955,11 +959,11 @@ mod tests {
             });
             LayoutEffect::Unchanged
         }
-
-        fn render(&self, _: Bounds, _: &mut Context<'_>) -> Draw {
-            Draw::default()
-        }
     }
+
+    impl<V: View> WidgetInput for MeasureProbeWidget<V> {}
+
+    impl<V: View> WidgetRender for MeasureProbeWidget<V> {}
 
     fn setup_ui<V: View>(view: &V, bounds: Bounds) -> (StandaloneUi, FrameEnv) {
         let env = FrameEnv::default();

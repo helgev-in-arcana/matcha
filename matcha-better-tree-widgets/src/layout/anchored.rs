@@ -7,13 +7,15 @@
 //! primary axis when the popup overflows the viewport edge and the opposite side has more
 //! room, and clamps the result within the viewport margin.
 //!
-//! `AnchoredWidget` uses [`HitPolicy::PASSTHROUGH`] so pointer events outside the child pass
-//! through; callers wanting light-dismiss layer a backdrop sibling (e.g. via [`Stack`]).
+//! `AnchoredWidget` uses
+//! [`HitPolicy::PASSTHROUGH`](matcha_better_tree::widget::HitPolicy::PASSTHROUGH) so pointer events
+//! outside the child pass through. To dismiss on outside clicks, add a backdrop sibling in a [`Stack`].
 
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
-    Children, Dirty, HitPolicy, LayoutEffect, MeasureChildren, TreeContext, View, Widget,
+    Children, Dirty, LayoutEffect, MeasureChildren, TreeContext, View, Widget, WidgetInput,
+    WidgetRender,
 };
 use nalgebra::{Matrix4, Point3, Vector3};
 
@@ -437,10 +439,6 @@ pub struct AnchoredWidget<V: View> {
 impl<V: View> Widget for AnchoredWidget<V> {
     type V = Anchored<V>;
 
-    fn hit_policy(&self) -> HitPolicy {
-        HitPolicy::PASSTHROUGH
-    }
-
     fn measure(
         &self,
         constraints: Constraints,
@@ -543,10 +541,15 @@ impl<V: View> Widget for AnchoredWidget<V> {
     }
 }
 
+impl<V: View> WidgetInput for AnchoredWidget<V> {}
+
+impl<V: View> WidgetRender for AnchoredWidget<V> {}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use matcha_better_tree::widget::Draw;
+    use matcha_better_tree::widget::{HitPolicy, InputPolicy};
     use std::sync::{Arc, Mutex};
 
     use matcha_better_tree::StandaloneUi;
@@ -616,35 +619,6 @@ mod tests {
     impl Widget for PopupBox {
         type V = Self;
 
-        fn hit_policy(&self) -> HitPolicy {
-            self.hit_policy
-        }
-
-        fn input(
-            &mut self,
-            _bounds: Bounds,
-            event: &DeviceEvent,
-            _ctx: &mut Context<'_>,
-        ) -> InputEffect {
-            if matches!(
-                event.event(),
-                DeviceEventData::MouseInput {
-                    event: Some(MouseInput::Click {
-                        click_state: ElementState::Pressed(_),
-                        ..
-                    }),
-                    ..
-                }
-            ) {
-                self.log.lock().expect("log lock").hits.push(self.tag);
-                return InputEffect {
-                    propagation: Propagation::Stop,
-                    ..InputEffect::default()
-                };
-            }
-            InputEffect::default()
-        }
-
         fn measure(
             &self,
             constraints: Constraints,
@@ -672,7 +646,43 @@ mod tests {
                 .push(bounds);
             LayoutEffect::Unchanged
         }
+    }
 
+    impl WidgetInput for PopupBox {
+        fn input_policy(&self) -> InputPolicy {
+            InputPolicy {
+                hit: self.hit_policy,
+                ..Default::default()
+            }
+        }
+
+        fn input(
+            &mut self,
+            _bounds: Bounds,
+            event: &DeviceEvent,
+            _ctx: &mut Context<'_>,
+        ) -> InputEffect {
+            if matches!(
+                event.event(),
+                DeviceEventData::MouseInput {
+                    event: Some(MouseInput::Click {
+                        click_state: ElementState::Pressed(_),
+                        ..
+                    }),
+                    ..
+                }
+            ) {
+                self.log.lock().expect("log lock").hits.push(self.tag);
+                return InputEffect {
+                    propagation: Propagation::Stop,
+                    ..InputEffect::default()
+                };
+            }
+            InputEffect::default()
+        }
+    }
+
+    impl WidgetRender for PopupBox {
         fn render(&self, _bounds: Bounds, _ctx: &mut Context<'_>) -> Draw {
             let mut draw = Draw::default();
             draw.color.push(Paint {
@@ -740,11 +750,11 @@ mod tests {
         ) -> LayoutEffect {
             LayoutEffect::Unchanged
         }
-
-        fn render(&self, _bounds: Bounds, _ctx: &mut Context<'_>) -> Draw {
-            Draw::default()
-        }
     }
+
+    impl<V: View> WidgetInput for TriggerWithOverlayWidget<V> {}
+
+    impl<V: View> WidgetRender for TriggerWithOverlayWidget<V> {}
 
     impl<V: View> SceneWithOverlay<V> {
         fn new(anchor_pos: Position, content: V) -> Self {
@@ -806,11 +816,37 @@ mod tests {
     impl<V: View> Widget for SceneWithOverlayWidget<V> {
         type V = SceneWithOverlay<V>;
 
-        fn hit_policy(&self) -> HitPolicy {
-            if self.backdrop_log.is_some() {
-                HitPolicy::OPAQUE
-            } else {
-                HitPolicy::PASSTHROUGH
+        fn measure(
+            &self,
+            _constraints: Constraints,
+            _children: MeasureChildren<'_, ()>,
+            _ctx: &mut Context<'_>,
+        ) -> Measured {
+            Measured::default()
+        }
+
+        fn layout(
+            &mut self,
+            _bounds: Bounds,
+            mut children: Children<'_, ()>,
+            ctx: &mut Context<'_>,
+        ) -> LayoutEffect {
+            children.for_each(|_, mut child| {
+                child.layout(self.anchor_pos, ctx);
+            });
+            LayoutEffect::Unchanged
+        }
+    }
+
+    impl<V: View> WidgetInput for SceneWithOverlayWidget<V> {
+        fn input_policy(&self) -> InputPolicy {
+            InputPolicy {
+                hit: if self.backdrop_log.is_some() {
+                    HitPolicy::OPAQUE
+                } else {
+                    HitPolicy::PASSTHROUGH
+                },
+                ..Default::default()
             }
         }
 
@@ -840,32 +876,9 @@ mod tests {
             }
             InputEffect::default()
         }
-
-        fn measure(
-            &self,
-            _constraints: Constraints,
-            _children: MeasureChildren<'_, ()>,
-            _ctx: &mut Context<'_>,
-        ) -> Measured {
-            Measured::default()
-        }
-
-        fn layout(
-            &mut self,
-            _bounds: Bounds,
-            mut children: Children<'_, ()>,
-            ctx: &mut Context<'_>,
-        ) -> LayoutEffect {
-            children.for_each(|_, mut child| {
-                child.layout(self.anchor_pos, ctx);
-            });
-            LayoutEffect::Unchanged
-        }
-
-        fn render(&self, _bounds: Bounds, _ctx: &mut Context<'_>) -> Draw {
-            Draw::default()
-        }
     }
+
+    impl<V: View> WidgetRender for SceneWithOverlayWidget<V> {}
 
     fn anchor_at(x: f32, y: f32, w: f32, h: f32) -> Position {
         Position {
@@ -1175,13 +1188,12 @@ mod tests {
         let check = anchored.clone();
         crate::test_support::with_tree_context(&mut StandaloneUi::new(), move |ctx| {
             let (widget, _) = check.apply(None, ctx);
-            assert_eq!(widget.hit_policy(), HitPolicy::PASSTHROUGH);
+            assert_eq!(widget.input_policy().hit, HitPolicy::PASSTHROUGH);
         });
 
         // End-to-end hit-testing: click inside popup hits popup; click outside passes through to background.
-        let scene_view =
-            SceneWithOverlay::new(anchor_at(100.0, 100.0, 80.0, 20.0), anchored)
-                .with_backdrop(Arc::clone(&log));
+        let scene_view = SceneWithOverlay::new(anchor_at(100.0, 100.0, 80.0, 20.0), anchored)
+            .with_backdrop(Arc::clone(&log));
         let env = FrameEnv::default().with_viewport_size([viewport.x, viewport.y]);
         let mut ui = StandaloneUi::new();
         ui.update(&scene_view, env);

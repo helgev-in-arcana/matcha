@@ -12,9 +12,9 @@ use std::sync::Arc;
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
-    Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy,
-    InputEffect, LayoutEffect, Mask, MeasureChildren, MouseRay, Paint, PointerCapture, Presence,
-    Propagation, TreeContext, View, Widget, WidgetEvent,
+    CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy, InputEffect,
+    InputPolicy, Mask, MeasureChildren, MouseRay, Paint, PointerCapture, Presence, Propagation,
+    TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -843,12 +843,46 @@ impl TreeViewWidget {
 impl Widget for TreeViewWidget {
     type V = TreeView;
 
-    fn hit_policy(&self) -> HitPolicy {
-        HitPolicy::OPAQUE
-    }
+    fn measure(
+        &self,
+        _constraints: Constraints,
+        _children: MeasureChildren<'_, ()>,
+        _ctx: &mut Context<'_>,
+    ) -> Measured {
+        let border = self.border_width();
+        let pad = self.padding();
+        let max_depth = self.flat_rows.iter().map(|r| r.depth).max().unwrap_or(0) as f32;
+        let max_indent = max_depth * self.indent();
 
-    fn focus_policy(&self) -> FocusPolicy {
-        FocusPolicy::TabStop
+        let min_w = border * 2.0 + pad.horizontal() + MIN_CONTENT_WIDTH;
+        let pref_w = (border * 2.0
+            + pad.horizontal()
+            + max_indent
+            + ROW_HORIZONTAL_PAD * 2.0
+            + self.chevron_size()
+            + CHEVRON_LABEL_GAP
+            + DEFAULT_PREFERRED_CONTENT_WIDTH)
+            .max(min_w);
+
+        let natural_h = border * 2.0
+            + pad.vertical()
+            + (self.flat_rows.len() as f32) * self.row_height();
+
+        sanitize_measured(
+            Bounds::xy(min_w, natural_h),
+            Bounds::xy(pref_w, natural_h),
+            Bounds::xy(Constraints::UNBOUNDED, natural_h),
+        )
+    }
+}
+
+impl WidgetInput for TreeViewWidget {
+    fn input_policy(&self) -> InputPolicy {
+        InputPolicy {
+            hit: HitPolicy::OPAQUE,
+            focus: FocusPolicy::TabStop,
+            ..Default::default()
+        }
     }
 
     fn cursor(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> Option<CursorIcon> {
@@ -890,6 +924,7 @@ impl Widget for TreeViewWidget {
 
     fn notify(&mut self, event: WidgetEvent, _ctx: &mut Context<'_>) -> Dirty {
         match event {
+            WidgetEvent::AppLifecycle(_) => Dirty::empty(),
             WidgetEvent::HoverChanged(presence) => {
                 if !presence.is_within() && self.hovered_row.take().is_some() {
                     return Dirty::RENDER;
@@ -913,48 +948,9 @@ impl Widget for TreeViewWidget {
             WidgetEvent::CaptureLost | WidgetEvent::ActiveChanged(_) => Dirty::empty(),
         }
     }
+}
 
-    fn measure(
-        &self,
-        _constraints: Constraints,
-        _children: MeasureChildren<'_, ()>,
-        _ctx: &mut Context<'_>,
-    ) -> Measured {
-        let border = self.border_width();
-        let pad = self.padding();
-        let max_depth = self.flat_rows.iter().map(|r| r.depth).max().unwrap_or(0) as f32;
-        let max_indent = max_depth * self.indent();
-
-        let min_w = border * 2.0 + pad.horizontal() + MIN_CONTENT_WIDTH;
-        let pref_w = (border * 2.0
-            + pad.horizontal()
-            + max_indent
-            + ROW_HORIZONTAL_PAD * 2.0
-            + self.chevron_size()
-            + CHEVRON_LABEL_GAP
-            + DEFAULT_PREFERRED_CONTENT_WIDTH)
-            .max(min_w);
-
-        let natural_h = border * 2.0
-            + pad.vertical()
-            + (self.flat_rows.len() as f32) * self.row_height();
-
-        sanitize_measured(
-            Bounds::xy(min_w, natural_h),
-            Bounds::xy(pref_w, natural_h),
-            Bounds::xy(Constraints::UNBOUNDED, natural_h),
-        )
-    }
-
-    fn layout(
-        &mut self,
-        _bounds: Bounds,
-        _children: Children<'_, ()>,
-        _ctx: &mut Context<'_>,
-    ) -> LayoutEffect {
-        LayoutEffect::Unchanged
-    }
-
+impl WidgetRender for TreeViewWidget {
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         let mut draw = Draw::default();
         if !has_positive_xy(bounds) {
@@ -1190,6 +1186,7 @@ fn build_chevron_paint(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use matcha_better_tree::widget::{Children, LayoutEffect};
     use std::sync::Mutex;
 
     use matcha_better_tree::StandaloneUi;
@@ -1531,6 +1528,7 @@ mod tests {
                 });
                 res
             }
+
             fn layout(
                 &mut self,
                 bounds: Bounds,
@@ -1550,10 +1548,11 @@ mod tests {
                 });
                 LayoutEffect::Unchanged
             }
-            fn render(&self, _bounds: Bounds, _ctx: &mut Context<'_>) -> Draw {
-                Draw::default()
-            }
         }
+
+        impl<V: View> WidgetInput for MeasureProbeWidget<V> {}
+
+        impl<V: View> WidgetRender for MeasureProbeWidget<V> {}
 
         let style = TreeViewStyle::default();
         let expected_h =

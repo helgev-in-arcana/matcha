@@ -49,11 +49,11 @@ impl Widget for LocalViewportParentWidget {
         });
         LayoutEffect::Unchanged
     }
-
-    fn render(&self, _: Bounds, _: &mut Context) -> Draw {
-        Draw::default()
-    }
 }
+
+impl WidgetInput for LocalViewportParentWidget {}
+
+impl WidgetRender for LocalViewportParentWidget {}
 
 #[test]
 fn local_viewport_keys_child_geometry_inside_a_resized_window() {

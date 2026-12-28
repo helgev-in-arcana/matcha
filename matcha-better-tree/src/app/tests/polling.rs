@@ -89,8 +89,27 @@ impl Widget for Probe {
         widget.effect(update, state.next_poll)
     }
 
-    fn hit_policy(&self) -> HitPolicy {
-        HitPolicy::OPAQUE
+    fn measure(
+        &self,
+        _: Constraints,
+        _: MeasureChildren<'_>,
+        _: &mut Context,
+    ) -> crate::metrics::Measured {
+        crate::metrics::Measured::default()
+    }
+
+    fn layout(&mut self, _: Bounds, _: Children<'_>, ctx: &mut Context) -> LayoutEffect {
+        self.0.lock().unwrap().layouts.push(ctx.frame_time());
+        LayoutEffect::Unchanged
+    }
+}
+
+impl WidgetInput for Probe {
+    fn input_policy(&self) -> InputPolicy {
+        InputPolicy {
+            hit: HitPolicy::OPAQUE,
+            ..Default::default()
+        }
     }
 
     fn hit_test(&self, bounds: Bounds, ray: crate::widget::MouseRay, _: &mut Context) -> bool {
@@ -122,21 +141,9 @@ impl Widget for Probe {
         }
         InputEffect::default()
     }
+}
 
-    fn measure(
-        &self,
-        _: Constraints,
-        _: MeasureChildren<'_>,
-        _: &mut Context,
-    ) -> crate::metrics::Measured {
-        crate::metrics::Measured::default()
-    }
-
-    fn layout(&mut self, _: Bounds, _: Children<'_>, ctx: &mut Context) -> LayoutEffect {
-        self.0.lock().unwrap().layouts.push(ctx.frame_time());
-        LayoutEffect::Unchanged
-    }
-
+impl WidgetRender for Probe {
     fn render(&self, _: Bounds, ctx: &mut Context) -> Draw {
         self.0.lock().unwrap().renders.push(ctx.frame_time());
         Draw::default()

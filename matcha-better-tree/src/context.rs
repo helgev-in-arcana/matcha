@@ -38,7 +38,8 @@ pub(crate) enum PendingFocusRequest {
 /// Widgets outside all windows read [`CursorIcon::Default`], disabled IME, and no IME cursor
 /// area. A [standalone UI](crate::StandaloneUi) keeps its own cursor and IME state.
 /// Cursor icons and IME settings are chosen declaratively via
-/// [`Widget::cursor`](crate::widget::Widget::cursor) and [`Widget::ime`](crate::widget::Widget::ime).
+/// [`WidgetInput::cursor`](crate::widget::WidgetInput::cursor)
+/// and [`WidgetInput::ime`](crate::widget::WidgetInput::ime).
 pub struct Context<'a> {
     env: FrameEnv,
     anchor: Option<Position>,

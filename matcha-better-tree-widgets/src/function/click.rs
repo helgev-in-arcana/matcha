@@ -17,9 +17,9 @@ use std::sync::Arc;
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
-    Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy,
-    InputEffect, LayoutEffect, MeasureChildren, MouseRay, PointerCapture, Presence, Propagation,
-    TreeContext, View, Widget, WidgetEvent,
+    CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy, InputEffect,
+    InputPolicy, MeasureChildren, MouseRay, PointerCapture, Presence, Propagation, TreeContext,
+    View, Widget, WidgetEvent, WidgetInput, WidgetRender,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -586,6 +586,24 @@ impl<V: View, M: Visual, R: Visual> ClickAreaWidget<V, M, R> {
 impl<V: View, M: Visual, R: Visual> Widget for ClickAreaWidget<V, M, R> {
     type V = ClickArea<V, M, R>;
 
+    fn measure(
+        &self,
+        constraints: Constraints,
+        mut children: MeasureChildren<'_, ()>,
+        ctx: &mut Context<'_>,
+    ) -> Measured {
+        let mut active_m = None;
+        children.for_each(|_, mut child| {
+            let m = child.measure(constraints, ctx);
+            if active_m.is_none() {
+                active_m = Some(m);
+            }
+        });
+        active_m.unwrap_or_default()
+    }
+}
+
+impl<V: View, M: Visual, R: Visual> WidgetInput for ClickAreaWidget<V, M, R> {
     fn input(&mut self, bounds: Bounds, event: &DeviceEvent, ctx: &mut Context<'_>) -> InputEffect {
         match event.event() {
             DeviceEventData::MouseInput {
@@ -598,6 +616,7 @@ impl<V: View, M: Visual, R: Visual> Widget for ClickAreaWidget<V, M, R> {
 
     fn notify(&mut self, event: WidgetEvent, _ctx: &mut Context<'_>) -> Dirty {
         match event {
+            WidgetEvent::AppLifecycle(_) => Dirty::empty(),
             WidgetEvent::HoverChanged(presence) => {
                 self.hover_presence = presence;
                 if let Some(cb) = &self.on_hover_change {
@@ -634,23 +653,28 @@ impl<V: View, M: Visual, R: Visual> Widget for ClickAreaWidget<V, M, R> {
         }
     }
 
-    fn hit_policy(&self) -> HitPolicy {
-        if self.clip {
-            HitPolicy::CLIP_OPAQUE
-        } else {
-            HitPolicy::OPAQUE
+    fn input_policy(&self) -> InputPolicy {
+        InputPolicy {
+            hit: if self.clip {
+                HitPolicy::CLIP_OPAQUE
+            } else {
+                HitPolicy::OPAQUE
+            },
+            focus: if self.disabled {
+                FocusPolicy::None
+            } else {
+                self.focus_policy
+            },
+            ..Default::default()
         }
     }
 
-    fn focus_policy(&self) -> FocusPolicy {
-        if self.disabled {
-            FocusPolicy::None
-        } else {
-            self.focus_policy
-        }
-    }
-
-    fn cursor(&self, _bounds: Bounds, _ray: MouseRay, _ctx: &mut Context<'_>) -> Option<CursorIcon> {
+    fn cursor(
+        &self,
+        _bounds: Bounds,
+        _ray: MouseRay,
+        _ctx: &mut Context<'_>,
+    ) -> Option<CursorIcon> {
         if self.disabled { None } else { self.cursor }
     }
 
@@ -658,32 +682,9 @@ impl<V: View, M: Visual, R: Visual> Widget for ClickAreaWidget<V, M, R> {
         self.visual
             .hit_test_with(self.hit_shape.as_ref(), bounds, ray, ctx)
     }
+}
 
-    fn measure(
-        &self,
-        constraints: Constraints,
-        mut children: MeasureChildren<'_, ()>,
-        ctx: &mut Context<'_>,
-    ) -> Measured {
-        let mut active_m = None;
-        children.for_each(|_, mut child| {
-            let m = child.measure(constraints, ctx);
-            if active_m.is_none() {
-                active_m = Some(m);
-            }
-        });
-        active_m.unwrap_or_default()
-    }
-
-    fn layout(
-        &mut self,
-        bounds: Bounds,
-        children: Children<'_, ()>,
-        ctx: &mut Context<'_>,
-    ) -> LayoutEffect {
-        children.layout_passthrough(bounds, ctx)
-    }
-
+impl<V: View, M: Visual, R: Visual> WidgetRender for ClickAreaWidget<V, M, R> {
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         self.visual
             .render_with(self.hit_shape.as_ref(), self.clip, bounds, ctx)
@@ -694,6 +695,7 @@ impl<V: View, M: Visual, R: Visual> Widget for ClickAreaWidget<V, M, R> {
 mod tests {
     use super::*;
     use matcha_better_tree::metrics::Position;
+    use matcha_better_tree::widget::{Children, LayoutEffect};
     use nalgebra::Matrix4;
     use std::sync::{Arc, Mutex};
 
@@ -744,14 +746,6 @@ mod tests {
     impl Widget for Leaf {
         type V = Self;
 
-        fn hit_policy(&self) -> HitPolicy {
-            self.hit_policy
-        }
-
-        fn focus_policy(&self) -> FocusPolicy {
-            self.focus_policy
-        }
-
         fn measure(
             &self,
             _constraints: Constraints,
@@ -769,11 +763,19 @@ mod tests {
         ) -> LayoutEffect {
             LayoutEffect::Unchanged
         }
+    }
 
-        fn render(&self, _bounds: Bounds, _ctx: &mut Context<'_>) -> Draw {
-            Draw::default()
+    impl WidgetInput for Leaf {
+        fn input_policy(&self) -> InputPolicy {
+            InputPolicy {
+                hit: self.hit_policy,
+                focus: self.focus_policy,
+                ..Default::default()
+            }
         }
     }
+
+    impl WidgetRender for Leaf {}
 
     /// Minimal test container placing its child at a fixed offset and size.
     struct PlacedBox<V: View> {
@@ -825,19 +827,6 @@ mod tests {
     impl<V: View> Widget for PlacedBoxWidget<V> {
         type V = PlacedBox<V>;
 
-        fn measure(
-            &self,
-            constraints: Constraints,
-            mut children: MeasureChildren<'_, ()>,
-            ctx: &mut Context<'_>,
-        ) -> Measured {
-            let mut out = Measured::default();
-            children.for_each(|_, mut child| {
-                out = child.measure(constraints, ctx);
-            });
-            out
-        }
-
         fn layout(
             &mut self,
             _bounds: Bounds,
@@ -859,11 +848,11 @@ mod tests {
             });
             LayoutEffect::Unchanged
         }
-
-        fn render(&self, _bounds: Bounds, _ctx: &mut Context<'_>) -> Draw {
-            Draw::default()
-        }
     }
+
+    impl<V: View> WidgetInput for PlacedBoxWidget<V> {}
+
+    impl<V: View> WidgetRender for PlacedBoxWidget<V> {}
 
     struct MeasureProbe<V: View> {
         observed: Arc<Mutex<Option<Measured>>>,
@@ -931,11 +920,11 @@ mod tests {
             });
             LayoutEffect::Unchanged
         }
-
-        fn render(&self, _bounds: Bounds, _ctx: &mut Context<'_>) -> Draw {
-            Draw::default()
-        }
     }
+
+    impl<V: View> WidgetInput for MeasureProbeWidget<V> {}
+
+    impl<V: View> WidgetRender for MeasureProbeWidget<V> {}
 
     fn move_mouse(
         device: &mut DeviceEventState,

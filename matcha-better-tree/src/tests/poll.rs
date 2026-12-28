@@ -132,7 +132,11 @@ impl Widget for PollWidget {
         });
         LayoutEffect::Unchanged
     }
+}
 
+impl WidgetInput for PollWidget {}
+
+impl WidgetRender for PollWidget {
     fn render(&self, _: Bounds, _: &mut Context) -> Draw {
         self.state.lock().unwrap().renders += 1;
         Draw::default()
@@ -428,7 +432,11 @@ fn parent_draw_follows_the_child_width_resolved_during_layout() {
                 LayoutEffect::Unchanged
             }
         }
+    }
 
+    impl WidgetInput for ParentWidget {}
+
+    impl WidgetRender for ParentWidget {
         fn render(&self, _: Bounds, _: &mut Context) -> Draw {
             self.drawn_widths.lock().unwrap().push(self.child_width);
             Draw::default()

@@ -97,7 +97,11 @@ impl Widget for RenderTestWidget {
         });
         LayoutEffect::Unchanged
     }
+}
 
+impl WidgetInput for RenderTestWidget {}
+
+impl WidgetRender for RenderTestWidget {
     fn render(&self, _: Bounds, _: &mut Context) -> Draw {
         self.render_calls.fetch_add(1, Ordering::Relaxed);
         self.draw.clone()

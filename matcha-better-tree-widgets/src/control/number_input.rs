@@ -15,9 +15,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
-    Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, HitPolicy, InputEffect,
+    Children, CursorIcon, DeviceEvent, Dirty, Draw, HitPolicy, InputEffect, InputPolicy,
     LayoutEffect, MeasureChildren, MouseRay, PointerCapture, Propagation, TreeContext, View,
-    Widget, WidgetEvent,
+    Widget, WidgetEvent, WidgetInput, WidgetRender,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -1102,108 +1102,6 @@ impl NumberInputWidget {
 impl Widget for NumberInputWidget {
     type V = NumberInput;
 
-    fn hit_policy(&self) -> HitPolicy {
-        HitPolicy::OPAQUE
-    }
-
-    fn focus_policy(&self) -> FocusPolicy {
-        FocusPolicy::None
-    }
-
-    fn cursor(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> Option<CursorIcon> {
-        if self.disabled {
-            return None;
-        }
-        if self.interaction.is_scrubbing() {
-            return Some(CursorIcon::Grabbing);
-        }
-        let style = self.appearance.layout_style();
-        if let Some(geom) = NumberGeometry::compute(bounds, &style, self.scrubbable)
-            && let Some(pos) = ray.intersect_xy()
-        {
-            match geom.region_at(pos) {
-                Some(ChromeRegion::Scrub) if self.is_editable() => {
-                    return Some(CursorIcon::ResizeHorizontal);
-                }
-                Some(ChromeRegion::Decrement | ChromeRegion::Increment) if self.is_editable() => {
-                    return Some(CursorIcon::Pointer);
-                }
-                Some(_) => return Some(CursorIcon::Default),
-                None => {}
-            }
-        }
-        Some(CursorIcon::Text)
-    }
-
-    fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context<'_>) -> bool {
-        let radius = self.appearance.layout_style().radius;
-        ShapeStyle::rounded_corners(radius).hit_test(bounds, ray, ctx)
-    }
-
-    fn preview_input(
-        &mut self,
-        _bounds: Bounds,
-        event: &DeviceEvent,
-        _ctx: &mut Context<'_>,
-    ) -> InputEffect {
-        match event.event() {
-            DeviceEventData::Keyboard(key) => self.handle_preview_keyboard(key),
-            _ => InputEffect::default(),
-        }
-    }
-
-    fn input(
-        &mut self,
-        bounds: Bounds,
-        event: &DeviceEvent,
-        _ctx: &mut Context<'_>,
-    ) -> InputEffect {
-        match event.event() {
-            DeviceEventData::MouseInput {
-                event: mouse_event, ..
-            } => self.handle_mouse(bounds, event, *mouse_event),
-            _ => InputEffect::default(),
-        }
-    }
-
-    fn notify(&mut self, event: WidgetEvent, _ctx: &mut Context<'_>) -> Dirty {
-        match event {
-            WidgetEvent::HoverChanged(presence) => {
-                let next = presence.is_within();
-                let mut dirty = Dirty::empty();
-                if self.hovered != next {
-                    self.hovered = next;
-                    if !self.disabled {
-                        dirty |= Dirty::RENDER;
-                    }
-                }
-                if !self.hovered && self.hovered_region.take().is_some() {
-                    dirty |= Dirty::RENDER;
-                }
-                dirty
-            }
-            WidgetEvent::FocusChanged { presence, .. } => {
-                let next = presence.is_within();
-                if self.focused != next {
-                    self.focused = next;
-                    if !self.disabled {
-                        return Dirty::RENDER;
-                    }
-                }
-                Dirty::empty()
-            }
-            WidgetEvent::CaptureLost => {
-                if self.interaction.is_active() {
-                    self.interaction = PointerInteraction::Idle;
-                    Dirty::RENDER
-                } else {
-                    Dirty::empty()
-                }
-            }
-            WidgetEvent::ActiveChanged(_) => Dirty::empty(),
-        }
-    }
-
     fn measure(
         &self,
         constraints: Constraints,
@@ -1299,14 +1197,122 @@ impl Widget for NumberInputWidget {
 
         LayoutEffect::Unchanged
     }
+}
 
+impl WidgetInput for NumberInputWidget {
+    fn input_policy(&self) -> InputPolicy {
+        InputPolicy {
+            hit: HitPolicy::OPAQUE,
+            ..Default::default()
+        }
+    }
+
+    fn cursor(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> Option<CursorIcon> {
+        if self.disabled {
+            return None;
+        }
+        if self.interaction.is_scrubbing() {
+            return Some(CursorIcon::Grabbing);
+        }
+        let style = self.appearance.layout_style();
+        if let Some(geom) = NumberGeometry::compute(bounds, &style, self.scrubbable)
+            && let Some(pos) = ray.intersect_xy()
+        {
+            match geom.region_at(pos) {
+                Some(ChromeRegion::Scrub) if self.is_editable() => {
+                    return Some(CursorIcon::ResizeHorizontal);
+                }
+                Some(ChromeRegion::Decrement | ChromeRegion::Increment) if self.is_editable() => {
+                    return Some(CursorIcon::Pointer);
+                }
+                Some(_) => return Some(CursorIcon::Default),
+                None => {}
+            }
+        }
+        Some(CursorIcon::Text)
+    }
+
+    fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context<'_>) -> bool {
+        let radius = self.appearance.layout_style().radius;
+        ShapeStyle::rounded_corners(radius).hit_test(bounds, ray, ctx)
+    }
+
+    fn preview_input(
+        &mut self,
+        _bounds: Bounds,
+        event: &DeviceEvent,
+        _ctx: &mut Context<'_>,
+    ) -> InputEffect {
+        match event.event() {
+            DeviceEventData::Keyboard(key) => self.handle_preview_keyboard(key),
+            _ => InputEffect::default(),
+        }
+    }
+
+    fn input(
+        &mut self,
+        bounds: Bounds,
+        event: &DeviceEvent,
+        _ctx: &mut Context<'_>,
+    ) -> InputEffect {
+        match event.event() {
+            DeviceEventData::MouseInput {
+                event: mouse_event, ..
+            } => self.handle_mouse(bounds, event, *mouse_event),
+            _ => InputEffect::default(),
+        }
+    }
+
+    fn notify(&mut self, event: WidgetEvent, _ctx: &mut Context<'_>) -> Dirty {
+        match event {
+            WidgetEvent::AppLifecycle(_) => Dirty::empty(),
+            WidgetEvent::HoverChanged(presence) => {
+                let next = presence.is_within();
+                let mut dirty = Dirty::empty();
+                if self.hovered != next {
+                    self.hovered = next;
+                    if !self.disabled {
+                        dirty |= Dirty::RENDER;
+                    }
+                }
+                if !self.hovered && self.hovered_region.take().is_some() {
+                    dirty |= Dirty::RENDER;
+                }
+                dirty
+            }
+            WidgetEvent::FocusChanged { presence, .. } => {
+                let next = presence.is_within();
+                if self.focused != next {
+                    self.focused = next;
+                    if !self.disabled {
+                        return Dirty::RENDER;
+                    }
+                }
+                Dirty::empty()
+            }
+            WidgetEvent::CaptureLost => {
+                if self.interaction.is_active() {
+                    self.interaction = PointerInteraction::Idle;
+                    Dirty::RENDER
+                } else {
+                    Dirty::empty()
+                }
+            }
+            WidgetEvent::ActiveChanged(_) => Dirty::empty(),
+        }
+    }
+}
+
+impl WidgetRender for NumberInputWidget {
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         let mut draw = Draw::default();
         let style = self.appearance.resolve(ctx);
         let chrome = InputChrome::from_style(&style, self.disabled, self.invalid);
-        chrome
-            .resolve_box_shape(self.hovered, self.focused)
-            .paint(bounds, ctx, &mut PaintSink::new(&mut draw));
+        chrome.resolve_box_shape(self.hovered, self.focused).paint(
+            bounds,
+            ctx,
+            &mut PaintSink::new(&mut draw),
+        );
 
         let Some(geom) = NumberGeometry::compute(bounds, &style, self.scrubbable) else {
             return draw;

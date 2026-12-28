@@ -12,9 +12,9 @@ use std::sync::Arc;
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
-    Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, HitPolicy, InputEffect,
+    Children, CursorIcon, DeviceEvent, Dirty, Draw, HitPolicy, InputEffect, InputPolicy,
     LayoutEffect, MeasureChildren, MouseRay, PollEffect, TreeContext, View, Widget, WidgetEvent,
-    WidgetState,
+    WidgetInput, WidgetRender, WidgetState,
 };
 use nalgebra::{Matrix4, Vector3};
 
@@ -389,10 +389,6 @@ impl Widget for ThemedToggleLabelWidget {
         self.font_version.poll(state, &pass.context())
     }
 
-    fn hit_policy(&self) -> HitPolicy {
-        HitPolicy::PASSTHROUGH
-    }
-
     fn measure(
         &self,
         _constraints: Constraints,
@@ -410,16 +406,11 @@ impl Widget for ThemedToggleLabelWidget {
         let [w, h] = shaped.size();
         Measured::exact(sanitize_bounds(Bounds::xy(w, h)))
     }
+}
 
-    fn layout(
-        &mut self,
-        _bounds: Bounds,
-        _children: Children<'_, ()>,
-        _ctx: &mut Context<'_>,
-    ) -> LayoutEffect {
-        LayoutEffect::Unchanged
-    }
+impl WidgetInput for ThemedToggleLabelWidget {}
 
+impl WidgetRender for ThemedToggleLabelWidget {
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         let style = self.props.appearance.resolve(ctx);
         let fg = self.props.foreground(&style);
@@ -492,42 +483,6 @@ impl<V: View> ToggleButtonWidget<V> {
 impl<V: View> Widget for ToggleButtonWidget<V> {
     type V = ToggleButton<V>;
 
-    fn input(&mut self, bounds: Bounds, event: &DeviceEvent, ctx: &mut Context<'_>) -> InputEffect {
-        let shape = ShapeStyle::rounded_corners(self.appearance.layout_style().radius);
-        let next = !self.pressed;
-        let on_change = &self.on_change;
-        self.pressable.handle_input(
-            event,
-            |ray| shape.hit_test(bounds, ray, ctx),
-            || {
-                if let Some(cb) = on_change {
-                    cb(next);
-                }
-            },
-        )
-    }
-
-    fn notify(&mut self, event: WidgetEvent, _ctx: &mut Context<'_>) -> Dirty {
-        self.pressable.handle_notify(event)
-    }
-
-    fn hit_policy(&self) -> HitPolicy {
-        HitPolicy::OPAQUE
-    }
-
-    fn focus_policy(&self) -> FocusPolicy {
-        self.pressable.focus_policy()
-    }
-
-    fn cursor(&self, _bounds: Bounds, _ray: MouseRay, _ctx: &mut Context<'_>) -> Option<CursorIcon> {
-        self.pressable.cursor()
-    }
-
-    fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context<'_>) -> bool {
-        ShapeStyle::rounded_corners(self.appearance.layout_style().radius)
-            .hit_test(bounds, ray, ctx)
-    }
-
     fn measure(
         &self,
         constraints: Constraints,
@@ -572,7 +527,52 @@ impl<V: View> Widget for ToggleButtonWidget<V> {
         });
         LayoutEffect::Unchanged
     }
+}
 
+impl<V: View> WidgetInput for ToggleButtonWidget<V> {
+    fn input(&mut self, bounds: Bounds, event: &DeviceEvent, ctx: &mut Context<'_>) -> InputEffect {
+        let shape = ShapeStyle::rounded_corners(self.appearance.layout_style().radius);
+        let next = !self.pressed;
+        let on_change = &self.on_change;
+        self.pressable.handle_input(
+            event,
+            |ray| shape.hit_test(bounds, ray, ctx),
+            || {
+                if let Some(cb) = on_change {
+                    cb(next);
+                }
+            },
+        )
+    }
+
+    fn notify(&mut self, event: WidgetEvent, _ctx: &mut Context<'_>) -> Dirty {
+        self.pressable.handle_notify(event)
+    }
+
+    fn input_policy(&self) -> InputPolicy {
+        InputPolicy {
+            hit: HitPolicy::OPAQUE,
+            focus: self.pressable.focus_policy(),
+            ..Default::default()
+        }
+    }
+
+    fn cursor(
+        &self,
+        _bounds: Bounds,
+        _ray: MouseRay,
+        _ctx: &mut Context<'_>,
+    ) -> Option<CursorIcon> {
+        self.pressable.cursor()
+    }
+
+    fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context<'_>) -> bool {
+        ShapeStyle::rounded_corners(self.appearance.layout_style().radius)
+            .hit_test(bounds, ray, ctx)
+    }
+}
+
+impl<V: View> WidgetRender for ToggleButtonWidget<V> {
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         let mut draw = Draw::default();
         let style = self.appearance.resolve(ctx);

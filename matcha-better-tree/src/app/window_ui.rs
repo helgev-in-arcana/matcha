@@ -144,18 +144,12 @@ impl WindowedUi {
 
     pub fn lifecycle(&mut self, event: AppLifecycle, now: Instant) {
         let windows = &self.windows;
-        let shared = &mut self.shared;
-        self.tree
-            .visit_all_widgets_mut(|widget, id, window, inherited| {
-                let (env, platform) = window.and_then(|wid| windows.entry(wid)).map_or_else(
-                    || (FrameEnv::default().with_frame_time(now), None),
-                    |entry| (entry.frame_env(now), Some(entry.platform())),
-                );
-                let mut ctx = Context::new(env, platform, shared)
-                    .with_focus_node(id)
-                    .with_inherited(inherited.clone());
-                widget.lifecycle(event, &mut ctx);
-            });
+        self.tree.lifecycle(event, &mut self.shared, |window| {
+            window.and_then(|wid| windows.entry(wid)).map_or_else(
+                || (FrameEnv::default().with_frame_time(now), None),
+                |entry| (entry.frame_env(now), Some(entry.platform())),
+            )
+        });
     }
 
     fn parts(&mut self, window: Option<WindowId>) -> (&mut Tree, WindowedReconcile<'_>) {

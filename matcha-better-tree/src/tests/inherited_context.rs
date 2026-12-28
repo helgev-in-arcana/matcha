@@ -4,9 +4,7 @@ use std::any::TypeId;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use matcha_window::event::device_event::{
-    ElementState, mouse_input::PhysicalMouseButton,
-};
+use matcha_window::event::device_event::{ElementState, mouse_input::PhysicalMouseButton};
 use matcha_window::headless_interface::HeadlessEventLoop;
 use matcha_window::window::CursorIcon;
 use web_time::Instant;
@@ -155,6 +153,44 @@ impl View for FullProbeView {
 impl Widget for FullProbeWidget {
     type V = FullProbeView;
 
+    fn poll(&mut self, state: WidgetState, mut pass: TreeContext<'_>) -> PollEffect {
+        let ctx = &mut pass.context();
+        let val = read_token(ctx);
+        self.log.lock().unwrap().stages.push(("poll", val));
+        state.default_effect()
+    }
+
+    fn measure(&self, _: Constraints, _: MeasureChildren<'_>, ctx: &mut Context) -> Measured {
+        let val = if self.read_in_measure {
+            read_token(ctx)
+        } else {
+            None
+        };
+        let mut log = self.log.lock().unwrap();
+        log.measure_calls += 1;
+        log.stages.push(("measure", val));
+        let width = if self.size_from_token {
+            val.unwrap_or(10) as f32
+        } else {
+            50.0
+        };
+        Measured::exact(Bounds::xy(width, 20.0))
+    }
+
+    fn layout(&mut self, _: Bounds, _: Children<'_>, ctx: &mut Context) -> LayoutEffect {
+        let val = if self.read_in_layout {
+            read_token(ctx)
+        } else {
+            None
+        };
+        let mut log = self.log.lock().unwrap();
+        log.layout_calls += 1;
+        log.stages.push(("layout", val));
+        LayoutEffect::Unchanged
+    }
+}
+
+impl WidgetInput for FullProbeWidget {
     fn preview_input(&mut self, _: Bounds, _: &DeviceEvent, ctx: &mut Context) -> InputEffect {
         let val = read_token(ctx);
         self.log.lock().unwrap().stages.push(("preview_input", val));
@@ -175,15 +211,15 @@ impl Widget for FullProbeWidget {
         Dirty::empty()
     }
 
-    fn hit_policy(&self) -> HitPolicy {
-        HitPolicy::OPAQUE
-    }
-
-    fn focus_policy(&self) -> FocusPolicy {
-        if self.focusable {
-            FocusPolicy::TabStop
-        } else {
-            FocusPolicy::None
+    fn input_policy(&self) -> InputPolicy {
+        InputPolicy {
+            hit: HitPolicy::OPAQUE,
+            focus: if self.focusable {
+                FocusPolicy::TabStop
+            } else {
+                FocusPolicy::None
+            },
+            ..Default::default()
         }
     }
 
@@ -222,47 +258,12 @@ impl Widget for FullProbeWidget {
         let mut log = self.log.lock().unwrap();
         log.hit_test_calls += 1;
         log.stages.push(("hit_test", val));
-        ray.intersect_xy().is_some_and(|[x, y]| {
-            (0.0..=bounds.x).contains(&x) && (0.0..=bounds.y).contains(&y)
-        })
+        ray.intersect_xy()
+            .is_some_and(|[x, y]| (0.0..=bounds.x).contains(&x) && (0.0..=bounds.y).contains(&y))
     }
+}
 
-    fn poll(&mut self, state: WidgetState, mut pass: TreeContext<'_>) -> PollEffect {
-        let ctx = &mut pass.context();
-        let val = read_token(ctx);
-        self.log.lock().unwrap().stages.push(("poll", val));
-        state.default_effect()
-    }
-
-    fn measure(&self, _: Constraints, _: MeasureChildren<'_>, ctx: &mut Context) -> Measured {
-        let val = if self.read_in_measure {
-            read_token(ctx)
-        } else {
-            None
-        };
-        let mut log = self.log.lock().unwrap();
-        log.measure_calls += 1;
-        log.stages.push(("measure", val));
-        let width = if self.size_from_token {
-            val.unwrap_or(10) as f32
-        } else {
-            50.0
-        };
-        Measured::exact(Bounds::xy(width, 20.0))
-    }
-
-    fn layout(&mut self, _: Bounds, _: Children<'_>, ctx: &mut Context) -> LayoutEffect {
-        let val = if self.read_in_layout {
-            read_token(ctx)
-        } else {
-            None
-        };
-        let mut log = self.log.lock().unwrap();
-        log.layout_calls += 1;
-        log.stages.push(("layout", val));
-        LayoutEffect::Unchanged
-    }
-
+impl WidgetRender for FullProbeWidget {
     fn render(&self, _: Bounds, ctx: &mut Context) -> Draw {
         let val = if self.read_in_render {
             read_token(ctx)
@@ -406,7 +407,11 @@ impl<C: View> Widget for StackWidget<C> {
         *self.last_measured_widths.lock().unwrap() = widths;
         LayoutEffect::Unchanged
     }
+}
 
+impl<C: View> WidgetInput for StackWidget<C> {}
+
+impl<C: View> WidgetRender for StackWidget<C> {
     fn render(&self, _: Bounds, _: &mut Context) -> Draw {
         self.render_calls.fetch_add(1, Ordering::Relaxed);
         Draw::default()
@@ -486,7 +491,11 @@ impl<N: View, P: View> Widget for PortalWrapperWidget<N, P> {
         });
         LayoutEffect::Unchanged
     }
+}
 
+impl<N: View, P: View> WidgetInput for PortalWrapperWidget<N, P> {}
+
+impl<N: View, P: View> WidgetRender for PortalWrapperWidget<N, P> {
     fn render(&self, _: Bounds, _: &mut Context) -> Draw {
         self.render_calls.fetch_add(1, Ordering::Relaxed);
         Draw::default()
@@ -1273,11 +1282,11 @@ impl<A: View, B: View, C: View> Widget for ThreeWindowsWidget<A, B, C> {
     fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutEffect {
         LayoutEffect::Unchanged
     }
-
-    fn render(&self, _: Bounds, _: &mut Context) -> Draw {
-        Draw::default()
-    }
 }
+
+impl<A: View, B: View, C: View> WidgetInput for ThreeWindowsWidget<A, B, C> {}
+
+impl<A: View, B: View, C: View> WidgetRender for ThreeWindowsWidget<A, B, C> {}
 
 #[test]
 fn provide_selectively_invalidates_across_window_boundaries_and_respects_shadowing() {

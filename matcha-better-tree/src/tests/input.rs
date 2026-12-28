@@ -200,45 +200,7 @@ impl Widget for InputWidget {
             state.default_effect().active_if(!self.view.hidden)
         }
     }
-    fn preview_input(&mut self, _: Bounds, event: &DeviceEvent, ctx: &mut Context) -> InputEffect {
-        self.record(true, event, ctx)
-    }
-    fn input(&mut self, _: Bounds, event: &DeviceEvent, ctx: &mut Context) -> InputEffect {
-        self.record(false, event, ctx)
-    }
-    fn notify(&mut self, event: WidgetEvent, _: &mut Context) -> Dirty {
-        self.view
-            .notifications
-            .lock()
-            .unwrap()
-            .push((self.view.key, event));
-        self.view.notify_update
-    }
-    fn hit_policy(&self) -> HitPolicy {
-        self.view.hit_policy
-    }
-    fn focus_policy(&self) -> FocusPolicy {
-        self.view.focus_policy
-    }
-    fn cursor(&self, _: Bounds, ray: MouseRay, _: &mut Context) -> Option<CursorIcon> {
-        let point = ray.intersect_xy()?;
-        self.view
-            .cursor_points
-            .lock()
-            .unwrap()
-            .push((self.view.key, point));
-        self.view.cursor
-    }
-    fn ime(&self, _: Bounds, _: &mut Context) -> Option<ImeConfig> {
-        self.view.ime
-    }
-    fn hit_test(&self, b: Bounds, ray: MouseRay, _: &mut Context) -> bool {
-        self.view.hit_test_calls.fetch_add(1, Ordering::Relaxed);
-        self.view.hit_self
-            && ray
-                .intersect_xy()
-                .is_some_and(|[x, y]| (0.0..=b.x).contains(&x) && (0.0..=b.y).contains(&y))
-    }
+
     fn measure(
         &self,
         constraints: Constraints,
@@ -252,6 +214,7 @@ impl Widget for InputWidget {
             ..bounds()
         })
     }
+
     fn layout(
         &mut self,
         _: Bounds,
@@ -261,6 +224,58 @@ impl Widget for InputWidget {
         children.for_each(|placement, mut child| child.layout(*placement, ctx));
         LayoutEffect::Unchanged
     }
+}
+
+impl WidgetInput for InputWidget {
+    fn preview_input(&mut self, _: Bounds, event: &DeviceEvent, ctx: &mut Context) -> InputEffect {
+        self.record(true, event, ctx)
+    }
+
+    fn input(&mut self, _: Bounds, event: &DeviceEvent, ctx: &mut Context) -> InputEffect {
+        self.record(false, event, ctx)
+    }
+
+    fn notify(&mut self, event: WidgetEvent, _: &mut Context) -> Dirty {
+        self.view
+            .notifications
+            .lock()
+            .unwrap()
+            .push((self.view.key, event));
+        self.view.notify_update
+    }
+
+    fn input_policy(&self) -> InputPolicy {
+        InputPolicy {
+            hit: self.view.hit_policy,
+            focus: self.view.focus_policy,
+            ..Default::default()
+        }
+    }
+
+    fn cursor(&self, _: Bounds, ray: MouseRay, _: &mut Context) -> Option<CursorIcon> {
+        let point = ray.intersect_xy()?;
+        self.view
+            .cursor_points
+            .lock()
+            .unwrap()
+            .push((self.view.key, point));
+        self.view.cursor
+    }
+
+    fn ime(&self, _: Bounds, _: &mut Context) -> Option<ImeConfig> {
+        self.view.ime
+    }
+
+    fn hit_test(&self, b: Bounds, ray: MouseRay, _: &mut Context) -> bool {
+        self.view.hit_test_calls.fetch_add(1, Ordering::Relaxed);
+        self.view.hit_self
+            && ray
+                .intersect_xy()
+                .is_some_and(|[x, y]| (0.0..=b.x).contains(&x) && (0.0..=b.y).contains(&y))
+    }
+}
+
+impl WidgetRender for InputWidget {
     fn render(&self, _: Bounds, _: &mut Context) -> Draw {
         self.view.draw.clone()
     }
@@ -521,18 +536,24 @@ fn a_widget_can_hit_a_custom_3d_surface_and_keep_its_local_ray_during_capture() 
     }
     impl Widget for SideFace {
         type V = Self;
+
         fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
             Measured::exact(bounds())
         }
+
         fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutEffect {
             LayoutEffect::Unchanged
         }
-        fn render(&self, _: Bounds, _: &mut Context) -> Draw {
-            Draw::default()
+    }
+
+    impl WidgetInput for SideFace {
+        fn input_policy(&self) -> InputPolicy {
+            InputPolicy {
+                hit: HitPolicy::OPAQUE,
+                ..Default::default()
+            }
         }
-        fn hit_policy(&self) -> HitPolicy {
-            HitPolicy::OPAQUE
-        }
+
         fn hit_test(&self, b: Bounds, ray: MouseRay, _: &mut Context) -> bool {
             // This widget draws on its local YZ face. Screen rays are parallel to its XY plane.
             if ray.direction.x == 0.0 {
@@ -542,6 +563,7 @@ fn a_widget_can_hit_a_custom_3d_surface_and_keep_its_local_ray_during_capture() 
             let p = ray.origin + t * ray.direction;
             t >= 0.0 && (0.0..=b.y).contains(&p.y) && (0.0..=b.z).contains(&p.z)
         }
+
         fn input(&mut self, _: Bounds, event: &DeviceEvent, _: &mut Context) -> InputEffect {
             assert_eq!(event.mouse_position(), None);
             self.0.lock().unwrap().push(event.mouse_ray().unwrap());
@@ -551,6 +573,8 @@ fn a_widget_can_hit_a_custom_3d_surface_and_keep_its_local_ray_during_capture() 
             }
         }
     }
+
+    impl WidgetRender for SideFace {}
     let face = SideFace::default();
     let view = ContainerView {
         child: face.clone(),
@@ -876,16 +900,19 @@ fn widget_default_input_is_passthrough_and_continues_without_requesting_work() {
 
     impl Widget for BareWidget {
         type V = Self;
+
         fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
             Measured::exact(bounds())
         }
+
         fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutEffect {
             LayoutEffect::Unchanged
         }
-        fn render(&self, _: Bounds, _: &mut Context) -> Draw {
-            Draw::default()
-        }
     }
+
+    impl WidgetInput for BareWidget {}
+
+    impl WidgetRender for BareWidget {}
 
     let mut widget = BareWidget;
     let event = mouse_event(5.0, 5.0);
@@ -894,7 +921,7 @@ fn widget_default_input_is_passthrough_and_continues_without_requesting_work() {
         capture: PointerCapture::None,
         dirty: Dirty::empty(),
     };
-    assert_eq!(widget.hit_policy(), HitPolicy::PASSTHROUGH);
+    assert_eq!(widget.input_policy().hit, HitPolicy::PASSTHROUGH);
     let mut ui = StandaloneUi::new();
     with_ctx(FrameEnv::default(), &mut ui.services, |ctx| {
         assert_eq!(widget.preview_input(bounds(), &event, ctx), no_work);
@@ -1665,20 +1692,24 @@ fn capture_lifecycle_handles_exiting_removal_type_replacement_and_focus_loss() {
     }
     impl Widget for AltWidget {
         type V = AltView;
+
+        fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
+            Measured::exact(bounds())
+        }
+
+        fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutEffect {
+            LayoutEffect::Unchanged
+        }
+    }
+
+    impl WidgetInput for AltWidget {
         fn notify(&mut self, event: WidgetEvent, _: &mut Context) -> Dirty {
             self.0.lock().unwrap().push(event);
             Dirty::empty()
         }
-        fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
-            Measured::exact(bounds())
-        }
-        fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutEffect {
-            LayoutEffect::Unchanged
-        }
-        fn render(&self, _: Bounds, _: &mut Context) -> Draw {
-            Draw::default()
-        }
     }
+
+    impl WidgetRender for AltWidget {}
 
     let mut replace_ui = StandaloneUi::new();
     let cap_root = InputView::node(99, &log, vec![])
@@ -2019,6 +2050,7 @@ fn context_focus_requests_work_in_input_poll_update_and_are_noop_in_layout_rende
     }
     impl Widget for ReqWidget {
         type V = ReqView;
+
         fn poll(&mut self, state: WidgetState, mut pass: TreeContext<'_>) -> PollEffect {
             let ctx = &mut pass.context();
             if self.view.phase == PhaseCall::PollRequest {
@@ -2026,28 +2058,38 @@ fn context_focus_requests_work_in_input_poll_update_and_are_noop_in_layout_rende
             }
             state.default_effect()
         }
-        fn focus_policy(&self) -> FocusPolicy {
-            FocusPolicy::Focusable
-        }
-        fn hit_policy(&self) -> HitPolicy {
-            HitPolicy::OPAQUE
-        }
-        fn notify(&mut self, event: WidgetEvent, _: &mut Context) -> Dirty {
-            self.view.notes.lock().unwrap().push((self.view.key, event));
-            Dirty::empty()
-        }
+
         fn measure(&self, _: Constraints, _: MeasureChildren<'_>, ctx: &mut Context) -> Measured {
             if self.view.phase == PhaseCall::LayoutRequest {
                 ctx.request_focus();
             }
             Measured::exact(bounds())
         }
+
         fn layout(&mut self, _: Bounds, _: Children<'_>, ctx: &mut Context) -> LayoutEffect {
             if self.view.phase == PhaseCall::LayoutRequest {
                 ctx.request_focus();
             }
             LayoutEffect::Unchanged
         }
+    }
+
+    impl WidgetInput for ReqWidget {
+        fn input_policy(&self) -> InputPolicy {
+            InputPolicy {
+                focus: FocusPolicy::Focusable,
+                hit: HitPolicy::OPAQUE,
+                ..Default::default()
+            }
+        }
+
+        fn notify(&mut self, event: WidgetEvent, _: &mut Context) -> Dirty {
+            self.view.notes.lock().unwrap().push((self.view.key, event));
+            Dirty::empty()
+        }
+    }
+
+    impl WidgetRender for ReqWidget {
         fn render(&self, _: Bounds, ctx: &mut Context) -> Draw {
             if self.view.phase == PhaseCall::RenderRequest {
                 ctx.request_focus();
@@ -2222,12 +2264,22 @@ fn reentrant_focus_requests_in_notify_drain_cleanly_and_respect_cycle_bound() {
     impl Widget for ReentrantWidget {
         type V = ReentrantView;
 
-        fn focus_policy(&self) -> FocusPolicy {
-            FocusPolicy::Focusable
+        fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
+            Measured::exact(bounds())
         }
 
-        fn hit_policy(&self) -> HitPolicy {
-            HitPolicy::OPAQUE
+        fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutEffect {
+            LayoutEffect::Unchanged
+        }
+    }
+
+    impl WidgetInput for ReentrantWidget {
+        fn input_policy(&self) -> InputPolicy {
+            InputPolicy {
+                focus: FocusPolicy::Focusable,
+                hit: HitPolicy::OPAQUE,
+                ..Default::default()
+            }
         }
 
         fn notify(&mut self, event: WidgetEvent, ctx: &mut Context) -> Dirty {
@@ -2243,19 +2295,9 @@ fn reentrant_focus_requests_in_notify_drain_cleanly_and_respect_cycle_bound() {
             }
             Dirty::empty()
         }
-
-        fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
-            Measured::exact(bounds())
-        }
-
-        fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutEffect {
-            LayoutEffect::Unchanged
-        }
-
-        fn render(&self, _: Bounds, _: &mut Context) -> Draw {
-            Draw::default()
-        }
     }
+
+    impl WidgetRender for ReentrantWidget {}
 
     let env = FrameEnv::default();
 
@@ -2403,13 +2445,10 @@ fn focus_falls_back_to_parent_on_exit_removal_or_replacement_and_survives_ancest
     impl<const MARK: u64> Widget for WrapperWidget<MARK> {
         type V = Wrapper<MARK>;
 
-        fn notify(&mut self, event: WidgetEvent, _: &mut Context) -> Dirty {
-            self.0.lock().unwrap().push((MARK, event));
-            Dirty::empty()
-        }
         fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
             Measured::exact(bounds())
         }
+
         fn layout(
             &mut self,
             _: Bounds,
@@ -2419,10 +2458,16 @@ fn focus_falls_back_to_parent_on_exit_removal_or_replacement_and_survives_ancest
             children.for_each(|_, mut c| c.layout(position(Matrix4::identity()), ctx));
             LayoutEffect::Unchanged
         }
-        fn render(&self, _: Bounds, _: &mut Context) -> Draw {
-            Draw::default()
+    }
+
+    impl<const MARK: u64> WidgetInput for WrapperWidget<MARK> {
+        fn notify(&mut self, event: WidgetEvent, _: &mut Context) -> Dirty {
+            self.0.lock().unwrap().push((MARK, event));
+            Dirty::empty()
         }
     }
+
+    impl<const MARK: u64> WidgetRender for WrapperWidget<MARK> {}
 
     let anc_notes = Arc::default();
     let surviving_leaf = InputView::node(30, &log, vec![])

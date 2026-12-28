@@ -21,9 +21,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
-    Children, DeviceEvent, Dirty, Draw, HitPolicy, InputEffect, LayoutEffect, MeasureChildren,
-    MouseRay, NextPoll, PointerCapture, PollEffect, Propagation, TreeContext, View, Widget,
-    WidgetState,
+    Children, DeviceEvent, Dirty, Draw, HitPolicy, InputEffect, InputPolicy, LayoutEffect,
+    MeasureChildren, MouseRay, NextPoll, PointerCapture, PollEffect, Propagation, TreeContext,
+    View, Widget, WidgetInput, WidgetRender, WidgetState,
 };
 use matcha_window::event::device_event::mouse_input::ScrollDelta;
 use matcha_window::event::device_event::{DeviceEventData, MouseInput};
@@ -571,110 +571,6 @@ impl<V: View> Widget for ScrollViewWidget<V> {
         }
     }
 
-    fn hit_policy(&self) -> HitPolicy {
-        HitPolicy::CLIP_OPAQUE
-    }
-
-    fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> bool {
-        has_positive_xy(bounds)
-            && bounds.z >= 0.0
-            && ray.intersect_xy().is_some_and(|[x, y]| {
-                (0.0..=bounds.x).contains(&x) && (0.0..=bounds.y).contains(&y)
-            })
-    }
-
-    fn input(
-        &mut self,
-        _bounds: Bounds,
-        event: &DeviceEvent,
-        _ctx: &mut Context<'_>,
-    ) -> InputEffect {
-        let Some(raw_delta) = extract_scroll_delta(event) else {
-            return InputEffect::default();
-        };
-
-        let mut dx = sanitize_finite(raw_delta[0], 0.0);
-        let mut dy = sanitize_finite(raw_delta[1], 0.0);
-        if self.wheel_swap_for_horizontal
-            && self.axis == ScrollAxis::Horizontal
-            && dx == 0.0
-            && dy != 0.0
-        {
-            dx = dy;
-            dy = 0.0;
-        }
-
-        let axis = self.axis;
-        let outcome = match &mut self.scroll {
-            RetainedScroll::Uncontrolled(metrics) => {
-                let max = metrics.max_offset();
-                let current = clamp_offset(metrics.offset, max, axis);
-                let next = apply_wheel_delta(current, dx, dy, max, axis);
-                if offset_moved(current, next) {
-                    metrics.offset = next;
-                    Some((*metrics, Dirty::LAYOUT))
-                } else {
-                    None
-                }
-            }
-            RetainedScroll::Controlled { metrics, .. } => {
-                if self.on_scroll.is_none() {
-                    None
-                } else {
-                    let max = metrics.max_offset();
-                    let current = clamp_offset(metrics.offset, max, axis);
-                    let next = apply_wheel_delta(current, dx, dy, max, axis);
-                    if offset_moved(current, next) {
-                        let proposed = ScrollMetrics {
-                            offset: next,
-                            content_size: metrics.content_size,
-                            viewport_size: metrics.viewport_size,
-                        };
-                        Some((proposed, Dirty::empty()))
-                    } else {
-                        None
-                    }
-                }
-            }
-            RetainedScroll::Shared {
-                state,
-                seen_revision,
-            } => {
-                // Keep lock scope minimal and release before invoking `on_scroll`.
-                let updated = {
-                    let mut inner = state.lock_inner();
-                    let max = inner.metrics().max_offset();
-                    let current = clamp_offset(inner.offset, max, axis);
-                    let next = apply_wheel_delta(current, dx, dy, max, axis);
-                    if offset_moved(current, next) {
-                        inner.offset = next;
-                        inner.revision = inner.revision.wrapping_add(1);
-                        Some((inner.metrics(), inner.revision))
-                    } else {
-                        None
-                    }
-                };
-                updated.map(|(metrics, rev)| {
-                    *seen_revision = rev;
-                    (metrics, Dirty::LAYOUT)
-                })
-            }
-        };
-
-        if let Some((metrics, dirty)) = outcome {
-            if let Some(cb) = &self.on_scroll {
-                cb(metrics);
-            }
-            InputEffect {
-                dirty,
-                propagation: Propagation::Stop,
-                capture: PointerCapture::None,
-            }
-        } else {
-            InputEffect::default()
-        }
-    }
-
     fn measure(
         &self,
         constraints: Constraints,
@@ -785,7 +681,118 @@ impl<V: View> Widget for ScrollViewWidget<V> {
 
         LayoutEffect::Unchanged
     }
+}
 
+impl<V: View> WidgetInput for ScrollViewWidget<V> {
+    fn input_policy(&self) -> InputPolicy {
+        InputPolicy {
+            hit: HitPolicy::CLIP_OPAQUE,
+            ..Default::default()
+        }
+    }
+
+    fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> bool {
+        has_positive_xy(bounds)
+            && bounds.z >= 0.0
+            && ray.intersect_xy().is_some_and(|[x, y]| {
+                (0.0..=bounds.x).contains(&x) && (0.0..=bounds.y).contains(&y)
+            })
+    }
+
+    fn input(
+        &mut self,
+        _bounds: Bounds,
+        event: &DeviceEvent,
+        _ctx: &mut Context<'_>,
+    ) -> InputEffect {
+        let Some(raw_delta) = extract_scroll_delta(event) else {
+            return InputEffect::default();
+        };
+
+        let mut dx = sanitize_finite(raw_delta[0], 0.0);
+        let mut dy = sanitize_finite(raw_delta[1], 0.0);
+        if self.wheel_swap_for_horizontal
+            && self.axis == ScrollAxis::Horizontal
+            && dx == 0.0
+            && dy != 0.0
+        {
+            dx = dy;
+            dy = 0.0;
+        }
+
+        let axis = self.axis;
+        let outcome = match &mut self.scroll {
+            RetainedScroll::Uncontrolled(metrics) => {
+                let max = metrics.max_offset();
+                let current = clamp_offset(metrics.offset, max, axis);
+                let next = apply_wheel_delta(current, dx, dy, max, axis);
+                if offset_moved(current, next) {
+                    metrics.offset = next;
+                    Some((*metrics, Dirty::LAYOUT))
+                } else {
+                    None
+                }
+            }
+            RetainedScroll::Controlled { metrics, .. } => {
+                if self.on_scroll.is_none() {
+                    None
+                } else {
+                    let max = metrics.max_offset();
+                    let current = clamp_offset(metrics.offset, max, axis);
+                    let next = apply_wheel_delta(current, dx, dy, max, axis);
+                    if offset_moved(current, next) {
+                        let proposed = ScrollMetrics {
+                            offset: next,
+                            content_size: metrics.content_size,
+                            viewport_size: metrics.viewport_size,
+                        };
+                        Some((proposed, Dirty::empty()))
+                    } else {
+                        None
+                    }
+                }
+            }
+            RetainedScroll::Shared {
+                state,
+                seen_revision,
+            } => {
+                // Keep lock scope minimal and release before invoking `on_scroll`.
+                let updated = {
+                    let mut inner = state.lock_inner();
+                    let max = inner.metrics().max_offset();
+                    let current = clamp_offset(inner.offset, max, axis);
+                    let next = apply_wheel_delta(current, dx, dy, max, axis);
+                    if offset_moved(current, next) {
+                        inner.offset = next;
+                        inner.revision = inner.revision.wrapping_add(1);
+                        Some((inner.metrics(), inner.revision))
+                    } else {
+                        None
+                    }
+                };
+                updated.map(|(metrics, rev)| {
+                    *seen_revision = rev;
+                    (metrics, Dirty::LAYOUT)
+                })
+            }
+        };
+
+        if let Some((metrics, dirty)) = outcome {
+            if let Some(cb) = &self.on_scroll {
+                cb(metrics);
+            }
+            InputEffect {
+                dirty,
+                propagation: Propagation::Stop,
+                capture: PointerCapture::None,
+            }
+        } else {
+            InputEffect::default()
+        }
+    }
+}
+
+impl<V: View> WidgetRender for ScrollViewWidget<V> {
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         Draw {
             color: Default::default(),
@@ -927,22 +934,6 @@ mod tests {
     impl Widget for ProbeLeaf {
         type V = Self;
 
-        fn hit_policy(&self) -> HitPolicy {
-            HitPolicy::OPAQUE
-        }
-
-        fn input(
-            &mut self,
-            _bounds: Bounds,
-            event: &DeviceEvent,
-            _ctx: &mut Context<'_>,
-        ) -> InputEffect {
-            if let Some(pos) = event.mouse_position() {
-                self.data.lock().expect("probe lock").last_pointer = Some(pos);
-            }
-            InputEffect::default()
-        }
-
         fn measure(
             &self,
             constraints: Constraints,
@@ -970,11 +961,30 @@ mod tests {
                 .push(bounds);
             LayoutEffect::Unchanged
         }
+    }
 
-        fn render(&self, _bounds: Bounds, _ctx: &mut Context<'_>) -> Draw {
-            Draw::default()
+    impl WidgetInput for ProbeLeaf {
+        fn input_policy(&self) -> InputPolicy {
+            InputPolicy {
+                hit: HitPolicy::OPAQUE,
+                ..Default::default()
+            }
+        }
+
+        fn input(
+            &mut self,
+            _bounds: Bounds,
+            event: &DeviceEvent,
+            _ctx: &mut Context<'_>,
+        ) -> InputEffect {
+            if let Some(pos) = event.mouse_position() {
+                self.data.lock().expect("probe lock").last_pointer = Some(pos);
+            }
+            InputEffect::default()
         }
     }
+
+    impl WidgetRender for ProbeLeaf {}
 
     struct MeasureDriver<V: View> {
         constraints: Constraints,
@@ -1050,11 +1060,11 @@ mod tests {
             });
             LayoutEffect::Unchanged
         }
-
-        fn render(&self, _: Bounds, _: &mut Context<'_>) -> Draw {
-            Draw::default()
-        }
     }
+
+    impl<V: View> WidgetInput for MeasureDriverWidget<V> {}
+
+    impl<V: View> WidgetRender for MeasureDriverWidget<V> {}
 
     struct FixedBox<V: View> {
         size: Bounds,
@@ -1126,11 +1136,11 @@ mod tests {
             });
             LayoutEffect::Unchanged
         }
-
-        fn render(&self, _: Bounds, _: &mut Context<'_>) -> Draw {
-            Draw::default()
-        }
     }
+
+    impl<V: View> WidgetInput for FixedBoxWidget<V> {}
+
+    impl<V: View> WidgetRender for FixedBoxWidget<V> {}
 
     fn dispatch_wheel(
         ui: &mut StandaloneUi,

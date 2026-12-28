@@ -401,25 +401,30 @@ fn platform_getters_default_outside_window_scope_and_reflect_declarative_ime() {
     impl Widget for ImeProbeWidget {
         type V = ImeProbe;
 
-        fn hit_policy(&self) -> HitPolicy {
-            HitPolicy::OPAQUE
-        }
-        fn focus_policy(&self) -> FocusPolicy {
-            FocusPolicy::TabStop
-        }
-        fn ime(&self, _: Bounds, _: &mut Context) -> Option<ImeConfig> {
-            self.ime
-        }
         fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
             Measured::exact(bounds())
         }
+
         fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutEffect {
             LayoutEffect::Unchanged
         }
-        fn render(&self, _: Bounds, _: &mut Context) -> Draw {
-            Draw::default()
+    }
+
+    impl WidgetInput for ImeProbeWidget {
+        fn input_policy(&self) -> InputPolicy {
+            InputPolicy {
+                hit: HitPolicy::OPAQUE,
+                focus: FocusPolicy::TabStop,
+                ..Default::default()
+            }
+        }
+
+        fn ime(&self, _: Bounds, _: &mut Context) -> Option<ImeConfig> {
+            self.ime
         }
     }
+
+    impl WidgetRender for ImeProbeWidget {}
 
     fn assert_defaults(ctx: &mut Context) {
         assert_eq!(ctx.cursor_icon(), CursorIcon::Default);
@@ -500,16 +505,19 @@ fn nested_windows_share_application_resources() {
     struct ServiceWidget;
     impl Widget for ServiceWidget {
         type V = ServiceProbe;
+
         fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
             Measured::default()
         }
+
         fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutEffect {
             LayoutEffect::Unchanged
         }
-        fn render(&self, _: Bounds, _: &mut Context) -> Draw {
-            Draw::default()
-        }
     }
+
+    impl WidgetInput for ServiceWidget {}
+
+    impl WidgetRender for ServiceWidget {}
 
     let mut ui = WindowedUi::new();
     let event_loop = HeadlessEventLoop::new();
@@ -979,22 +987,30 @@ fn declarative_cursor_resolution_is_isolated_per_window() {
     }
     impl Widget for CursorWidget {
         type V = CursorView;
-        fn hit_policy(&self) -> HitPolicy {
-            HitPolicy::OPAQUE
-        }
-        fn cursor(&self, _: Bounds, _: MouseRay, _: &mut Context) -> Option<CursorIcon> {
-            self.icon
-        }
+
         fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
             Measured::exact(bounds())
         }
+
         fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutEffect {
             LayoutEffect::Unchanged
         }
-        fn render(&self, _: Bounds, _: &mut Context) -> Draw {
-            Draw::default()
+    }
+
+    impl WidgetInput for CursorWidget {
+        fn input_policy(&self) -> InputPolicy {
+            InputPolicy {
+                hit: HitPolicy::OPAQUE,
+                ..Default::default()
+            }
+        }
+
+        fn cursor(&self, _: Bounds, _: MouseRay, _: &mut Context) -> Option<CursorIcon> {
+            self.icon
         }
     }
+
+    impl WidgetRender for CursorWidget {}
 
     let event_loop = HeadlessEventLoop::new();
     let mut ui = WindowedUi::new();
@@ -1084,32 +1100,42 @@ fn window_focus_loss_releases_capture_and_resets_cursor_for_that_window_only() {
     }
     impl Widget for CaptureWidget {
         type V = CaptureView;
-        fn hit_policy(&self) -> HitPolicy {
-            HitPolicy::OPAQUE
+
+        fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
+            Measured::exact(bounds())
         }
+
+        fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutEffect {
+            LayoutEffect::Unchanged
+        }
+    }
+
+    impl WidgetInput for CaptureWidget {
+        fn input_policy(&self) -> InputPolicy {
+            InputPolicy {
+                hit: HitPolicy::OPAQUE,
+                ..Default::default()
+            }
+        }
+
         fn cursor(&self, _: Bounds, _: MouseRay, _: &mut Context) -> Option<CursorIcon> {
             Some(self.icon)
         }
+
         fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputEffect {
             InputEffect {
                 capture: PointerCapture::Exclusive,
                 ..InputEffect::default()
             }
         }
+
         fn notify(&mut self, event: WidgetEvent, _: &mut Context) -> Dirty {
             self.events.lock().unwrap().push(event);
             Dirty::RENDER
         }
-        fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
-            Measured::exact(bounds())
-        }
-        fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutEffect {
-            LayoutEffect::Unchanged
-        }
-        fn render(&self, _: Bounds, _: &mut Context) -> Draw {
-            Draw::default()
-        }
     }
+
+    impl WidgetRender for CaptureWidget {}
 
     let event_loop = HeadlessEventLoop::new();
     let mut ui = WindowedUi::new();
@@ -1177,26 +1203,32 @@ fn window_focus_events_retain_and_restore_widget_focus() {
     }
     impl Widget for FocusWidget {
         type V = FocusView;
-        fn hit_policy(&self) -> HitPolicy {
-            HitPolicy::OPAQUE
+
+        fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
+            Measured::exact(bounds())
         }
-        fn focus_policy(&self) -> FocusPolicy {
-            FocusPolicy::TabStop
+
+        fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutEffect {
+            LayoutEffect::Unchanged
         }
+    }
+
+    impl WidgetInput for FocusWidget {
+        fn input_policy(&self) -> InputPolicy {
+            InputPolicy {
+                hit: HitPolicy::OPAQUE,
+                focus: FocusPolicy::TabStop,
+                ..Default::default()
+            }
+        }
+
         fn notify(&mut self, event: WidgetEvent, _: &mut Context) -> Dirty {
             self.events.lock().unwrap().push(event);
             Dirty::RENDER
         }
-        fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
-            Measured::exact(bounds())
-        }
-        fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutEffect {
-            LayoutEffect::Unchanged
-        }
-        fn render(&self, _: Bounds, _: &mut Context) -> Draw {
-            Draw::default()
-        }
     }
+
+    impl WidgetRender for FocusWidget {}
 
     let event_loop = HeadlessEventLoop::new();
     let mut ui = WindowedUi::new();

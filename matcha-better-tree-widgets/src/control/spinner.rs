@@ -11,8 +11,8 @@ use std::f32::consts::{PI, TAU};
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
-    Children, Dirty, Draw, HitPolicy, LayoutEffect, MeasureChildren, NextPoll, Paint, PollEffect,
-    TreeContext, View, Widget, WidgetState,
+    Children, Dirty, Draw, LayoutEffect, MeasureChildren, NextPoll, Paint, PollEffect, TreeContext,
+    View, Widget, WidgetInput, WidgetRender, WidgetState,
 };
 use nalgebra::Matrix4;
 use render_interface::{MeshSource, Vertex};
@@ -360,10 +360,6 @@ impl SpinnerWidget {
 impl Widget for SpinnerWidget {
     type V = Spinner;
 
-    fn hit_policy(&self) -> HitPolicy {
-        HitPolicy::PASSTHROUGH
-    }
-
     fn poll(&mut self, state: WidgetState, mut pass: TreeContext<'_>) -> PollEffect {
         let (dirty, next_poll) = if self.running {
             let now = pass.context().frame_time();
@@ -404,7 +400,11 @@ impl Widget for SpinnerWidget {
         self.ensure_meshes(bounds);
         LayoutEffect::Unchanged
     }
+}
 
+impl WidgetInput for SpinnerWidget {}
+
+impl WidgetRender for SpinnerWidget {
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         let mut draw = Draw::default();
         let Some((r_outer, r_inner)) = self.ring_radii(bounds) else {
@@ -646,11 +646,11 @@ mod tests {
             });
             LayoutEffect::Unchanged
         }
-
-        fn render(&self, _: Bounds, _: &mut Context<'_>) -> Draw {
-            Draw::default()
-        }
     }
+
+    impl<V: View> WidgetInput for MeasureProbeWidget<V> {}
+
+    impl<V: View> WidgetRender for MeasureProbeWidget<V> {}
 
     #[test]
     fn spinner_style_defaults_and_builder_methods() {

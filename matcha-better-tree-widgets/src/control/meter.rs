@@ -11,8 +11,8 @@ use std::ops::RangeInclusive;
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
-    Children, Dirty, Draw, HitPolicy, LayoutEffect, Mask, MeasureChildren, NextPoll, PollEffect,
-    TreeContext, View, Widget, WidgetState,
+    Dirty, Draw, Mask, MeasureChildren, NextPoll, PollEffect, TreeContext, View, Widget,
+    WidgetInput, WidgetRender, WidgetState,
 };
 use nalgebra::{Matrix4, Vector3};
 
@@ -367,10 +367,6 @@ pub struct MeterWidget {
 impl Widget for MeterWidget {
     type V = Meter;
 
-    fn hit_policy(&self) -> HitPolicy {
-        HitPolicy::PASSTHROUGH
-    }
-
     fn poll(&mut self, state: WidgetState, mut pass: TreeContext<'_>) -> PollEffect {
         let (dirty, next_poll) = match self.mode {
             MeterMode::Indeterminate => {
@@ -415,16 +411,11 @@ impl Widget for MeterWidget {
             Bounds::new(Constraints::UNBOUNDED, h, 0.0),
         )
     }
+}
 
-    fn layout(
-        &mut self,
-        _bounds: Bounds,
-        _children: Children<'_, ()>,
-        _ctx: &mut Context<'_>,
-    ) -> LayoutEffect {
-        LayoutEffect::Unchanged
-    }
+impl WidgetInput for MeterWidget {}
 
+impl WidgetRender for MeterWidget {
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         let mut draw = Draw::default();
         if !has_positive_xy(bounds) {
@@ -549,6 +540,7 @@ fn paint_masked_visual_at(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use matcha_better_tree::widget::{Children, LayoutEffect};
     use std::marker::PhantomData;
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
@@ -631,19 +623,34 @@ mod tests {
             });
             LayoutEffect::Unchanged
         }
-
-        fn render(&self, _: Bounds, _: &mut Context<'_>) -> Draw {
-            Draw::default()
-        }
     }
+
+    impl<V: View> WidgetInput for MeasureProbeWidget<V> {}
+
+    impl<V: View> WidgetRender for MeasureProbeWidget<V> {}
 
     #[test]
     fn meter_fraction_clamping_and_range_sanitization() {
-        assert_eq!(Meter::new(50.0, 0.0..=100.0).mode, MeterMode::Determinate(0.5));
-        assert_eq!(Meter::new(-10.0, 0.0..=100.0).mode, MeterMode::Determinate(0.0));
-        assert_eq!(Meter::new(150.0, 0.0..=100.0).mode, MeterMode::Determinate(1.0));
-        assert_eq!(Meter::new(25.0, 100.0..=0.0).mode, MeterMode::Determinate(0.25));
-        assert_eq!(Meter::new(f32::NAN, 0.0..=100.0).mode, MeterMode::Determinate(0.0));
+        assert_eq!(
+            Meter::new(50.0, 0.0..=100.0).mode,
+            MeterMode::Determinate(0.5)
+        );
+        assert_eq!(
+            Meter::new(-10.0, 0.0..=100.0).mode,
+            MeterMode::Determinate(0.0)
+        );
+        assert_eq!(
+            Meter::new(150.0, 0.0..=100.0).mode,
+            MeterMode::Determinate(1.0)
+        );
+        assert_eq!(
+            Meter::new(25.0, 100.0..=0.0).mode,
+            MeterMode::Determinate(0.25)
+        );
+        assert_eq!(
+            Meter::new(f32::NAN, 0.0..=100.0).mode,
+            MeterMode::Determinate(0.0)
+        );
         assert_eq!(Meter::new(5.0, 5.0..=5.0).mode, MeterMode::Determinate(1.0));
         assert_eq!(Meter::new(4.0, 5.0..=5.0).mode, MeterMode::Determinate(0.0));
 

@@ -6,8 +6,8 @@ use std::time::Duration;
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
-    Children, Dirty, Draw, LayoutEffect, MeasureChildren, NextPoll, Paint, PollEffect, TreeContext,
-    View, Widget, WidgetState,
+    Dirty, Draw, MeasureChildren, NextPoll, Paint, PollEffect, TreeContext, View, Widget,
+    WidgetInput, WidgetRender, WidgetState,
 };
 use matcha_better_tree::window::Window;
 use matcha_better_tree::window::config::{Apply, WindowConfig};
@@ -96,11 +96,11 @@ impl Widget for Square {
             z: 0.0,
         })
     }
+}
 
-    fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutEffect {
-        LayoutEffect::Unchanged
-    }
+impl WidgetInput for Square {}
 
+impl WidgetRender for Square {
     fn render(&self, bounds: Bounds, _: &mut Context) -> Draw {
         let side = 48.0_f32.min(bounds.x).min(bounds.y);
         let progress = self.frame as f32 / LAST_FRAME as f32;

@@ -24,10 +24,10 @@ use {
 use matcha_better_tree::StandaloneUi;
 use matcha_better_tree::context::Context;
 use matcha_better_tree::env::FrameEnv;
-use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
+use matcha_better_tree::metrics::{Bounds, Constraints, Position};
 use matcha_better_tree::widget::{
-    Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusReason, InputEffect, LayoutEffect,
-    MeasureChildren, NextPoll, Presence, Propagation, TreeContext, View, Widget,
+    Children, CursorIcon, DeviceEvent, Dirty, FocusReason, InputEffect, LayoutEffect, NextPoll,
+    Presence, Propagation, TreeContext, View, Widget, WidgetInput, WidgetRender,
 };
 use matcha_better_tree_widgets::model::TextEngine;
 use matcha_better_tree_widgets::prelude::*;
@@ -333,19 +333,6 @@ struct LayoutCounterWidget<V: View> {
 impl<V: View> Widget for LayoutCounterWidget<V> {
     type V = LayoutCounter<V>;
 
-    fn measure(
-        &self,
-        constraints: Constraints,
-        mut children: MeasureChildren<'_, ()>,
-        ctx: &mut Context<'_>,
-    ) -> Measured {
-        let mut out = Measured::default();
-        children.for_each(|_, mut child| {
-            out = child.measure(constraints, ctx);
-        });
-        out
-    }
-
     fn layout(
         &mut self,
         bounds: Bounds,
@@ -365,11 +352,11 @@ impl<V: View> Widget for LayoutCounterWidget<V> {
         });
         LayoutEffect::Unchanged
     }
-
-    fn render(&self, _bounds: Bounds, _ctx: &mut Context<'_>) -> Draw {
-        Draw::default()
-    }
 }
+
+impl<V: View> WidgetInput for LayoutCounterWidget<V> {}
+
+impl<V: View> WidgetRender for LayoutCounterWidget<V> {}
 
 #[test]
 fn shared_state_reentrancy_in_on_change_and_on_submit_never_deadlocks_and_stays_consistent() {

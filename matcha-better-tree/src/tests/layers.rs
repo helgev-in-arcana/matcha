@@ -329,47 +329,6 @@ impl View for LayeredHostView {
 impl Widget for LayeredHostWidget {
     type V = LayeredHostView;
 
-    fn preview_input(&mut self, _: Bounds, event: &DeviceEvent, _: &mut Context) -> InputEffect {
-        self.log
-            .lock()
-            .unwrap()
-            .push((self.key, "preview", event.mouse_position()));
-        InputEffect::default()
-    }
-
-    fn input(&mut self, _: Bounds, event: &DeviceEvent, ctx: &mut Context) -> InputEffect {
-        self.log
-            .lock()
-            .unwrap()
-            .push((self.key, "input", event.mouse_position()));
-        if let Some(handler) = &self.on_input {
-            handler(event, ctx)
-        } else {
-            InputEffect::default()
-        }
-    }
-
-    fn notify(&mut self, event: WidgetEvent, _: &mut Context) -> Dirty {
-        self.notifications.lock().unwrap().push((self.key, event));
-        Dirty::empty()
-    }
-
-    fn hit_policy(&self) -> HitPolicy {
-        self.hit_policy
-    }
-
-    fn focus_policy(&self) -> FocusPolicy {
-        self.focus_policy
-    }
-
-    fn cursor(&self, _: Bounds, _: MouseRay, _: &mut Context) -> Option<CursorIcon> {
-        self.cursor
-    }
-
-    fn ime(&self, _: Bounds, _: &mut Context) -> Option<ImeConfig> {
-        self.ime
-    }
-
     fn poll(&mut self, state: WidgetState, mut pass: TreeContext<'_, Position>) -> PollEffect {
         let ctx = &mut pass.context();
         self.poll_events.lock().unwrap().push(state);
@@ -440,7 +399,52 @@ impl Widget for LayeredHostWidget {
         self.seen_child_counts.lock().unwrap().push((len, visited));
         LayoutEffect::Unchanged
     }
+}
 
+impl WidgetInput for LayeredHostWidget {
+    fn preview_input(&mut self, _: Bounds, event: &DeviceEvent, _: &mut Context) -> InputEffect {
+        self.log
+            .lock()
+            .unwrap()
+            .push((self.key, "preview", event.mouse_position()));
+        InputEffect::default()
+    }
+
+    fn input(&mut self, _: Bounds, event: &DeviceEvent, ctx: &mut Context) -> InputEffect {
+        self.log
+            .lock()
+            .unwrap()
+            .push((self.key, "input", event.mouse_position()));
+        if let Some(handler) = &self.on_input {
+            handler(event, ctx)
+        } else {
+            InputEffect::default()
+        }
+    }
+
+    fn notify(&mut self, event: WidgetEvent, _: &mut Context) -> Dirty {
+        self.notifications.lock().unwrap().push((self.key, event));
+        Dirty::empty()
+    }
+
+    fn input_policy(&self) -> InputPolicy {
+        InputPolicy {
+            hit: self.hit_policy,
+            focus: self.focus_policy,
+            ..Default::default()
+        }
+    }
+
+    fn cursor(&self, _: Bounds, _: MouseRay, _: &mut Context) -> Option<CursorIcon> {
+        self.cursor
+    }
+
+    fn ime(&self, _: Bounds, _: &mut Context) -> Option<ImeConfig> {
+        self.ime
+    }
+}
+
+impl WidgetRender for LayeredHostWidget {
     fn render(&self, _: Bounds, ctx: &mut Context) -> Draw {
         self.render_calls.fetch_add(1, Ordering::Relaxed);
         if self.read_anchor_in_render {

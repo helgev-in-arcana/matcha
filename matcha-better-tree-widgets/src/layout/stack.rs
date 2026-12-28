@@ -4,12 +4,11 @@ use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
     AnyView, Children, Dirty, LayoutEffect, MeasureChildren, TreeContext, View, Widget,
+    WidgetInput, WidgetRender,
 };
 use nalgebra::{Matrix4, Vector3};
 
-use crate::metrics::{
-    Alignment, loosen_xy, sanitize_bounds, sanitize_finite, sanitize_measured,
-};
+use crate::metrics::{Alignment, loosen_xy, sanitize_bounds, sanitize_finite, sanitize_measured};
 
 /// Placement mode for an individual child inside [`Stack`].
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -339,6 +338,10 @@ impl Widget for StackWidget {
     }
 }
 
+impl WidgetInput for StackWidget {}
+
+impl WidgetRender for StackWidget {}
+
 #[cfg(test)]
 mod tests {
     use std::sync::{Arc, Mutex};
@@ -460,7 +463,11 @@ mod tests {
             self.view.log.lock().expect("lock").layouts.push(bounds);
             LayoutEffect::Unchanged
         }
+    }
 
+    impl WidgetInput for StackLeafWidget {}
+
+    impl WidgetRender for StackLeafWidget {
         fn render(&self, _bounds: Bounds, _ctx: &mut Context) -> Draw {
             let tag = u32::try_from(self.view.key).expect("small test key").max(1);
             Draw {
@@ -557,11 +564,11 @@ mod tests {
             });
             LayoutEffect::Unchanged
         }
-
-        fn render(&self, _bounds: Bounds, _ctx: &mut Context) -> Draw {
-            Draw::default()
-        }
     }
+
+    impl WidgetInput for MeasureProbeWidget {}
+
+    impl WidgetRender for MeasureProbeWidget {}
 
     fn run_layout_and_render(view: &impl View, bounds: Bounds) -> render_interface::Scene {
         let mut ui = StandaloneUi::new();

@@ -10,8 +10,8 @@
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
-    Children, CursorIcon, Dirty, Draw, FocusPolicy, HitPolicy, LayoutEffect, MeasureChildren,
-    MouseRay, TreeContext, View, Widget, WidgetEvent,
+    Children, CursorIcon, Dirty, Draw, FocusPolicy, HitPolicy, InputPolicy, LayoutEffect,
+    MeasureChildren, MouseRay, TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender,
 };
 use nalgebra::{Matrix4, Vector3};
 
@@ -426,56 +426,6 @@ pub struct TextFieldWidget {
 impl Widget for TextFieldWidget {
     type V = TextField;
 
-    fn hit_policy(&self) -> HitPolicy {
-        HitPolicy::OPAQUE
-    }
-
-    fn focus_policy(&self) -> FocusPolicy {
-        if self.disabled {
-            FocusPolicy::None
-        } else {
-            FocusPolicy::Delegate
-        }
-    }
-
-    fn cursor(&self, _bounds: Bounds, _ray: MouseRay, _ctx: &mut Context<'_>) -> Option<CursorIcon> {
-        if self.disabled {
-            None
-        } else {
-            Some(CursorIcon::Text)
-        }
-    }
-
-    fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context<'_>) -> bool {
-        ShapeStyle::rounded_corners(self.appearance.layout_radius()).hit_test(bounds, ray, ctx)
-    }
-
-    fn notify(&mut self, event: WidgetEvent, _ctx: &mut Context<'_>) -> Dirty {
-        match event {
-            WidgetEvent::HoverChanged(presence) => {
-                let next = presence.is_within();
-                if self.hovered != next {
-                    self.hovered = next;
-                    if !self.disabled {
-                        return Dirty::RENDER;
-                    }
-                }
-                Dirty::empty()
-            }
-            WidgetEvent::FocusChanged { presence, .. } => {
-                let next = presence.is_within();
-                if self.focused != next {
-                    self.focused = next;
-                    if !self.disabled {
-                        return Dirty::RENDER;
-                    }
-                }
-                Dirty::empty()
-            }
-            WidgetEvent::ActiveChanged(_) | WidgetEvent::CaptureLost => Dirty::empty(),
-        }
-    }
-
     fn measure(
         &self,
         constraints: Constraints,
@@ -526,7 +476,67 @@ impl Widget for TextFieldWidget {
         });
         LayoutEffect::Unchanged
     }
+}
 
+impl WidgetInput for TextFieldWidget {
+    fn input_policy(&self) -> InputPolicy {
+        InputPolicy {
+            hit: HitPolicy::OPAQUE,
+            focus: if self.disabled {
+                FocusPolicy::None
+            } else {
+                FocusPolicy::Delegate
+            },
+            ..Default::default()
+        }
+    }
+
+    fn cursor(
+        &self,
+        _bounds: Bounds,
+        _ray: MouseRay,
+        _ctx: &mut Context<'_>,
+    ) -> Option<CursorIcon> {
+        if self.disabled {
+            None
+        } else {
+            Some(CursorIcon::Text)
+        }
+    }
+
+    fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context<'_>) -> bool {
+        ShapeStyle::rounded_corners(self.appearance.layout_radius()).hit_test(bounds, ray, ctx)
+    }
+
+    fn notify(&mut self, event: WidgetEvent, _ctx: &mut Context<'_>) -> Dirty {
+        match event {
+            WidgetEvent::AppLifecycle(_) => Dirty::empty(),
+            WidgetEvent::HoverChanged(presence) => {
+                let next = presence.is_within();
+                if self.hovered != next {
+                    self.hovered = next;
+                    if !self.disabled {
+                        return Dirty::RENDER;
+                    }
+                }
+                Dirty::empty()
+            }
+            WidgetEvent::FocusChanged { presence, .. } => {
+                let next = presence.is_within();
+                if self.focused != next {
+                    self.focused = next;
+                    if !self.disabled {
+                        return Dirty::RENDER;
+                    }
+                }
+                Dirty::empty()
+            }
+            WidgetEvent::ActiveChanged(_) | WidgetEvent::CaptureLost => Dirty::empty(),
+        }
+    }
+}
+
+impl WidgetRender for TextFieldWidget {
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         let mut draw = Draw::default();
         let chrome = self

@@ -6,6 +6,7 @@ use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
     AnyView, Children, Dirty, LayoutEffect, MeasureChildren, TreeContext, View, Widget,
+    WidgetInput, WidgetRender,
 };
 use nalgebra::{Matrix4, Vector3};
 
@@ -648,6 +649,10 @@ impl Widget for FlexWidget {
     }
 }
 
+impl WidgetInput for FlexWidget {}
+
+impl WidgetRender for FlexWidget {}
+
 #[cfg(test)]
 mod tests {
     use std::sync::{Arc, Mutex};
@@ -656,7 +661,9 @@ mod tests {
     use matcha_better_tree::context::Context;
     use matcha_better_tree::env::FrameEnv;
     use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
-    use matcha_better_tree::widget::{Children, Dirty, Draw, LayoutEffect, MeasureChildren, Paint, View, Widget};
+    use matcha_better_tree::widget::{
+        Children, Dirty, Draw, LayoutEffect, MeasureChildren, Paint, View, Widget,
+    };
     use nalgebra::Matrix4;
     use render_interface::{
         MeshDescriptor, MeshSource, TextureDescriptor, TextureExtent, TextureSource,
@@ -795,7 +802,11 @@ mod tests {
             self.view.log.lock().expect("lock").layouts.push(bounds);
             LayoutEffect::Unchanged
         }
+    }
 
+    impl WidgetInput for BoxLeafWidget {}
+
+    impl WidgetRender for BoxLeafWidget {
         fn render(&self, _bounds: Bounds, _ctx: &mut Context) -> Draw {
             let tag = u32::try_from(self.view.key).expect("small test key").max(1);
             Draw {
@@ -894,11 +905,11 @@ mod tests {
             });
             LayoutEffect::Unchanged
         }
-
-        fn render(&self, _bounds: Bounds, _ctx: &mut Context) -> Draw {
-            Draw::default()
-        }
     }
+
+    impl WidgetInput for MeasureProbeWidget {}
+
+    impl WidgetRender for MeasureProbeWidget {}
 
     fn run_layout_and_render(view: &impl View, bounds: Bounds) -> render_interface::Scene {
         let mut ui = StandaloneUi::new();
@@ -1425,6 +1436,7 @@ mod tests {
         }
         impl Widget for WidthDependentZLeaf {
             type V = Self;
+
             fn measure(
                 &self,
                 constraints: Constraints,
@@ -1438,6 +1450,7 @@ mod tests {
                     Bounds::new(Constraints::UNBOUNDED, 10.0, z),
                 )
             }
+
             fn layout(
                 &mut self,
                 bounds: Bounds,
@@ -1447,10 +1460,11 @@ mod tests {
                 self.layouts.lock().expect("lock").push(bounds);
                 LayoutEffect::Unchanged
             }
-            fn render(&self, _bounds: Bounds, _ctx: &mut Context<'_>) -> Draw {
-                Draw::default()
-            }
         }
+
+        impl WidgetInput for WidthDependentZLeaf {}
+
+        impl WidgetRender for WidthDependentZLeaf {}
 
         let z_layouts = Arc::new(Mutex::new(Vec::new()));
         let (fixed_20, _) = BoxLeaf::fixed(3, 20.0, 10.0);

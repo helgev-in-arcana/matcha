@@ -86,7 +86,11 @@ impl Widget for LeafWidget {
         self.log.lock().unwrap().layouts.push(assigned.x);
         LayoutEffect::Unchanged
     }
+}
 
+impl WidgetInput for LeafWidget {}
+
+impl WidgetRender for LeafWidget {
     fn render(&self, _: Bounds, _: &mut Context) -> Draw {
         self.log.lock().unwrap().renders += 1;
         Draw::default()
@@ -199,7 +203,11 @@ impl<V: View, P: Allocation> Widget for RowWidget<V, P> {
         self.log.lock().unwrap().layouts.push(assigned);
         LayoutEffect::Unchanged
     }
+}
 
+impl<V: View, P: Allocation> WidgetInput for RowWidget<V, P> {}
+
+impl<V: View, P: Allocation> WidgetRender for RowWidget<V, P> {
     fn render(&self, _: Bounds, _: &mut Context) -> Draw {
         self.log.lock().unwrap().renders += 1;
         Draw::default()
@@ -351,11 +359,11 @@ fn owned_and_borrowed_children_share_identity_and_follow_retained_parent_state()
             });
             LayoutEffect::Unchanged
         }
-
-        fn render(&self, _: Bounds, _: &mut Context) -> Draw {
-            Draw::default()
-        }
     }
+
+    impl WidgetInput for PairWidget {}
+
+    impl WidgetRender for PairWidget {}
 
     let leaf = |key, natural_width| Leaf {
         key,

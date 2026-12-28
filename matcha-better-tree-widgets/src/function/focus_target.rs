@@ -1,8 +1,10 @@
 //! Headless programmatic focus-target wrapper ([`FocusTarget`]).
 //!
-//! `FocusTarget` binds a [`FocusHandle`] to any child [`View`] via [`Widget::focus_handle`]
-//! with zero layout, visual, or pointer hit-testing overhead ([`HitPolicy::PASSTHROUGH`],
-//! [`FocusPolicy::None`]). Calling [`Context::request_focus_for`] or
+//! `FocusTarget` binds a [`FocusHandle`] to any child [`View`] via [`WidgetInput::input_policy`]
+//! with zero layout, visual, or pointer hit-testing overhead
+//! ([`HitPolicy::PASSTHROUGH`](matcha_better_tree::widget::HitPolicy::PASSTHROUGH),
+//! [`FocusPolicy::None`](matcha_better_tree::widget::FocusPolicy::None)). Calling
+//! [`Context::request_focus_for`] or
 //! [`Context::transfer_focus_for`] with that handle automatically resolves through non-focusable
 //! wrappers to the first focusable descendant (for example, `FocusTarget` -> `Field` ->
 //! `TextField` -> `TextInput`).
@@ -10,17 +12,18 @@
 use std::marker::PhantomData;
 
 use matcha_better_tree::context::Context;
-use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
+use matcha_better_tree::metrics::{Constraints, Measured};
 use matcha_better_tree::widget::{
-    Children, Dirty, FocusHandle, FocusPolicy, HitPolicy, LayoutEffect, MeasureChildren,
-    TreeContext, View, Widget,
+    Dirty, FocusHandle, InputPolicy, MeasureChildren, TreeContext, View, Widget, WidgetInput,
+    WidgetRender,
 };
 
 /// Headless single-child [`View`] binding a [`FocusHandle`] for cross-subtree programmatic
 /// focus requests and transfers.
 ///
-/// Uses [`HitPolicy::PASSTHROUGH`] and [`FocusPolicy::None`] so pointer hit-testing and click
-/// behavior of `child` are completely unaffected.
+/// Uses [`HitPolicy::PASSTHROUGH`](matcha_better_tree::widget::HitPolicy::PASSTHROUGH) and
+/// [`FocusPolicy::None`](matcha_better_tree::widget::FocusPolicy::None) so pointer hit-testing and
+/// click behavior of `child` are completely unaffected.
 #[derive(Debug, Clone)]
 pub struct FocusTarget<V: View> {
     handle: FocusHandle,
@@ -94,18 +97,6 @@ pub struct FocusTargetWidget<V: View> {
 impl<V: View> Widget for FocusTargetWidget<V> {
     type V = FocusTarget<V>;
 
-    fn hit_policy(&self) -> HitPolicy {
-        HitPolicy::PASSTHROUGH
-    }
-
-    fn focus_policy(&self) -> FocusPolicy {
-        FocusPolicy::None
-    }
-
-    fn focus_handle(&self) -> Option<FocusHandle> {
-        Some(self.handle)
-    }
-
     fn measure(
         &self,
         constraints: Constraints,
@@ -121,21 +112,24 @@ impl<V: View> Widget for FocusTargetWidget<V> {
         });
         active_m.unwrap_or_default()
     }
+}
 
-    fn layout(
-        &mut self,
-        bounds: Bounds,
-        children: Children<'_, ()>,
-        ctx: &mut Context<'_>,
-    ) -> LayoutEffect {
-        children.layout_passthrough(bounds, ctx)
+impl<V: View> WidgetInput for FocusTargetWidget<V> {
+    fn input_policy(&self) -> InputPolicy {
+        InputPolicy {
+            handle: Some(self.handle),
+            ..Default::default()
+        }
     }
 }
 
+impl<V: View> WidgetRender for FocusTargetWidget<V> {}
+
 #[cfg(test)]
 mod tests {
+    use matcha_better_tree::metrics::Bounds;
     use matcha_better_tree::metrics::Position;
-    use matcha_better_tree::widget::Draw;
+    use matcha_better_tree::widget::{Children, FocusPolicy, HitPolicy, LayoutEffect};
     use nalgebra::Matrix4;
     use std::path::Path;
     use std::sync::Arc;
@@ -225,14 +219,6 @@ mod tests {
     impl Widget for FocusCommanderWidget {
         type V = FocusCommander;
 
-        fn hit_policy(&self) -> HitPolicy {
-            HitPolicy::OPAQUE
-        }
-
-        fn focus_policy(&self) -> FocusPolicy {
-            FocusPolicy::TabStop
-        }
-
         fn measure(
             &self,
             _constraints: Constraints,
@@ -255,11 +241,19 @@ mod tests {
         ) -> LayoutEffect {
             LayoutEffect::Unchanged
         }
+    }
 
-        fn render(&self, _bounds: Bounds, _ctx: &mut Context<'_>) -> Draw {
-            Draw::default()
+    impl WidgetInput for FocusCommanderWidget {
+        fn input_policy(&self) -> InputPolicy {
+            InputPolicy {
+                hit: HitPolicy::OPAQUE,
+                focus: FocusPolicy::TabStop,
+                ..Default::default()
+            }
         }
     }
+
+    impl WidgetRender for FocusCommanderWidget {}
 
     /// Minimal test-only vertical stack (avoids importing `crate::layout` inside `function`).
     struct VGroup {
@@ -337,11 +331,11 @@ mod tests {
             });
             LayoutEffect::Unchanged
         }
-
-        fn render(&self, _bounds: Bounds, _ctx: &mut Context<'_>) -> Draw {
-            Draw::default()
-        }
     }
+
+    impl WidgetInput for VGroupWidget {}
+
+    impl WidgetRender for VGroupWidget {}
 
     fn test_ui() -> StandaloneUi {
         let mut ui = StandaloneUi::new();

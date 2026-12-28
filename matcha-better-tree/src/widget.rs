@@ -9,7 +9,7 @@ pub use crate::tree::mount::{AnyView, TreeContext};
 pub use draw::{Draw, Mask, Paint};
 pub use input::{
     FocusHandle, FocusPolicy, FocusReason, FocusScope, HitPolicy, ImeConfig, InputEffect,
-    PointerCapture, Presence, Propagation, UiId, WidgetEvent,
+    InputPolicy, PointerCapture, Presence, Propagation, UiId, WidgetEvent,
 };
 pub use layout::{Child, Children, LayoutEffect, MeasureChild, MeasureChildren};
 pub use lifecycle::{AppLifecycle, Dirty, NextPoll, PollEffect, WidgetState};
@@ -50,110 +50,38 @@ pub trait View: Any + utils::MaybeSendSync {
     ) -> (Box<Self::W>, Dirty);
 }
 
-pub trait Widget: Any + utils::MaybeSendSync {
+/// Mounted state. By default, measurement and layout pass through to children.
+/// Implement [WidgetInput] and [WidgetRender] with empty blocks when the widget
+/// needs no input, notifications or local drawing.
+///
+/// ```
+/// use matcha_better_tree::widget::{
+///     Dirty, TreeContext, View, Widget, WidgetInput, WidgetRender,
+/// };
+///
+/// struct Wrapper<V>(V);
+/// struct WrapperWidget<V>(std::marker::PhantomData<V>);
+///
+/// impl<V: View> View for Wrapper<V> {
+///     type W = WrapperWidget<V>;
+///     type ChildData = ();
+///
+///     fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+///         ctx.children(|c| c.child(&self.0));
+///         let widget = widget.unwrap_or_else(|| Box::new(WrapperWidget(std::marker::PhantomData)));
+///         (widget, Dirty::empty())
+///     }
+/// }
+///
+/// impl<V: View> Widget for WrapperWidget<V> {
+///     type V = Wrapper<V>;
+/// }
+///
+/// impl<V: View> WidgetInput for WrapperWidget<V> {}
+/// impl<V: View> WidgetRender for WrapperWidget<V> {}
+/// ```
+pub trait Widget: Any + utils::MaybeSendSync + WidgetInput + WidgetRender {
     type V: View<W = Self>;
-
-    /// Observe or intercept an event from root to target (inclusive), before normal input.
-    /// `mouse_position()` is widget-local. Stop cancels the rest of preview and normal input.
-    fn preview_input(
-        &mut self,
-        bounds: Bounds,
-        event: &DeviceEvent,
-        ctx: &mut Context,
-    ) -> InputEffect {
-        let _ = (bounds, event, ctx);
-        InputEffect::default()
-    }
-
-    /// Handle an event from target to root. `mouse_position()` is widget-local.
-    /// The framework routes events; widgets do not forward them to children.
-    /// Report LAYOUT and/or RENDER independently, even when stopping propagation.
-    /// Defaults to a no-op that continues propagation with no invalidation.
-    fn input(&mut self, bounds: Bounds, event: &DeviceEvent, ctx: &mut Context) -> InputEffect {
-        let _ = (bounds, event, ctx);
-        InputEffect::default()
-    }
-
-    /// Receive framework-synthesized state transitions such as hover, active, or capture loss.
-    /// Report LAYOUT and/or RENDER if the transition changes layout or appearance.
-    fn notify(&mut self, event: WidgetEvent, ctx: &mut Context) -> Dirty {
-        let _ = (event, ctx);
-        Dirty::empty()
-    }
-
-    /// Receive application lifecycle transitions (`Resumed`, `Suspended`, `Exiting`).
-    ///
-    /// Delivered across all live nodes in the tree (parents before children, crossing
-    /// nested windows and detached layer portals). Defaults to a no-op.
-    fn lifecycle(&mut self, event: AppLifecycle, ctx: &mut Context) {
-        let _ = (event, ctx);
-    }
-
-    /// Pointer hit-testing policy for this widget.
-    ///
-    /// Defaults to [`HitPolicy::PASSTHROUGH`]: descendants are hit-tested without clipping,
-    /// this widget is not selected as the hit target itself, and events targeting a
-    /// descendant still bubble through this widget.
-    fn hit_policy(&self) -> HitPolicy {
-        HitPolicy::PASSTHROUGH
-    }
-
-    /// Keyboard focus and Tab-traversal policy for this widget.
-    ///
-    /// Defaults to [`FocusPolicy::None`].
-    fn focus_policy(&self) -> FocusPolicy {
-        FocusPolicy::None
-    }
-
-    /// Focus scoping behavior (Tab trapping and focus restoration) for this widget's subtree.
-    ///
-    /// Defaults to [`FocusScope::NONE`].
-    fn focus_scope(&self) -> FocusScope {
-        FocusScope::NONE
-    }
-
-    /// Optional [`FocusHandle`] bound to this widget for cross-subtree focus requests and transfers.
-    ///
-    /// Defaults to `None`.
-    fn focus_handle(&self) -> Option<FocusHandle> {
-        None
-    }
-
-    /// Choose a cursor icon for the widget-local mouse ray. For 2D regions,
-    /// [`MouseRay::intersect_xy`] returns the position on this widget's plane.
-    ///
-    /// The framework queries the active or hovered path from leaf to root, selecting the
-    /// first `Some(icon)` and falling back to [`CursorIcon::Default`].
-    fn cursor(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context) -> Option<CursorIcon> {
-        let _ = (bounds, ray, ctx);
-        None
-    }
-
-    /// Declaratively opt in to OS IME input while this widget holds keyboard focus.
-    ///
-    /// Return `Some(config)` to enable IME and report the widget-local caret/preedit rectangle
-    /// for OS candidate window placement. Defaults to `None` (IME disabled).
-    fn ime(&self, bounds: Bounds, ctx: &mut Context) -> Option<ImeConfig> {
-        let _ = (bounds, ctx);
-        None
-    }
-
-    /// Test this widget's own shape against a local mouse ray. The default shape is
-    /// the rectangle from the origin to `(bounds.x, bounds.y)` on the XY plane,
-    /// with inclusive edges. A volumetric widget can intersect the ray with its
-    /// geometry here. [`Child::hit_test`] uses this same shape during measurement and layout.
-    ///
-    /// During pointer hit-testing, this method is consulted according to [`Widget::hit_policy`]
-    /// (at most once per node, and not at all for [`HitPolicy::PASSTHROUGH`]): when
-    /// [`HitPolicy::clips_children`] is true, returning `false` prunes descendants; when
-    /// [`HitPolicy::hits_self`] is true, returning `true` allows this widget to be selected
-    /// if no descendant is hit.
-    fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context) -> bool {
-        bounds.z >= 0.0
-            && ray.intersect_xy().is_some_and(|[x, y]| {
-                (0.0..=bounds.x).contains(&x) && (0.0..=bounds.y).contains(&y)
-            })
-    }
 
     /// Advance local state before measurement, layout, and rendering. Parents run
     /// before their updated children, including children declared during this poll.
@@ -182,13 +110,15 @@ pub trait Widget: Any + utils::MaybeSendSync {
     /// Measure local bounds range (`min`..=`max`) and `preferred` size within `constraints`.
     /// A cached result includes the environment dependencies of every child result used by
     /// this call, including repeated or cached measurements.
-    /// A transparent wrapper can use [`MeasureChildren::measure_passthrough`].
+    /// The default forwards constraints with [`MeasureChildren::measure_passthrough`].
     fn measure(
         &self,
         constraints: Constraints,
         children: MeasureChildren<'_, <Self::V as View>::ChildData>,
         ctx: &mut Context,
-    ) -> Measured;
+    ) -> Measured {
+        children.measure_passthrough(constraints, ctx)
+    }
 
     /// Lay out this widget's children using its assigned local bounds.
     /// Any child placements passed to [`Child::layout`] are relative to this widget.
@@ -198,14 +128,92 @@ pub trait Widget: Any + utils::MaybeSendSync {
     /// the inputs to this widget's own sizing and measurement. Return
     /// [`LayoutEffect::RenderChanged`] when it changes this widget's own drawing at
     /// the same bounds. Changes to this widget's bounds already invalidate its drawing.
-    /// See [`Children::layout_passthrough`] for a transparent wrapper.
+    /// The default places all participating children at the origin with these bounds.
     fn layout(
         &mut self,
         bounds: Bounds,
         children: Children<'_, <Self::V as View>::ChildData>,
         ctx: &mut Context,
-    ) -> LayoutEffect;
+    ) -> LayoutEffect {
+        children.layout_passthrough(bounds, ctx)
+    }
+}
 
+/// Input routing, state notifications and device queries for a mounted widget.
+pub trait WidgetInput {
+    /// Current pointer and focus policies. Defaults to pass-through with no focus.
+    /// Called during target lookup, so keep this query inexpensive.
+    fn input_policy(&self) -> InputPolicy {
+        InputPolicy::default()
+    }
+
+    /// Observe or intercept an event from root to target (inclusive), before normal input.
+    /// `mouse_position()` is widget-local. Stop cancels the rest of preview and normal input.
+    fn preview_input(
+        &mut self,
+        bounds: Bounds,
+        event: &DeviceEvent,
+        ctx: &mut Context,
+    ) -> InputEffect {
+        let _ = (bounds, event, ctx);
+        InputEffect::default()
+    }
+
+    /// Handle an event from target to root. `mouse_position()` is widget-local.
+    /// The framework routes events; widgets do not forward them to children.
+    /// Report LAYOUT and/or RENDER independently, even when stopping propagation.
+    /// Defaults to a no-op that continues propagation with no invalidation.
+    fn input(&mut self, bounds: Bounds, event: &DeviceEvent, ctx: &mut Context) -> InputEffect {
+        let _ = (bounds, event, ctx);
+        InputEffect::default()
+    }
+
+    /// Receive framework-synthesized state transitions including app lifecycle events.
+    /// Report LAYOUT and/or RENDER if the transition changes layout or appearance.
+    fn notify(&mut self, event: WidgetEvent, ctx: &mut Context) -> Dirty {
+        let _ = (event, ctx);
+        Dirty::empty()
+    }
+
+    /// Choose a cursor icon for the widget-local mouse ray. For 2D regions,
+    /// [`MouseRay::intersect_xy`] returns the position on this widget's plane.
+    ///
+    /// The framework queries the active or hovered path from leaf to root, selecting the
+    /// first `Some(icon)` and falling back to [`CursorIcon::Default`].
+    fn cursor(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context) -> Option<CursorIcon> {
+        let _ = (bounds, ray, ctx);
+        None
+    }
+
+    /// Declaratively opt in to OS IME input while this widget holds keyboard focus.
+    ///
+    /// Return `Some(config)` to enable IME and report the widget-local caret/preedit rectangle
+    /// for OS candidate window placement. Defaults to `None` (IME disabled).
+    fn ime(&self, bounds: Bounds, ctx: &mut Context) -> Option<ImeConfig> {
+        let _ = (bounds, ctx);
+        None
+    }
+
+    /// Test this widget's own shape against a local mouse ray. The default shape is
+    /// the rectangle from the origin to `(bounds.x, bounds.y)` on the XY plane,
+    /// with inclusive edges. A volumetric widget can intersect the ray with its
+    /// geometry here. [`Child::hit_test`] uses this same shape during measurement and layout.
+    ///
+    /// During pointer hit-testing, [`InputPolicy::hit`] controls when this is consulted
+    /// (at most once per node, and not at all for [`HitPolicy::PASSTHROUGH`]): when
+    /// [`HitPolicy::clips_children`] is true, returning `false` prunes descendants; when
+    /// [`HitPolicy::hits_self`] is true, returning `true` allows this widget to be selected
+    /// if no descendant is hit.
+    fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context) -> bool {
+        bounds.z >= 0.0
+            && ray.intersect_xy().is_some_and(|[x, y]| {
+                (0.0..=bounds.x).contains(&x) && (0.0..=bounds.y).contains(&y)
+            })
+    }
+}
+
+/// Local drawing. Children are rendered independently.
+pub trait WidgetRender {
     /// Produce widget-local drawing definitions. The framework assigns the submitted content
     /// IDs and retains them while the draw cache is valid. Generators must capture immutable
     /// parameters; mutable external resources require an explicit update result.

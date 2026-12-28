@@ -13,8 +13,8 @@ use matcha_better_tree::context::Context;
 use matcha_better_tree::env::FrameEnv;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
-    Children, DeviceEvent, Dirty, Draw, HitPolicy, InputEffect, LayoutEffect, MeasureChildren,
-    Paint, Propagation, TreeContext, View, Widget,
+    Children, DeviceEvent, Dirty, Draw, HitPolicy, InputEffect, InputPolicy, LayoutEffect,
+    MeasureChildren, Paint, Propagation, TreeContext, View, Widget, WidgetInput, WidgetRender,
 };
 use matcha_better_tree_widgets::layout::{FlexItem, FlexSizing, SizedBox, Stack, column, row};
 use matcha_better_tree_widgets::model::{
@@ -131,19 +131,6 @@ struct BoundsProbeWidget<V: View> {
 impl<V: View> Widget for BoundsProbeWidget<V> {
     type V = BoundsProbe<V>;
 
-    fn measure(
-        &self,
-        constraints: Constraints,
-        mut children: MeasureChildren<'_, ()>,
-        ctx: &mut Context<'_>,
-    ) -> Measured {
-        let mut out = Measured::default();
-        children.for_each(|_, mut child| {
-            out = child.measure(constraints, ctx);
-        });
-        out
-    }
-
     fn layout(
         &mut self,
         bounds: Bounds,
@@ -162,11 +149,11 @@ impl<V: View> Widget for BoundsProbeWidget<V> {
         });
         LayoutEffect::Unchanged
     }
-
-    fn render(&self, _bounds: Bounds, _ctx: &mut Context<'_>) -> Draw {
-        Draw::default()
-    }
 }
+
+impl<V: View> WidgetInput for BoundsProbeWidget<V> {}
+
+impl<V: View> WidgetRender for BoundsProbeWidget<V> {}
 
 /// Recording wrapper that measures its child with custom [`Constraints`].
 struct MeasureProbe<V: View> {
@@ -239,11 +226,11 @@ impl<V: View> Widget for MeasureProbeWidget<V> {
         });
         LayoutEffect::Unchanged
     }
-
-    fn render(&self, _bounds: Bounds, _ctx: &mut Context<'_>) -> Draw {
-        Draw::default()
-    }
 }
+
+impl<V: View> WidgetInput for MeasureProbeWidget<V> {}
+
+impl<V: View> WidgetRender for MeasureProbeWidget<V> {}
 
 fn measure_view(view: impl View, constraints: Constraints, ui: &mut StandaloneUi) -> Measured {
     let recorded = Arc::new(Mutex::new(Vec::new()));
@@ -285,8 +272,22 @@ impl View for ClickTarget {
 impl Widget for ClickTarget {
     type V = Self;
 
-    fn hit_policy(&self) -> HitPolicy {
-        HitPolicy::OPAQUE
+    fn measure(
+        &self,
+        _constraints: Constraints,
+        _children: MeasureChildren<'_, ()>,
+        _ctx: &mut Context<'_>,
+    ) -> Measured {
+        Measured::exact(self.size)
+    }
+}
+
+impl WidgetInput for ClickTarget {
+    fn input_policy(&self) -> InputPolicy {
+        InputPolicy {
+            hit: HitPolicy::OPAQUE,
+            ..Default::default()
+        }
     }
 
     fn input(
@@ -305,25 +306,9 @@ impl Widget for ClickTarget {
         }
         InputEffect::default()
     }
+}
 
-    fn measure(
-        &self,
-        _constraints: Constraints,
-        _children: MeasureChildren<'_, ()>,
-        _ctx: &mut Context<'_>,
-    ) -> Measured {
-        Measured::exact(self.size)
-    }
-
-    fn layout(
-        &mut self,
-        _bounds: Bounds,
-        _children: Children<'_, ()>,
-        _ctx: &mut Context<'_>,
-    ) -> LayoutEffect {
-        LayoutEffect::Unchanged
-    }
-
+impl WidgetRender for ClickTarget {
     fn render(&self, bounds: Bounds, _ctx: &mut Context<'_>) -> Draw {
         let mut draw = Draw::default();
         if bounds.x > 0.0 && bounds.y > 0.0 {

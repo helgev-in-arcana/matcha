@@ -14,8 +14,9 @@ use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy,
-    InputEffect, LayoutEffect, MeasureChildren, MouseRay, PointerCapture, PollEffect, Presence,
-    Propagation, TreeContext, View, Widget, WidgetEvent, WidgetState,
+    InputEffect, InputPolicy, LayoutEffect, MeasureChildren, MouseRay, PointerCapture, PollEffect,
+    Presence, Propagation, TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender,
+    WidgetState,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -397,10 +398,6 @@ impl Widget for SegmentLabelWidget {
         self.font_version.poll(state, &pass.context())
     }
 
-    fn hit_policy(&self) -> HitPolicy {
-        HitPolicy::PASSTHROUGH
-    }
-
     fn measure(
         &self,
         _constraints: Constraints,
@@ -418,16 +415,11 @@ impl Widget for SegmentLabelWidget {
         let [w, h] = shaped.size();
         Measured::exact(sanitize_bounds(Bounds::xy(w, h)))
     }
+}
 
-    fn layout(
-        &mut self,
-        _bounds: Bounds,
-        _children: Children<'_, ()>,
-        _ctx: &mut Context<'_>,
-    ) -> LayoutEffect {
-        LayoutEffect::Unchanged
-    }
+impl WidgetInput for SegmentLabelWidget {}
 
+impl WidgetRender for SegmentLabelWidget {
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         let style = self.appearance.resolve(ctx);
         let text_style = resolve_segment_text_style(&style, self.disabled, self.active);
@@ -895,86 +887,6 @@ impl SegmentedControlWidget {
 impl Widget for SegmentedControlWidget {
     type V = SegmentedControl;
 
-    fn input(
-        &mut self,
-        _bounds: Bounds,
-        event: &DeviceEvent,
-        _ctx: &mut Context<'_>,
-    ) -> InputEffect {
-        match event.event() {
-            DeviceEventData::MouseInput {
-                event: mouse_event, ..
-            } => self.handle_mouse(event, *mouse_event),
-            DeviceEventData::Keyboard(key) => self.handle_keyboard(key),
-            _ => InputEffect::default(),
-        }
-    }
-
-    fn notify(&mut self, event: WidgetEvent, _ctx: &mut Context<'_>) -> Dirty {
-        match event {
-            WidgetEvent::HoverChanged(presence) => {
-                if !presence.is_within() && self.hovered_index.take().is_some() {
-                    return Dirty::RENDER;
-                }
-                Dirty::empty()
-            }
-            WidgetEvent::FocusChanged { presence, reason } => {
-                let prev_ring = self.focus_visible();
-                self.focus_presence = presence;
-                self.focus_reason = if presence.is_within() {
-                    Some(reason)
-                } else {
-                    None
-                };
-                if !presence.is_direct() {
-                    self.space_pressed = false;
-                }
-                if self.focus_visible() != prev_ring {
-                    Dirty::RENDER
-                } else {
-                    Dirty::empty()
-                }
-            }
-            WidgetEvent::CaptureLost => {
-                if self.pressed_index.take().is_some() {
-                    Dirty::RENDER
-                } else {
-                    Dirty::empty()
-                }
-            }
-            WidgetEvent::ActiveChanged(_) => Dirty::empty(),
-        }
-    }
-
-    fn hit_policy(&self) -> HitPolicy {
-        HitPolicy::OPAQUE
-    }
-
-    fn focus_policy(&self) -> FocusPolicy {
-        if self.has_enabled_segment() {
-            FocusPolicy::TabStop
-        } else {
-            FocusPolicy::None
-        }
-    }
-
-    fn cursor(&self, _bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> Option<CursorIcon> {
-        if self.disabled {
-            return None;
-        }
-        let pos = ray.intersect_xy()?;
-        self.enabled_segment_at_point(pos)
-            .map(|_| CursorIcon::Pointer)
-    }
-
-    fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> bool {
-        has_positive_xy(bounds)
-            && bounds.z >= 0.0
-            && ray.intersect_xy().is_some_and(|[x, y]| {
-                (0.0..=bounds.x).contains(&x) && (0.0..=bounds.y).contains(&y)
-            })
-    }
-
     fn measure(
         &self,
         constraints: Constraints,
@@ -1079,7 +991,92 @@ impl Widget for SegmentedControlWidget {
             LayoutEffect::Unchanged
         }
     }
+}
 
+impl WidgetInput for SegmentedControlWidget {
+    fn input(
+        &mut self,
+        _bounds: Bounds,
+        event: &DeviceEvent,
+        _ctx: &mut Context<'_>,
+    ) -> InputEffect {
+        match event.event() {
+            DeviceEventData::MouseInput {
+                event: mouse_event, ..
+            } => self.handle_mouse(event, *mouse_event),
+            DeviceEventData::Keyboard(key) => self.handle_keyboard(key),
+            _ => InputEffect::default(),
+        }
+    }
+
+    fn notify(&mut self, event: WidgetEvent, _ctx: &mut Context<'_>) -> Dirty {
+        match event {
+            WidgetEvent::AppLifecycle(_) => Dirty::empty(),
+            WidgetEvent::HoverChanged(presence) => {
+                if !presence.is_within() && self.hovered_index.take().is_some() {
+                    return Dirty::RENDER;
+                }
+                Dirty::empty()
+            }
+            WidgetEvent::FocusChanged { presence, reason } => {
+                let prev_ring = self.focus_visible();
+                self.focus_presence = presence;
+                self.focus_reason = if presence.is_within() {
+                    Some(reason)
+                } else {
+                    None
+                };
+                if !presence.is_direct() {
+                    self.space_pressed = false;
+                }
+                if self.focus_visible() != prev_ring {
+                    Dirty::RENDER
+                } else {
+                    Dirty::empty()
+                }
+            }
+            WidgetEvent::CaptureLost => {
+                if self.pressed_index.take().is_some() {
+                    Dirty::RENDER
+                } else {
+                    Dirty::empty()
+                }
+            }
+            WidgetEvent::ActiveChanged(_) => Dirty::empty(),
+        }
+    }
+
+    fn input_policy(&self) -> InputPolicy {
+        InputPolicy {
+            hit: HitPolicy::OPAQUE,
+            focus: if self.has_enabled_segment() {
+                FocusPolicy::TabStop
+            } else {
+                FocusPolicy::None
+            },
+            ..Default::default()
+        }
+    }
+
+    fn cursor(&self, _bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> Option<CursorIcon> {
+        if self.disabled {
+            return None;
+        }
+        let pos = ray.intersect_xy()?;
+        self.enabled_segment_at_point(pos)
+            .map(|_| CursorIcon::Pointer)
+    }
+
+    fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> bool {
+        has_positive_xy(bounds)
+            && bounds.z >= 0.0
+            && ray.intersect_xy().is_some_and(|[x, y]| {
+                (0.0..=bounds.x).contains(&x) && (0.0..=bounds.y).contains(&y)
+            })
+    }
+}
+
+impl WidgetRender for SegmentedControlWidget {
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         let mut draw = Draw::default();
         if !has_positive_xy(bounds) || self.segment_rects.is_empty() {

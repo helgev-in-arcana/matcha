@@ -85,11 +85,11 @@ impl Widget for TwoPass {
         });
         LayoutEffect::Unchanged
     }
-
-    fn render(&self, _: Bounds, _: &mut Context) -> Draw {
-        Draw::default()
-    }
 }
+
+impl WidgetInput for TwoPass {}
+
+impl WidgetRender for TwoPass {}
 
 #[test]
 fn resize_refreshes_layout_using_an_earlier_measurement_including_a_cache_hit() {

@@ -9,7 +9,7 @@ use matcha_better_tree::env::FrameEnv;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
     Children, Dirty, Draw, LayoutEffect, MeasureChildren, NextPoll, PollEffect, TreeContext, View,
-    Widget, WidgetState,
+    Widget, WidgetInput, WidgetRender, WidgetState,
 };
 use web_time::Instant;
 
@@ -78,9 +78,11 @@ impl Widget for NoticeWidget {
     fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
         Measured::default()
     }
-    fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutEffect {
-        LayoutEffect::Unchanged
-    }
+}
+
+impl WidgetInput for NoticeWidget {}
+
+impl WidgetRender for NoticeWidget {
     fn render(&self, _: Bounds, _: &mut Context) -> Draw {
         println!("  paint notice");
         Draw::default()
@@ -115,6 +117,7 @@ impl Widget for PageWidget {
     fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
         Measured::default()
     }
+
     fn layout(
         &mut self,
         bounds: Bounds,
@@ -133,10 +136,11 @@ impl Widget for PageWidget {
         });
         LayoutEffect::Unchanged
     }
-    fn render(&self, _: Bounds, _: &mut Context) -> Draw {
-        Draw::default()
-    }
 }
+
+impl WidgetInput for PageWidget {}
+
+impl WidgetRender for PageWidget {}
 
 fn main() {
     let start = Instant::now();

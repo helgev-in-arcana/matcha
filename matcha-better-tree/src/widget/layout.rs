@@ -88,7 +88,7 @@ impl<'a> MeasureChild<'a> {
     }
 
     /// Test the child's own shape against a parent-local ray using its last placement.
-    /// This calls [`super::Widget::hit_test`] independently of [`super::HitPolicy`]. An exiting
+    /// This calls [`super::WidgetInput::hit_test`] independently of [`super::HitPolicy`]. An exiting
     /// child returns `Some(false)`. A missing placement or unusable transform or ray
     /// yields `None`.
     pub fn hit_test(&mut self, ray: MouseRay, ctx: &mut Context) -> Option<bool> {
@@ -168,7 +168,7 @@ impl<'a> Child<'a> {
     }
 
     /// Test the child's own shape against a parent-local ray using its last placement.
-    /// This calls [`super::Widget::hit_test`] independently of [`super::HitPolicy`]. An exiting
+    /// This calls [`super::WidgetInput::hit_test`] independently of [`super::HitPolicy`]. An exiting
     /// child returns `Some(false)`. A missing placement or unusable transform or ray
     /// yields `None`.
     pub fn hit_test(&mut self, ray: MouseRay, ctx: &mut Context) -> Option<bool> {

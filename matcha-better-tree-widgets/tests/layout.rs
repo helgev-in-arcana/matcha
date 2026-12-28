@@ -9,6 +9,7 @@ use matcha_better_tree::env::FrameEnv;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
     Children, Dirty, Draw, LayoutEffect, MeasureChildren, Paint, TreeContext, View, Widget,
+    WidgetInput, WidgetRender,
 };
 use matcha_better_tree_widgets::layout::{
     Align, Empty, FlexItem, Padding, SizedBox, Stack, StackItem, Transform, column, row,
@@ -100,7 +101,11 @@ impl Widget for TaggedLeaf {
         });
         LayoutEffect::Unchanged
     }
+}
 
+impl WidgetInput for TaggedLeaf {}
+
+impl WidgetRender for TaggedLeaf {
     fn render(&self, _bounds: Bounds, _ctx: &mut Context<'_>) -> Draw {
         let mut draw = Draw::default();
         // Encode leaf id in TextureExtent::Fixed([id, 1]) while keeping valid opacity == 1.0.
@@ -189,15 +194,19 @@ impl<V: View> Widget for MeasureProbeWidget<V> {
         });
         LayoutEffect::Unchanged
     }
-
-    fn render(&self, _bounds: Bounds, _ctx: &mut Context<'_>) -> Draw {
-        Draw::default()
-    }
 }
+
+impl<V: View> WidgetInput for MeasureProbeWidget<V> {}
+
+impl<V: View> WidgetRender for MeasureProbeWidget<V> {}
 
 fn object_id(scene: &Scene, index: usize) -> u32 {
     let obj = &scene.phases[0].objects[index];
-    assert!((obj.opacity - 1.0).abs() < 1e-6, "unexpected opacity: {}", obj.opacity);
+    assert!(
+        (obj.opacity - 1.0).abs() < 1e-6,
+        "unexpected opacity: {}",
+        obj.opacity
+    );
     match scene
         .resources
         .texture(obj.texture)
@@ -537,7 +546,11 @@ impl Widget for WrappingLeaf {
         });
         LayoutEffect::Unchanged
     }
+}
 
+impl WidgetInput for WrappingLeaf {}
+
+impl WidgetRender for WrappingLeaf {
     fn render(&self, _bounds: Bounds, _ctx: &mut Context<'_>) -> Draw {
         let mut draw = Draw::default();
         draw.color.push(Paint {
@@ -807,6 +820,7 @@ fn space_evenly_does_not_overflow_at_usize_max_and_exiting_child_does_not_overri
     }
     impl Widget for KeepExitLeaf {
         type V = Self;
+
         fn poll(&mut self, state: WidgetState, _: TreeContext<'_>) -> PollEffect {
             if !state.declared {
                 PollEffect {
@@ -818,6 +832,7 @@ fn space_evenly_does_not_overflow_at_usize_max_and_exiting_child_does_not_overri
                 state.default_effect()
             }
         }
+
         fn measure(
             &self,
             _constraints: Constraints,
@@ -826,6 +841,7 @@ fn space_evenly_does_not_overflow_at_usize_max_and_exiting_child_does_not_overri
         ) -> Measured {
             Measured::exact(Bounds::xy(self.width, 20.0))
         }
+
         fn layout(
             &mut self,
             _bounds: Bounds,
@@ -834,10 +850,11 @@ fn space_evenly_does_not_overflow_at_usize_max_and_exiting_child_does_not_overri
         ) -> LayoutEffect {
             LayoutEffect::Unchanged
         }
-        fn render(&self, _bounds: Bounds, _ctx: &mut Context<'_>) -> Draw {
-            Draw::default()
-        }
     }
+
+    impl WidgetInput for KeepExitLeaf {}
+
+    impl WidgetRender for KeepExitLeaf {}
 
     struct ProbeHost<V: View> {
         child: V,
@@ -882,6 +899,7 @@ fn space_evenly_does_not_overflow_at_usize_max_and_exiting_child_does_not_overri
         ) -> Measured {
             Measured::default()
         }
+
         fn layout(
             &mut self,
             bounds: Bounds,
@@ -901,10 +919,11 @@ fn space_evenly_does_not_overflow_at_usize_max_and_exiting_child_does_not_overri
             });
             LayoutEffect::Unchanged
         }
-        fn render(&self, _bounds: Bounds, _ctx: &mut Context<'_>) -> Draw {
-            Draw::default()
-        }
     }
+
+    impl<V: View> WidgetInput for ProbeHostWidget<V> {}
+
+    impl<V: View> WidgetRender for ProbeHostWidget<V> {}
 
     let env = FrameEnv::default();
     let mut ui = StandaloneUi::new();

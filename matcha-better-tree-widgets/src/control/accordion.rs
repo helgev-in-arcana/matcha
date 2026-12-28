@@ -14,8 +14,9 @@ use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
     AnyView, Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy,
-    InputEffect, LayoutEffect, MeasureChildren, MouseRay, NextPoll, Paint, PointerCapture,
-    PollEffect, Presence, Propagation, TreeContext, View, Widget, WidgetEvent, WidgetState,
+    InputEffect, InputPolicy, LayoutEffect, MeasureChildren, MouseRay, NextPoll, Paint,
+    PointerCapture, PollEffect, Presence, Propagation, TreeContext, View, Widget, WidgetEvent,
+    WidgetInput, WidgetRender, WidgetState,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -460,33 +461,11 @@ struct AccordionPanelSlotWidget;
 
 impl Widget for AccordionPanelSlotWidget {
     type V = AccordionPanelSlot;
-
-    fn hit_policy(&self) -> HitPolicy {
-        HitPolicy::PASSTHROUGH
-    }
-
-    fn measure(
-        &self,
-        constraints: Constraints,
-        mut children: MeasureChildren<'_, ()>,
-        ctx: &mut Context<'_>,
-    ) -> Measured {
-        let mut out = Measured::default();
-        children.for_each(|_, mut child| {
-            out = child.measure(constraints, ctx);
-        });
-        out
-    }
-
-    fn layout(
-        &mut self,
-        bounds: Bounds,
-        children: Children<'_, ()>,
-        ctx: &mut Context<'_>,
-    ) -> LayoutEffect {
-        children.layout_passthrough(bounds, ctx)
-    }
 }
+
+impl WidgetInput for AccordionPanelSlotWidget {}
+
+impl WidgetRender for AccordionPanelSlotWidget {}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct HeaderRect {
@@ -965,76 +944,6 @@ impl Widget for AccordionWidget {
         state.default_effect()
     }
 
-    fn input(
-        &mut self,
-        bounds: Bounds,
-        event: &DeviceEvent,
-        _ctx: &mut Context<'_>,
-    ) -> InputEffect {
-        match event.event() {
-            DeviceEventData::MouseInput {
-                event: mouse_event, ..
-            } => self.handle_mouse(bounds, event, *mouse_event),
-            DeviceEventData::Keyboard(key) => self.handle_keyboard(key),
-            _ => InputEffect::default(),
-        }
-    }
-
-    fn notify(&mut self, event: WidgetEvent, _ctx: &mut Context<'_>) -> Dirty {
-        let prev = self.visual_snapshot();
-        match event {
-            WidgetEvent::HoverChanged(presence) => {
-                if !presence.is_direct() {
-                    self.hovered_header = None;
-                }
-            }
-            WidgetEvent::ActiveChanged(_) => {}
-            WidgetEvent::FocusChanged { presence, reason } => {
-                self.focus_presence = presence;
-                self.focus_reason = if presence.is_within() {
-                    Some(reason)
-                } else {
-                    None
-                };
-                if presence.is_direct() {
-                    self.clamp_focus_to_enabled();
-                } else {
-                    self.space_pressed = false;
-                }
-            }
-            WidgetEvent::CaptureLost => {
-                self.pressed_header = None;
-                self.pointer_inside_pressed = false;
-            }
-        }
-        self.dirty_since(prev)
-    }
-
-    fn hit_policy(&self) -> HitPolicy {
-        HitPolicy::OPAQUE
-    }
-
-    fn focus_policy(&self) -> FocusPolicy {
-        if self.has_enabled_section() {
-            FocusPolicy::TabStop
-        } else {
-            FocusPolicy::None
-        }
-    }
-
-    fn cursor(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> Option<CursorIcon> {
-        self.enabled_header_at(bounds, ray)
-            .map(|_| CursorIcon::Pointer)
-    }
-
-    fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> bool {
-        has_positive_xy(bounds)
-            && bounds.z >= 0.0
-            && ray
-                .intersect_xy()
-                .is_some_and(|pos| self.header_at(bounds, pos).is_some())
-    }
-
     fn measure(
         &self,
         constraints: Constraints,
@@ -1276,7 +1185,82 @@ impl Widget for AccordionWidget {
             LayoutEffect::Unchanged
         }
     }
+}
 
+impl WidgetInput for AccordionWidget {
+    fn input(
+        &mut self,
+        bounds: Bounds,
+        event: &DeviceEvent,
+        _ctx: &mut Context<'_>,
+    ) -> InputEffect {
+        match event.event() {
+            DeviceEventData::MouseInput {
+                event: mouse_event, ..
+            } => self.handle_mouse(bounds, event, *mouse_event),
+            DeviceEventData::Keyboard(key) => self.handle_keyboard(key),
+            _ => InputEffect::default(),
+        }
+    }
+
+    fn notify(&mut self, event: WidgetEvent, _ctx: &mut Context<'_>) -> Dirty {
+        let prev = self.visual_snapshot();
+        match event {
+            WidgetEvent::AppLifecycle(_) => return Dirty::empty(),
+            WidgetEvent::HoverChanged(presence) => {
+                if !presence.is_direct() {
+                    self.hovered_header = None;
+                }
+            }
+            WidgetEvent::ActiveChanged(_) => {}
+            WidgetEvent::FocusChanged { presence, reason } => {
+                self.focus_presence = presence;
+                self.focus_reason = if presence.is_within() {
+                    Some(reason)
+                } else {
+                    None
+                };
+                if presence.is_direct() {
+                    self.clamp_focus_to_enabled();
+                } else {
+                    self.space_pressed = false;
+                }
+            }
+            WidgetEvent::CaptureLost => {
+                self.pressed_header = None;
+                self.pointer_inside_pressed = false;
+            }
+        }
+        self.dirty_since(prev)
+    }
+
+    fn input_policy(&self) -> InputPolicy {
+        InputPolicy {
+            hit: HitPolicy::OPAQUE,
+            focus: if self.has_enabled_section() {
+                FocusPolicy::TabStop
+            } else {
+                FocusPolicy::None
+            },
+            ..Default::default()
+        }
+    }
+
+    fn cursor(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> Option<CursorIcon> {
+        self.enabled_header_at(bounds, ray)
+            .map(|_| CursorIcon::Pointer)
+    }
+
+    fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> bool {
+        has_positive_xy(bounds)
+            && bounds.z >= 0.0
+            && ray
+                .intersect_xy()
+                .is_some_and(|pos| self.header_at(bounds, pos).is_some())
+    }
+}
+
+impl WidgetRender for AccordionWidget {
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         let mut draw = Draw::default();
         if !has_positive_xy(bounds) {
@@ -1463,19 +1447,14 @@ mod tests {
             Measured::exact(self.size)
         }
 
-        fn layout(
-            &mut self,
-            _: Bounds,
-            _: Children<'_, ()>,
-            _: &mut Context<'_>,
-        ) -> LayoutEffect {
+        fn layout(&mut self, _: Bounds, _: Children<'_, ()>, _: &mut Context<'_>) -> LayoutEffect {
             LayoutEffect::Unchanged
         }
-
-        fn render(&self, _: Bounds, _: &mut Context<'_>) -> Draw {
-            Draw::default()
-        }
     }
+
+    impl WidgetInput for FixedSectionBody {}
+
+    impl WidgetRender for FixedSectionBody {}
 
     struct MeasureProbe<V: View> {
         constraints: Constraints,
@@ -1551,11 +1530,11 @@ mod tests {
             });
             LayoutEffect::Unchanged
         }
-
-        fn render(&self, _: Bounds, _: &mut Context<'_>) -> Draw {
-            Draw::default()
-        }
     }
+
+    impl<V: View> WidgetInput for MeasureProbeWidget<V> {}
+
+    impl<V: View> WidgetRender for MeasureProbeWidget<V> {}
 
     fn setup_ui<V: View>(view: &V, bounds: Bounds) -> (StandaloneUi, FrameEnv) {
         let env = FrameEnv::default();

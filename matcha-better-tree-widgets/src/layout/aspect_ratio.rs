@@ -9,7 +9,8 @@
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
-    Children, Dirty, LayoutEffect, MeasureChildren, TreeContext, View, Widget,
+    Children, Dirty, LayoutEffect, MeasureChildren, TreeContext, View, Widget, WidgetInput,
+    WidgetRender,
 };
 use nalgebra::{Matrix4, Vector3};
 
@@ -275,6 +276,10 @@ impl<V: View> Widget for AspectRatioWidget<V> {
     }
 }
 
+impl<V: View> WidgetInput for AspectRatioWidget<V> {}
+
+impl<V: View> WidgetRender for AspectRatioWidget<V> {}
+
 #[cfg(test)]
 mod tests {
     use std::sync::{Arc, Mutex};
@@ -375,7 +380,11 @@ mod tests {
                 .push(bounds);
             LayoutEffect::Unchanged
         }
+    }
 
+    impl WidgetInput for ProbeLeaf {}
+
+    impl WidgetRender for ProbeLeaf {
         fn render(&self, _: Bounds, _: &mut Context<'_>) -> Draw {
             let tag = u32::try_from(self.key).expect("small test key").max(1);
             let mut draw = Draw::default();
@@ -473,11 +482,11 @@ mod tests {
             });
             LayoutEffect::Unchanged
         }
-
-        fn render(&self, _: Bounds, _: &mut Context<'_>) -> Draw {
-            Draw::default()
-        }
     }
+
+    impl<V: View> WidgetInput for MeasureDriverWidget<V> {}
+
+    impl<V: View> WidgetRender for MeasureDriverWidget<V> {}
 
     fn run_layout_and_render(view: &impl View, bounds: Bounds) -> render_interface::Scene {
         let mut ui = StandaloneUi::new();

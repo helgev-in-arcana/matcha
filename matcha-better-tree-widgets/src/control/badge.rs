@@ -14,8 +14,8 @@ use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy,
-    InputEffect, LayoutEffect, MeasureChildren, MouseRay, Paint, PointerCapture, Presence,
-    Propagation, TreeContext, View, Widget, WidgetEvent,
+    InputEffect, InputPolicy, LayoutEffect, MeasureChildren, MouseRay, Paint, PointerCapture,
+    Presence, Propagation, TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -284,10 +284,6 @@ struct BadgeTextWidget {
 impl Widget for BadgeTextWidget {
     type V = BadgeText;
 
-    fn hit_policy(&self) -> HitPolicy {
-        HitPolicy::PASSTHROUGH
-    }
-
     fn measure(
         &self,
         _constraints: Constraints,
@@ -305,16 +301,11 @@ impl Widget for BadgeTextWidget {
         let [w, h] = shaped.size();
         Measured::exact(sanitize_bounds(Bounds::xy(w, h)))
     }
+}
 
-    fn layout(
-        &mut self,
-        _bounds: Bounds,
-        _children: Children<'_, ()>,
-        _ctx: &mut Context<'_>,
-    ) -> LayoutEffect {
-        LayoutEffect::Unchanged
-    }
+impl WidgetInput for BadgeTextWidget {}
 
+impl WidgetRender for BadgeTextWidget {
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         let mut draw = Draw::default();
         if !has_positive_xy(bounds) || self.content.is_empty() {
@@ -746,80 +737,6 @@ impl BadgeWidget {
 impl Widget for BadgeWidget {
     type V = Badge;
 
-    fn input(
-        &mut self,
-        bounds: Bounds,
-        event: &DeviceEvent,
-        _ctx: &mut Context<'_>,
-    ) -> InputEffect {
-        if !self.is_removable() {
-            return InputEffect::default();
-        }
-        match event.event() {
-            DeviceEventData::MouseInput {
-                event: mouse_event, ..
-            } => self.handle_mouse(bounds, event, *mouse_event),
-            DeviceEventData::Keyboard(key) => self.handle_keyboard(key),
-            _ => InputEffect::default(),
-        }
-    }
-
-    fn notify(&mut self, event: WidgetEvent, _ctx: &mut Context<'_>) -> Dirty {
-        let prev = self.visual_state();
-        match event {
-            WidgetEvent::HoverChanged(presence) => {
-                if !presence.is_within() {
-                    self.close_hovered = false;
-                }
-            }
-            WidgetEvent::ActiveChanged(_) => {}
-            WidgetEvent::FocusChanged { presence, reason } => {
-                self.focus_presence = presence;
-                self.focus_reason = if presence.is_within() {
-                    Some(reason)
-                } else {
-                    None
-                };
-                if !presence.is_direct() {
-                    self.space_pressed = false;
-                }
-            }
-            WidgetEvent::CaptureLost => {
-                self.press_count = None;
-                self.pointer_inside_close_while_pressed = false;
-            }
-        }
-        self.dirty_since(prev)
-    }
-
-    fn hit_policy(&self) -> HitPolicy {
-        if self.is_removable() {
-            HitPolicy::OPAQUE
-        } else {
-            HitPolicy::PASSTHROUGH
-        }
-    }
-
-    fn focus_policy(&self) -> FocusPolicy {
-        if self.is_removable() {
-            FocusPolicy::TabStop
-        } else {
-            FocusPolicy::None
-        }
-    }
-
-    fn cursor(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> Option<CursorIcon> {
-        if self.hit_close_button(bounds, ray) {
-            Some(CursorIcon::Pointer)
-        } else {
-            None
-        }
-    }
-
-    fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context<'_>) -> bool {
-        ShapeStyle::rounded_corners(self.appearance.radius()).hit_test(bounds, ray, ctx)
-    }
-
     fn measure(
         &self,
         constraints: Constraints,
@@ -925,7 +842,86 @@ impl Widget for BadgeWidget {
         });
         LayoutEffect::Unchanged
     }
+}
 
+impl WidgetInput for BadgeWidget {
+    fn input(
+        &mut self,
+        bounds: Bounds,
+        event: &DeviceEvent,
+        _ctx: &mut Context<'_>,
+    ) -> InputEffect {
+        if !self.is_removable() {
+            return InputEffect::default();
+        }
+        match event.event() {
+            DeviceEventData::MouseInput {
+                event: mouse_event, ..
+            } => self.handle_mouse(bounds, event, *mouse_event),
+            DeviceEventData::Keyboard(key) => self.handle_keyboard(key),
+            _ => InputEffect::default(),
+        }
+    }
+
+    fn notify(&mut self, event: WidgetEvent, _ctx: &mut Context<'_>) -> Dirty {
+        let prev = self.visual_state();
+        match event {
+            WidgetEvent::AppLifecycle(_) => return Dirty::empty(),
+            WidgetEvent::HoverChanged(presence) => {
+                if !presence.is_within() {
+                    self.close_hovered = false;
+                }
+            }
+            WidgetEvent::ActiveChanged(_) => {}
+            WidgetEvent::FocusChanged { presence, reason } => {
+                self.focus_presence = presence;
+                self.focus_reason = if presence.is_within() {
+                    Some(reason)
+                } else {
+                    None
+                };
+                if !presence.is_direct() {
+                    self.space_pressed = false;
+                }
+            }
+            WidgetEvent::CaptureLost => {
+                self.press_count = None;
+                self.pointer_inside_close_while_pressed = false;
+            }
+        }
+        self.dirty_since(prev)
+    }
+
+    fn input_policy(&self) -> InputPolicy {
+        InputPolicy {
+            hit: if self.is_removable() {
+                HitPolicy::OPAQUE
+            } else {
+                HitPolicy::PASSTHROUGH
+            },
+            focus: if self.is_removable() {
+                FocusPolicy::TabStop
+            } else {
+                FocusPolicy::None
+            },
+            ..Default::default()
+        }
+    }
+
+    fn cursor(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> Option<CursorIcon> {
+        if self.hit_close_button(bounds, ray) {
+            Some(CursorIcon::Pointer)
+        } else {
+            None
+        }
+    }
+
+    fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context<'_>) -> bool {
+        ShapeStyle::rounded_corners(self.appearance.radius()).hit_test(bounds, ray, ctx)
+    }
+}
+
+impl WidgetRender for BadgeWidget {
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         let mut draw = Draw::default();
         if !has_positive_xy(bounds) {

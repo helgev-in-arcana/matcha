@@ -7,12 +7,8 @@ use std::sync::Arc;
 use smallvec::SmallVec;
 
 use crate::arena::Id as NodeId;
-use crate::context::Context;
-use crate::metrics::{Bounds, Constraints, Measured};
 use crate::tree::Tree;
-use crate::widget::{
-    Children, Dirty, HitPolicy, LayoutEffect, MeasureChildren, TreeContext, View, Widget,
-};
+use crate::widget::{Dirty, TreeContext, View, Widget, WidgetInput, WidgetRender};
 
 #[cfg(not(web))]
 pub(crate) type DynProvided = dyn Any + Send + Sync;
@@ -134,7 +130,7 @@ impl InheritedScope {
 
 /// Supplies an immutable inherited value of type `T` to its logical subtree.
 ///
-/// Descendants read the nearest enclosing value via [`Context::inherited`].
+/// Descendants read the nearest enclosing value via [`Context::inherited`](crate::context::Context::inherited).
 /// Propagation crosses detached layer portals ([`Overlay`](crate::layer::Overlay),
 /// [`Background`](crate::layer::Background)) and nested [`Window`](crate::window::Window)
 /// boundaries. Nested `Provide<T, _>` nodes shadow outer values of the same type `T`.
@@ -211,26 +207,8 @@ pub struct ProvideWidget<T: PartialEq + utils::MaybeSendSync + 'static, V: View>
 
 impl<T: PartialEq + utils::MaybeSendSync + 'static, V: View> Widget for ProvideWidget<T, V> {
     type V = Provide<T, V>;
-
-    fn hit_policy(&self) -> HitPolicy {
-        HitPolicy::PASSTHROUGH
-    }
-
-    fn measure(
-        &self,
-        constraints: Constraints,
-        children: MeasureChildren<'_>,
-        ctx: &mut Context,
-    ) -> Measured {
-        children.measure_passthrough(constraints, ctx)
-    }
-
-    fn layout(
-        &mut self,
-        bounds: Bounds,
-        children: Children<'_>,
-        ctx: &mut Context,
-    ) -> LayoutEffect {
-        children.layout_passthrough(bounds, ctx)
-    }
 }
+
+impl<T: PartialEq + utils::MaybeSendSync + 'static, V: View> WidgetInput for ProvideWidget<T, V> {}
+
+impl<T: PartialEq + utils::MaybeSendSync + 'static, V: View> WidgetRender for ProvideWidget<T, V> {}

@@ -159,19 +159,26 @@ impl Widget for ItemWidget {
         self.trace.lock().unwrap().layouts.push(slots);
         LayoutEffect::Unchanged
     }
+}
 
-    fn render(&self, _: Bounds, _: &mut Context) -> Draw {
-        self.trace.lock().unwrap().renders += 1;
-        Draw::default()
-    }
-
-    fn hit_policy(&self) -> HitPolicy {
-        HitPolicy::OPAQUE
+impl WidgetInput for ItemWidget {
+    fn input_policy(&self) -> InputPolicy {
+        InputPolicy {
+            hit: HitPolicy::OPAQUE,
+            ..Default::default()
+        }
     }
 
     fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputEffect {
         self.trace.lock().unwrap().inputs += 1;
         InputEffect::default()
+    }
+}
+
+impl WidgetRender for ItemWidget {
+    fn render(&self, _: Bounds, _: &mut Context) -> Draw {
+        self.trace.lock().unwrap().renders += 1;
+        Draw::default()
     }
 }
 

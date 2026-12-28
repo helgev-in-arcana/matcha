@@ -401,6 +401,7 @@ impl PressableState {
     pub(crate) fn handle_notify(&mut self, event: WidgetEvent) -> Dirty {
         let prev = self.click_state();
         match event {
+            WidgetEvent::AppLifecycle(_) => return Dirty::empty(),
             WidgetEvent::HoverChanged(presence) => {
                 self.hover_presence = presence;
             }

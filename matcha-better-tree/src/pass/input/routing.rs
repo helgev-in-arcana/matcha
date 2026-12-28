@@ -120,7 +120,7 @@ fn hit_path_from_leaf(
     let body = node.body();
     let widget = body.widget();
     let branch = body.branch();
-    let policy = widget.hit_policy();
+    let policy = widget.input_policy().hit;
 
     if policy.clips_children() && !widget.hit_test(placement.bounds(), ray, &mut scoped) {
         return None;

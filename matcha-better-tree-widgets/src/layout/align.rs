@@ -9,7 +9,8 @@
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
-    Children, Dirty, LayoutEffect, MeasureChildren, TreeContext, View, Widget,
+    Children, Dirty, LayoutEffect, MeasureChildren, TreeContext, View, Widget, WidgetInput,
+    WidgetRender,
 };
 use nalgebra::{Matrix4, Vector3};
 
@@ -161,6 +162,10 @@ impl<V: View> Widget for AlignWidget<V> {
     }
 }
 
+impl<V: View> WidgetInput for AlignWidget<V> {}
+
+impl<V: View> WidgetRender for AlignWidget<V> {}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -229,7 +234,11 @@ mod tests {
                 .push(bounds);
             LayoutEffect::Unchanged
         }
+    }
 
+    impl WidgetInput for ProbeLeaf {}
+
+    impl WidgetRender for ProbeLeaf {
         fn render(&self, _: Bounds, _: &mut Context<'_>) -> Draw {
             let mut draw = Draw::default();
             draw.color.push(Paint {
@@ -325,11 +334,11 @@ mod tests {
             });
             LayoutEffect::Unchanged
         }
-
-        fn render(&self, _: Bounds, _: &mut Context<'_>) -> Draw {
-            Draw::default()
-        }
     }
+
+    impl<V: View> WidgetInput for MeasureDriverWidget<V> {}
+
+    impl<V: View> WidgetRender for MeasureDriverWidget<V> {}
 
     #[test]
     fn align_loosens_measure_prefers_finite_max_and_centers_child() {

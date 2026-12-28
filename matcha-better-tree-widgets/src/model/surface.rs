@@ -9,8 +9,8 @@ use std::marker::PhantomData;
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
-    Children, Dirty, Draw, HitPolicy, LayoutEffect, MeasureChildren, MouseRay, TreeContext, View,
-    Widget,
+    Dirty, Draw, HitPolicy, InputPolicy, MeasureChildren, MouseRay, TreeContext, View, Widget,
+    WidgetInput, WidgetRender,
 };
 
 use super::resources::empty_clip_mask;
@@ -134,18 +134,6 @@ pub struct SurfaceWidget<V: View, M: Visual> {
 impl<V: View, M: Visual> Widget for SurfaceWidget<V, M> {
     type V = Surface<V, M>;
 
-    fn hit_policy(&self) -> HitPolicy {
-        if self.clip && self.clip_hit_test {
-            HitPolicy::CLIP_PASSTHROUGH
-        } else {
-            HitPolicy::PASSTHROUGH
-        }
-    }
-
-    fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context<'_>) -> bool {
-        self.visual.hit_test(bounds, ray, ctx)
-    }
-
     fn measure(
         &self,
         constraints: Constraints,
@@ -161,19 +149,30 @@ impl<V: View, M: Visual> Widget for SurfaceWidget<V, M> {
         });
         active_m.unwrap_or_default()
     }
+}
 
-    fn layout(
-        &mut self,
-        bounds: Bounds,
-        children: Children<'_, ()>,
-        ctx: &mut Context<'_>,
-    ) -> LayoutEffect {
-        children.layout_passthrough(bounds, ctx)
+impl<V: View, M: Visual> WidgetInput for SurfaceWidget<V, M> {
+    fn input_policy(&self) -> InputPolicy {
+        InputPolicy {
+            hit: if self.clip && self.clip_hit_test {
+                HitPolicy::CLIP_PASSTHROUGH
+            } else {
+                HitPolicy::PASSTHROUGH
+            },
+            ..Default::default()
+        }
     }
 
+    fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context<'_>) -> bool {
+        self.visual.hit_test(bounds, ray, ctx)
+    }
+}
+
+impl<V: View, M: Visual> WidgetRender for SurfaceWidget<V, M> {
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         let mut draw = Draw::default();
-        self.visual.paint(bounds, ctx, &mut PaintSink::new(&mut draw));
+        self.visual
+            .paint(bounds, ctx, &mut PaintSink::new(&mut draw));
         if self.clip {
             draw.mask = Some(
                 self.visual
@@ -293,18 +292,6 @@ pub struct ClipWidget<V: View, M: Visual> {
 impl<V: View, M: Visual> Widget for ClipWidget<V, M> {
     type V = Clip<V, M>;
 
-    fn hit_policy(&self) -> HitPolicy {
-        if self.clip_hit_test {
-            HitPolicy::CLIP_PASSTHROUGH
-        } else {
-            HitPolicy::PASSTHROUGH
-        }
-    }
-
-    fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context<'_>) -> bool {
-        self.mask.hit_test(bounds, ray, ctx)
-    }
-
     fn measure(
         &self,
         constraints: Constraints,
@@ -320,16 +307,26 @@ impl<V: View, M: Visual> Widget for ClipWidget<V, M> {
         });
         active_m.unwrap_or_default()
     }
+}
 
-    fn layout(
-        &mut self,
-        bounds: Bounds,
-        children: Children<'_, ()>,
-        ctx: &mut Context<'_>,
-    ) -> LayoutEffect {
-        children.layout_passthrough(bounds, ctx)
+impl<V: View, M: Visual> WidgetInput for ClipWidget<V, M> {
+    fn input_policy(&self) -> InputPolicy {
+        InputPolicy {
+            hit: if self.clip_hit_test {
+                HitPolicy::CLIP_PASSTHROUGH
+            } else {
+                HitPolicy::PASSTHROUGH
+            },
+            ..Default::default()
+        }
     }
 
+    fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context<'_>) -> bool {
+        self.mask.hit_test(bounds, ray, ctx)
+    }
+}
+
+impl<V: View, M: Visual> WidgetRender for ClipWidget<V, M> {
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         Draw {
             color: Default::default(),
@@ -418,14 +415,6 @@ pub struct GraphicWidget<M: Visual> {
 impl<M: Visual> Widget for GraphicWidget<M> {
     type V = Graphic<M>;
 
-    fn hit_policy(&self) -> HitPolicy {
-        HitPolicy::PASSTHROUGH
-    }
-
-    fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context<'_>) -> bool {
-        self.visual.hit_test(bounds, ray, ctx)
-    }
-
     fn measure(
         &self,
         _constraints: Constraints,
@@ -438,19 +427,19 @@ impl<M: Visual> Widget for GraphicWidget<M> {
             Bounds::new(Constraints::UNBOUNDED, Constraints::UNBOUNDED, 0.0),
         )
     }
+}
 
-    fn layout(
-        &mut self,
-        _bounds: Bounds,
-        _children: Children<'_, ()>,
-        _ctx: &mut Context<'_>,
-    ) -> LayoutEffect {
-        LayoutEffect::Unchanged
+impl<M: Visual> WidgetInput for GraphicWidget<M> {
+    fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context<'_>) -> bool {
+        self.visual.hit_test(bounds, ray, ctx)
     }
+}
 
+impl<M: Visual> WidgetRender for GraphicWidget<M> {
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         let mut draw = Draw::default();
-        self.visual.paint(bounds, ctx, &mut PaintSink::new(&mut draw));
+        self.visual
+            .paint(bounds, ctx, &mut PaintSink::new(&mut draw));
         draw
     }
 }
@@ -496,6 +485,7 @@ mod tests {
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
     use matcha_better_tree::metrics::Position;
+    use matcha_better_tree::widget::{Children, LayoutEffect};
     use matcha_better_tree::widget::{DeviceEvent, InputEffect, Paint, Propagation};
     use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
     use matcha_window::event::device_event::{
@@ -544,31 +534,6 @@ mod tests {
     impl Widget for ProbeLeaf {
         type V = Self;
 
-        fn hit_policy(&self) -> HitPolicy {
-            if self.opaque_hit {
-                HitPolicy::OPAQUE
-            } else {
-                HitPolicy::PASSTHROUGH
-            }
-        }
-
-        fn input(
-            &mut self,
-            _bounds: Bounds,
-            event: &DeviceEvent,
-            _ctx: &mut Context<'_>,
-        ) -> InputEffect {
-            if event.on_click(|_| ()).is_some() {
-                self.state.lock().expect("probe lock").clicks += 1;
-                return InputEffect {
-                    dirty: Dirty::empty(),
-                    propagation: Propagation::Stop,
-                    capture: Default::default(),
-                };
-            }
-            InputEffect::default()
-        }
-
         fn measure(
             &self,
             constraints: Constraints,
@@ -596,7 +561,39 @@ mod tests {
                 .push(bounds);
             LayoutEffect::Unchanged
         }
+    }
 
+    impl WidgetInput for ProbeLeaf {
+        fn input_policy(&self) -> InputPolicy {
+            InputPolicy {
+                hit: if self.opaque_hit {
+                    HitPolicy::OPAQUE
+                } else {
+                    HitPolicy::PASSTHROUGH
+                },
+                ..Default::default()
+            }
+        }
+
+        fn input(
+            &mut self,
+            _bounds: Bounds,
+            event: &DeviceEvent,
+            _ctx: &mut Context<'_>,
+        ) -> InputEffect {
+            if event.on_click(|_| ()).is_some() {
+                self.state.lock().expect("probe lock").clicks += 1;
+                return InputEffect {
+                    dirty: Dirty::empty(),
+                    propagation: Propagation::Stop,
+                    capture: Default::default(),
+                };
+            }
+            InputEffect::default()
+        }
+    }
+
+    impl WidgetRender for ProbeLeaf {
         fn render(&self, _: Bounds, _: &mut Context<'_>) -> Draw {
             let mut draw = Draw::default();
             if self.emit_paint {
@@ -694,11 +691,11 @@ mod tests {
             });
             LayoutEffect::Unchanged
         }
-
-        fn render(&self, _: Bounds, _: &mut Context<'_>) -> Draw {
-            Draw::default()
-        }
     }
+
+    impl<V: View> WidgetInput for MeasureDriverWidget<V> {}
+
+    impl<V: View> WidgetRender for MeasureDriverWidget<V> {}
 
     #[derive(Clone)]
     struct CountingVisual {
