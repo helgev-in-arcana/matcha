@@ -15,7 +15,7 @@ use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
     Children, Dirty, Draw, FocusPolicy, HitPolicy, LayoutEffect, MeasureChildren, MouseRay,
-    PollEffect, TreeContext, View, Widget, WidgetPhase,
+    PollEffect, TreeContext, View, Widget, WidgetState,
 };
 use nalgebra::{Matrix4, Vector3};
 
@@ -629,8 +629,8 @@ struct FieldTextSlotWidget {
 impl Widget for FieldTextSlotWidget {
     type V = FieldTextSlot;
 
-    fn poll(&mut self, phase: WidgetPhase, mut pass: TreeContext<'_>) -> PollEffect {
-        self.font_version.poll(phase, &pass.context())
+    fn poll(&mut self, state: WidgetState, mut pass: TreeContext<'_>) -> PollEffect {
+        self.font_version.poll(state, &pass.context())
     }
 
     fn hit_policy(&self) -> HitPolicy {

@@ -552,7 +552,7 @@ fn restore_scopes_of(tree: &Tree, root: NodeId, target: NodeId) -> SmallVec<[Nod
 fn first_focusable_descendant(tree: &Tree, container: NodeId) -> Option<NodeId> {
     fn visit(tree: &Tree, id: NodeId, first_focusable: &mut Option<NodeId>) -> Option<NodeId> {
         let node = tree.node_ref(id)?;
-        if !node.is_active() || node.is_window() || node.is_detached_layer() {
+        if !node.accepts_input() || node.is_window() || node.is_detached_layer() {
             return None;
         }
         match node.body().widget().focus_policy() {
@@ -571,7 +571,7 @@ fn first_focusable_descendant(tree: &Tree, container: NodeId) -> Option<NodeId> 
     }
 
     let container_node = tree.node_ref(container)?;
-    if !container_node.is_active() || container_node.is_window() {
+    if !container_node.accepts_input() || container_node.is_window() {
         return None;
     }
     let mut first_focusable = None;
@@ -609,7 +609,7 @@ fn resolve_focus_within(tree: &Tree, root: NodeId, container: NodeId) -> Option<
 fn find_node_by_handle(tree: &Tree, root: NodeId, handle: FocusHandle) -> Option<NodeId> {
     fn visit(tree: &Tree, id: NodeId, handle: FocusHandle) -> Option<NodeId> {
         let node = tree.node_ref(id)?;
-        if !node.is_active() || node.is_window() {
+        if !node.accepts_input() || node.is_window() {
             return None;
         }
         if node.body().widget().focus_handle() == Some(handle) {
@@ -682,7 +682,7 @@ fn nearest_trap_ancestor(tree: &Tree, root: NodeId, target: NodeId) -> Option<No
 
 fn find_frontmost_trap_in_visual_subtree(tree: &Tree, id: NodeId) -> Option<NodeId> {
     let node = tree.node_ref(id)?;
-    if !node.is_active() || node.is_window() || node.is_detached_layer() {
+    if !node.accepts_input() || node.is_window() || node.is_detached_layer() {
         return None;
     }
     let body = node.body();
@@ -743,7 +743,7 @@ fn collect_tab_stops(tree: &Tree, root: NodeId) -> Vec<NodeId> {
         let Some(node) = tree.node_ref(id) else {
             return;
         };
-        if !node.is_active() || node.is_window() {
+        if !node.accepts_input() || node.is_window() {
             return;
         }
         if node.body().widget().focus_policy().is_tab_stop() {

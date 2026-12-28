@@ -6,7 +6,7 @@
 //! type replaces the widget; its children can still match the new declarations.
 //!
 //! [Polling](StandaloneUi::poll) visits parents before their updated children and drives entry, exit, and the
-//! next wake time. Pending children can wake the host before they participate in layout.
+//! next wake time. Inactive subtrees still poll and can wake the host.
 //! Exiting children still participate in layout and drawing and are excluded from hit testing.
 //!
 //! Parents [measure and place](StandaloneUi::layout) their children in logical pixels.

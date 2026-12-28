@@ -7,7 +7,7 @@ use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
     Children, Dirty, Draw, LayoutEffect, MeasureChildren, NextPoll, Paint, PollEffect, TreeContext,
-    View, Widget, WidgetPhase,
+    View, Widget, WidgetState,
 };
 use matcha_better_tree::window::Window;
 use matcha_better_tree::window::config::{Apply, WindowConfig};
@@ -61,10 +61,10 @@ struct Square {
 impl Widget for Square {
     type V = MovingSquare;
 
-    fn poll(&mut self, phase: WidgetPhase, mut pass: TreeContext<'_>) -> PollEffect {
+    fn poll(&mut self, state: WidgetState, mut pass: TreeContext<'_>) -> PollEffect {
         let ctx = &mut pass.context();
-        if phase != WidgetPhase::Active {
-            return phase.default_effect();
+        if !state.declared {
+            return state.default_effect();
         }
         let elapsed = ctx.frame_time().duration_since(self.start);
         let frame = (elapsed.as_millis() / FRAME.as_millis()).min(LAST_FRAME.into()) as u32;
@@ -81,7 +81,7 @@ impl Widget for Square {
         } else {
             NextPoll::Wait
         };
-        phase.effect(update, next_poll)
+        state.effect(update, next_poll)
     }
 
     fn measure(

@@ -12,7 +12,7 @@ use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
     Children, Dirty, Draw, HitPolicy, LayoutEffect, MeasureChildren, NextPoll, Paint, PollEffect,
-    TreeContext, View, Widget, WidgetPhase,
+    TreeContext, View, Widget, WidgetState,
 };
 use nalgebra::Matrix4;
 use render_interface::{MeshSource, Vertex};
@@ -364,7 +364,7 @@ impl Widget for SpinnerWidget {
         HitPolicy::PASSTHROUGH
     }
 
-    fn poll(&mut self, phase: WidgetPhase, mut pass: TreeContext<'_>) -> PollEffect {
+    fn poll(&mut self, state: WidgetState, mut pass: TreeContext<'_>) -> PollEffect {
         let (dirty, next_poll) = if self.running {
             let now = pass.context().frame_time();
             let delta = match self.last_time {
@@ -382,7 +382,7 @@ impl Widget for SpinnerWidget {
             (Dirty::empty(), NextPoll::Wait)
         };
 
-        phase.effect(dirty, next_poll)
+        state.effect(dirty, next_poll)
     }
 
     fn measure(

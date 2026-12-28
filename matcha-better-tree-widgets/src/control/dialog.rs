@@ -15,7 +15,7 @@ use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusScope, HitPolicy,
     InputEffect, LayoutEffect, MeasureChildren, MouseRay, NextPoll, Paint, PointerCapture,
-    PollEffect, Propagation, TreeContext, View, Widget, WidgetEvent, WidgetPhase,
+    PollEffect, Propagation, TreeContext, View, Widget, WidgetEvent, WidgetState,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -682,17 +682,17 @@ impl<C: View> DialogSurfaceWidget<C> {
 impl<C: View> Widget for DialogSurfaceWidget<C> {
     type V = DialogSurface<C>;
 
-    fn poll(&mut self, phase: WidgetPhase, mut pass: TreeContext<'_>) -> PollEffect {
+    fn poll(&mut self, state: WidgetState, mut pass: TreeContext<'_>) -> PollEffect {
         if self.has_header_text()
             && let Some(engine) = pass.context().resource::<TextEngine>()
         {
             let version = engine.version();
             if self.font_version.is_some() && self.font_version != Some(version) {
                 self.font_version = Some(version);
-                return phase.effect(Dirty::LAYOUT | Dirty::RENDER, NextPoll::Wait);
+                return state.effect(Dirty::LAYOUT | Dirty::RENDER, NextPoll::Wait);
             }
         }
-        phase.default_effect()
+        state.default_effect()
     }
 
     fn input(

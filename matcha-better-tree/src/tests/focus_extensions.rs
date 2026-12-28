@@ -327,19 +327,23 @@ impl View for FocusNode {
 impl Widget for FocusWidget {
     type V = FocusNode;
 
-    fn poll(&mut self, phase: WidgetPhase, mut pass: TreeContext<'_, Position>) -> PollEffect {
+    fn poll(&mut self, state: WidgetState, mut pass: TreeContext<'_, Position>) -> PollEffect {
         let ctx = &mut pass.context();
         if self.record_ids {
-            self.log
-                .lock()
-                .unwrap()
-                .node_ids
-                .push((self.key, "poll", ctx.node_id(), ctx.focused_id()));
+            self.log.lock().unwrap().node_ids.push((
+                self.key,
+                "poll",
+                ctx.node_id(),
+                ctx.focused_id(),
+            ));
         }
-        if phase == WidgetPhase::Exiting && self.retain_on_exit {
-            PollEffect::default()
+        if !state.declared && self.retain_on_exit {
+            PollEffect {
+                active: true,
+                ..state.default_effect()
+            }
         } else {
-            phase.default_effect()
+            state.default_effect()
         }
     }
 

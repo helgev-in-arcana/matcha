@@ -23,7 +23,7 @@ pub(super) fn collect_active_portals(tree: &Tree, root: NodeId) -> ActivePortals
         let Some(node) = tree.node_ref(id) else {
             return;
         };
-        if !node.is_active() || node.is_window() {
+        if !node.accepts_input() || node.is_window() {
             return;
         }
         if let Some(layer) = node.detached_layer() {
@@ -48,7 +48,7 @@ pub(super) fn active_ancestors(tree: &Tree, target: NodeId) -> impl Iterator<Ite
     std::iter::from_fn(move || {
         let id = next.take()?;
         let node = tree.node_ref(id)?;
-        if !node.is_active() || node.is_window() {
+        if !node.accepts_input() || node.is_window() {
             return None;
         }
         next = node.parent();
@@ -111,7 +111,7 @@ fn hit_path_from_leaf(
 ) -> Option<Vec<NodeId>> {
     let node = tree.node_ref(id)?;
     // Retiring widgets still paint, but the entire subtree stops receiving new input.
-    if !node.is_active() || node.is_window() || node.is_detached_layer() {
+    if !node.accepts_input() || node.is_window() || node.is_detached_layer() {
         return None;
     }
     let mut scoped = ctx.unobserved();

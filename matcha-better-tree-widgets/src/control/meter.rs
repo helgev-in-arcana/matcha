@@ -12,7 +12,7 @@ use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
     Children, Dirty, Draw, HitPolicy, LayoutEffect, Mask, MeasureChildren, NextPoll, PollEffect,
-    TreeContext, View, Widget, WidgetPhase,
+    TreeContext, View, Widget, WidgetState,
 };
 use nalgebra::{Matrix4, Vector3};
 
@@ -371,7 +371,7 @@ impl Widget for MeterWidget {
         HitPolicy::PASSTHROUGH
     }
 
-    fn poll(&mut self, phase: WidgetPhase, mut pass: TreeContext<'_>) -> PollEffect {
+    fn poll(&mut self, state: WidgetState, mut pass: TreeContext<'_>) -> PollEffect {
         let (dirty, next_poll) = match self.mode {
             MeterMode::Indeterminate => {
                 let now = pass.context().frame_time();
@@ -399,7 +399,7 @@ impl Widget for MeterWidget {
             }
         };
 
-        phase.effect(dirty, next_poll)
+        state.effect(dirty, next_poll)
     }
 
     fn measure(

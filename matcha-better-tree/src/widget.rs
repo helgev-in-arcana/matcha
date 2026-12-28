@@ -12,7 +12,7 @@ pub use input::{
     PointerCapture, Presence, Propagation, UiId, WidgetEvent,
 };
 pub use layout::{Child, Children, LayoutEffect, MeasureChild, MeasureChildren};
-pub use lifecycle::{AppLifecycle, Dirty, NextPoll, PollEffect, WidgetPhase};
+pub use lifecycle::{AppLifecycle, Dirty, NextPoll, PollEffect, WidgetState};
 pub use matcha_window::event::device_event::{DeviceEvent, MouseRay};
 pub use matcha_window::window::CursorIcon;
 
@@ -36,13 +36,6 @@ pub trait View: Any + utils::MaybeSendSync {
     /// Explicit identity among siblings. `None` matches by type and order of appearance.
     fn key(&self) -> Option<u64> {
         None
-    }
-
-    /// When `true`, a newly mounted widget starts in [`WidgetPhase::PendingEnter`]
-    /// inside a host that supports transitions, waiting for [`PollEffect::Enter`]
-    /// before participating in layout, drawing, or hit testing.
-    fn starts_inactive(&self) -> bool {
-        false
     }
 
     /// Receive the previous widget when this mount is reused, or `None` on creation.
@@ -162,26 +155,28 @@ pub trait Widget: Any + utils::MaybeSendSync {
             })
     }
 
-    /// Advance local state before measurement, layout, and rendering.
-    /// Every retained widget in the current window is polled, parents first, even while
-    /// awaiting entry or exit. A child declaration here replaces the full list from apply.
-    /// New children participate immediately. Read time through `ctx.context().frame_time()`.
-    /// Each full pass replaces previous requests, so an early poll must repeat any deadline
-    /// that still matters. `WaitUntil` requests a wakeup; execution may occur later.
+    /// Advance local state before measurement, layout, and rendering. Parents run
+    /// before their updated children, including children declared during this poll.
+    /// A child declaration here replaces the full list from apply.
+    /// Hidden subtrees still poll. Read time through `ctx.context().frame_time()` and
+    /// repeat any outstanding deadline on every poll, including early polls.
+    /// `WaitUntil` requests a wakeup. Execution may occur later.
     ///
-    /// An active child omitted from its parent's declaration is polled as
-    /// [`WidgetPhase::Exiting`]. Return [`PollEffect::FinishExit`] to drop it on this pass,
-    /// or [`PollEffect::Keep`] to keep it in layout and drawing. A new declaration with
-    /// the same explicit key and view type updates that widget and cancels its exit.
-    /// Use [`WidgetPhase::effect`] to report work with the default transitions,
-    /// or [`WidgetPhase::default_effect`] when there is no work.
+    /// New widgets in window content and standalone trees start inactive.
+    /// [WidgetState::effect] and [WidgetState::default_effect] activate declared
+    /// widgets and finish exits. Use `state.default_effect().active_if(open)`
+    /// to hide a widget while retaining its subtree.
+    ///
+    /// An omitted active child receives `declared: false`. Return `active: true` to
+    /// continue drawing without input during exit. Re-declaring the same explicit
+    /// key and view type cancels exit. Omitted inactive children are dropped immediately.
     fn poll(
         &mut self,
-        phase: WidgetPhase,
+        state: WidgetState,
         ctx: TreeContext<'_, <Self::V as View>::ChildData>,
     ) -> PollEffect {
         let _ = ctx;
-        phase.default_effect()
+        state.default_effect()
     }
 
     /// Measure local bounds range (`min`..=`max`) and `preferred` size within `constraints`.

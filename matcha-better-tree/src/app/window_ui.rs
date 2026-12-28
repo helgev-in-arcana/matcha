@@ -37,7 +37,7 @@ pub struct WindowedUi {
 
 #[derive(Default)]
 struct WindowChanges {
-    // One latest declaration per node. Its tree phase decides when it can open.
+    // One latest declaration per node. Its tree state decides when it can open.
     pending: Vec<PendingWindow>,
     redraw: HashSet<WindowId>,
 }
@@ -199,7 +199,7 @@ impl WindowedUi {
         self.changes.pending.iter().filter(|pending| {
             self.tree
                 .node_ref(pending.node)
-                .is_some_and(|node| node.is_active())
+                .is_some_and(|node| node.state().active)
         })
     }
 
@@ -225,7 +225,7 @@ impl WindowedUi {
             let Some(declaration) = self.tree.node_ref(node) else {
                 continue;
             };
-            if !declaration.is_active() || !pending.ready(now) {
+            if !declaration.state().active || !pending.ready(now) {
                 self.changes.pending.push(pending);
                 continue;
             }
@@ -287,8 +287,8 @@ impl WindowedUi {
         let (tree, mut host) = self.parts(Some(id));
         let mut rec =
             ReconcileCtx::with_inherited(&mut host, env.frame, true, env.inherited.clone());
-        let phase = tree.node_ref(node)?.phase();
-        let _ = tree.with_body_mut(node, |tree, body| body.poll(phase, tree, node, &mut rec));
+        let state = tree.node_ref(node)?.state();
+        let _ = tree.with_body_mut(node, |tree, body| body.poll(state, tree, node, &mut rec));
         Some(tree.window_content(node))
     }
 

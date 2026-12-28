@@ -7,7 +7,7 @@ use crate::metrics::{Bounds, Constraints, Measured};
 use crate::shared::Shared;
 use crate::widget::{
     Children, Dirty, LayoutEffect, MeasureChildren, MouseRay, PollEffect, TreeContext, View,
-    Widget, WidgetPhase,
+    Widget, WidgetState,
 };
 
 pub mod config;
@@ -113,7 +113,7 @@ pub struct WindowWidget<V: View> {
 impl<V: View> Widget for WindowWidget<V> {
     type V = Window<V>;
 
-    fn poll(&mut self, phase: WidgetPhase, ctx: TreeContext<'_>) -> PollEffect {
+    fn poll(&mut self, state: WidgetState, ctx: TreeContext<'_>) -> PollEffect {
         if let Some(content) = self.pending.take() {
             match content {
                 WindowContent::View(view) => ctx.children(|c| c.child(&*view)),
@@ -123,7 +123,7 @@ impl<V: View> Widget for WindowWidget<V> {
                 }
             }
         }
-        phase.default_effect()
+        state.default_effect()
     }
 
     fn hit_test(&self, _: Bounds, _: MouseRay, _: &mut Context) -> bool {

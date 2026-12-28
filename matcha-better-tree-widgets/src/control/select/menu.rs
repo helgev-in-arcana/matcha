@@ -7,7 +7,7 @@ use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, HitPolicy, InputEffect,
     LayoutEffect, Mask, MeasureChildren, MouseRay, NextPoll, PointerCapture, PollEffect,
-    Propagation, TreeContext, View, Widget, WidgetEvent, WidgetPhase,
+    Propagation, TreeContext, View, Widget, WidgetEvent, WidgetState,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -553,7 +553,7 @@ impl SelectMenuWidget {
 impl Widget for SelectMenuWidget {
     type V = SelectMenu;
 
-    fn poll(&mut self, phase: WidgetPhase, mut pass: TreeContext<'_>) -> PollEffect {
+    fn poll(&mut self, state: WidgetState, mut pass: TreeContext<'_>) -> PollEffect {
         let ctx = &mut pass.context();
         let (open, shared_active, take_focus) = self.popup.poll_menu();
 
@@ -589,7 +589,7 @@ impl Widget for SelectMenuWidget {
             }
         }
 
-        phase.effect(extra_dirty, NextPoll::Wait)
+        state.effect(extra_dirty, NextPoll::Wait)
     }
 
     fn input(

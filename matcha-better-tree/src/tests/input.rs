@@ -29,6 +29,7 @@ struct InputView {
     focus_policy: FocusPolicy,
     ime: Option<ImeConfig>,
     hit_self: bool,
+    hidden: bool,
     retain_on_exit: bool,
     cursor: Option<CursorIcon>,
     cursor_points: Arc<Mutex<Vec<(u64, [f32; 2])>>>,
@@ -53,6 +54,7 @@ impl InputView {
             focus_policy: FocusPolicy::None,
             ime: None,
             hit_self: true,
+            hidden: false,
             retain_on_exit: false,
             cursor: None,
             cursor_points: Arc::default(),
@@ -188,11 +190,14 @@ impl InputWidget {
 impl Widget for InputWidget {
     type V = InputView;
 
-    fn poll(&mut self, phase: WidgetPhase, _: TreeContext<'_, Position>) -> PollEffect {
-        if phase == WidgetPhase::Exiting && self.view.retain_on_exit {
-            PollEffect::default()
+    fn poll(&mut self, state: WidgetState, _: TreeContext<'_, Position>) -> PollEffect {
+        if !state.declared && self.view.retain_on_exit {
+            PollEffect {
+                active: true,
+                ..state.default_effect()
+            }
         } else {
-            phase.default_effect()
+            state.default_effect().active_if(!self.view.hidden)
         }
     }
     fn preview_input(&mut self, _: Bounds, event: &DeviceEvent, ctx: &mut Context) -> InputEffect {
@@ -274,6 +279,7 @@ fn ready(view: &InputView) -> StandaloneUi {
     let mut ui = StandaloneUi::new();
     let env = FrameEnv::default();
     ui.update(view, env);
+    let _ = ui.poll(env);
     let root = ui.tree.root().unwrap();
     measure_test(&mut ui, root, Constraints::default(), env);
     ui.layout(bounds(), env);
@@ -553,6 +559,7 @@ fn a_widget_can_hit_a_custom_3d_surface_and_keep_its_local_ray_during_capture() 
     let mut ui = StandaloneUi::new();
     let env = FrameEnv::default();
     ui.update(&view, env);
+    let _ = ui.poll(env);
     ui.layout(bounds(), env);
     let root = ui.tree.root().unwrap();
     let face_id = child_at(&ui.tree, root, 0);
@@ -714,6 +721,7 @@ fn empty_unplaced_and_missed_trees_produce_no_callbacks() {
     let event = mouse_event(500.0, 500.0);
     assert_eq!(ui.input(&event, env), InputEffect::default());
     ui.update(&view, env);
+    let _ = ui.poll(env);
     assert_eq!(ui.input(&event, env), InputEffect::default());
     ui.layout(bounds(), env);
     assert_eq!(ui.input(&event, env), InputEffect::default());
@@ -1570,6 +1578,38 @@ fn shared_capture_deduplicates_normal_delivery_allows_hover_orders_multiple_and_
 }
 
 #[test]
+fn hiding_an_ancestor_releases_focus_hover_and_pointer_capture() {
+    let log = Arc::default();
+    let notes = Arc::default();
+    let child = InputView::node(2, &log, vec![])
+        .with_notifications(&notes)
+        .with_focus_policy(FocusPolicy::TabStop)
+        .with_cursor(CursorIcon::Grabbing)
+        .with_on_input(|_| InputEffect {
+            capture: PointerCapture::Exclusive,
+            ..InputEffect::default()
+        });
+    let mut view = InputView::node(1, &log, vec![child]);
+    let mut ui = ready(&view);
+    let env = FrameEnv::default();
+    let press = mouse_click_event(5., 5., PhysicalMouseButton::Left, ElementState::Pressed(0));
+    let _ = ui.input(&press, env);
+    assert_eq!(ui.cursor_icon(), CursorIcon::Grabbing);
+    assert_eq!(focus_changes(&notes)[0].1, Presence::Direct);
+    notes.lock().unwrap().clear();
+    view.hidden = true;
+    ui.update(&view, env);
+    let _ = ui.poll(env);
+    ui.layout(bounds(), env);
+    let _ = ui.sync_input_state(env);
+    assert_eq!(ui.cursor_icon(), CursorIcon::Default);
+    assert_eq!(focus_changes(&notes)[0].1, Presence::None);
+    let events = notes.lock().unwrap();
+    assert!(events.contains(&(2, WidgetEvent::CaptureLost)));
+    assert!(events.contains(&(2, WidgetEvent::HoverChanged(Presence::None))));
+}
+
+#[test]
 fn capture_lifecycle_handles_exiting_removal_type_replacement_and_focus_loss() {
     let log = Arc::default();
     let notes = Arc::default();
@@ -1648,12 +1688,14 @@ fn capture_lifecycle_handles_exiting_removal_type_replacement_and_focus_loss() {
             ..InputEffect::default()
         });
     replace_ui.update(&cap_root, env);
+    let _ = replace_ui.poll(env);
     replace_ui.layout(bounds(), env);
     let _ = replace_ui.input(&mouse_event(5.0, 5.0), env);
 
     // Replace root type at the same key (same arena slot, generation + 1).
     let alt_notes = Arc::default();
     replace_ui.update(&AltView(Arc::clone(&alt_notes)), env);
+    let _ = replace_ui.poll(env);
     replace_ui.layout(bounds(), env);
     let _ = replace_ui.sync_input_state(env);
     // Replacement widget must NEVER receive CaptureLost or HoverChanged(None) meant for the old widget.
@@ -1977,12 +2019,12 @@ fn context_focus_requests_work_in_input_poll_update_and_are_noop_in_layout_rende
     }
     impl Widget for ReqWidget {
         type V = ReqView;
-        fn poll(&mut self, phase: WidgetPhase, mut pass: TreeContext<'_>) -> PollEffect {
+        fn poll(&mut self, state: WidgetState, mut pass: TreeContext<'_>) -> PollEffect {
             let ctx = &mut pass.context();
             if self.view.phase == PhaseCall::PollRequest {
                 ctx.request_focus();
             }
-            phase.default_effect()
+            state.default_effect()
         }
         fn focus_policy(&self) -> FocusPolicy {
             FocusPolicy::Focusable
@@ -2034,6 +2076,7 @@ fn context_focus_requests_work_in_input_poll_update_and_are_noop_in_layout_rende
         },
         env,
     );
+    let _ = build_ui.poll(env);
     let _ = build_ui.sync_input_state(env);
     assert_eq!(
         *build_notes.lock().unwrap(),
@@ -2048,6 +2091,7 @@ fn context_focus_requests_work_in_input_poll_update_and_are_noop_in_layout_rende
 
     // Calling request_focus in measure/layout/render must be a no-op.
     ui.update(&view, env);
+    let _ = ui.poll(env);
     let root = ui.tree.root().unwrap();
     measure_test(&mut ui, root, Constraints::default(), env);
     ui.layout(bounds(), env);
@@ -2226,6 +2270,7 @@ fn reentrant_focus_requests_in_notify_drain_cleanly_and_respect_cycle_bound() {
         },
         env,
     );
+    let _ = osc_ui.poll(env);
     osc_ui.layout(bounds(), env);
     let _ = osc_ui.input(
         &mouse_click_event(
@@ -2262,6 +2307,7 @@ fn reentrant_focus_requests_in_notify_drain_cleanly_and_respect_cycle_bound() {
         },
         env,
     );
+    let _ = lost_ui.poll(env);
     lost_ui.layout(bounds(), env);
     let _ = lost_ui.input(
         &mouse_click_event(
@@ -2390,6 +2436,7 @@ fn focus_falls_back_to_parent_on_exit_removal_or_replacement_and_survives_ancest
         },
         env,
     );
+    let _ = anc_ui.poll(env);
     anc_ui.layout(bounds(), env);
     let _ = anc_ui.input(
         &mouse_click_event(
@@ -2410,6 +2457,7 @@ fn focus_falls_back_to_parent_on_exit_removal_or_replacement_and_survives_ancest
         },
         env,
     );
+    let _ = anc_ui.poll(env);
     anc_ui.layout(bounds(), env);
     let _ = anc_ui.sync_input_state(env);
     // Leaf (30) stays Direct without interruption; new ancestor WrapperB (20) receives Descendant.

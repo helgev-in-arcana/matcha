@@ -7,7 +7,7 @@ use crate::tree::Tree;
 use crate::tree::caches::InvalidatedCaches;
 use crate::tree::mount::ChildChanges;
 use crate::tree::reconcile::host::{ReconcileCtx, ReconcileHost};
-use crate::widget::lifecycle::{Dirty, NextPoll, PollEffect, WidgetPhase};
+use crate::widget::lifecycle::{Dirty, NextPoll};
 
 /// Cache invalidation and wake requests remaining after a full tree or Window poll.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -55,31 +55,32 @@ fn poll_node(
     ancestor_exiting: bool,
 ) -> Option<PolledNode> {
     let mut polled = PolledNode::default();
-    let (is_window, is_detached, phase) = {
+    let (is_window, is_detached, state) = {
         let node = tree.node_ref(id).expect("live poll tree");
-        (node.is_window(), node.is_detached_layer(), node.phase())
+        (node.is_window(), node.is_detached_layer(), node.state())
     };
     if is_window {
         // Check after parent callbacks so even a newly declared window under
         // a retiring ancestor cannot escape to the event loop.
-        if ancestor_exiting && phase == WidgetPhase::Active {
+        if ancestor_exiting && state.active {
             defer_windows(tree, id, ctx.host());
             polled.changes.parent_layout = true;
-        } else if !ancestor_exiting && phase == WidgetPhase::PendingEnter {
-            polled.changes.parent_layout = tree.node_ref_mut(id).expect("live window").enter();
+        } else if !ancestor_exiting && !state.active {
+            tree.node_ref_mut(id).expect("live window").set_active(true);
+            polled.changes.parent_layout = true;
         }
         return Some(polled);
     }
 
     let (response, mut update) =
-        tree.with_body_mut(id, |tree, body| body.poll(phase, tree, id, ctx));
+        tree.with_body_mut(id, |tree, body| body.poll(state, tree, id, ctx));
     if let Some(ty) = update.changed_provider {
         update.subtree_dirty |= tree.invalidate_inherited_from(id, ty, ctx.host());
     }
-    if response == PollEffect::FinishExit && phase == WidgetPhase::Exiting {
+    if !state.declared && !response.active {
         return None;
     }
-    let exiting = ancestor_exiting || phase == WidgetPhase::Exiting;
+    let exiting = ancestor_exiting || !state.declared;
     tree.with_body_mut(id, |tree, body| {
         let mut child_ctx = ctx.reborrow();
         if let Some(value) = body.branch().provided_value() {
@@ -108,16 +109,12 @@ fn poll_node(
     });
 
     let node = tree.node_ref_mut(id).expect("live poll node");
-    if let PollEffect::Enter { .. } = response
-        && node.enter()
-    {
+    if state.active != response.active {
+        node.set_active(response.active);
         update.dirty |= Dirty::LAYOUT;
     }
-    if let PollEffect::Keep { dirty, next_poll } | PollEffect::Enter { dirty, next_poll } = response
-    {
-        update.dirty |= dirty;
-        polled.next_poll = polled.next_poll.merge(next_poll);
-    }
+    update.dirty |= response.dirty;
+    polled.next_poll = polled.next_poll.merge(response.next_poll);
     node.caches_mut()
         .invalidate_env(changed, &mut polled.env_update);
     if is_detached || !node.is_participating() {
@@ -125,6 +122,17 @@ fn poll_node(
         polled.env_update = InvalidatedCaches::empty();
     }
     polled.changes = update.finish(node);
+    // A newly hidden child still leaves its parent's layout. Later work stays local.
+    if state.active && !response.active {
+        polled.changes = ChildChanges {
+            parent_layout: !is_detached,
+            subtree_dirty: if is_detached {
+                Dirty::RENDER
+            } else {
+                Dirty::LAYOUT
+            },
+        };
+    }
     Some(polled)
 }
 
@@ -133,7 +141,7 @@ fn poll_node(
 fn defer_windows(tree: &mut Tree, id: NodeId, host: &mut dyn ReconcileHost) {
     let node = tree.node_ref_mut(id).expect("live window subtree");
     if node.is_window() {
-        node.defer_window();
+        node.set_active(false);
         host.defer_window(id);
     }
     node.caches_mut().invalidate(Dirty::LAYOUT | Dirty::RENDER);

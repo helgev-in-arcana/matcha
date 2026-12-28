@@ -9,8 +9,8 @@ use crate::app::RedrawHandle;
 use crate::context::Context;
 use crate::metrics::{Bounds, Constraints, Measured};
 use crate::widget::{
-    AppLifecycle, Children, Dirty, LayoutEffect, MeasureChildren, PollEffect, TreeContext,
-    View, Widget, WidgetPhase,
+    AppLifecycle, Children, Dirty, LayoutEffect, MeasureChildren, PollEffect, TreeContext, View,
+    Widget, WidgetState,
 };
 
 pub use async_channel::TrySendError as TryEmitError;
@@ -226,9 +226,9 @@ impl<C: Component> Widget for ComponentWidget<C> {
         self.component.lifecycle(event, ctx, &self.events);
     }
 
-    fn poll(&mut self, phase: WidgetPhase, mut pass: TreeContext<'_>) -> PollEffect {
-        let effect = phase.default_effect();
-        if effect == PollEffect::FinishExit {
+    fn poll(&mut self, state: WidgetState, mut pass: TreeContext<'_>) -> PollEffect {
+        let effect = state.default_effect();
+        if !state.declared {
             return effect;
         }
         let requested = std::mem::take(&mut self.needs_view);

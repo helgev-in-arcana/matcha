@@ -776,14 +776,14 @@ fn nested_flex_finite_max_and_non_growing_align_do_not_over_allocate() {
 #[test]
 fn space_evenly_does_not_overflow_at_usize_max_and_exiting_child_does_not_override_active_measure()
 {
-    use matcha_better_tree::widget::{NextPoll, PollEffect, WidgetPhase};
+    use matcha_better_tree::widget::{NextPoll, PollEffect, WidgetState};
 
     // L6: SpaceEvenly must not integer-overflow `count + 1` at `usize::MAX`.
     let dist = MainAlign::SpaceEvenly.distribute(100.0, 0.0, usize::MAX, 0.0);
     assert!(dist.start_offset.is_finite());
     assert!(dist.gap.is_finite());
 
-    // M6: When a keyed child stays alive in `WidgetPhase::Exiting` via `Keep`, single-child
+    // M6: When a keyed child stays alive during exit, single-child
     // wrappers must report the replacement (active) child's Measured rather than the exiting one.
     #[derive(Clone)]
     struct KeepExitLeaf {
@@ -807,14 +807,15 @@ fn space_evenly_does_not_overflow_at_usize_max_and_exiting_child_does_not_overri
     }
     impl Widget for KeepExitLeaf {
         type V = Self;
-        fn poll(&mut self, phase: WidgetPhase, _: TreeContext<'_>) -> PollEffect {
-            if phase == WidgetPhase::Exiting {
-                PollEffect::Keep {
+        fn poll(&mut self, state: WidgetState, _: TreeContext<'_>) -> PollEffect {
+            if !state.declared {
+                PollEffect {
+                    active: true,
                     dirty: Dirty::empty(),
                     next_poll: NextPoll::Wait,
                 }
             } else {
-                phase.default_effect()
+                state.default_effect()
             }
         }
         fn measure(

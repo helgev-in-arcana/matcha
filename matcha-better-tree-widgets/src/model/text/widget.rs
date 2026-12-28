@@ -11,7 +11,7 @@ use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
     Children, Dirty, Draw, HitPolicy, LayoutEffect, MeasureChildren, MouseRay, NextPoll,
-    PollEffect, TreeContext, View, Widget, WidgetPhase,
+    PollEffect, TreeContext, View, Widget, WidgetState,
 };
 
 use crate::metrics::{
@@ -674,11 +674,11 @@ impl TextWidget {
 impl Widget for TextWidget {
     type V = Text;
 
-    fn poll(&mut self, phase: WidgetPhase, mut pass: TreeContext<'_>) -> PollEffect {
+    fn poll(&mut self, state: WidgetState, mut pass: TreeContext<'_>) -> PollEffect {
         if self.check_font_generation(&pass.context()) {
-            phase.effect(Dirty::LAYOUT | Dirty::RENDER, NextPoll::Wait)
+            state.effect(Dirty::LAYOUT | Dirty::RENDER, NextPoll::Wait)
         } else {
-            phase.default_effect()
+            state.default_effect()
         }
     }
 

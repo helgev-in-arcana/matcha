@@ -567,6 +567,7 @@ mod tests {
         let mut ui = StandaloneUi::new();
         let env = FrameEnv::default().with_viewport_size([bounds.x, bounds.y]);
         ui.update(view, env);
+        let _ = ui.poll(env);
         ui.layout(bounds, env);
         ui.render(env).expect("render succeeds")
     }
@@ -740,6 +741,7 @@ mod tests {
 
         let v1 = Stack::new().alignment(Alignment::TOP_LEFT).child(a.clone());
         ui.update(&v1, env);
+        let _ = ui.poll(env);
         ui.layout(bounds, env);
         assert_eq!(log_a.lock().expect("lock").measures.len(), 1);
         assert_eq!(log_a.lock().expect("lock").measures[0].z, [0.0, 12.0]);
@@ -749,12 +751,14 @@ mod tests {
         // Identical Stack alignment -> cached layout preserved, child not re-measured.
         let v2 = Stack::new().alignment(Alignment::TOP_LEFT).child(a.clone());
         ui.update(&v2, env);
+        let _ = ui.poll(env);
         ui.layout(bounds, env);
         assert_eq!(log_a.lock().expect("lock").measures.len(), 1);
 
         // Changed Stack alignment -> Dirty::LAYOUT -> re-layouts and centers child.
         let v3 = Stack::new().alignment(Alignment::CENTER).child(a);
         ui.update(&v3, env);
+        let _ = ui.poll(env);
         ui.layout(bounds, env);
         let s3 = ui.render(env).expect("render");
         assert_eq!(object_xy(&s3, 0), (40.0, 40.0, 1));

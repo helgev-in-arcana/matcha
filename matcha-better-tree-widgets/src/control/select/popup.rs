@@ -5,7 +5,7 @@ use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
     Children, DeviceEvent, Dirty, FocusPolicy, FocusScope, HitPolicy, InputEffect, LayoutEffect,
     MeasureChildren, MouseRay, NextPoll, PointerCapture, PollEffect, Propagation, TreeContext,
-    View, Widget, WidgetEvent, WidgetPhase,
+    View, Widget, WidgetEvent, WidgetState,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, MouseInput, MouseLogicalButton, NamedKey,
@@ -122,7 +122,7 @@ impl SelectPopupBackdropWidget {
 impl Widget for SelectPopupBackdropWidget {
     type V = SelectPopupBackdrop;
 
-    fn poll(&mut self, phase: WidgetPhase, _: TreeContext<'_>) -> PollEffect {
+    fn poll(&mut self, state: WidgetState, _: TreeContext<'_>) -> PollEffect {
         let open = self.popup.is_open();
         let mut extra_dirty = Dirty::empty();
         if open != self.last_open {
@@ -132,7 +132,7 @@ impl Widget for SelectPopupBackdropWidget {
             }
             extra_dirty |= Dirty::LAYOUT | Dirty::RENDER;
         }
-        phase.effect(extra_dirty, NextPoll::Wait)
+        state.effect(extra_dirty, NextPoll::Wait)
     }
 
     fn input(

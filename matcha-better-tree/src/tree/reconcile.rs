@@ -304,7 +304,7 @@ impl Tree {
             view.ui_key(),
             parent,
             built.kind,
-            built.phase,
+            rec.allow_transitions(),
             built.body,
         );
         node.set_window(rec.host().window_id());
@@ -348,7 +348,7 @@ impl Tree {
         let (body, update) = node.take_body().try_update(view, self, id, rec);
         if let Some(mut result) = update {
             let node = self.node_ref_mut(id).expect("live update node");
-            node.revive_if_needed(rec.allow_transitions());
+            node.redeclare(rec.allow_transitions());
             let owner = rec.host().window_id();
             let moved = node.set_window(owner);
             node.set_identity(view.label(), view.ui_key());

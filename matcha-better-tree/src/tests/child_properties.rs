@@ -235,6 +235,7 @@ fn property_comparison_controls_parent_layout_and_keeps_keyed_settings_with_thei
     let env = FrameEnv::default();
 
     ui.update(&root, env);
+    let _ = ui.poll(env);
     ui.layout(bounds(), env);
     ui.render(env).unwrap();
     ui.update(&root, env);
@@ -365,6 +366,7 @@ fn owned_and_borrowed_children_share_identity_and_follow_retained_parent_state()
     let mut ui = StandaloneUi::new();
     let env = FrameEnv::default();
     ui.update(&pair, env);
+    let _ = ui.poll(env);
     let root = ui.tree.root().expect("pair mounted");
     let first = ui
         .tree
@@ -406,8 +408,10 @@ fn replacing_parent_type_redeclares_the_properties_of_a_retained_child() {
     let env = FrameEnv::default();
 
     ui.update(&old, env);
+    let _ = ui.poll(env);
     ui.layout(bounds(), env);
     ui.update(&new, env);
+    let _ = ui.poll(env);
     ui.layout(bounds(), env);
     let log = log.lock().unwrap();
     assert_eq!(log.builds, 1);

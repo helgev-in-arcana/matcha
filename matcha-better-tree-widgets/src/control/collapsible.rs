@@ -15,7 +15,7 @@ use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, HitPolicy, InputEffect,
     LayoutEffect, MeasureChildren, MouseRay, NextPoll, Paint, PollEffect, TreeContext, View,
-    Widget, WidgetEvent, WidgetPhase,
+    Widget, WidgetEvent, WidgetState,
 };
 use nalgebra::{Matrix4, Vector3};
 use render_interface::Vertex;
@@ -514,17 +514,17 @@ impl CollapsibleHeaderWidget {
 impl Widget for CollapsibleHeaderWidget {
     type V = CollapsibleHeader;
 
-    fn poll(&mut self, phase: WidgetPhase, mut pass: TreeContext<'_>) -> PollEffect {
+    fn poll(&mut self, state: WidgetState, mut pass: TreeContext<'_>) -> PollEffect {
         if !self.title.is_empty()
             && let Some(engine) = pass.context().resource::<TextEngine>()
         {
             let version = engine.version();
             if self.font_version.is_some() && self.font_version != Some(version) {
                 self.font_version = Some(version);
-                return phase.effect(Dirty::LAYOUT | Dirty::RENDER, NextPoll::Wait);
+                return state.effect(Dirty::LAYOUT | Dirty::RENDER, NextPoll::Wait);
             }
         }
-        phase.default_effect()
+        state.default_effect()
     }
 
     fn input(

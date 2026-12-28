@@ -227,11 +227,11 @@ impl Widget for FullProbeWidget {
         })
     }
 
-    fn poll(&mut self, phase: WidgetPhase, mut pass: TreeContext<'_>) -> PollEffect {
+    fn poll(&mut self, state: WidgetState, mut pass: TreeContext<'_>) -> PollEffect {
         let ctx = &mut pass.context();
         let val = read_token(ctx);
         self.log.lock().unwrap().stages.push(("poll", val));
-        phase.default_effect()
+        state.default_effect()
     }
 
     fn measure(&self, _: Constraints, _: MeasureChildren<'_>, ctx: &mut Context) -> Measured {
@@ -653,6 +653,7 @@ fn selective_invalidation_isolates_measure_layout_render_and_non_readers() {
     let env = FrameEnv::default().with_viewport_size([300.0, 100.0]);
 
     ui.update(&make_view(1, 100, false), env);
+    let _ = ui.poll(env);
     let root = ui.tree.root().unwrap();
     measure_test(&mut ui, root, Constraints::default(), env);
     ui.layout(Bounds::xy(300.0, 100.0), env);
@@ -748,6 +749,7 @@ fn equal_value_and_shared_arc_trigger_zero_invalidation() {
         FullProbeView::new(Arc::clone(&log)).with_key(10),
     );
     ui.update(&view_shared, env);
+    let _ = ui.poll(env);
     let root = ui.tree.root().unwrap();
     measure_test(&mut ui, root, Constraints::default(), env);
     ui.layout(Bounds::xy(200.0, 100.0), env);
@@ -809,6 +811,7 @@ fn shadowing_isolates_outer_updates_and_inner_change_remeasures_parent() {
     let env = FrameEnv::default().with_viewport_size([300.0, 100.0]);
 
     ui.update(&make_view(100, 25), env);
+    let _ = ui.poll(env);
     let root = ui.tree.root().unwrap();
     assert_eq!(
         measure_test(&mut ui, root, Constraints::default(), env).x,
@@ -886,6 +889,7 @@ fn replacing_or_removing_shadowing_provide_restores_outer_and_inserting_provide_
     ])
     .with_key(2);
     ui.update(&without_provide, env);
+    let _ = ui.poll(env);
     ui.layout(Bounds::xy(200.0, 100.0), env);
     ui.render(env).unwrap();
     assert_eq!(log.lock().unwrap().render_calls, 1);
@@ -909,6 +913,7 @@ fn replacing_or_removing_shadowing_provide_restores_outer_and_inserting_provide_
     )
     .with_key(2);
     ui.update(&with_provide, env);
+    let _ = ui.poll(env);
     assert_eq!(find_by_key(&ui.tree, 10), leaf_id);
     assert!(!ui.tree.node_ref(leaf_id).unwrap().caches().has_render());
     ui.layout(Bounds::xy(200.0, 100.0), env);
@@ -935,6 +940,7 @@ fn replacing_or_removing_shadowing_provide_restores_outer_and_inserting_provide_
         .with_key(2),
     );
     ui.update(&nested_shadow, env);
+    let _ = ui.poll(env);
     ui.layout(Bounds::xy(200.0, 100.0), env);
     ui.render(env).unwrap();
     let leaf_id = find_by_key(&ui.tree, 10);
@@ -950,6 +956,7 @@ fn replacing_or_removing_shadowing_provide_restores_outer_and_inserting_provide_
         .with_key(2),
     );
     ui.update(&shadow_removed, env);
+    let _ = ui.poll(env);
     assert_eq!(find_by_key(&ui.tree, 10), leaf_id);
     assert!(!ui.tree.node_ref(leaf_id).unwrap().caches().has_render());
     ui.layout(Bounds::xy(200.0, 100.0), env);
@@ -972,6 +979,7 @@ fn replacing_or_removing_shadowing_provide_restores_outer_and_inserting_provide_
     };
     let typed_a = Provide::new(NonCloneToken(55), probe()).with_key(2);
     ui.update(&typed_a, env);
+    let _ = ui.poll(env);
     ui.layout(Bounds::xy(200.0, 100.0), env);
     ui.render(env).unwrap();
     let leaf_id = find_by_key(&ui.tree, 10);
@@ -981,6 +989,7 @@ fn replacing_or_removing_shadowing_provide_restores_outer_and_inserting_provide_
 
     let typed_b = Provide::new(OtherToken(9), probe()).with_key(2);
     ui.update(&typed_b, env);
+    let _ = ui.poll(env);
     assert_eq!(find_by_key(&ui.tree, 10), leaf_id);
     let cached = ui.tree.node_ref(leaf_id).unwrap().caches();
     assert!(!cached.has_layout());
@@ -1182,6 +1191,7 @@ fn nested_overlays_inherit_outer_and_shadowing_inner_provide() {
     let env = FrameEnv::default().with_viewport_size([200.0, 100.0]);
 
     ui.update(&make_view(1, 2), env);
+    let _ = ui.poll(env);
     ui.layout(Bounds::xy(200.0, 100.0), env);
     ui.render(env).unwrap();
 
@@ -1476,6 +1486,7 @@ fn provide_inside_overlay_invalidates_overlay_without_reopening_outer_layout() {
     let env = FrameEnv::default().with_viewport_size([200.0, 100.0]);
 
     ui.update(&make_view(1), env);
+    let _ = ui.poll(env);
     ui.layout(Bounds::xy(200.0, 100.0), env);
     ui.render(env).unwrap();
     assert_eq!(wrapper_layouts.load(Ordering::Relaxed), 1);

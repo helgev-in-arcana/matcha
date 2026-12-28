@@ -23,7 +23,7 @@ use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
     Children, DeviceEvent, Dirty, Draw, HitPolicy, InputEffect, LayoutEffect, MeasureChildren,
     MouseRay, NextPoll, PointerCapture, PollEffect, Propagation, TreeContext, View, Widget,
-    WidgetPhase,
+    WidgetState,
 };
 use matcha_window::event::device_event::mouse_input::ScrollDelta;
 use matcha_window::event::device_event::{DeviceEventData, MouseInput};
@@ -563,11 +563,11 @@ impl<V: View> ScrollViewWidget<V> {
 impl<V: View> Widget for ScrollViewWidget<V> {
     type V = ScrollView<V>;
 
-    fn poll(&mut self, phase: WidgetPhase, _: TreeContext<'_>) -> PollEffect {
+    fn poll(&mut self, state: WidgetState, _: TreeContext<'_>) -> PollEffect {
         if self.check_shared_revision() {
-            phase.effect(Dirty::LAYOUT, NextPoll::Wait)
+            state.effect(Dirty::LAYOUT, NextPoll::Wait)
         } else {
-            phase.default_effect()
+            state.default_effect()
         }
     }
 

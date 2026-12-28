@@ -311,6 +311,7 @@ fn setup<V: View>(child: V) -> (StandaloneUi, NodeId, NodeId) {
         },
         FrameEnv::default(),
     );
+    let _ = ui.poll(FrameEnv::default());
     let root = ui.tree.root().unwrap();
     // This fixture places the host only; each test controls when/how its child is laid out.
     ui.tree

@@ -15,7 +15,7 @@ use matcha_better_tree::layer::Overlay;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
     Children, Dirty, Draw, FocusPolicy, HitPolicy, LayoutEffect, MeasureChildren, NextPoll,
-    PollEffect, Presence, TreeContext, View, Widget, WidgetEvent, WidgetPhase,
+    PollEffect, Presence, TreeContext, View, Widget, WidgetEvent, WidgetState,
 };
 
 use crate::layout::{AnchorPlacement, Anchored};
@@ -445,7 +445,7 @@ impl<T: View> Widget for TooltipBubbleWidget<T> {
         FocusPolicy::None
     }
 
-    fn poll(&mut self, phase: WidgetPhase, mut pass: TreeContext<'_>) -> PollEffect {
+    fn poll(&mut self, state: WidgetState, mut pass: TreeContext<'_>) -> PollEffect {
         let ctx = &mut pass.context();
         let (shown, next_poll) = {
             let mut shared = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
@@ -487,7 +487,7 @@ impl<T: View> Widget for TooltipBubbleWidget<T> {
             }
         }
 
-        phase.effect(dirty, next_poll)
+        state.effect(dirty, next_poll)
     }
 
     fn measure(

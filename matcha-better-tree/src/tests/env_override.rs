@@ -70,6 +70,7 @@ fn local_viewport_keys_child_geometry_inside_a_resized_window() {
     let now = Instant::now();
     ui.try_update(&view, now, &mut open).unwrap();
     let id = ui.window_ids()[0];
+    let _ = ui.poll_window(id, now).unwrap();
     assert!(ui.layout_window(id, now));
     let next_time = now + std::time::Duration::from_secs(1);
     assert!(ui.layout_window(id, next_time));

@@ -199,6 +199,7 @@ fn clean_parent_still_applies_locally_borrowed_subtree() {
     let env = FrameEnv::default();
     let mut leaf = NodeView::new(2, 10.0, vec![]);
     ui.update(&LocalParent::Declare(leaf.clone()), env);
+    let _ = ui.poll(env);
     let child = child_at(&ui.tree, ui.tree.root().unwrap(), 0);
     assert_eq!(warm(&mut ui, child).x, 10.0);
     leaf.width = 20.0;
@@ -214,6 +215,7 @@ fn keep_preserves_children_but_empty_declaration_retires_them() {
     let env = FrameEnv::default();
     let leaf = NodeView::new(2, 10.0, vec![]);
     ui.update(&LocalParent::Declare(leaf.clone()), env);
+    let _ = ui.poll(env);
     let root = ui.tree.root().unwrap();
     let child = child_at(&ui.tree, root, 0);
     let grandchild = child_at(&ui.tree, child, 0);
@@ -329,6 +331,7 @@ fn node_invalidation_keeps_drawing_local_and_stops_layout_at_the_window() {
     let leaf = child_at(ui.tree(), parent, 0);
     let sibling = child_at(ui.tree(), parent, 1);
     let native = windows::native_id(&ui, window);
+    let _ = ui.poll_window(native, now).unwrap();
 
     // The outer pass measures and places the Window. The native pass visits its content.
     with_outer_ui(ui.tree_mut(), |outer| {
@@ -388,6 +391,8 @@ fn adding_and_removing_children_invalidates_unchanged_parent() {
     warm(&mut ui, parent);
     view.children.push(NodeView::new(2, 5.0, vec![]));
     refresh(&mut ui, &view);
+    assert_cached(&ui.tree, parent, true);
+    assert!(ui.poll(FrameEnv::default()).dirty.contains(Dirty::LAYOUT));
     assert_cached(&ui.tree, parent, false);
     assert_eq!(warm(&mut ui, parent).x, 15.0);
     let removed = child_at(&ui.tree, parent, 1);
@@ -397,8 +402,11 @@ fn adding_and_removing_children_invalidates_unchanged_parent() {
     view.children.pop();
     refresh(&mut ui, &view);
     assert_eq!(
-        ui.tree.node_ref(removed).unwrap().phase(),
-        WidgetPhase::Exiting
+        ui.tree.node_ref(removed).unwrap().state(),
+        WidgetState {
+            declared: false,
+            active: true
+        }
     );
     assert_cached(&ui.tree, parent, true);
     assert!(ui.poll(env).dirty.contains(Dirty::LAYOUT));
@@ -511,6 +519,7 @@ fn returning_a_new_box_retains_the_mount_and_supplies_the_next_update() {
         width: 10.0,
     };
     ui.update(&view, env);
+    let _ = ui.poll(env);
     let root = ui.tree.root().unwrap();
     assert_eq!(warm(&mut ui, root).x, 10.0);
 
@@ -535,6 +544,7 @@ fn same_key_type_rebuild_reports_layout_change_and_bumps_generation_at_reused_sl
         width: 20.0,
     });
     refresh(&mut ui, &view);
+    let _ = ui.poll(FrameEnv::default());
     let rebuilt = child_at(&ui.tree, parent, 0);
     assert_ne!(rebuilt, child);
     assert!(ui.tree.node_ref(child).is_none());
@@ -613,6 +623,7 @@ fn dyn_view_preserves_identity_and_replaces_on_type_change_at_same_key() {
         ]),
         env,
     );
+    let _ = ui.poll(env);
     let root = ui.tree.root().unwrap();
     let id_1 = child_at(&ui.tree, root, 0);
     let id_2 = child_at(&ui.tree, root, 1);
@@ -655,6 +666,7 @@ fn dyn_view_preserves_identity_and_replaces_on_type_change_at_same_key() {
         ]),
         env,
     );
+    let _ = ui.poll(env);
     let new_id_2 = child_at(&ui.tree, root, 1);
     assert_ne!(new_id_2, id_2);
     assert!(ui.tree.node_ref(id_2).is_none());
@@ -675,6 +687,7 @@ fn root_type_replacement_bumps_generation_and_reparents_surviving_children() {
     let env = FrameEnv::default();
 
     ui.update(&NodeView::new(1, 5.0, vec![child_view.clone()]), env);
+    let _ = ui.poll(env);
     let old_root = ui.tree.root().unwrap();
     let surviving_child = child_at(&ui.tree, old_root, 0);
     assert_eq!(
@@ -689,6 +702,7 @@ fn root_type_replacement_bumps_generation_and_reparents_surviving_children() {
         },
         env,
     );
+    let _ = ui.poll(env);
     let new_root = ui.tree.root().unwrap();
     assert_ne!(new_root, old_root);
     assert!(ui.tree.node_ref(old_root).is_none());
@@ -715,6 +729,7 @@ fn retiring_sibling_stays_anchored_before_type_replaced_successor() {
         ]),
         env,
     );
+    let _ = ui.poll(env);
     let root = ui.tree.root().unwrap();
     let retiring_id = child_at(&ui.tree, root, 0);
     let old_anchor = child_at(&ui.tree, root, 1);
@@ -792,6 +807,7 @@ fn borrowing_one_view_twice_retains_two_distinct_siblings() {
     let view = Twice(ProbeView(Arc::default()));
     let env = FrameEnv::default();
     ui.update(&view, env);
+    let _ = ui.poll(env);
     let root = ui.tree.root().expect("mounted pair");
     let first = child_at(&ui.tree, root, 0);
     let second = child_at(&ui.tree, root, 1);
@@ -819,6 +835,7 @@ fn unkeyed_siblings_follow_type_order_and_cannot_revive_a_retiring_instance() {
     };
 
     declare(&mut ui, vec![probe(&a), container(), probe(&b)]);
+    let _ = ui.poll(FrameEnv::default());
     let root = ui.tree.root().unwrap();
     let first = child_at(&ui.tree, root, 0);
     let container_id = child_at(&ui.tree, root, 1);

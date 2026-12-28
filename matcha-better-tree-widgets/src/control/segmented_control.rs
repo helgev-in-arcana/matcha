@@ -15,7 +15,7 @@ use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy,
     InputEffect, LayoutEffect, MeasureChildren, MouseRay, PointerCapture, PollEffect, Presence,
-    Propagation, TreeContext, View, Widget, WidgetEvent, WidgetPhase,
+    Propagation, TreeContext, View, Widget, WidgetEvent, WidgetState,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -393,8 +393,8 @@ struct SegmentLabelWidget {
 impl Widget for SegmentLabelWidget {
     type V = SegmentLabel;
 
-    fn poll(&mut self, phase: WidgetPhase, mut pass: TreeContext<'_>) -> PollEffect {
-        self.font_version.poll(phase, &pass.context())
+    fn poll(&mut self, state: WidgetState, mut pass: TreeContext<'_>) -> PollEffect {
+        self.font_version.poll(state, &pass.context())
     }
 
     fn hit_policy(&self) -> HitPolicy {

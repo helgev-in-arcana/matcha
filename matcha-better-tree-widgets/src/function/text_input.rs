@@ -25,7 +25,7 @@ use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, HitPolicy, ImeConfig, InputEffect,
     LayoutEffect, MeasureChildren, MouseRay, NextPoll, Paint, PointerCapture, PollEffect, Presence,
-    Propagation, TreeContext, View, Widget, WidgetEvent, WidgetPhase,
+    Propagation, TreeContext, View, Widget, WidgetEvent, WidgetState,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, ImeEvent, Key, KeyInput, Modifiers, MouseInput,
@@ -1782,7 +1782,7 @@ impl TextInputWidget {
 impl Widget for TextInputWidget {
     type V = TextInput;
 
-    fn poll(&mut self, phase: WidgetPhase, mut pass: TreeContext<'_>) -> PollEffect {
+    fn poll(&mut self, state: WidgetState, mut pass: TreeContext<'_>) -> PollEffect {
         let ctx = &mut pass.context();
         let mut dirty = Dirty::empty();
         if self.check_font_generation(ctx) {
@@ -1830,7 +1830,7 @@ impl Widget for TextInputWidget {
             NextPoll::Wait
         };
 
-        phase.effect(dirty, next_poll)
+        state.effect(dirty, next_poll)
     }
 
     fn hit_policy(&self) -> HitPolicy {

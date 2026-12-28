@@ -19,7 +19,7 @@ use crate::widget::MouseRay;
 use crate::widget::{
     AppLifecycle, Children, Dirty, Draw, FocusHandle, FocusPolicy, FocusScope, HitPolicy,
     ImeConfig, InputEffect, LayoutEffect, MeasureChildren, PollEffect, View, Widget, WidgetEvent,
-    WidgetPhase,
+    WidgetState,
 };
 
 pub struct ChildLink<P> {
@@ -208,12 +208,12 @@ impl NodeBody {
 
     pub fn poll(
         &mut self,
-        phase: WidgetPhase,
+        state: WidgetState,
         tree: &mut Tree,
         id: NodeId,
         rec: &mut ReconcileCtx<'_>,
     ) -> (PollEffect, BodyUpdate) {
-        self.widget.poll(phase, &mut self.branch, tree, id, rec)
+        self.widget.poll(state, &mut self.branch, tree, id, rec)
     }
 
     pub fn measure(
@@ -248,7 +248,6 @@ pub struct Mount<'a, 'host> {
 
 pub struct BuiltBody {
     pub(super) kind: NodeKind,
-    pub(super) phase: WidgetPhase,
     pub(super) body: NodeBody,
 }
 
@@ -307,11 +306,6 @@ impl<V: View> AnyView for V {
 
     fn build_body(&self, mut mount: Mount<'_, '_>) -> BuiltBody {
         let mut kind = NodeKind::Widget;
-        let phase = if self.starts_inactive() && mount.rec.allow_transitions() {
-            WidgetPhase::PendingEnter
-        } else {
-            WidgetPhase::Active
-        };
         let mut branch = Branch::<V::ChildData>::default();
         // A new mount starts with empty caches.
         let (widget, _) = self.apply(
@@ -335,7 +329,6 @@ impl<V: View> AnyView for V {
         }
         BuiltBody {
             kind,
-            phase,
             body: NodeBody::new(widget, BranchStorage::from_branch(branch)),
         }
     }
@@ -453,7 +446,7 @@ pub(crate) trait AnyWidget: utils::MaybeSendSync {
     fn lifecycle(&mut self, event: AppLifecycle, ctx: &mut Context);
     fn poll(
         &mut self,
-        phase: WidgetPhase,
+        state: WidgetState,
         branch: &mut BranchStorage,
         tree: &mut Tree,
         id: NodeId,
@@ -535,7 +528,7 @@ impl<W: Widget> AnyWidget for W {
 
     fn poll(
         &mut self,
-        phase: WidgetPhase,
+        state: WidgetState,
         branch: &mut BranchStorage,
         tree: &mut Tree,
         id: NodeId,
@@ -544,7 +537,7 @@ impl<W: Widget> AnyWidget for W {
         let mut update = BodyUpdate::default();
         let response = Widget::poll(
             self,
-            phase,
+            state,
             TreeContext {
                 tree,
                 id,

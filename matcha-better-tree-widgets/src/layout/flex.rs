@@ -904,6 +904,7 @@ mod tests {
         let mut ui = StandaloneUi::new();
         let env = FrameEnv::default().with_viewport_size([bounds.x, bounds.y]);
         ui.update(view, env);
+        let _ = ui.poll(env);
         ui.layout(bounds, env);
         ui.render(env).expect("render succeeds")
     }
@@ -1305,6 +1306,7 @@ mod tests {
 
         let v1 = row().gap(10.0).child(a.clone());
         ui.update(&v1, env);
+        let _ = ui.poll(env);
         ui.layout(Bounds::xy(200.0, 100.0), env);
         assert_eq!(log_a.lock().expect("lock").measures.len(), 1);
         let s1 = ui.render(env).expect("render");
@@ -1313,12 +1315,14 @@ mod tests {
         // Identical view -> Flex layout cache stays valid, child is not re-measured.
         let v2 = row().gap(10.0).child(a.clone());
         ui.update(&v2, env);
+        let _ = ui.poll(env);
         ui.layout(Bounds::xy(200.0, 100.0), env);
         assert_eq!(log_a.lock().expect("lock").measures.len(), 1);
 
         // Changed main_align -> Dirty::LAYOUT -> Flex layout re-runs and repositions child.
         let v3 = row().gap(10.0).main_align(MainAlign::End).child(a.clone());
         ui.update(&v3, env);
+        let _ = ui.poll(env);
         ui.layout(Bounds::xy(200.0, 100.0), env);
         let s3 = ui.render(env).expect("render");
         assert_eq!(object_xy(&s3, 0), (180.0, 0.0, 1));
@@ -1331,6 +1335,7 @@ mod tests {
             .cross_align(CrossAlign::Stretch)
             .child(a);
         ui.update(&v4, env);
+        let _ = ui.poll(env);
         ui.layout(Bounds::xy(200.0, 100.0), env);
         assert_eq!(log_a.lock().expect("lock").layouts.len(), 2);
         assert_eq!(log_a.lock().expect("lock").layouts[1], Bounds::xy(20.0, 100.0));

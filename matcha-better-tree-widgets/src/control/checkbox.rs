@@ -14,7 +14,7 @@ use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, HitPolicy, InputEffect,
     LayoutEffect, MeasureChildren, MouseRay, Paint, PollEffect, TreeContext, View, Widget,
-    WidgetEvent, WidgetPhase,
+    WidgetEvent, WidgetState,
 };
 use nalgebra::{Matrix4, Vector3};
 
@@ -381,8 +381,8 @@ struct CheckboxLabelWidget {
 impl Widget for CheckboxLabelWidget {
     type V = CheckboxLabel;
 
-    fn poll(&mut self, phase: WidgetPhase, mut pass: TreeContext<'_>) -> PollEffect {
-        self.font_version.poll(phase, &pass.context())
+    fn poll(&mut self, state: WidgetState, mut pass: TreeContext<'_>) -> PollEffect {
+        self.font_version.poll(state, &pass.context())
     }
 
     fn hit_policy(&self) -> HitPolicy {

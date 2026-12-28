@@ -107,6 +107,7 @@ impl Widget for RenderTestWidget {
 fn laid_out_ui(view: &RenderTestView, env: FrameEnv) -> StandaloneUi {
     let mut ui = StandaloneUi::new();
     ui.update(view, env);
+    let _ = ui.poll(env);
     ui.layout(bounds(), env);
     ui
 }
@@ -125,6 +126,7 @@ fn apply_combines_local_render_changes_with_child_layout_changes() {
     // The parent reports only RENDER. Adding the child also requires LAYOUT.
     let view = view.with_child(RenderTestView::new(2, Draw::default()), Matrix4::identity());
     ui.update(&view, env);
+    let _ = ui.poll(env);
     let caches = ui.tree.node_ref(root).unwrap().caches();
     assert!(!caches.has_layout());
     assert!(!caches.has_render());
