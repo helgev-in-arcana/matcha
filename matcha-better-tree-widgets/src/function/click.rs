@@ -14,13 +14,12 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-use matcha_better_tree::context::{BuildContext, Context};
+use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
-use matcha_better_tree::tree::reconcile::DeclContext;
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy,
     InputEffect, LayoutEffect, MeasureChildren, MouseRay, PointerCapture, Presence, Propagation,
-    View, Widget, WidgetEvent,
+    TreeContext, View, Widget, WidgetEvent,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -283,6 +282,7 @@ impl<V: View + fmt::Debug, M: Visual + fmt::Debug, R: Visual> fmt::Debug for Cli
 }
 
 impl<V: View, M: Visual, R: Visual> View for ClickArea<V, M, R> {
+    type W = ClickAreaWidget<V, M, R>;
     type ChildData = ();
 
     fn label(&self) -> Option<&str> {
@@ -293,36 +293,46 @@ impl<V: View, M: Visual, R: Visual> View for ClickArea<V, M, R> {
         self.key
     }
 
-    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        let initial_state = ClickState {
-            disabled: self.disabled,
-            ..ClickState::default()
+    fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        let (widget, dirty) = if let Some(mut widget) = widget {
+            let dirty = widget.update(self);
+            (widget, dirty)
+        } else {
+            let initial_state = ClickState {
+                disabled: self.disabled,
+                ..ClickState::default()
+            };
+            (
+                Box::new(ClickAreaWidget::<V, M, R> {
+                    hit_shape: self.hit_shape.clone(),
+                    visual: VisualSlot::build(self.visual.clone(), initial_state),
+                    clip: self.clip,
+                    button: self.button,
+                    disabled: self.disabled,
+                    focus_policy: self.focus_policy,
+                    cursor: self.cursor,
+                    on_click: self.on_click.clone(),
+                    on_long_press: self.on_long_press.clone(),
+                    on_hover_change: self.on_hover_change.clone(),
+                    on_active_change: self.on_active_change.clone(),
+                    on_focus_change: self.on_focus_change.clone(),
+                    hover_presence: Presence::None,
+                    press_count: None,
+                    pointer_inside_while_pressed: false,
+                    focus_presence: Presence::None,
+                    focus_reason: None,
+                    space_pressed: false,
+                    _marker: PhantomData,
+                }),
+                Dirty::empty(),
+            )
         };
-        ClickAreaWidget::<V, M, R> {
-            hit_shape: self.hit_shape.clone(),
-            visual: VisualSlot::build(self.visual.clone(), initial_state),
-            clip: self.clip,
-            button: self.button,
-            disabled: self.disabled,
-            focus_policy: self.focus_policy,
-            cursor: self.cursor,
-            on_click: self.on_click.clone(),
-            on_long_press: self.on_long_press.clone(),
-            on_hover_change: self.on_hover_change.clone(),
-            on_active_change: self.on_active_change.clone(),
-            on_focus_change: self.on_focus_change.clone(),
-            hover_presence: Presence::None,
-            press_count: None,
-            pointer_inside_while_pressed: false,
-            focus_presence: Presence::None,
-            focus_reason: None,
-            space_pressed: false,
-            _marker: PhantomData,
-        }
+        ctx.children(|children| children.child(&self.child));
+        (widget, dirty)
     }
 }
 
-struct ClickAreaWidget<V: View, M: Visual, R: Visual> {
+pub struct ClickAreaWidget<V: View, M: Visual, R: Visual> {
     hit_shape: Option<M>,
     visual: VisualSlot<ClickState, R>,
     clip: bool,
@@ -538,15 +548,10 @@ impl<V: View, M: Visual, R: Visual> ClickAreaWidget<V, M, R> {
     }
 }
 
-impl<V: View, M: Visual, R: Visual> Widget for ClickAreaWidget<V, M, R> {
-    type V = ClickArea<V, M, R>;
-
-    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-        children.child(&view.child);
-    }
-
-    fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-        let clip_changed = self.clip != view.clip || (view.clip && self.hit_shape != view.hit_shape);
+impl<V: View, M: Visual, R: Visual> ClickAreaWidget<V, M, R> {
+    fn update(&mut self, view: &ClickArea<V, M, R>) -> Dirty {
+        let clip_changed =
+            self.clip != view.clip || (view.clip && self.hit_shape != view.hit_shape);
         if !self.disabled && view.disabled {
             self.press_count = None;
             self.pointer_inside_while_pressed = false;
@@ -576,13 +581,12 @@ impl<V: View, M: Visual, R: Visual> Widget for ClickAreaWidget<V, M, R> {
             visual_dirty
         }
     }
+}
 
-    fn input(
-        &mut self,
-        bounds: Bounds,
-        event: &DeviceEvent,
-        ctx: &mut Context<'_>,
-    ) -> InputEffect {
+impl<V: View, M: Visual, R: Visual> Widget for ClickAreaWidget<V, M, R> {
+    type V = ClickArea<V, M, R>;
+
+    fn input(&mut self, bounds: Bounds, event: &DeviceEvent, ctx: &mut Context<'_>) -> InputEffect {
         match event.event() {
             DeviceEventData::MouseInput {
                 event: mouse_event, ..
@@ -688,9 +692,9 @@ impl<V: View, M: Visual, R: Visual> Widget for ClickAreaWidget<V, M, R> {
 
 #[cfg(test)]
 mod tests {
-    use nalgebra::Matrix4;
-    use matcha_better_tree::metrics::Position;
     use super::*;
+    use matcha_better_tree::metrics::Position;
+    use nalgebra::Matrix4;
     use std::sync::{Arc, Mutex};
 
     use matcha_better_tree::StandaloneUi;
@@ -722,22 +726,23 @@ mod tests {
     }
 
     impl View for Leaf {
+        type W = Self;
         type ChildData = ();
 
-        fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-            self.clone()
+        fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+            if let Some(mut widget) = widget {
+                widget.measured = self.measured;
+                widget.focus_policy = self.focus_policy;
+                widget.hit_policy = self.hit_policy;
+                (widget, Dirty::empty())
+            } else {
+                (Box::new(self.clone()), Dirty::empty())
+            }
         }
     }
 
     impl Widget for Leaf {
         type V = Self;
-
-        fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-            self.measured = view.measured;
-            self.focus_policy = view.focus_policy;
-            self.hit_policy = view.hit_policy;
-            Dirty::empty()
-        }
 
         fn hit_policy(&self) -> HitPolicy {
             self.hit_policy
@@ -778,14 +783,36 @@ mod tests {
     }
 
     impl<V: View> View for PlacedBox<V> {
+        type W = PlacedBoxWidget<V>;
         type ChildData = ();
 
-        fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-            PlacedBoxWidget::<V> {
-                offset: self.offset,
-                child_size: self.child_size,
-                _marker: PhantomData,
-            }
+        fn apply(
+            &self,
+            widget: Option<Box<Self::W>>,
+            ctx: TreeContext<'_>,
+        ) -> (Box<Self::W>, Dirty) {
+            let (widget, dirty) = if let Some(mut widget) = widget {
+                let dirty = if widget.offset != self.offset || widget.child_size != self.child_size
+                {
+                    widget.offset = self.offset;
+                    widget.child_size = self.child_size;
+                    Dirty::LAYOUT
+                } else {
+                    Dirty::empty()
+                };
+                (widget, dirty)
+            } else {
+                (
+                    Box::new(PlacedBoxWidget::<V> {
+                        offset: self.offset,
+                        child_size: self.child_size,
+                        _marker: PhantomData,
+                    }),
+                    Dirty::empty(),
+                )
+            };
+            ctx.children(|children| children.child(&self.child));
+            (widget, dirty)
         }
     }
 
@@ -797,20 +824,6 @@ mod tests {
 
     impl<V: View> Widget for PlacedBoxWidget<V> {
         type V = PlacedBox<V>;
-
-        fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-            children.child(&view.child);
-        }
-
-        fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-            if self.offset != view.offset || self.child_size != view.child_size {
-                self.offset = view.offset;
-                self.child_size = view.child_size;
-                Dirty::LAYOUT
-            } else {
-                Dirty::empty()
-            }
-        }
 
         fn measure(
             &self,
@@ -858,13 +871,22 @@ mod tests {
     }
 
     impl<V: View> View for MeasureProbe<V> {
+        type W = MeasureProbeWidget<V>;
         type ChildData = ();
 
-        fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-            MeasureProbeWidget::<V> {
-                observed: Arc::clone(&self.observed),
-                _marker: PhantomData,
-            }
+        fn apply(
+            &self,
+            widget: Option<Box<Self::W>>,
+            ctx: TreeContext<'_>,
+        ) -> (Box<Self::W>, Dirty) {
+            let widget = widget.unwrap_or_else(|| {
+                Box::new(MeasureProbeWidget::<V> {
+                    observed: Arc::clone(&self.observed),
+                    _marker: PhantomData,
+                })
+            });
+            ctx.children(|children| children.child(&self.child));
+            (widget, Dirty::empty())
         }
     }
 
@@ -875,14 +897,6 @@ mod tests {
 
     impl<V: View> Widget for MeasureProbeWidget<V> {
         type V = MeasureProbe<V>;
-
-        fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-            children.child(&view.child);
-        }
-
-        fn update(&mut self, _view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-            Dirty::empty()
-        }
 
         fn measure(
             &self,

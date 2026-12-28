@@ -5,12 +5,12 @@
 //! [`Surface`](crate::model::Surface) to style borders and backgrounds.
 //!
 //! Three value synchronization modes are supported:
-//! - **Initial** ([`TextInput::new`]): initializes the retained buffer on `build` and retains
+//! - **Initial** ([`TextInput::new`]): initializes the retained buffer on mount and retains
 //!   subsequent user edits across view updates.
 //! - **Declarative** ([`TextInput::value`]): overrides the buffer whenever the declared string
 //!   differs from the current text, preserving caret/selection when equal.
 //! - **Shared SSoT** ([`TextInput::with_state`] / [`TextInput::state`]): binds to a shared
-//!   [`TextState`] handle checked in O(1) via its revision counter during `update` and `poll`.
+//!   [`TextState`] handle checked in O(1) via its revision counter during `apply` and `poll`.
 
 mod editor;
 mod state;
@@ -20,12 +20,12 @@ use std::fmt;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use matcha_better_tree::context::{BuildContext, Context};
+use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, HitPolicy, ImeConfig, InputEffect,
-    LayoutEffect, MeasureChildren, MouseRay, NextPoll, Paint, PointerCapture, PollEffect, PollInfo,
-    Presence, Propagation, View, Widget, WidgetEvent,
+    LayoutEffect, MeasureChildren, MouseRay, NextPoll, Paint, PointerCapture, PollEffect, Presence,
+    Propagation, TreeContext, View, Widget, WidgetEvent, WidgetPhase,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, ImeEvent, Key, KeyInput, Modifiers, MouseInput,
@@ -138,7 +138,7 @@ impl fmt::Debug for TextInput {
 }
 
 impl TextInput {
-    /// Creates an uncontrolled `TextInput` initialized with `initial` on `build`.
+    /// Creates an uncontrolled `TextInput` initialized with `initial` on mount.
     ///
     /// Subsequent view updates retain local edits unless switched to [`Self::value`] or
     /// [`Self::state`].
@@ -371,6 +371,7 @@ impl TextInput {
 }
 
 impl View for TextInput {
+    type W = TextInputWidget;
     type ChildData = ();
 
     fn label(&self) -> Option<&str> {
@@ -381,57 +382,69 @@ impl View for TextInput {
         self.key
     }
 
-    fn build(&self, ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        if self.auto_focus && !self.disabled {
-            ctx.context().request_focus();
-        }
-        let initial_version = ctx
-            .context()
-            .resource::<TextEngine>()
-            .map(|engine| engine.version());
-
-        let (buffer, shared) = match &self.source {
-            TextSource::Init(initial) | TextSource::Always(initial) => {
-                (TextEditBuffer::new(initial.clone()), None)
+    fn apply(
+        &self,
+        widget: Option<Box<Self::W>>,
+        mut ctx: TreeContext<'_>,
+    ) -> (Box<Self::W>, Dirty) {
+        if let Some(mut widget) = widget {
+            let dirty = widget.update(self, &mut ctx.context());
+            (widget, dirty)
+        } else {
+            if self.auto_focus && !self.disabled {
+                ctx.context().request_focus();
             }
-            TextSource::Shared(state) => {
-                let (text, selection, seen_revision) = state.snapshot();
-                (
-                    TextEditBuffer::with_selection(text, selection),
-                    Some(SharedTextBinding {
-                        state: state.clone(),
-                        seen_revision,
-                    }),
-                )
-            }
-        };
+            let initial_version = ctx
+                .context()
+                .resource::<TextEngine>()
+                .map(|engine| engine.version());
 
-        TextInputWidget {
-            multiline: self.multiline,
-            read_only: self.read_only,
-            disabled: self.disabled,
-            placeholder: self.placeholder.clone(),
-            placeholder_color: self.placeholder_color,
-            style: self.style.clone(),
-            align: self.align,
-            caret_color: self.caret_color,
-            caret_width: self.caret_width,
-            selection_color: self.selection_color,
-            color_resolver: self.color_resolver,
-            on_change: self.on_change.clone(),
-            on_submit: self.on_submit.clone(),
-            on_focus_change: self.on_focus_change.clone(),
-            buffer,
-            shared,
-            focus_presence: Presence::None,
-            dragging_selection: false,
-            last_modifiers: Modifiers::empty(),
-            scroll_offset: [0.0, 0.0],
-            needs_caret_scroll: false,
-            last_bounds: Bounds::xy(0.0, 0.0),
-            blink_anchor: NextPoll::Wait,
-            caret_visible: false,
-            cache: Mutex::new(TextInputCache::with_version(initial_version)),
+            let (buffer, shared) = match &self.source {
+                TextSource::Init(initial) | TextSource::Always(initial) => {
+                    (TextEditBuffer::new(initial.clone()), None)
+                }
+                TextSource::Shared(state) => {
+                    let (text, selection, seen_revision) = state.snapshot();
+                    (
+                        TextEditBuffer::with_selection(text, selection),
+                        Some(SharedTextBinding {
+                            state: state.clone(),
+                            seen_revision,
+                        }),
+                    )
+                }
+            };
+
+            (
+                Box::new(TextInputWidget {
+                    multiline: self.multiline,
+                    read_only: self.read_only,
+                    disabled: self.disabled,
+                    placeholder: self.placeholder.clone(),
+                    placeholder_color: self.placeholder_color,
+                    style: self.style.clone(),
+                    align: self.align,
+                    caret_color: self.caret_color,
+                    caret_width: self.caret_width,
+                    selection_color: self.selection_color,
+                    color_resolver: self.color_resolver,
+                    on_change: self.on_change.clone(),
+                    on_submit: self.on_submit.clone(),
+                    on_focus_change: self.on_focus_change.clone(),
+                    buffer,
+                    shared,
+                    focus_presence: Presence::None,
+                    dragging_selection: false,
+                    last_modifiers: Modifiers::empty(),
+                    scroll_offset: [0.0, 0.0],
+                    needs_caret_scroll: false,
+                    last_bounds: Bounds::xy(0.0, 0.0),
+                    blink_anchor: NextPoll::Wait,
+                    caret_visible: false,
+                    cache: Mutex::new(TextInputCache::with_version(initial_version)),
+                }),
+                Dirty::empty(),
+            )
         }
     }
 }
@@ -694,7 +707,7 @@ impl TextInputCache {
     }
 }
 
-struct TextInputWidget {
+pub struct TextInputWidget {
     multiline: bool,
     read_only: bool,
     disabled: bool,
@@ -1620,10 +1633,8 @@ impl TextInputWidget {
     }
 }
 
-impl Widget for TextInputWidget {
-    type V = TextInput;
-
-    fn update(&mut self, view: &Self::V, ctx: &mut Context<'_>) -> Dirty {
+impl TextInputWidget {
+    fn update(&mut self, view: &TextInput, ctx: &mut Context<'_>) -> Dirty {
         self.on_change = view.on_change.clone();
         self.on_submit = view.on_submit.clone();
         self.on_focus_change = view.on_focus_change.clone();
@@ -1715,7 +1726,7 @@ impl Widget for TextInputWidget {
         match &view.source {
             TextSource::Init(_) => {
                 // Detach any prior shared state and retain the current buffer (`initial` applies
-                // only during `build`).
+                // only on mount).
                 self.shared = None;
             }
             TextSource::Always(value) => {
@@ -1766,8 +1777,13 @@ impl Widget for TextInputWidget {
 
         dirty
     }
+}
 
-    fn poll(&mut self, info: PollInfo, ctx: &mut Context<'_>) -> PollEffect {
+impl Widget for TextInputWidget {
+    type V = TextInput;
+
+    fn poll(&mut self, phase: WidgetPhase, mut pass: TreeContext<'_>) -> PollEffect {
+        let ctx = &mut pass.context();
         let mut dirty = Dirty::empty();
         if self.check_font_generation(ctx) {
             dirty |= Dirty::LAYOUT | Dirty::RENDER;
@@ -1814,7 +1830,7 @@ impl Widget for TextInputWidget {
             NextPoll::Wait
         };
 
-        info.phase.effect(dirty, next_poll)
+        phase.effect(dirty, next_poll)
     }
 
     fn hit_policy(&self) -> HitPolicy {
@@ -2376,7 +2392,6 @@ mod tests {
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
     use matcha_better_tree::metrics::Position;
-    use matcha_better_tree::tree::reconcile::DeclContext;
     use matcha_better_tree::widget::FocusReason;
     use matcha_window::event::device_event::mouse_input::{PhysicalMouseButton, ScrollDelta};
     use matcha_window::event::device_event::{
@@ -2458,14 +2473,23 @@ mod tests {
     }
 
     impl<V: View> View for MeasureProbe<V> {
+        type W = MeasureProbeWidget<V>;
         type ChildData = ();
 
-        fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-            MeasureProbeWidget::<V> {
-                observed: Arc::clone(&self.observed),
-                layout_count: Arc::clone(&self.layout_count),
-                _marker: PhantomData,
-            }
+        fn apply(
+            &self,
+            widget: Option<Box<Self::W>>,
+            ctx: TreeContext<'_>,
+        ) -> (Box<Self::W>, Dirty) {
+            let widget = widget.unwrap_or_else(|| {
+                Box::new(MeasureProbeWidget::<V> {
+                    observed: Arc::clone(&self.observed),
+                    layout_count: Arc::clone(&self.layout_count),
+                    _marker: PhantomData,
+                })
+            });
+            ctx.children(|children| children.child(&self.child));
+            (widget, Dirty::empty())
         }
     }
 
@@ -2477,14 +2501,6 @@ mod tests {
 
     impl<V: View> Widget for MeasureProbeWidget<V> {
         type V = MeasureProbe<V>;
-
-        fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-            children.child(&view.child);
-        }
-
-        fn update(&mut self, _view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-            Dirty::empty()
-        }
 
         fn measure(
             &self,
@@ -2532,10 +2548,20 @@ mod tests {
     }
 
     impl<A: View, B: View> View for Pair<A, B> {
+        type W = PairWidget<A, B>;
         type ChildData = ();
 
-        fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-            PairWidget::<A, B>(PhantomData)
+        fn apply(
+            &self,
+            widget: Option<Box<Self::W>>,
+            ctx: TreeContext<'_>,
+        ) -> (Box<Self::W>, Dirty) {
+            let widget = widget.unwrap_or_else(|| Box::new(PairWidget::<A, B>(PhantomData)));
+            ctx.children(|children| {
+                children.child(&self.first);
+                children.child(&self.second);
+            });
+            (widget, Dirty::empty())
         }
     }
 
@@ -2543,15 +2569,6 @@ mod tests {
 
     impl<A: View, B: View> Widget for PairWidget<A, B> {
         type V = Pair<A, B>;
-
-        fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-            children.child(&view.first);
-            children.child(&view.second);
-        }
-
-        fn update(&mut self, _view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-            Dirty::empty()
-        }
 
         fn measure(
             &self,
@@ -3255,14 +3272,30 @@ mod tests {
     }
 
     impl<V: View> View for PreviewMutator<V> {
+        type W = PreviewMutatorWidget<V>;
         type ChildData = ();
 
-        fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-            PreviewMutatorWidget::<V> {
-                state: self.state.clone(),
-                prefix: self.prefix.clone(),
-                _marker: PhantomData,
-            }
+        fn apply(
+            &self,
+            widget: Option<Box<Self::W>>,
+            ctx: TreeContext<'_>,
+        ) -> (Box<Self::W>, Dirty) {
+            let (widget, dirty) = if let Some(mut widget) = widget {
+                widget.state = self.state.clone();
+                widget.prefix.clone_from(&self.prefix);
+                (widget, Dirty::empty())
+            } else {
+                (
+                    Box::new(PreviewMutatorWidget::<V> {
+                        state: self.state.clone(),
+                        prefix: self.prefix.clone(),
+                        _marker: PhantomData,
+                    }),
+                    Dirty::empty(),
+                )
+            };
+            ctx.children(|children| children.child(&self.child));
+            (widget, dirty)
         }
     }
 
@@ -3274,16 +3307,6 @@ mod tests {
 
     impl<V: View> Widget for PreviewMutatorWidget<V> {
         type V = PreviewMutator<V>;
-
-        fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-            children.child(&view.child);
-        }
-
-        fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-            self.state = view.state.clone();
-            self.prefix.clone_from(&view.prefix);
-            Dirty::empty()
-        }
 
         fn preview_input(
             &mut self,

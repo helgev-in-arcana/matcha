@@ -6,12 +6,11 @@
 
 use std::marker::PhantomData;
 
-use matcha_better_tree::context::{BuildContext, Context};
+use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
-use matcha_better_tree::tree::reconcile::DeclContext;
 use matcha_better_tree::widget::{
-    Children, Dirty, FocusPolicy, FocusScope, HitPolicy, LayoutEffect, MeasureChildren, View,
-    Widget,
+    Children, Dirty, FocusPolicy, FocusScope, HitPolicy, LayoutEffect, MeasureChildren,
+    TreeContext, View, Widget,
 };
 
 /// Headless single-child [`View`] declaring a [`FocusScope`] for its subtree.
@@ -85,6 +84,7 @@ impl<V: View> FocusRegion<V> {
 }
 
 impl<V: View> View for FocusRegion<V> {
+    type W = FocusRegionWidget<V>;
     type ChildData = ();
 
     fn label(&self) -> Option<&str> {
@@ -95,16 +95,27 @@ impl<V: View> View for FocusRegion<V> {
         self.key
     }
 
-    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        FocusRegionWidget::<V> {
-            scope: self.scope,
-            focus_policy: self.focus_policy,
-            _marker: PhantomData,
-        }
+    fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        let (widget, dirty) = if let Some(mut widget) = widget {
+            widget.scope = self.scope;
+            widget.focus_policy = self.focus_policy;
+            (widget, Dirty::empty())
+        } else {
+            (
+                Box::new(FocusRegionWidget::<V> {
+                    scope: self.scope,
+                    focus_policy: self.focus_policy,
+                    _marker: PhantomData,
+                }),
+                Dirty::empty(),
+            )
+        };
+        ctx.children(|children| children.child(&self.child));
+        (widget, dirty)
     }
 }
 
-struct FocusRegionWidget<V: View> {
+pub struct FocusRegionWidget<V: View> {
     scope: FocusScope,
     focus_policy: FocusPolicy,
     _marker: PhantomData<fn() -> V>,
@@ -112,16 +123,6 @@ struct FocusRegionWidget<V: View> {
 
 impl<V: View> Widget for FocusRegionWidget<V> {
     type V = FocusRegion<V>;
-
-    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-        children.child(&view.child);
-    }
-
-    fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-        self.scope = view.scope;
-        self.focus_policy = view.focus_policy;
-        Dirty::empty()
-    }
 
     fn hit_policy(&self) -> HitPolicy {
         HitPolicy::PASSTHROUGH
@@ -163,9 +164,9 @@ impl<V: View> Widget for FocusRegionWidget<V> {
 
 #[cfg(test)]
 mod tests {
-    use nalgebra::Matrix4;
     use matcha_better_tree::metrics::Position;
     use matcha_better_tree::widget::Draw;
+    use nalgebra::Matrix4;
     use std::sync::{Arc, Mutex};
 
     use matcha_better_tree::StandaloneUi;
@@ -204,19 +205,33 @@ mod tests {
     }
 
     impl View for FocusProbe {
+        type W = FocusProbeWidget;
         type ChildData = ();
 
         fn key(&self) -> Option<u64> {
             Some(self.key)
         }
 
-        fn build(&self, ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-            if self.auto_focus {
-                ctx.context().request_focus();
-            }
-            FocusProbeWidget {
-                id: self.id,
-                log: Arc::clone(&self.log),
+        fn apply(
+            &self,
+            widget: Option<Box<Self::W>>,
+            mut ctx: TreeContext<'_>,
+        ) -> (Box<Self::W>, Dirty) {
+            if let Some(mut widget) = widget {
+                widget.id = self.id;
+                widget.log = Arc::clone(&self.log);
+                (widget, Dirty::empty())
+            } else {
+                if self.auto_focus {
+                    ctx.context().request_focus();
+                }
+                (
+                    Box::new(FocusProbeWidget {
+                        id: self.id,
+                        log: Arc::clone(&self.log),
+                    }),
+                    Dirty::empty(),
+                )
             }
         }
     }
@@ -228,12 +243,6 @@ mod tests {
 
     impl Widget for FocusProbeWidget {
         type V = FocusProbe;
-
-        fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-            self.id = view.id;
-            self.log = Arc::clone(&view.log);
-            Dirty::empty()
-        }
 
         fn hit_policy(&self) -> HitPolicy {
             HitPolicy::OPAQUE
@@ -289,10 +298,21 @@ mod tests {
     }
 
     impl View for Group {
+        type W = GroupWidget;
         type ChildData = ();
 
-        fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-            GroupWidget
+        fn apply(
+            &self,
+            widget: Option<Box<Self::W>>,
+            ctx: TreeContext<'_>,
+        ) -> (Box<Self::W>, Dirty) {
+            let widget = widget.unwrap_or_else(|| Box::new(GroupWidget));
+            ctx.children(|children| {
+                for child in &self.children {
+                    children.child(&**child);
+                }
+            });
+            (widget, Dirty::empty())
         }
     }
 
@@ -300,16 +320,6 @@ mod tests {
 
     impl Widget for GroupWidget {
         type V = Group;
-
-        fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-            for child in &view.children {
-                children.child(&**child);
-            }
-        }
-
-        fn update(&mut self, _view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-            Dirty::empty()
-        }
 
         fn measure(
             &self,

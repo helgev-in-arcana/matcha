@@ -9,12 +9,11 @@
 
 use std::marker::PhantomData;
 
-use matcha_better_tree::context::{BuildContext, Context};
+use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
-use matcha_better_tree::tree::reconcile::DeclContext;
 use matcha_better_tree::widget::{
     Children, Dirty, FocusHandle, FocusPolicy, HitPolicy, LayoutEffect, MeasureChildren,
-    View, Widget,
+    TreeContext, View, Widget,
 };
 
 /// Headless single-child [`View`] binding a [`FocusHandle`] for cross-subtree programmatic
@@ -58,6 +57,7 @@ impl<V: View> FocusTarget<V> {
 }
 
 impl<V: View> View for FocusTarget<V> {
+    type W = FocusTargetWidget<V>;
     type ChildData = ();
 
     fn label(&self) -> Option<&str> {
@@ -68,30 +68,31 @@ impl<V: View> View for FocusTarget<V> {
         self.key
     }
 
-    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        FocusTargetWidget::<V> {
-            handle: self.handle,
-            _marker: PhantomData,
-        }
+    fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        let (widget, dirty) = if let Some(mut widget) = widget {
+            widget.handle = self.handle;
+            (widget, Dirty::empty())
+        } else {
+            (
+                Box::new(FocusTargetWidget::<V> {
+                    handle: self.handle,
+                    _marker: PhantomData,
+                }),
+                Dirty::empty(),
+            )
+        };
+        ctx.children(|children| children.child(&self.child));
+        (widget, dirty)
     }
 }
 
-struct FocusTargetWidget<V: View> {
+pub struct FocusTargetWidget<V: View> {
     handle: FocusHandle,
     _marker: PhantomData<fn() -> V>,
 }
 
 impl<V: View> Widget for FocusTargetWidget<V> {
     type V = FocusTarget<V>;
-
-    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-        children.child(&view.child);
-    }
-
-    fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-        self.handle = view.handle;
-        Dirty::empty()
-    }
 
     fn hit_policy(&self) -> HitPolicy {
         HitPolicy::PASSTHROUGH
@@ -133,12 +134,12 @@ impl<V: View> Widget for FocusTargetWidget<V> {
 
 #[cfg(test)]
 mod tests {
-    use nalgebra::Matrix4;
     use matcha_better_tree::metrics::Position;
     use matcha_better_tree::widget::Draw;
+    use nalgebra::Matrix4;
     use std::path::Path;
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
@@ -163,7 +164,7 @@ mod tests {
     }
 
     /// Test-only focusable sender widget that invokes `request_focus_for` or
-    /// `transfer_focus_for` on `update` when `seq` advances.
+    /// `transfer_focus_for` on `apply` when `seq` advances.
     struct FocusCommander {
         key: u64,
         auto_focus: bool,
@@ -183,17 +184,37 @@ mod tests {
     }
 
     impl View for FocusCommander {
+        type W = FocusCommanderWidget;
         type ChildData = ();
 
         fn key(&self) -> Option<u64> {
             Some(self.key)
         }
 
-        fn build(&self, ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-            if self.auto_focus {
-                ctx.context().request_focus();
+        fn apply(
+            &self,
+            widget: Option<Box<Self::W>>,
+            mut ctx: TreeContext<'_>,
+        ) -> (Box<Self::W>, Dirty) {
+            if let Some(mut widget) = widget {
+                if self.seq != widget.last_seq {
+                    widget.last_seq = self.seq;
+                    match self.cmd {
+                        FocusCommand::None => {}
+                        FocusCommand::Request(handle) => ctx.context().request_focus_for(handle),
+                        FocusCommand::Transfer(handle) => ctx.context().transfer_focus_for(handle),
+                    }
+                }
+                (widget, Dirty::empty())
+            } else {
+                if self.auto_focus {
+                    ctx.context().request_focus();
+                }
+                (
+                    Box::new(FocusCommanderWidget { last_seq: self.seq }),
+                    Dirty::empty(),
+                )
             }
-            FocusCommanderWidget { last_seq: self.seq }
         }
     }
 
@@ -203,18 +224,6 @@ mod tests {
 
     impl Widget for FocusCommanderWidget {
         type V = FocusCommander;
-
-        fn update(&mut self, view: &Self::V, ctx: &mut Context<'_>) -> Dirty {
-            if view.seq != self.last_seq {
-                self.last_seq = view.seq;
-                match view.cmd {
-                    FocusCommand::None => {}
-                    FocusCommand::Request(handle) => ctx.request_focus_for(handle),
-                    FocusCommand::Transfer(handle) => ctx.transfer_focus_for(handle),
-                }
-            }
-            Dirty::empty()
-        }
 
         fn hit_policy(&self) -> HitPolicy {
             HitPolicy::OPAQUE
@@ -264,10 +273,21 @@ mod tests {
     }
 
     impl View for VGroup {
+        type W = VGroupWidget;
         type ChildData = ();
 
-        fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-            VGroupWidget
+        fn apply(
+            &self,
+            widget: Option<Box<Self::W>>,
+            ctx: TreeContext<'_>,
+        ) -> (Box<Self::W>, Dirty) {
+            let widget = widget.unwrap_or_else(|| Box::new(VGroupWidget));
+            ctx.children(|children| {
+                for child in &self.children {
+                    children.child(&**child);
+                }
+            });
+            (widget, Dirty::empty())
         }
     }
 
@@ -275,16 +295,6 @@ mod tests {
 
     impl Widget for VGroupWidget {
         type V = VGroup;
-
-        fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-            for child in &view.children {
-                children.child(&**child);
-            }
-        }
-
-        fn update(&mut self, _view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-            Dirty::empty()
-        }
 
         fn measure(
             &self,
