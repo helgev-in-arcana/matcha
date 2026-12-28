@@ -1,15 +1,21 @@
 //! Public integration tests for `matcha_better_tree_widgets::function`,
 //! `matcha_better_tree_widgets::prelude::*`, layout/model composition,
-//! `PlainRenderer`, and `ComponentPod` + `EventSenderExt` integration.
+//! `PlainRenderer`, and `ComponentView` + `EventSenderExt` integration.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use gpu_utils::gpu::{Gpu, GpuDescriptor};
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+use {
+    gpu_utils::gpu::{Gpu, GpuDescriptor},
+    matcha_better_tree::app::App,
+    matcha_better_tree::component::{Component, ComponentView, EventSender},
+    matcha_better_tree::window::Window,
+    matcha_window::adapter::Adapter,
+    matcha_window::headless_interface::{HeadlessEventLoop, HeadlessEventLoopProxy},
+};
+
 use matcha_better_tree::StandaloneUi;
-use matcha_better_tree::app::App;
-use matcha_better_tree::app::model::ModelContext;
-use matcha_better_tree::component::{Component, ComponentPod, EventSender};
 use matcha_better_tree::context::Context;
 use matcha_better_tree::env::FrameEnv;
 use matcha_better_tree::metrics::Bounds;
@@ -17,16 +23,13 @@ use matcha_better_tree::widget::{
     CursorIcon, DeviceEvent, Dirty, FocusPolicy, FocusReason, HitPolicy, InputEffect, Mask,
     MouseRay, Presence, Propagation, View,
 };
-use matcha_better_tree::window::Window;
 use matcha_better_tree_widgets::model::PaintSink;
 use matcha_better_tree_widgets::prelude::*;
-use matcha_window::adapter::Adapter;
 use matcha_window::event::device_event::mouse_input::{PhysicalMouseButton, ScrollDelta};
 use matcha_window::event::device_event::{
     Code, DeviceEventData, DeviceEventState, ElementState, Key, KeyInput, KeyboardState, Location,
     Modifiers, MouseInput, NamedKey,
 };
-use matcha_window::headless_interface::{HeadlessEventLoop, HeadlessEventLoopProxy};
 use plain_renderer::{PlacementMode, PlainRenderer, PlainTarget};
 use render_interface::TextureRegion;
 
@@ -998,8 +1001,9 @@ fn key_area_preview_shortcut_tab_traversal_and_click_area_keyboard_activation() 
     assert_eq!(btn_b_clicks.lock().expect("b clicks").len(), 1);
 }
 
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 #[test]
-fn event_sender_ext_wired_into_click_and_hover_inside_component_pod() {
+fn event_sender_ext_wired_into_click_and_hover_inside_component_view() {
     #[derive(Debug, Clone, PartialEq, Eq)]
     enum Msg {
         Hovered(Presence),
@@ -1008,23 +1012,29 @@ fn event_sender_ext_wired_into_click_and_hover_inside_component_pod() {
         SideEffectZeroArg,
     }
 
+    #[derive(Clone)]
     struct InteractiveComponent {
         received: Arc<Mutex<Vec<Msg>>>,
     }
 
     impl Component for InteractiveComponent {
         type Message = Msg;
+        type Props = Self;
 
-        fn update(&mut self, message: Msg, _ctx: &ModelContext<'_>, _events: &EventSender<Msg>) {
+        fn new(props: &Self) -> Self {
+            props.clone()
+        }
+
+        fn update(&mut self, message: Msg, _ctx: &mut Context<'_>, _events: &EventSender<Msg>) {
             self.received.lock().expect("received lock").push(message);
         }
 
-        fn view(&mut self, _ctx: &ModelContext<'_>, events: EventSender<Msg>) -> impl View {
+        fn view(&mut self, _ctx: &mut Context<'_>, events: EventSender<Msg>) -> impl View {
             // Wire `emit`, `emit_any`, and `map` directly into HoverArea & ClickArea callbacks.
             let emit_zero_arg = events.emit(Msg::SideEffectZeroArg);
             let on_click_any = events.emit_any::<ClickEvent>(Msg::Clicked);
 
-            let interactive_box = Empty::new()
+            Empty::new()
                 .sized_px(120.0, 80.0)
                 .hover_area()
                 .on_hover_change(events.map(Msg::Hovered))
@@ -1033,9 +1043,7 @@ fn event_sender_ext_wired_into_click_and_hover_inside_component_pod() {
                 .on_click(move |ev| {
                     on_click_any(ev);
                     emit_zero_arg();
-                });
-
-            Window::new(interactive_box)
+                })
         }
     }
 
@@ -1043,9 +1051,11 @@ fn event_sender_ext_wired_into_click_and_hover_inside_component_pod() {
     let gpu = futures::executor::block_on(Gpu::new(GpuDescriptor::noop()))
         .expect("noop gpu initializes");
     let mut adapter = Adapter::new(App::new(
-        ComponentPod::new(InteractiveComponent {
-            received: Arc::clone(&received),
-        }),
+        Window::new(ComponentView::<InteractiveComponent>::new(
+            InteractiveComponent {
+                received: Arc::clone(&received),
+            },
+        )),
         gpu,
     ));
     let event_loop = HeadlessEventLoop::new();
@@ -1095,6 +1105,11 @@ fn event_sender_ext_wired_into_click_and_hover_inside_component_pod() {
 
     assert_eq!(proxy.drain_commands(), [()]);
     adapter.ui_command(&event_loop, ());
+    assert!(
+        received.lock().expect("received lock").is_empty(),
+        "messages wait for the window redraw"
+    );
+    adapter.render(window);
 
     let msgs = received.lock().expect("received lock");
     assert!(
@@ -1346,8 +1361,8 @@ fn prelude_visual_and_clip_chaining_with_hit_shape_override() {
 }
 
 #[test]
-fn click_area_visual_state_transitions_and_zero_component_rebuild() {
-    // Part A: Exact Dirty::RENDER transitions, drag-out/drag-in while pressed, Space + focus loss,
+fn click_area_visual_state_transitions() {
+    // Exact Dirty::RENDER transitions, drag-out/drag-in while pressed, Space + focus loss,
     // PartialEq closure cache hit, and disabled(true) flag clearing.
     let paints = Arc::new(Mutex::new(Vec::<(ClickState, u32)>::new()));
     let make_pair = |disabled_a: bool, tag_a: u32| {
@@ -1552,9 +1567,12 @@ fn click_area_visual_state_transitions_and_zero_component_rebuild() {
             1
         ))
     );
+}
 
-    // Part B: Inside ComponentPod + Adapter, hover enter/leave and press/release repaint visuals
-    // with ZERO `Component::view` rebuilds.
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+#[test]
+fn click_area_repaints_on_hover_without_rebuilding_the_component() {
+    #[derive(Clone)]
     struct StatefulButtonComponent {
         view_calls: Arc<AtomicUsize>,
         paints: Arc<Mutex<Vec<(ClickState, u32)>>>,
@@ -1562,13 +1580,18 @@ fn click_area_visual_state_transitions_and_zero_component_rebuild() {
 
     impl Component for StatefulButtonComponent {
         type Message = ();
+        type Props = Self;
 
-        fn update(&mut self, _msg: (), _ctx: &ModelContext<'_>, _events: &EventSender<()>) {}
+        fn new(props: &Self) -> Self {
+            props.clone()
+        }
 
-        fn view(&mut self, _ctx: &ModelContext<'_>, _events: EventSender<()>) -> impl View {
+        fn update(&mut self, _msg: (), _ctx: &mut Context<'_>, _events: &EventSender<()>) {}
+
+        fn view(&mut self, _ctx: &mut Context<'_>, _events: EventSender<()>) -> impl View {
             self.view_calls.fetch_add(1, Ordering::Relaxed);
             let paints = Arc::clone(&self.paints);
-            Window::new(Stack::new().positioned(
+            Stack::new().positioned(
                 Empty::new()
                     .sized_px(100.0, 60.0)
                     .click_area()
@@ -1586,7 +1609,7 @@ fn click_area_visual_state_transitions_and_zero_component_rebuild() {
                 Some(0.0),
                 None,
                 None,
-            ))
+            )
         }
     }
 
@@ -1595,10 +1618,12 @@ fn click_area_visual_state_transitions_and_zero_component_rebuild() {
     let gpu = futures::executor::block_on(Gpu::new(GpuDescriptor::noop()))
         .expect("noop gpu initializes");
     let mut adapter = Adapter::new(App::new(
-        ComponentPod::new(StatefulButtonComponent {
-            view_calls: Arc::clone(&view_calls),
-            paints: Arc::clone(&comp_paints),
-        }),
+        Window::new(ComponentView::<StatefulButtonComponent>::new(
+            StatefulButtonComponent {
+                view_calls: Arc::clone(&view_calls),
+                paints: Arc::clone(&comp_paints),
+            },
+        )),
         gpu,
     ));
     let event_loop = HeadlessEventLoop::new();

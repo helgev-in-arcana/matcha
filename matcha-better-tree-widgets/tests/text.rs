@@ -9,13 +9,12 @@ use std::sync::{
 };
 
 use matcha_better_tree::StandaloneUi;
-use matcha_better_tree::context::{BuildContext, Context};
+use matcha_better_tree::context::Context;
 use matcha_better_tree::env::FrameEnv;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
-use matcha_better_tree::tree::reconcile::DeclContext;
 use matcha_better_tree::widget::{
     Children, DeviceEvent, Dirty, Draw, HitPolicy, InputEffect, LayoutEffect, MeasureChildren,
-    Paint, Propagation, View, Widget,
+    Paint, Propagation, TreeContext, View, Widget,
 };
 use matcha_better_tree_widgets::layout::{FlexItem, FlexSizing, SizedBox, Stack, column, row};
 use matcha_better_tree_widgets::model::{
@@ -103,13 +102,24 @@ struct BoundsProbe<V: View> {
 }
 
 impl<V: View> View for BoundsProbe<V> {
+    type W = BoundsProbeWidget<V>;
     type ChildData = ();
 
-    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        BoundsProbeWidget::<V> {
-            recorded: Arc::clone(&self.recorded),
-            _marker: std::marker::PhantomData,
-        }
+    fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        let (widget, dirty) = if let Some(mut widget) = widget {
+            widget.recorded = Arc::clone(&self.recorded);
+            (widget, Dirty::empty())
+        } else {
+            (
+                Box::new(BoundsProbeWidget::<V> {
+                    recorded: Arc::clone(&self.recorded),
+                    _marker: std::marker::PhantomData,
+                }),
+                Dirty::empty(),
+            )
+        };
+        ctx.children(|children| children.child(&self.child));
+        (widget, dirty)
     }
 }
 
@@ -120,15 +130,6 @@ struct BoundsProbeWidget<V: View> {
 
 impl<V: View> Widget for BoundsProbeWidget<V> {
     type V = BoundsProbe<V>;
-
-    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-        children.child(&view.child);
-    }
-
-    fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-        self.recorded = Arc::clone(&view.recorded);
-        Dirty::empty()
-    }
 
     fn measure(
         &self,
@@ -175,14 +176,25 @@ struct MeasureProbe<V: View> {
 }
 
 impl<V: View> View for MeasureProbe<V> {
+    type W = MeasureProbeWidget<V>;
     type ChildData = ();
 
-    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        MeasureProbeWidget::<V> {
-            constraints: self.constraints,
-            recorded: Arc::clone(&self.recorded),
-            _marker: std::marker::PhantomData,
-        }
+    fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        let (widget, dirty) = if let Some(mut widget) = widget {
+            widget.constraints = self.constraints;
+            (widget, Dirty::LAYOUT)
+        } else {
+            (
+                Box::new(MeasureProbeWidget::<V> {
+                    constraints: self.constraints,
+                    recorded: Arc::clone(&self.recorded),
+                    _marker: std::marker::PhantomData,
+                }),
+                Dirty::empty(),
+            )
+        };
+        ctx.children(|children| children.child(&self.child));
+        (widget, dirty)
     }
 }
 
@@ -194,15 +206,6 @@ struct MeasureProbeWidget<V: View> {
 
 impl<V: View> Widget for MeasureProbeWidget<V> {
     type V = MeasureProbe<V>;
-
-    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-        children.child(&view.child);
-    }
-
-    fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-        self.constraints = view.constraints;
-        Dirty::LAYOUT
-    }
 
     fn measure(
         &self,
@@ -265,21 +268,22 @@ struct ClickTarget {
 }
 
 impl View for ClickTarget {
+    type W = Self;
     type ChildData = ();
 
-    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        self.clone()
+    fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        if let Some(mut widget) = widget {
+            widget.clicks = Arc::clone(&self.clicks);
+            widget.size = self.size;
+            (widget, Dirty::empty())
+        } else {
+            (Box::new(self.clone()), Dirty::empty())
+        }
     }
 }
 
 impl Widget for ClickTarget {
     type V = Self;
-
-    fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-        self.clicks = Arc::clone(&view.clicks);
-        self.size = view.size;
-        Dirty::empty()
-    }
 
     fn hit_policy(&self) -> HitPolicy {
         HitPolicy::OPAQUE

@@ -8,17 +8,14 @@ use std::sync::{
 };
 
 use matcha_better_tree::StandaloneUi;
-use matcha_better_tree::context::{BuildContext, Context};
+use matcha_better_tree::context::Context;
 use matcha_better_tree::env::FrameEnv;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
-use matcha_better_tree::tree::reconcile::DeclContext;
 use matcha_better_tree::widget::{
     Children, DeviceEvent, Dirty, Draw, HitPolicy, InputEffect, LayoutEffect, MeasureChildren,
-    Paint, Propagation, View, Widget,
+    Paint, Propagation, TreeContext, View, Widget,
 };
-use matcha_better_tree_widgets::layout::{
-    Align, Empty, Padding, SizedBox, Stack, column, row,
-};
+use matcha_better_tree_widgets::layout::{Align, Empty, Padding, SizedBox, Stack, column, row};
 use matcha_better_tree_widgets::metrics::{Alignment, Length};
 use matcha_better_tree_widgets::model::{
     Border, Canvas, CanvasVisual, Clip, Color, ColorStop, ContentFit, CornerRadius, EmptyVisual,
@@ -101,22 +98,23 @@ impl ClickLeaf {
 }
 
 impl View for ClickLeaf {
+    type W = Self;
     type ChildData = ();
 
-    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        self.clone()
+    fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        if let Some(mut widget) = widget {
+            widget.clicks = Arc::clone(&self.clicks);
+            widget.emit_paint = self.emit_paint;
+            widget.size = self.size;
+            (widget, Dirty::empty())
+        } else {
+            (Box::new(self.clone()), Dirty::empty())
+        }
     }
 }
 
 impl Widget for ClickLeaf {
     type V = Self;
-
-    fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-        self.clicks = Arc::clone(&view.clicks);
-        self.emit_paint = view.emit_paint;
-        self.size = view.size;
-        Dirty::empty()
-    }
 
     fn hit_policy(&self) -> HitPolicy {
         HitPolicy::OPAQUE
@@ -760,13 +758,28 @@ fn image_measure_preserves_aspect_ratio_across_layout_constraints() {
     }
 
     impl View for ProbeHost {
+        type W = ProbeHostWidget;
         type ChildData = ();
 
-        fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-            ProbeHostWidget {
-                constraints: self.constraints,
-                measured: Arc::clone(&self.measured),
-            }
+        fn apply(
+            &self,
+            widget: Option<Box<Self::W>>,
+            ctx: TreeContext<'_>,
+        ) -> (Box<Self::W>, Dirty) {
+            let (widget, dirty) = if let Some(mut widget) = widget {
+                widget.constraints = self.constraints;
+                (widget, Dirty::LAYOUT)
+            } else {
+                (
+                    Box::new(ProbeHostWidget {
+                        constraints: self.constraints,
+                        measured: Arc::clone(&self.measured),
+                    }),
+                    Dirty::empty(),
+                )
+            };
+            ctx.children(|children| children.child(&self.child));
+            (widget, dirty)
         }
     }
 
@@ -777,15 +790,6 @@ fn image_measure_preserves_aspect_ratio_across_layout_constraints() {
 
     impl Widget for ProbeHostWidget {
         type V = ProbeHost;
-
-        fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-            children.child(&view.child);
-        }
-
-        fn update(&mut self, view: &Self::V, _ctx: &mut Context<'_>) -> Dirty {
-            self.constraints = view.constraints;
-            Dirty::LAYOUT
-        }
 
         fn measure(
             &self,
