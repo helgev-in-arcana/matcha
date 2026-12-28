@@ -143,6 +143,11 @@ impl InheritedScope {
 /// When updated, equal values (`PartialEq`) preserve all descendant caches without
 /// invalidation. Distinct values selectively invalidate only descendant caches that
 /// observed `T`, pruning at inner shadowing `Provide<T, _>` nodes.
+///
+/// Each window inheriting a changed type requests its own redraw, even if
+/// only input callbacks use the value. A nested window can receive the latest
+/// value before its parent redraws. The window applies pending invalidations
+/// on redraw and switches input to the new scope after successful presentation.
 pub struct Provide<T: PartialEq + utils::MaybeSendSync + 'static, V: View> {
     label: Option<String>,
     key: Option<u64>,

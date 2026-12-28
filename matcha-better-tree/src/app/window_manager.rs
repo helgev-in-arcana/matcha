@@ -1,6 +1,7 @@
 //! Live OS windows and their per-window metrics, callbacks, and platform state.
 
-use std::collections::HashMap;
+use std::any::TypeId;
+use std::collections::{HashMap, HashSet};
 
 use matcha_window::window::{Window as OsWindow, WindowId};
 use web_time::Instant;
@@ -14,6 +15,7 @@ use crate::pass::input::{InputPass, InputState};
 use crate::provide::InheritedScope;
 use crate::services::{PlatformState, SharedServices};
 use crate::tree::Tree;
+use crate::widget::Dirty;
 use crate::window::config::WindowSpec;
 
 pub struct WindowEntry {
@@ -25,6 +27,7 @@ pub struct WindowEntry {
     // Logical viewport that the tree last applied to this window's caches.
     applied_viewport: [f32; 2],
     pending_changes: EnvMask,
+    pending_inherited: HashSet<TypeId>,
     presented: Option<WindowEnv>,
     occluded: bool,
 }
@@ -53,6 +56,10 @@ impl WindowEntry {
         self.pending_changes |= changed;
     }
 
+    pub fn note_inherited_change(&mut self, ty: TypeId) {
+        self.pending_inherited.insert(ty);
+    }
+
     fn logical_viewport(&self, scale: f64) -> [f32; 2] {
         logical_size_from_physical(self.window.inner_size(), scale)
     }
@@ -70,13 +77,17 @@ impl WindowEntry {
 
     /// Consume notifications and compare the actual inputs of the upcoming pass. A queued
     /// resize or scale notification may describe an older state than the live window.
-    pub fn take_env_changes(&mut self, env: FrameEnv) -> EnvMask {
+    pub fn apply_env_changes(&mut self, tree: &mut Tree, env: FrameEnv) -> (EnvMask, Dirty) {
+        let mut dirty = Dirty::empty();
+        for ty in self.pending_inherited.drain() {
+            dirty |= tree.invalidate_inherited_in_scope(self.node, ty);
+        }
         let mut changes = std::mem::take(&mut self.pending_changes);
         if self.applied_viewport != env.viewport_size {
             changes |= EnvMask::VIEWPORT_SIZE;
             self.applied_viewport = env.viewport_size;
         }
-        changes
+        (changes, dirty)
     }
 
     pub fn widget_context<'a>(
@@ -183,6 +194,7 @@ impl WindowManager {
                 input: InputState::default(),
                 applied_viewport,
                 pending_changes: EnvMask::empty(),
+                pending_inherited: HashSet::new(),
                 presented: None,
                 occluded: false,
             })
@@ -221,10 +233,8 @@ impl WindowManager {
         self.entries.get(&id).map(|entry| &entry.window)
     }
 
-    pub fn for_each_window(&self, mut f: impl FnMut(&OsWindow)) {
-        for entry in self.entries.values() {
-            f(&entry.window);
-        }
+    pub fn entries_mut(&mut self) -> impl Iterator<Item = &mut WindowEntry> {
+        self.entries.values_mut()
     }
 
     pub fn destroy_surfaces(&mut self) {

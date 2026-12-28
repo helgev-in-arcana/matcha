@@ -202,15 +202,41 @@ impl Tree {
         affected
     }
 
-    /// Inherited values cross window and portal boundaries. Geometry changes only
-    /// propagate back to parents in the same layout scope.
+    /// A window inherits from the changed ancestor unless a closer provider
+    /// shadows it. The ancestor may itself have just replaced a provider.
+    pub(crate) fn inherits_from(&self, id: NodeId, provider: NodeId, ty: TypeId) -> bool {
+        let mut current = self.node_ref(id).and_then(UiNode::parent);
+        while let Some(id) = current {
+            if id == provider {
+                return true;
+            }
+            let Some(node) = self.node_ref(id) else {
+                break;
+            };
+            if node
+                .provided_value()
+                .is_some_and(|value| value.type_id() == ty)
+            {
+                break;
+            }
+            current = node.parent();
+        }
+        false
+    }
+
+    /// Notify all affected windows directly. Only touch caches in the current scope.
     pub(crate) fn invalidate_inherited_from(
         &mut self,
         root: NodeId,
         ty: TypeId,
         host: &mut dyn ReconcileHost,
     ) -> Dirty {
-        let changes = self.invalidate_inherited_children(root, ty, host);
+        host.inherited_changed(self, root, ty);
+        self.invalidate_inherited_in_scope(root, ty)
+    }
+
+    pub(crate) fn invalidate_inherited_in_scope(&mut self, root: NodeId, ty: TypeId) -> Dirty {
+        let changes = self.invalidate_inherited_children(root, ty);
         let affected = changes.in_layout;
         if !affected.intersects(InvalidatedCaches::MEASURE | InvalidatedCaches::LAYOUT) {
             return changes.dirty();
@@ -237,14 +263,9 @@ impl Tree {
         changes.dirty()
     }
 
-    fn invalidate_inherited_children(
-        &mut self,
-        id: NodeId,
-        ty: TypeId,
-        host: &mut dyn ReconcileHost,
-    ) -> InheritedChanges {
+    fn invalidate_inherited_children(&mut self, id: NodeId, ty: TypeId) -> InheritedChanges {
         let mut result = InheritedChanges::default();
-        self.for_each_child(id, |tree, child| {
+        self.for_each_child_in_scope(id, |tree, child| {
             let node = tree.node_ref(child).expect("live child");
             if node
                 .provided_value()
@@ -252,18 +273,8 @@ impl Tree {
             {
                 return;
             }
-            let mut affected = tree.invalidate_inherited_children(child, ty, host);
+            let mut affected = tree.invalidate_inherited_children(child, ty);
             let node = tree.node_ref_mut(child).expect("live child");
-            if node.is_window() {
-                // A retained component may have skipped the window declaration.
-                let content = node.body().branch().child_ids().next();
-                if !affected.dirty().is_empty()
-                    && let Some(window) = content.and_then(|id| tree.node_ref(id)?.window())
-                {
-                    host.redraw_window(window);
-                }
-                return;
-            }
             node.caches_mut()
                 .invalidate_inherited(ty, &mut affected.in_layout);
             if node.participates_in_parent_layout() {

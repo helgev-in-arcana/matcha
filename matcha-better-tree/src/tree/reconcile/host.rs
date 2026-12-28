@@ -1,10 +1,13 @@
 //! Host hooks and window-scope context supplied during tree reconciliation.
 
+use std::any::TypeId;
+
 use crate::arena::Id as NodeId;
 use crate::context::Context;
 use crate::env::FrameEnv;
 use crate::provide::{InheritedScope, ProvidedValue};
 use crate::services::Services;
+use crate::tree::Tree;
 use crate::window::config::WindowSpec;
 
 /// Host hooks supplied during reconciliation to handle window scopes and services.
@@ -17,7 +20,7 @@ pub(crate) trait ReconcileHost {
     fn declare_window(&mut self, node: NodeId, spec: &WindowSpec);
 
     fn defer_window(&mut self, _node: NodeId) {}
-    fn redraw_window(&mut self, _id: matcha_window::window::WindowId) {}
+    fn inherited_changed(&mut self, _tree: &Tree, _provider: NodeId, _ty: TypeId) {}
 
     fn remove_window(&mut self, node: NodeId);
 }

@@ -1388,6 +1388,16 @@ fn provide_selectively_invalidates_across_window_boundaries_and_respects_shadowi
     assert_eq!(redraws(), before);
 
     let caches_a = ui.tree().node_ref(find_by_key(ui.tree(), 10)).unwrap().caches();
+    assert!(caches_a.has_measure());
+    assert!(caches_a.has_layout());
+    assert!(caches_a.has_render());
+
+    // Crossing a window boundary only queues the change. A consumes it on redraw.
+    assert_eq!(
+        ui.poll_window(id_a, now).unwrap().dirty,
+        Dirty::LAYOUT | Dirty::RENDER
+    );
+    let caches_a = ui.tree().node_ref(find_by_key(ui.tree(), 10)).unwrap().caches();
     assert!(!caches_a.has_measure());
     assert!(!caches_a.has_layout());
     assert!(!caches_a.has_render());
@@ -1544,22 +1554,98 @@ fn nested_window_input_keeps_its_own_presented_scope_through_local_providers() {
 }
 
 #[test]
-fn inherited_invalidations_wake_only_retained_windows_with_observers() {
+fn nested_windows_consume_changed_types_without_waiting_for_parent_redraw() {
+    let events = HeadlessEventLoop::new();
+    let mut open = super::windows::headless_factory(&events);
+    let mut ui = WindowedUi::new();
+    let now = Instant::now();
+    let log = Arc::new(Mutex::new(ProbeLog::default()));
+    let view = |value| {
+        let inner = Window::new(FullProbeView::new(log.clone()).with_key(10)).with_key(2);
+        let shadowed = Window::new(FullProbeView::new(Arc::default())).with_key(4);
+        Provide::new(
+            NonCloneToken(value),
+            Window::new(ThreeWindows(
+                inner,
+                Window::new(Provide::new(NonCloneToken(99), shadowed)).with_key(3),
+                Window::new(FullProbeView::new(Arc::default())).with_key(5),
+            ))
+            .with_key(1),
+        )
+    };
+    ui.try_update(&view(1), now, &mut open).unwrap();
+    let id = |key| super::windows::native_id(&ui, find_by_key(ui.tree(), key));
+    let [outer, inner, middle, shadowed, sibling] = [1, 2, 3, 4, 5].map(id);
+    super::windows::present(&mut ui, inner, now);
+    super::windows::present(&mut ui, shadowed, now);
+
+    // The outer window never renders. The nested windows receive the notification
+    // directly, except for the one below a nearer provider of the same type.
+    ui.declare(&view(2), now);
+    ui.declare(&view(3), now);
+    assert_eq!(
+        ui.flush_windows(now, &mut open).0,
+        [outer, inner, middle, sibling].into()
+    );
+    let node = find_by_key(ui.tree(), 10);
+    assert!(ui.tree().node_ref(node).unwrap().caches().has_render());
+    super::windows::present(&mut ui, inner, now);
+    let log = log.lock().unwrap();
+    assert_eq!(log.render_calls, 2);
+    assert_eq!(log.stages.last(), Some(&("render", Some(3))));
+    assert!(!ui.has_pending_windows(now));
+}
+
+#[test]
+fn window_coalesces_changes_by_type_even_when_a_value_changes_back() {
+    let events = HeadlessEventLoop::new();
+    let mut open = super::windows::headless_factory(&events);
+    let mut ui = WindowedUi::new();
+    let now = Instant::now();
+    let log = Arc::new(Mutex::new(ProbeLog::default()));
+    let view = |value, other| {
+        let probe = FullProbeView::new(log.clone())
+            .reading(false, true, false)
+            .with_other_in_render();
+        Provide::new(
+            NonCloneToken(value),
+            Provide::new(OtherToken(other), Window::new(probe)),
+        )
+    };
+    ui.try_update(&view(1, 10), now, &mut open).unwrap();
+    let id = ui.window_ids()[0];
+    super::windows::present(&mut ui, id, now);
+
+    // Layout reads NonCloneToken and rendering reads OtherToken. The final
+    // NonCloneToken equals the presented value, but the change still counts.
+    ui.declare(&view(2, 10), now);
+    ui.declare(&view(2, 20), now);
+    ui.declare(&view(1, 20), now);
+    assert_eq!(ui.flush_windows(now, &mut open).0, [id].into());
+    super::windows::present(&mut ui, id, now);
+    super::windows::present(&mut ui, id, now);
+    let log = log.lock().unwrap();
+    assert_eq!((log.layout_calls, log.render_calls), (2, 2));
+}
+
+#[test]
+fn retained_windows_receive_inherited_changes_even_without_cache_reads() {
     use crate::component::{Component, ComponentView, EventSender};
 
-    struct Retained;
+    struct Retained(Arc<Mutex<ProbeLog>>);
     impl Component for Retained {
-        type Props = ();
+        type Props = Arc<Mutex<ProbeLog>>;
         type Message = ();
-        fn new(_: &()) -> Self {
-            Self
+        fn new(log: &Self::Props) -> Self {
+            Self(log.clone())
         }
         fn update(&mut self, _: (), _: &mut Context, _: &EventSender<()>) {}
         fn view(&mut self, _: &mut Context, _: EventSender<()>) -> impl View {
             let probe = || FullProbeView::new(Arc::default());
             ThreeWindows(
                 Window::new(Overlay::new(probe())).with_key(1),
-                Window::new(probe().reading(false, false, false)).with_key(2),
+                Window::new(FullProbeView::new(self.0.clone()).reading(false, false, false))
+                    .with_key(2),
                 Window::new(Provide::new(NonCloneToken(99), probe())).with_key(3),
             )
         }
@@ -1568,25 +1654,41 @@ fn inherited_invalidations_wake_only_retained_windows_with_observers() {
     let mut open = super::windows::headless_factory(&events);
     let now = Instant::now();
     let mut ui = WindowedUi::new();
-    let root = |value| Provide::new(NonCloneToken(value), ComponentView::<Retained>::default());
+    let log = Arc::new(Mutex::new(ProbeLog::default()));
+    let root = |value| {
+        Provide::new(
+            NonCloneToken(value),
+            ComponentView::<Retained>::new(log.clone()),
+        )
+    };
     ui.declare(&root(1), now);
     let _ = ui.poll_root(now);
     let (ready, error) = ui.flush_windows(now, &mut open);
     assert!(error.is_none());
     assert_eq!(ready.len(), 3);
-    for id in ready {
-        let _ = ui.poll_window(id, now);
-        ui.layout_window(id, now);
-        ui.render_window(id, now).unwrap();
+    for &id in &ready {
+        super::windows::present(&mut ui, id, now);
     }
-    let observed = super::windows::native_id(&ui, find_by_key(ui.tree(), 1));
+    let input_only = super::windows::native_id(&ui, find_by_key(ui.tree(), 2));
     ui.declare(&root(1), now);
     let _ = ui.poll_root(now);
     assert!(!ui.has_pending_windows(now));
     ui.declare(&root(2), now);
     let _ = ui.poll_root(now);
-    assert_eq!(ui.flush_windows(now, &mut open).0, [observed].into());
+    assert_eq!(ui.flush_windows(now, &mut open).0, ready);
     assert!(!ui.has_pending_windows(now));
+
+    let _ = ui.input_window(input_only, &mouse_event(5.0, 5.0), now);
+    super::windows::present(&mut ui, input_only, now);
+    let _ = ui.input_window(input_only, &mouse_event(5.0, 5.0), now);
+    let log = log.lock().unwrap();
+    let inputs: Vec<_> = log
+        .stages
+        .iter()
+        .filter_map(|&(stage, value)| (stage == "input").then_some(value))
+        .collect();
+    assert_eq!(inputs, [Some(1), Some(2)]);
+    assert_eq!((log.layout_calls, log.render_calls), (1, 1));
 }
 
 #[test]

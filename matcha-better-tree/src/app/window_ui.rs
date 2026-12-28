@@ -1,5 +1,6 @@
 //! Pairs the retained Tree with OS windows and persistent application services.
 
+use std::any::TypeId;
 use std::collections::HashSet;
 
 use matcha_window::event::device_event::DeviceEvent;
@@ -111,8 +112,15 @@ impl ReconcileHost for WindowedReconcile<'_> {
         }
     }
 
-    fn redraw_window(&mut self, id: WindowId) {
-        self.changes.redraw.insert(id);
+    fn inherited_changed(&mut self, tree: &Tree, provider: NodeId, ty: TypeId) {
+        // Input-only reads have no cache dependencies. Even an otherwise clean
+        // window needs to present a frame to advance its input environment.
+        for entry in self.windows.entries_mut() {
+            if tree.inherits_from(entry.node(), provider, ty) {
+                entry.note_inherited_change(ty);
+                self.changes.redraw.insert(entry.window().id());
+            }
+        }
     }
 
     fn remove_window(&mut self, node: NodeId) {
@@ -348,11 +356,11 @@ impl WindowedUi {
     }
 
     pub fn queue_unattached_windows(&mut self) {
-        self.windows.for_each_window(|window| {
-            if !window.has_surface() {
-                self.changes.redraw.insert(window.id());
+        for entry in self.windows.entries_mut() {
+            if !entry.window().has_surface() {
+                self.changes.redraw.insert(entry.window().id());
             }
-        });
+        }
     }
 
     pub fn sync_all_platforms(&mut self) {
@@ -416,9 +424,13 @@ impl WindowedUi {
     /// Nested native windows are polled separately.
     pub fn poll_frame(&mut self, id: WindowId, env: &WindowEnv) -> Option<PollSummary> {
         let content = self.apply_window(id, env)?;
-        let changed = self.windows.entry_mut(id)?.take_env_changes(env.frame);
+        let (changed, inherited_dirty) = self
+            .windows
+            .entry_mut(id)?
+            .apply_env_changes(&mut self.tree, env.frame);
         let (tree, mut host) = self.parts(Some(id));
         let mut summary = poll_subtree(tree, content, env, changed, true, &mut host);
+        summary.dirty |= inherited_dirty;
         if changed.contains(EnvMask::VIEWPORT_SIZE)
             && self.tree.is_subtree_resized(content, env.frame.bounds())
         {
@@ -557,7 +569,7 @@ impl WindowedUi {
         let entry = self.windows.entry_mut(id)?;
         let content = self.tree.window_content(entry.node());
         let env = entry.snapshot(&self.tree, now);
-        let changed = entry.take_env_changes(env.frame);
+        let (changed, _) = entry.apply_env_changes(&mut self.tree, env.frame);
         self.tree.apply_env_changes_subtree(content, changed);
         Some(env)
     }
