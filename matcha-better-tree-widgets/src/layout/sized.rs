@@ -8,10 +8,9 @@
 //! public API.
 
 use matcha_better_tree::context::{BuildContext, Context};
-use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
+use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::tree::reconcile::DeclContext;
-use matcha_better_tree::widget::{Children, Dirty, Draw, LayoutEffect, MeasureChildren, View, Widget};
-use nalgebra::Matrix4;
+use matcha_better_tree::widget::{Children, Dirty, LayoutEffect, MeasureChildren, View, Widget};
 
 use super::empty::Empty;
 use crate::metrics::{
@@ -290,29 +289,18 @@ impl<V: View> Widget for SizedBoxWidget<V> {
     fn layout(
         &mut self,
         bounds: Bounds,
-        mut children: Children<'_, ()>,
+        children: Children<'_, ()>,
         ctx: &mut Context<'_>,
     ) -> LayoutEffect {
-        let safe_bounds = sanitize_bounds(bounds);
-        children.for_each(|_, mut child| {
-            child.layout(
-                Position {
-                    bounds: safe_bounds,
-                    affine: Matrix4::identity(),
-                },
-                ctx,
-            );
-        });
-        LayoutEffect::Unchanged
-    }
-
-    fn render(&self, _bounds: Bounds, _ctx: &mut Context<'_>) -> Draw {
-        Draw::default()
+        children.layout_passthrough(sanitize_bounds(bounds), ctx)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use nalgebra::Matrix4;
+    use matcha_better_tree::metrics::Position;
+    use matcha_better_tree::widget::Draw;
     use super::*;
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;

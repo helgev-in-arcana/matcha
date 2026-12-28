@@ -5,7 +5,7 @@ use std::marker::PhantomData;
 use crate::context::Context;
 use crate::metrics::{Bounds, Constraints, Measured};
 use crate::widget::{
-    Children, Dirty, Draw, LayoutEffect, MeasureChildren, MouseRay, TreeContext, View, Widget,
+    Children, Dirty, LayoutEffect, MeasureChildren, MouseRay, TreeContext, View, Widget,
 };
 
 /// Window-global stacking layer.
@@ -159,9 +159,5 @@ impl<V: View<W = Self, ChildData = ()>> Widget for LayerPortalWidget<V> {
     fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutEffect {
         // Portal content is laid out in window space during layout pass 2.
         LayoutEffect::Unchanged
-    }
-
-    fn render(&self, _: Bounds, _: &mut Context) -> Draw {
-        Draw::default()
     }
 }

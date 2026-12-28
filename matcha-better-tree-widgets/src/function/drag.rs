@@ -17,7 +17,7 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 
 use matcha_better_tree::context::{BuildContext, Context};
-use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
+use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::tree::reconcile::DeclContext;
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, HitPolicy, InputEffect,
@@ -27,7 +27,6 @@ use matcha_better_tree::widget::{
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, MouseInput, MouseLogicalButton,
 };
-use nalgebra::Matrix4;
 
 use crate::metrics::sanitize_non_negative;
 use crate::model::{EmptyVisual, ShapeStyle, Visual};
@@ -780,19 +779,10 @@ impl<V: View, M: Visual, R: Visual> Widget for DragAreaWidget<V, M, R> {
     fn layout(
         &mut self,
         bounds: Bounds,
-        mut children: Children<'_, ()>,
+        children: Children<'_, ()>,
         ctx: &mut Context<'_>,
     ) -> LayoutEffect {
-        children.for_each(|_, mut child| {
-            child.layout(
-                Position {
-                    bounds,
-                    affine: Matrix4::identity(),
-                },
-                ctx,
-            );
-        });
-        LayoutEffect::Unchanged
+        children.layout_passthrough(bounds, ctx)
     }
 
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
@@ -803,6 +793,8 @@ impl<V: View, M: Visual, R: Visual> Widget for DragAreaWidget<V, M, R> {
 
 #[cfg(test)]
 mod tests {
+    use nalgebra::Matrix4;
+    use matcha_better_tree::metrics::Position;
     use super::*;
     use std::sync::{Arc, Mutex};
 

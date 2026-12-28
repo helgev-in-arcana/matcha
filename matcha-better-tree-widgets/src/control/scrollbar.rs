@@ -997,10 +997,6 @@ impl<V: View> Widget for ScrollAreaWidget<V> {
 
         LayoutEffect::Unchanged
     }
-
-    fn render(&self, _bounds: Bounds, _ctx: &mut Context<'_>) -> Draw {
-        Draw::default()
-    }
 }
 
 fn deflate_constraints_xy(c: Constraints, sub_x: f32, sub_y: f32) -> Constraints {

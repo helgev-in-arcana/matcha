@@ -8,12 +8,11 @@
 use std::marker::PhantomData;
 
 use matcha_better_tree::context::{BuildContext, Context};
-use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
+use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::tree::reconcile::DeclContext;
 use matcha_better_tree::widget::{
     Children, Dirty, Draw, HitPolicy, LayoutEffect, MeasureChildren, MouseRay, View, Widget,
 };
-use nalgebra::Matrix4;
 
 use super::resources::empty_clip_mask;
 use super::shape::ShapeStyle;
@@ -164,19 +163,10 @@ impl<V: View, M: Visual> Widget for SurfaceWidget<V, M> {
     fn layout(
         &mut self,
         bounds: Bounds,
-        mut children: Children<'_, ()>,
+        children: Children<'_, ()>,
         ctx: &mut Context<'_>,
     ) -> LayoutEffect {
-        children.for_each(|_, mut child| {
-            child.layout(
-                Position {
-                    bounds,
-                    affine: Matrix4::identity(),
-                },
-                ctx,
-            );
-        });
-        LayoutEffect::Unchanged
+        children.layout_passthrough(bounds, ctx)
     }
 
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
@@ -329,19 +319,10 @@ impl<V: View, M: Visual> Widget for ClipWidget<V, M> {
     fn layout(
         &mut self,
         bounds: Bounds,
-        mut children: Children<'_, ()>,
+        children: Children<'_, ()>,
         ctx: &mut Context<'_>,
     ) -> LayoutEffect {
-        children.for_each(|_, mut child| {
-            child.layout(
-                Position {
-                    bounds,
-                    affine: Matrix4::identity(),
-                },
-                ctx,
-            );
-        });
-        LayoutEffect::Unchanged
+        children.layout_passthrough(bounds, ctx)
     }
 
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
@@ -500,6 +481,8 @@ impl<V: View + Sized> ModelExt for V {}
 
 #[cfg(test)]
 mod tests {
+    use nalgebra::Matrix4;
+    use matcha_better_tree::metrics::Position;
     use super::*;
     use crate::model::color::Color;
     use matcha_better_tree::StandaloneUi;

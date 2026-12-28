@@ -335,10 +335,6 @@ impl<C: View> Widget for DialogHostWidget<C> {
     ) -> LayoutEffect {
         LayoutEffect::Unchanged
     }
-
-    fn render(&self, _bounds: Bounds, _ctx: &mut Context<'_>) -> Draw {
-        Draw::default()
-    }
 }
 
 struct DialogSurface<C: View> {

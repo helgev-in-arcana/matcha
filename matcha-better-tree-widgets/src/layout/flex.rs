@@ -5,7 +5,7 @@
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
-    AnyView, Children, Dirty, Draw, LayoutEffect, MeasureChildren, TreeContext, View, Widget,
+    AnyView, Children, Dirty, LayoutEffect, MeasureChildren, TreeContext, View, Widget,
 };
 use nalgebra::{Matrix4, Vector3};
 
@@ -645,10 +645,6 @@ impl Widget for FlexWidget {
         });
 
         LayoutEffect::Unchanged
-    }
-
-    fn render(&self, _bounds: Bounds, _ctx: &mut Context) -> Draw {
-        Draw::default()
     }
 }
 

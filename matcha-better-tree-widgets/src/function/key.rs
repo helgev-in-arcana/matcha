@@ -15,7 +15,7 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 
 use matcha_better_tree::context::{BuildContext, Context};
-use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
+use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::tree::reconcile::DeclContext;
 use matcha_better_tree::widget::{
     Children, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy, InputEffect,
@@ -23,7 +23,6 @@ use matcha_better_tree::widget::{
     WidgetEvent,
 };
 use matcha_window::event::device_event::{DeviceEventData, ElementState, KeyInput, Modifiers};
-use nalgebra::Matrix4;
 
 use crate::model::{EmptyVisual, ShapeStyle, Visual};
 
@@ -463,19 +462,10 @@ impl<V: View, R: Visual> Widget for KeyAreaWidget<V, R> {
     fn layout(
         &mut self,
         bounds: Bounds,
-        mut children: Children<'_, ()>,
+        children: Children<'_, ()>,
         ctx: &mut Context<'_>,
     ) -> LayoutEffect {
-        children.for_each(|_, mut child| {
-            child.layout(
-                Position {
-                    bounds,
-                    affine: Matrix4::identity(),
-                },
-                ctx,
-            );
-        });
-        LayoutEffect::Unchanged
+        children.layout_passthrough(bounds, ctx)
     }
 
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
@@ -486,6 +476,8 @@ impl<V: View, R: Visual> Widget for KeyAreaWidget<V, R> {
 
 #[cfg(test)]
 mod tests {
+    use nalgebra::Matrix4;
+    use matcha_better_tree::metrics::Position;
     use super::*;
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;

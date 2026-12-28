@@ -15,7 +15,7 @@ use matcha_better_tree::context::{BuildContext, Context};
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::tree::reconcile::DeclContext;
 use matcha_better_tree::widget::{
-    Children, Dirty, Draw, HitPolicy, LayoutEffect, MeasureChildren, View, Widget,
+    Children, Dirty, HitPolicy, LayoutEffect, MeasureChildren, View, Widget,
 };
 use nalgebra::{Matrix4, Point3, Vector3};
 
@@ -540,14 +540,11 @@ impl<V: View> Widget for AnchoredWidget<V> {
 
         LayoutEffect::Unchanged
     }
-
-    fn render(&self, _bounds: Bounds, _ctx: &mut Context<'_>) -> Draw {
-        Draw::default()
-    }
 }
 
 #[cfg(test)]
 mod tests {
+    use matcha_better_tree::widget::Draw;
     use super::*;
     use std::sync::{Arc, Mutex};
 

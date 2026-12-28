@@ -8,7 +8,7 @@
 use matcha_better_tree::context::{BuildContext, Context};
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::tree::reconcile::DeclContext;
-use matcha_better_tree::widget::{AnyView, Children, Dirty, Draw, LayoutEffect, MeasureChildren, View, Widget};
+use matcha_better_tree::widget::{AnyView, Children, Dirty, LayoutEffect, MeasureChildren, View, Widget};
 use nalgebra::{Matrix4, Vector3};
 
 use crate::metrics::{
@@ -331,10 +331,6 @@ impl Widget for StackWidget {
         });
 
         LayoutEffect::Unchanged
-    }
-
-    fn render(&self, _bounds: Bounds, _ctx: &mut Context) -> Draw {
-        Draw::default()
     }
 }
 

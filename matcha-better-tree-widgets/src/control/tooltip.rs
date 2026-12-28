@@ -12,12 +12,11 @@ use std::time::Duration;
 
 use matcha_better_tree::context::Context;
 use matcha_better_tree::layer::Overlay;
-use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
+use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
     Children, Dirty, Draw, FocusPolicy, HitPolicy, LayoutEffect, MeasureChildren, NextPoll,
     PollEffect, Presence, TreeContext, View, Widget, WidgetEvent, WidgetPhase,
 };
-use nalgebra::Matrix4;
 
 use crate::layout::{AnchorPlacement, Anchored};
 use crate::metrics::{sanitize_bounds, sanitize_limit, sanitize_measured, sanitize_non_negative};
@@ -340,24 +339,10 @@ impl<T: View> Widget for TooltipWidget<T> {
     fn layout(
         &mut self,
         bounds: Bounds,
-        mut children: Children<'_, ()>,
+        children: Children<'_, ()>,
         ctx: &mut Context<'_>,
     ) -> LayoutEffect {
-        let safe_bounds = sanitize_bounds(bounds);
-        children.for_each(|_, mut child| {
-            child.layout(
-                Position {
-                    bounds: safe_bounds,
-                    affine: Matrix4::identity(),
-                },
-                ctx,
-            );
-        });
-        LayoutEffect::Unchanged
-    }
-
-    fn render(&self, _bounds: Bounds, _ctx: &mut Context<'_>) -> Draw {
-        Draw::default()
+        children.layout_passthrough(sanitize_bounds(bounds), ctx)
     }
 }
 

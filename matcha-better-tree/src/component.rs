@@ -7,9 +7,9 @@ use async_channel::{Receiver, Sender};
 
 use crate::app::RedrawHandle;
 use crate::context::Context;
-use crate::metrics::{Bounds, Constraints, Measured, Position};
+use crate::metrics::{Bounds, Constraints, Measured};
 use crate::widget::{
-    AppLifecycle, Children, Dirty, Draw, LayoutEffect, MeasureChildren, PollEffect, TreeContext,
+    AppLifecycle, Children, Dirty, LayoutEffect, MeasureChildren, PollEffect, TreeContext,
     View, Widget, WidgetPhase,
 };
 
@@ -254,34 +254,19 @@ impl<C: Component> Widget for ComponentWidget<C> {
     fn measure(
         &self,
         constraints: Constraints,
-        mut children: MeasureChildren<'_>,
+        children: MeasureChildren<'_>,
         ctx: &mut Context,
     ) -> Measured {
-        let mut result = Measured::default();
-        children.for_each(|_, mut child| result = child.measure(constraints, ctx));
-        result
+        children.measure_passthrough(constraints, ctx)
     }
 
     fn layout(
         &mut self,
         bounds: Bounds,
-        mut children: Children<'_>,
+        children: Children<'_>,
         ctx: &mut Context,
     ) -> LayoutEffect {
-        children.for_each(|_, mut child| {
-            child.layout(
-                Position {
-                    bounds,
-                    ..Position::default()
-                },
-                ctx,
-            )
-        });
-        LayoutEffect::Unchanged
-    }
-
-    fn render(&self, _: Bounds, _: &mut Context) -> Draw {
-        Draw::default()
+        children.layout_passthrough(bounds, ctx)
     }
 }
 

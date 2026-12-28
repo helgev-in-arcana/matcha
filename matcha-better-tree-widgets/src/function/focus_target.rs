@@ -10,13 +10,12 @@
 use std::marker::PhantomData;
 
 use matcha_better_tree::context::{BuildContext, Context};
-use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
+use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::tree::reconcile::DeclContext;
 use matcha_better_tree::widget::{
-    Children, Dirty, Draw, FocusHandle, FocusPolicy, HitPolicy, LayoutEffect, MeasureChildren,
+    Children, Dirty, FocusHandle, FocusPolicy, HitPolicy, LayoutEffect, MeasureChildren,
     View, Widget,
 };
-use nalgebra::Matrix4;
 
 /// Headless single-child [`View`] binding a [`FocusHandle`] for cross-subtree programmatic
 /// focus requests and transfers.
@@ -125,28 +124,18 @@ impl<V: View> Widget for FocusTargetWidget<V> {
     fn layout(
         &mut self,
         bounds: Bounds,
-        mut children: Children<'_, ()>,
+        children: Children<'_, ()>,
         ctx: &mut Context<'_>,
     ) -> LayoutEffect {
-        children.for_each(|_, mut child| {
-            child.layout(
-                Position {
-                    bounds,
-                    affine: Matrix4::identity(),
-                },
-                ctx,
-            );
-        });
-        LayoutEffect::Unchanged
-    }
-
-    fn render(&self, _bounds: Bounds, _ctx: &mut Context<'_>) -> Draw {
-        Draw::default()
+        children.layout_passthrough(bounds, ctx)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use nalgebra::Matrix4;
+    use matcha_better_tree::metrics::Position;
+    use matcha_better_tree::widget::Draw;
     use std::path::Path;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;

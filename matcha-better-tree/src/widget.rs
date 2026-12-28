@@ -173,7 +173,8 @@ pub trait Widget: Any + utils::MaybeSendSync {
     /// [`WidgetPhase::Exiting`]. Return [`PollEffect::FinishExit`] to drop it on this pass,
     /// or [`PollEffect::Keep`] to keep it in layout and drawing. A new declaration with
     /// the same explicit key and view type updates that widget and cancels its exit.
-    /// Use [`WidgetPhase::default_effect`] for phases this widget does not customize.
+    /// Use [`WidgetPhase::effect`] to report work with the default transitions,
+    /// or [`WidgetPhase::default_effect`] when there is no work.
     fn poll(
         &mut self,
         phase: WidgetPhase,
@@ -186,6 +187,7 @@ pub trait Widget: Any + utils::MaybeSendSync {
     /// Measure local bounds range (`min`..=`max`) and `preferred` size within `constraints`.
     /// A cached result includes the environment dependencies of every child result used by
     /// this call, including repeated or cached measurements.
+    /// A transparent wrapper can use [`MeasureChildren::measure_passthrough`].
     fn measure(
         &self,
         constraints: Constraints,
@@ -201,6 +203,7 @@ pub trait Widget: Any + utils::MaybeSendSync {
     /// the inputs to this widget's own sizing and measurement. Return
     /// [`LayoutEffect::RenderChanged`] when it changes this widget's own drawing at
     /// the same bounds. Changes to this widget's bounds already invalidate its drawing.
+    /// See [`Children::layout_passthrough`] for a transparent wrapper.
     fn layout(
         &mut self,
         bounds: Bounds,
@@ -212,5 +215,8 @@ pub trait Widget: Any + utils::MaybeSendSync {
     /// IDs and retains them while the draw cache is valid. Generators must capture immutable
     /// parameters; mutable external resources require an explicit update result.
     /// Any color generator reading the phase-start snapshot must mark `Color::reads_backdrop`.
-    fn render(&self, bounds: Bounds, ctx: &mut Context) -> Draw;
+    /// The default draws nothing locally. Children still render normally.
+    fn render(&self, _bounds: Bounds, _ctx: &mut Context) -> Draw {
+        Draw::default()
+    }
 }

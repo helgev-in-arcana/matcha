@@ -4,15 +4,14 @@ use std::any::{Any, TypeId};
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-use nalgebra::Matrix4;
 use smallvec::SmallVec;
 
 use crate::arena::Id as NodeId;
 use crate::context::Context;
-use crate::metrics::{Bounds, Constraints, Measured, Position};
+use crate::metrics::{Bounds, Constraints, Measured};
 use crate::tree::Tree;
 use crate::widget::{
-    Children, Dirty, Draw, HitPolicy, LayoutEffect, MeasureChildren, TreeContext, View, Widget,
+    Children, Dirty, HitPolicy, LayoutEffect, MeasureChildren, TreeContext, View, Widget,
 };
 
 #[cfg(not(web))]
@@ -215,33 +214,18 @@ impl<T: PartialEq + utils::MaybeSendSync + 'static, V: View> Widget for ProvideW
     fn measure(
         &self,
         constraints: Constraints,
-        mut children: MeasureChildren<'_>,
+        children: MeasureChildren<'_>,
         ctx: &mut Context,
     ) -> Measured {
-        let mut measured = Measured::default();
-        children.for_each(|_, mut child| {
-            measured = child.measure(constraints, ctx);
-        });
-        measured
+        children.measure_passthrough(constraints, ctx)
     }
 
     fn layout(
         &mut self,
         bounds: Bounds,
-        mut children: Children<'_>,
+        children: Children<'_>,
         ctx: &mut Context,
     ) -> LayoutEffect {
-        let position = Position {
-            bounds,
-            affine: Matrix4::identity(),
-        };
-        children.for_each(|_, mut child| {
-            child.layout(position, ctx);
-        });
-        LayoutEffect::Unchanged
-    }
-
-    fn render(&self, _: Bounds, _: &mut Context) -> Draw {
-        Draw::default()
+        children.layout_passthrough(bounds, ctx)
     }
 }

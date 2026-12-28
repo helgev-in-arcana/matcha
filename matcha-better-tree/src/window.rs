@@ -6,7 +6,7 @@ use crate::context::Context;
 use crate::metrics::{Bounds, Constraints, Measured};
 use crate::shared::Shared;
 use crate::widget::{
-    Children, Dirty, Draw, LayoutEffect, MeasureChildren, MouseRay, PollEffect, TreeContext, View,
+    Children, Dirty, LayoutEffect, MeasureChildren, MouseRay, PollEffect, TreeContext, View,
     Widget, WidgetPhase,
 };
 
@@ -137,9 +137,5 @@ impl<V: View> Widget for WindowWidget<V> {
     fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutEffect {
         // Window content is laid out independently of this zero-size declaration.
         LayoutEffect::Unchanged
-    }
-
-    fn render(&self, _: Bounds, _: &mut Context) -> Draw {
-        Draw::default()
     }
 }

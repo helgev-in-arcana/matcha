@@ -4,7 +4,7 @@ use matcha_better_tree::context::{BuildContext, Context};
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::tree::reconcile::DeclContext;
 use matcha_better_tree::widget::{
-    Children, DeviceEvent, Dirty, Draw, FocusPolicy, FocusScope, HitPolicy, InputEffect,
+    Children, DeviceEvent, Dirty, FocusPolicy, FocusScope, HitPolicy, InputEffect,
     LayoutEffect, MeasureChildren, MouseRay, NextPoll, PointerCapture, PollEffect, PollInfo,
     Propagation, View, Widget, WidgetEvent,
 };
@@ -250,9 +250,5 @@ impl Widget for SelectPopupBackdropWidget {
             );
         });
         LayoutEffect::Unchanged
-    }
-
-    fn render(&self, _bounds: Bounds, _ctx: &mut Context<'_>) -> Draw {
-        Draw::default()
     }
 }

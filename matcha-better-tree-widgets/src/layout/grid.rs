@@ -10,7 +10,7 @@ use matcha_better_tree::context::{BuildContext, Context};
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::tree::reconcile::DeclContext;
 use matcha_better_tree::widget::{
-    AnyView, Children, Dirty, Draw, LayoutEffect, MeasureChildren, View, Widget,
+    AnyView, Children, Dirty, LayoutEffect, MeasureChildren, View, Widget,
 };
 use nalgebra::{Matrix4, Vector3};
 
@@ -1008,10 +1008,6 @@ impl Widget for GridWidget {
         });
 
         LayoutEffect::Unchanged
-    }
-
-    fn render(&self, _bounds: Bounds, _ctx: &mut Context<'_>) -> Draw {
-        Draw::default()
     }
 }
 

@@ -292,24 +292,10 @@ impl<T: View, C: View> Widget for PopoverWidget<T, C> {
     fn layout(
         &mut self,
         bounds: Bounds,
-        mut children: Children<'_, ()>,
+        children: Children<'_, ()>,
         ctx: &mut Context<'_>,
     ) -> LayoutEffect {
-        let safe_bounds = sanitize_bounds(bounds);
-        children.for_each(|_, mut child| {
-            child.layout(
-                Position {
-                    bounds: safe_bounds,
-                    affine: Matrix4::identity(),
-                },
-                ctx,
-            );
-        });
-        LayoutEffect::Unchanged
-    }
-
-    fn render(&self, _bounds: Bounds, _ctx: &mut Context<'_>) -> Draw {
-        Draw::default()
+        children.layout_passthrough(sanitize_bounds(bounds), ctx)
     }
 }
 
@@ -469,24 +455,10 @@ impl<C: View> Widget for PopoverBackdropWidget<C> {
     fn layout(
         &mut self,
         bounds: Bounds,
-        mut children: Children<'_, ()>,
+        children: Children<'_, ()>,
         ctx: &mut Context<'_>,
     ) -> LayoutEffect {
-        let safe_bounds = sanitize_bounds(bounds);
-        children.for_each(|_, mut child| {
-            child.layout(
-                Position {
-                    bounds: safe_bounds,
-                    affine: Matrix4::identity(),
-                },
-                ctx,
-            );
-        });
-        LayoutEffect::Unchanged
-    }
-
-    fn render(&self, _bounds: Bounds, _ctx: &mut Context<'_>) -> Draw {
-        Draw::default()
+        children.layout_passthrough(sanitize_bounds(bounds), ctx)
     }
 }
 

@@ -6,7 +6,7 @@
 
 use matcha_better_tree::context::{BuildContext, Context};
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
-use matcha_better_tree::widget::{Children, Dirty, Draw, LayoutEffect, MeasureChildren, View, Widget};
+use matcha_better_tree::widget::{Children, Dirty, LayoutEffect, MeasureChildren, View, Widget};
 
 /// A zero-size leaf view with no children and no visual output.
 ///
@@ -82,14 +82,11 @@ impl Widget for EmptyWidget {
     ) -> LayoutEffect {
         LayoutEffect::Unchanged
     }
-
-    fn render(&self, _bounds: Bounds, _ctx: &mut Context<'_>) -> Draw {
-        Draw::default()
-    }
 }
 
 #[cfg(test)]
 mod tests {
+    use matcha_better_tree::widget::Draw;
     use super::*;
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
