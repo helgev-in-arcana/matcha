@@ -3,8 +3,8 @@
 
 use std::collections::VecDeque;
 
-use matcha_better_tree::app::model::ModelContext;
-use matcha_better_tree::component::{Component, EventSender};
+use super::Section;
+use matcha_better_tree::component::EventSender;
 use matcha_better_tree::widget::{FocusReason, View};
 use matcha_better_tree_widgets::prelude::*;
 
@@ -756,15 +756,10 @@ impl TextInputSection {
     }
 }
 
-impl Component for TextInputSection {
+impl Section for TextInputSection {
     type Message = TextInputMsg;
 
-    fn update(
-        &mut self,
-        message: Self::Message,
-        _ctx: &ModelContext<'_>,
-        _events: &EventSender<Self::Message>,
-    ) {
+    fn update(&mut self, message: Self::Message) {
         match message {
             TextInputMsg::UncontrolledChanged(val) => {
                 self.record_change("Init", &val);
@@ -927,11 +922,7 @@ impl Component for TextInputSection {
         }
     }
 
-    fn view(
-        &mut self,
-        _ctx: &ModelContext<'_>,
-        events: EventSender<Self::Message>,
-    ) -> impl View {
+    fn view(&mut self, events: EventSender<Self::Message>) -> impl View {
         theme::section_card(
             "4. TextInput, TextState & TextSelection",
             "Headless text editing leaf supporting Init / Always / Shared SSoT sync, multiline IME & horizontal scroll, custom caret/selection styling, and read-only/disabled policies.",

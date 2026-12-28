@@ -5,13 +5,12 @@ use std::collections::BTreeSet;
 use std::marker::PhantomData;
 use std::time::Duration;
 
-use matcha_better_tree::app::model::ModelContext;
-use matcha_better_tree::component::{Component, EventSender};
-use matcha_better_tree::context::{BuildContext, Context};
+use super::Section;
+use matcha_better_tree::component::EventSender;
+use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
-use matcha_better_tree::tree::reconcile::DeclContext;
 use matcha_better_tree::widget::{
-    Children, Dirty, Draw, HitPolicy, LayoutEffect, MeasureChildren, View, Widget,
+    Children, Dirty, Draw, HitPolicy, LayoutEffect, MeasureChildren, TreeContext, View, Widget,
 };
 use matcha_better_tree_widgets::prelude::*;
 use nalgebra::Matrix4;
@@ -65,10 +64,10 @@ const TABLE_ROWS_DATA: [(u64, &str, &str, &str, u32); 5] = [
     (5, "TreeView", "Data", "Beta", 184),
 ];
 
-fn map2<A, B, M: Send + 'static>(
+fn map2<A, B, M: utils::MaybeSend + 'static>(
     events: &EventSender<M>,
-    f: impl Fn(A, B) -> M + Send + Sync + 'static,
-) -> impl Fn(A, B) + Send + Sync + 'static {
+    f: impl Fn(A, B) -> M + utils::MaybeSendSync + 'static,
+) -> impl Fn(A, B) + utils::MaybeSendSync + 'static {
     let tx = events.clone();
     move |a, b| {
         let _ = tx.try_emit(f(a, b));
@@ -92,13 +91,31 @@ impl<V: View> FocusJumpTrigger<V> {
 }
 
 impl<V: View> View for FocusJumpTrigger<V> {
+    type W = FocusJumpTriggerWidget<V>;
     type ChildData = ();
 
-    fn build(&self, _ctx: &mut BuildContext<'_>) -> impl Widget<V = Self> {
-        FocusJumpTriggerWidget::<V> {
-            last_seq: self.seq,
-            _marker: PhantomData,
-        }
+    fn apply(
+        &self,
+        widget: Option<Box<Self::W>>,
+        mut ctx: TreeContext<'_>,
+    ) -> (Box<Self::W>, Dirty) {
+        let (widget, dirty) = if let Some(mut widget) = widget {
+            if self.seq != widget.last_seq {
+                widget.last_seq = self.seq;
+                ctx.context().request_focus_for(self.target);
+            }
+            (widget, Dirty::empty())
+        } else {
+            (
+                Box::new(FocusJumpTriggerWidget::<V> {
+                    last_seq: self.seq,
+                    _marker: PhantomData,
+                }),
+                Dirty::empty(),
+            )
+        };
+        ctx.children(|children| children.child(&self.child));
+        (widget, dirty)
     }
 }
 
@@ -109,18 +126,6 @@ struct FocusJumpTriggerWidget<V: View> {
 
 impl<V: View> Widget for FocusJumpTriggerWidget<V> {
     type V = FocusJumpTrigger<V>;
-
-    fn children<'a>(&'a self, view: &'a Self::V, children: &mut DeclContext<'a>) {
-        children.child(&view.child);
-    }
-
-    fn update(&mut self, view: &Self::V, ctx: &mut Context<'_>) -> Dirty {
-        if view.seq != self.last_seq {
-            self.last_seq = view.seq;
-            ctx.request_focus_for(view.target);
-        }
-        Dirty::empty()
-    }
 
     fn hit_policy(&self) -> HitPolicy {
         HitPolicy::PASSTHROUGH
@@ -2482,15 +2487,10 @@ impl ControlsSection {
     }
 }
 
-impl Component for ControlsSection {
+impl Section for ControlsSection {
     type Message = ControlsMsg;
 
-    fn update(
-        &mut self,
-        message: Self::Message,
-        _ctx: &ModelContext<'_>,
-        _events: &EventSender<Self::Message>,
-    ) {
+    fn update(&mut self, message: Self::Message) {
         match message {
             ControlsMsg::SetLightTheme(light) => {
                 self.light_theme = light;
@@ -2707,11 +2707,7 @@ impl Component for ControlsSection {
         }
     }
 
-    fn view(
-        &mut self,
-        _ctx: &ModelContext<'_>,
-        events: EventSender<Self::Message>,
-    ) -> impl View {
+    fn view(&mut self, events: EventSender<Self::Message>) -> impl View {
         let palette = self.active_palette();
 
         let preview_card = Provide::new(

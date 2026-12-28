@@ -10,8 +10,8 @@ use std::f32::consts::TAU;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use matcha_better_tree::app::model::ModelContext;
-use matcha_better_tree::component::{Component, EventSender};
+use super::Section;
+use matcha_better_tree::component::EventSender;
 use matcha_better_tree::metrics::Bounds;
 use matcha_better_tree::widget::{Paint, View};
 use matcha_better_tree_widgets::model::PaintSink;
@@ -827,19 +827,10 @@ impl ModelSection {
     }
 }
 
-impl Component for ModelSection {
+impl Section for ModelSection {
     type Message = ModelMsg;
 
-    fn init(&mut self, _ctx: &ModelContext<'_>, _events: &EventSender<Self::Message>) {
-        self.ensure_images();
-    }
-
-    fn update(
-        &mut self,
-        message: Self::Message,
-        _ctx: &ModelContext<'_>,
-        _events: &EventSender<Self::Message>,
-    ) {
+    fn update(&mut self, message: Self::Message) {
         match message {
             ModelMsg::SetInspectUnclipped(unclipped) => {
                 self.inspect_unclipped = unclipped;
@@ -877,7 +868,7 @@ impl Component for ModelSection {
         }
     }
 
-    fn view(&mut self, _ctx: &ModelContext<'_>, events: EventSender<Self::Message>) -> impl View {
+    fn view(&mut self, events: EventSender<Self::Message>) -> impl View {
         self.ensure_images();
 
         section_card(

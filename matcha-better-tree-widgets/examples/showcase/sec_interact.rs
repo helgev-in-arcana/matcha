@@ -6,8 +6,8 @@
 
 use std::collections::VecDeque;
 
-use matcha_better_tree::app::model::ModelContext;
-use matcha_better_tree::component::{Component, EventSender};
+use super::Section;
+use matcha_better_tree::component::EventSender;
 use matcha_better_tree::widget::{
     CursorIcon, FocusPolicy, FocusReason, Presence, Propagation, View,
 };
@@ -1507,15 +1507,10 @@ impl InteractSection {
     }
 }
 
-impl Component for InteractSection {
+impl Section for InteractSection {
     type Message = InteractMsg;
 
-    fn update(
-        &mut self,
-        message: Self::Message,
-        _ctx: &ModelContext<'_>,
-        _events: &EventSender<Self::Message>,
-    ) {
+    fn update(&mut self, message: Self::Message) {
         match message {
             InteractMsg::TogglePrimaryDisabled => {
                 self.btn_disabled = !self.btn_disabled;
@@ -1658,11 +1653,7 @@ impl Component for InteractSection {
         }
     }
 
-    fn view(
-        &mut self,
-        _ctx: &ModelContext<'_>,
-        events: EventSender<Self::Message>,
-    ) -> impl View {
+    fn view(&mut self, events: EventSender<Self::Message>) -> impl View {
         let body = column()
             .gap(16.0)
             .cross_align(CrossAlign::Stretch)

@@ -7,8 +7,8 @@
 //! (9-point anchor grid + custom `Alignment::new`), `Stack` (`Aligned`, `Positioned`,
 //! live `z_index` swapping), `Transform` (`translate`/`rotate`/`scale`/`origin`), and `Empty`.
 
-use matcha_better_tree::app::model::ModelContext;
-use matcha_better_tree::component::{Component, EventSender};
+use super::Section;
+use matcha_better_tree::component::EventSender;
 use matcha_better_tree::widget::View;
 use matcha_better_tree_widgets::prelude::*;
 
@@ -447,15 +447,10 @@ pub struct LayoutSection {
     aspect_preset: AspectPreset,
 }
 
-impl Component for LayoutSection {
+impl Section for LayoutSection {
     type Message = LayoutMsg;
 
-    fn update(
-        &mut self,
-        message: Self::Message,
-        _ctx: &ModelContext<'_>,
-        _events: &EventSender<Self::Message>,
-    ) {
+    fn update(&mut self, message: Self::Message) {
         match message {
             LayoutMsg::SetAxis(v) => self.flex_axis = v,
             LayoutMsg::SetMainAlign(v) => self.flex_main = v,
@@ -484,7 +479,7 @@ impl Component for LayoutSection {
         }
     }
 
-    fn view(&mut self, _ctx: &ModelContext<'_>, events: EventSender<Self::Message>) -> impl View {
+    fn view(&mut self, events: EventSender<Self::Message>) -> impl View {
         let body = column()
             .gap(16.0)
             .cross_align(CrossAlign::Stretch)
