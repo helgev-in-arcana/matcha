@@ -7,7 +7,7 @@ use crate::pass::layout::ChildGeometry;
 use crate::tree::Tree;
 use crate::tree::mount::ChildLink;
 
-use super::MouseRay;
+use super::{MouseRay, WidgetState};
 
 /// Participating children available to [`super::Widget::measure`]. Child placement is performed
 /// by [`super::Widget::layout`].
@@ -46,13 +46,16 @@ impl<'a, P> MeasureChildren<'a, P> {
         self.tree.parent_layout_ids(self.links).next().is_none()
     }
 
-    /// Forward constraints through a single-child wrapper. Returns the default
-    /// measurement if empty. During a transition, measure all participating
-    /// children in order and return the last measurement.
+    /// Forward the same constraints to every participating child, including
+    /// exiting ones. Return the single measurement unchanged, combine multiple
+    /// measurements with [`Measured::overlay`], or return the default if empty.
     pub fn measure_passthrough(mut self, constraints: Constraints, ctx: &mut Context) -> Measured {
-        let mut measured = Measured::default();
-        self.for_each(|_, mut child| measured = child.measure(constraints, ctx));
-        measured
+        let mut measured: Option<Measured> = None;
+        self.for_each(|_, mut child| {
+            let next = child.measure(constraints, ctx);
+            measured = Some(measured.map_or(next, |current| current.overlay(next)));
+        });
+        measured.unwrap_or_default()
     }
 
     /// The order is stable across multiple passes within a widget callback. A child handle
@@ -81,6 +84,12 @@ pub struct MeasureChild<'a> {
 impl<'a> MeasureChild<'a> {
     pub(crate) fn new(tree: &'a mut Tree, id: NodeId, layout: &'a mut ChildGeometry) -> Self {
         Self { tree, id, layout }
+    }
+
+    /// This child's local state. Participating children are active, including
+    /// those exiting their parent (`declared == false`).
+    pub fn state(&self) -> WidgetState {
+        self.layout.child_state(self.tree, self.id)
     }
 
     pub fn measure(&mut self, constraints: Constraints, ctx: &mut Context) -> Measured {
@@ -121,8 +130,8 @@ impl<'a, P> Children<'a, P> {
         self.inner.is_empty()
     }
 
-    /// Fill a transparent wrapper with its child, including any retiring
-    /// children. All receive the same bounds and an identity transform.
+    /// Overlay all participating children at the origin with the same bounds,
+    /// including any exiting children.
     pub fn layout_passthrough(mut self, bounds: Bounds, ctx: &mut Context) -> LayoutEffect {
         let position = Position {
             bounds,
@@ -156,6 +165,11 @@ pub struct Child<'a> {
 }
 
 impl<'a> Child<'a> {
+    /// The same local state available during measurement via [`MeasureChild::state`].
+    pub fn state(&self) -> WidgetState {
+        self.inner.state()
+    }
+
     #[cfg(test)]
     pub(crate) fn new(tree: &'a mut Tree, id: NodeId, layout: &'a mut ChildGeometry) -> Self {
         Self {

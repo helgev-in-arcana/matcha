@@ -429,20 +429,12 @@ impl Widget for TextFieldWidget {
     fn measure(
         &self,
         constraints: Constraints,
-        mut children: MeasureChildren<'_, ()>,
+        children: MeasureChildren<'_, ()>,
         ctx: &mut Context<'_>,
     ) -> Measured {
         let padding = self.appearance.layout_padding();
         let inner_constraints = padding.deflate_constraints(constraints);
-        let mut child_m = Measured::default();
-        let mut seen = false;
-        children.for_each(|_, mut child| {
-            let m = child.measure(inner_constraints, ctx);
-            if !seen {
-                seen = true;
-                child_m = m;
-            }
-        });
+        let child_m = children.measure_passthrough(inner_constraints, ctx);
         let inflated = padding.inflate_measured(child_m);
         sanitize_measured(
             inflated.min,

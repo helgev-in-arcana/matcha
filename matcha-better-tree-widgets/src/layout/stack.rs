@@ -215,10 +215,6 @@ pub struct StackWidget {
     alignment: Alignment,
 }
 
-fn max_bounds(a: Bounds, b: Bounds) -> Bounds {
-    Bounds::new(a.x.max(b.x), a.y.max(b.y), a.z.max(b.z))
-}
-
 fn positioned_axis_constraint(start: Option<f32>, end: Option<f32>, bound: f32) -> [f32; 2] {
     match (
         start.map(|v| sanitize_finite(v, 0.0)),
@@ -259,27 +255,17 @@ impl Widget for StackWidget {
         ctx: &mut Context,
     ) -> Measured {
         let child_constraints = loosen_xy(constraints);
-        let mut has_aligned = false;
-        let mut min = Bounds::default();
-        let mut preferred = Bounds::default();
-        let mut max = Bounds::default();
+        let mut measured = Measured::default();
 
         children.for_each(|item, mut child| {
             if matches!(item.placement, Some(StackPlacement::Positioned { .. })) {
                 return;
             }
-            has_aligned = true;
             let raw = child.measure(child_constraints, ctx);
-            let m = sanitize_measured(raw.min, raw.preferred, raw.max);
-            min = max_bounds(min, m.min);
-            preferred = max_bounds(preferred, m.preferred);
-            max = max_bounds(max, m.max);
+            measured = measured.overlay(sanitize_measured(raw.min, raw.preferred, raw.max));
         });
 
-        if !has_aligned {
-            return Measured::exact(Bounds::default());
-        }
-        sanitize_measured(min, preferred, max)
+        measured
     }
 
     fn layout(

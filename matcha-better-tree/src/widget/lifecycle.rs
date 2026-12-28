@@ -46,7 +46,8 @@ impl NextPoll {
     }
 }
 
-/// Local state at the start of this widget's poll. Ancestors can hide an active subtree.
+/// Local state observed during polling, measurement and layout.
+/// Ancestors can hide an active subtree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WidgetState {
     /// Whether the parent still declares this widget. False during exit.

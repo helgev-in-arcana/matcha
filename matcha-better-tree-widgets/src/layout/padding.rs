@@ -114,18 +114,12 @@ impl<V: View> Widget for PaddingWidget<V> {
     fn measure(
         &self,
         constraints: Constraints,
-        mut children: MeasureChildren<'_, ()>,
+        children: MeasureChildren<'_, ()>,
         ctx: &mut Context<'_>,
     ) -> Measured {
         let inner_constraints = self.insets.deflate_constraints(constraints);
-        let mut active_m = None;
-        children.for_each(|_, mut child| {
-            let m = child.measure(inner_constraints, ctx);
-            if active_m.is_none() {
-                active_m = Some(m);
-            }
-        });
-        self.insets.inflate_measured(active_m.unwrap_or_default())
+        self.insets
+            .inflate_measured(children.measure_passthrough(inner_constraints, ctx))
     }
 
     fn layout(

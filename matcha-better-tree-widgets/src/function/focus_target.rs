@@ -4,18 +4,14 @@
 //! with zero layout, visual, or pointer hit-testing overhead
 //! ([`HitPolicy::PASSTHROUGH`](matcha_better_tree::widget::HitPolicy::PASSTHROUGH),
 //! [`FocusPolicy::None`](matcha_better_tree::widget::FocusPolicy::None)). Calling
-//! [`Context::request_focus_for`] or
-//! [`Context::transfer_focus_for`] with that handle automatically resolves through non-focusable
-//! wrappers to the first focusable descendant (for example, `FocusTarget` -> `Field` ->
-//! `TextField` -> `TextInput`).
+//! [`Context::request_focus_for`](matcha_better_tree::context::Context::request_focus_for) or
+//! [`Context::transfer_focus_for`](matcha_better_tree::context::Context::transfer_focus_for)
+//! with that handle resolves through non-focusable wrappers to the first focusable descendant.
 
 use std::marker::PhantomData;
 
-use matcha_better_tree::context::Context;
-use matcha_better_tree::metrics::{Constraints, Measured};
 use matcha_better_tree::widget::{
-    Dirty, FocusHandle, InputPolicy, MeasureChildren, TreeContext, View, Widget, WidgetInput,
-    WidgetRender,
+    Dirty, FocusHandle, InputPolicy, TreeContext, View, Widget, WidgetInput, WidgetRender,
 };
 
 /// Headless single-child [`View`] binding a [`FocusHandle`] for cross-subtree programmatic
@@ -96,22 +92,6 @@ pub struct FocusTargetWidget<V: View> {
 
 impl<V: View> Widget for FocusTargetWidget<V> {
     type V = FocusTarget<V>;
-
-    fn measure(
-        &self,
-        constraints: Constraints,
-        mut children: MeasureChildren<'_, ()>,
-        ctx: &mut Context<'_>,
-    ) -> Measured {
-        let mut active_m = None;
-        children.for_each(|_, mut child| {
-            let m = child.measure(constraints, ctx);
-            if active_m.is_none() {
-                active_m = Some(m);
-            }
-        });
-        active_m.unwrap_or_default()
-    }
 }
 
 impl<V: View> WidgetInput for FocusTargetWidget<V> {
@@ -127,9 +107,11 @@ impl<V: View> WidgetRender for FocusTargetWidget<V> {}
 
 #[cfg(test)]
 mod tests {
-    use matcha_better_tree::metrics::Bounds;
-    use matcha_better_tree::metrics::Position;
-    use matcha_better_tree::widget::{Children, FocusPolicy, HitPolicy, LayoutEffect};
+    use matcha_better_tree::context::Context;
+    use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
+    use matcha_better_tree::widget::{
+        Children, FocusPolicy, HitPolicy, LayoutEffect, MeasureChildren,
+    };
     use nalgebra::Matrix4;
     use std::path::Path;
     use std::sync::Arc;

@@ -267,17 +267,10 @@ impl<T: View, C: View> Widget for PopoverWidget<T, C> {
     fn measure(
         &self,
         constraints: Constraints,
-        mut children: MeasureChildren<'_, ()>,
+        children: MeasureChildren<'_, ()>,
         ctx: &mut Context<'_>,
     ) -> Measured {
-        let mut measured = None;
-        children.for_each(|_, mut child| {
-            let m = child.measure(constraints, ctx);
-            if measured.is_none() {
-                measured = Some(m);
-            }
-        });
-        let raw = measured.unwrap_or_default();
+        let raw = children.measure_passthrough(constraints, ctx);
         sanitize_measured(raw.min, raw.preferred, raw.max)
     }
 
@@ -539,7 +532,7 @@ impl<C: View> Widget for PopoverPanelWidget<C> {
     fn measure(
         &self,
         constraints: Constraints,
-        mut children: MeasureChildren<'_, ()>,
+        children: MeasureChildren<'_, ()>,
         ctx: &mut Context<'_>,
     ) -> Measured {
         let pad = sanitize_non_negative(self.style.padding);
@@ -565,14 +558,7 @@ impl<C: View> Widget for PopoverPanelWidget<C> {
             [0.0, inner_max_y],
             constraints.z,
         );
-        let mut child_m = None;
-        children.for_each(|_, mut child| {
-            let m = child.measure(child_constraints, ctx);
-            if child_m.is_none() {
-                child_m = Some(m);
-            }
-        });
-        let raw = child_m.unwrap_or_default();
+        let raw = children.measure_passthrough(child_constraints, ctx);
         let m = sanitize_measured(raw.min, raw.preferred, raw.max);
 
         let pad2 = 2.0 * pad;

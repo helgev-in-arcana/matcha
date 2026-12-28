@@ -308,17 +308,10 @@ impl<T: View> Widget for TooltipWidget<T> {
     fn measure(
         &self,
         constraints: Constraints,
-        mut children: MeasureChildren<'_, ()>,
+        children: MeasureChildren<'_, ()>,
         ctx: &mut Context<'_>,
     ) -> Measured {
-        let mut measured = None;
-        children.for_each(|_, mut child| {
-            let m = child.measure(constraints, ctx);
-            if measured.is_none() {
-                measured = Some(m);
-            }
-        });
-        let raw = measured.unwrap_or_default();
+        let raw = children.measure_passthrough(constraints, ctx);
         sanitize_measured(raw.min, raw.preferred, raw.max)
     }
 

@@ -704,22 +704,6 @@ struct FieldControlSlotWidget<V: View>(PhantomData<fn() -> V>);
 
 impl<V: View> Widget for FieldControlSlotWidget<V> {
     type V = FieldControlSlot<V>;
-
-    fn measure(
-        &self,
-        constraints: Constraints,
-        mut children: MeasureChildren<'_, ()>,
-        ctx: &mut Context<'_>,
-    ) -> Measured {
-        let mut measured = None;
-        children.for_each(|_, mut child| {
-            let m = child.measure(constraints, ctx);
-            if measured.is_none() {
-                measured = Some(m);
-            }
-        });
-        measured.unwrap_or_default()
-    }
 }
 
 impl<V: View> WidgetInput for FieldControlSlotWidget<V> {}

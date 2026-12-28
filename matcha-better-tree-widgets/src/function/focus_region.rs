@@ -6,11 +6,9 @@
 
 use std::marker::PhantomData;
 
-use matcha_better_tree::context::Context;
-use matcha_better_tree::metrics::{Constraints, Measured};
 use matcha_better_tree::widget::{
-    Dirty, FocusPolicy, FocusScope, InputPolicy, MeasureChildren, TreeContext, View, Widget,
-    WidgetInput, WidgetRender,
+    Dirty, FocusPolicy, FocusScope, InputPolicy, TreeContext, View, Widget, WidgetInput,
+    WidgetRender,
 };
 
 /// Headless single-child [`View`] declaring a [`FocusScope`] for its subtree.
@@ -124,22 +122,6 @@ pub struct FocusRegionWidget<V: View> {
 
 impl<V: View> Widget for FocusRegionWidget<V> {
     type V = FocusRegion<V>;
-
-    fn measure(
-        &self,
-        constraints: Constraints,
-        mut children: MeasureChildren<'_, ()>,
-        ctx: &mut Context<'_>,
-    ) -> Measured {
-        let mut active_m = None;
-        children.for_each(|_, mut child| {
-            let m = child.measure(constraints, ctx);
-            if active_m.is_none() {
-                active_m = Some(m);
-            }
-        });
-        active_m.unwrap_or_default()
-    }
 }
 
 impl<V: View> WidgetInput for FocusRegionWidget<V> {
@@ -156,9 +138,9 @@ impl<V: View> WidgetRender for FocusRegionWidget<V> {}
 
 #[cfg(test)]
 mod tests {
-    use matcha_better_tree::metrics::Bounds;
-    use matcha_better_tree::metrics::Position;
-    use matcha_better_tree::widget::{Children, HitPolicy, LayoutEffect};
+    use matcha_better_tree::context::Context;
+    use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
+    use matcha_better_tree::widget::{Children, HitPolicy, LayoutEffect, MeasureChildren};
     use nalgebra::Matrix4;
     use std::sync::{Arc, Mutex};
 

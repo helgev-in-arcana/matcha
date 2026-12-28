@@ -437,7 +437,7 @@ impl Widget for SwitchWidget {
     fn measure(
         &self,
         constraints: Constraints,
-        mut children: MeasureChildren<'_, ()>,
+        children: MeasureChildren<'_, ()>,
         ctx: &mut Context<'_>,
     ) -> Measured {
         let track_w = self.track_width();
@@ -457,17 +457,10 @@ impl Widget for SwitchWidget {
             constraints.z,
         );
 
-        let mut text_m = None;
-        children.for_each(|_, mut child| {
-            let m = child.measure(child_constraints, ctx);
-            if text_m.is_none() {
-                text_m = Some(m);
-            }
-        });
-
-        let Some(tm) = text_m else {
+        if children.is_empty() {
             return Measured::exact(Bounds::xy(track_w, track_h));
-        };
+        }
+        let tm = children.measure_passthrough(child_constraints, ctx);
 
         let max_x = if tm.max.x.is_finite() {
             prefix + tm.max.x

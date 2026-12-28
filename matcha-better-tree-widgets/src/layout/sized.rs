@@ -255,7 +255,7 @@ impl<V: View> Widget for SizedBoxWidget<V> {
     fn measure(
         &self,
         constraints: Constraints,
-        mut children: MeasureChildren<'_, ()>,
+        children: MeasureChildren<'_, ()>,
         ctx: &mut Context<'_>,
     ) -> Measured {
         let child_constraints = Constraints::new(
@@ -263,14 +263,7 @@ impl<V: View> Widget for SizedBoxWidget<V> {
             self.y_spec.child_constraint(constraints.y),
             constraints.z,
         );
-        let mut active_m = None;
-        children.for_each(|_, mut child| {
-            let m = child.measure(child_constraints, ctx);
-            if active_m.is_none() {
-                active_m = Some(m);
-            }
-        });
-        let child_m = active_m.unwrap_or_default();
+        let child_m = children.measure_passthrough(child_constraints, ctx);
 
         let x = self.x_spec.resolve(
             constraints.x,

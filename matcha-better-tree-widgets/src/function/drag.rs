@@ -17,11 +17,10 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 
 use matcha_better_tree::context::Context;
-use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
+use matcha_better_tree::metrics::Bounds;
 use matcha_better_tree::widget::{
-    CursorIcon, DeviceEvent, Dirty, Draw, HitPolicy, InputEffect, InputPolicy, MeasureChildren,
-    MouseRay, PointerCapture, Propagation, TreeContext, View, Widget, WidgetEvent, WidgetInput,
-    WidgetRender,
+    CursorIcon, DeviceEvent, Dirty, Draw, HitPolicy, InputEffect, InputPolicy, MouseRay,
+    PointerCapture, Propagation, TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, MouseInput, MouseLogicalButton,
@@ -694,22 +693,6 @@ impl<V: View, M: Visual, R: Visual> DragAreaWidget<V, M, R> {
 
 impl<V: View, M: Visual, R: Visual> Widget for DragAreaWidget<V, M, R> {
     type V = DragArea<V, M, R>;
-
-    fn measure(
-        &self,
-        constraints: Constraints,
-        mut children: MeasureChildren<'_, ()>,
-        ctx: &mut Context<'_>,
-    ) -> Measured {
-        let mut active_m = None;
-        children.for_each(|_, mut child| {
-            let m = child.measure(constraints, ctx);
-            if active_m.is_none() {
-                active_m = Some(m);
-            }
-        });
-        active_m.unwrap_or_default()
-    }
 }
 
 impl<V: View, M: Visual, R: Visual> WidgetInput for DragAreaWidget<V, M, R> {
@@ -798,8 +781,8 @@ impl<V: View, M: Visual, R: Visual> WidgetRender for DragAreaWidget<V, M, R> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use matcha_better_tree::metrics::Position;
-    use matcha_better_tree::widget::{Children, LayoutEffect};
+    use matcha_better_tree::metrics::{Constraints, Measured, Position};
+    use matcha_better_tree::widget::{Children, LayoutEffect, MeasureChildren};
     use nalgebra::Matrix4;
     use std::sync::{Arc, Mutex};
 

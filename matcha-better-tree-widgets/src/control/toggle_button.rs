@@ -486,19 +486,12 @@ impl<V: View> Widget for ToggleButtonWidget<V> {
     fn measure(
         &self,
         constraints: Constraints,
-        mut children: MeasureChildren<'_, ()>,
+        children: MeasureChildren<'_, ()>,
         ctx: &mut Context<'_>,
     ) -> Measured {
         let padding = self.appearance.layout_style().padding;
         let inner = padding.deflate_constraints(constraints);
-        let mut child_m = None;
-        children.for_each(|_, mut child| {
-            let m = child.measure(inner, ctx);
-            if child_m.is_none() {
-                child_m = Some(m);
-            }
-        });
-        padding.inflate_measured(child_m.unwrap_or_default())
+        padding.inflate_measured(children.measure_passthrough(inner, ctx))
     }
 
     fn layout(

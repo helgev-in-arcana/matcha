@@ -574,7 +574,7 @@ impl<V: View> Widget for ScrollViewWidget<V> {
     fn measure(
         &self,
         constraints: Constraints,
-        mut children: MeasureChildren<'_, ()>,
+        children: MeasureChildren<'_, ()>,
         ctx: &mut Context<'_>,
     ) -> Measured {
         let child_constraints = Constraints::new(
@@ -591,17 +591,10 @@ impl<V: View> Widget for ScrollViewWidget<V> {
             constraints.z,
         );
 
-        let mut active_m = None;
-        children.for_each(|_, mut child| {
-            let m = child.measure(child_constraints, ctx);
-            if active_m.is_none() {
-                active_m = Some(m);
-            }
-        });
-
-        let Some(child_m) = active_m else {
+        if children.is_empty() {
             return Measured::default();
-        };
+        }
+        let child_m = children.measure_passthrough(child_constraints, ctx);
 
         let (min_x, pref_x, max_x) = if self.axis.allows_x() {
             (
@@ -655,13 +648,11 @@ impl<V: View> Widget for ScrollViewWidget<V> {
         );
 
         let mut content_size = [0.0_f32; 2];
-        let mut first_seen = false;
         children.for_each(|_, mut child| {
             let m = child.measure(child_constraints, ctx);
-            if !first_seen {
-                first_seen = true;
-                content_size = self.resolve_child_xy(m, viewport_size);
-            }
+            let [w, h] = self.resolve_child_xy(m, viewport_size);
+            content_size[0] = content_size[0].max(w);
+            content_size[1] = content_size[1].max(h);
         });
 
         let offset = self.sync_layout_metrics(content_size, viewport_size);

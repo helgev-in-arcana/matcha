@@ -1105,7 +1105,7 @@ impl Widget for NumberInputWidget {
     fn measure(
         &self,
         constraints: Constraints,
-        mut children: MeasureChildren<'_, ()>,
+        children: MeasureChildren<'_, ()>,
         ctx: &mut Context<'_>,
     ) -> Measured {
         let style = self.appearance.layout_style();
@@ -1131,15 +1131,7 @@ impl Widget for NumberInputWidget {
             constraints.z,
         );
 
-        let mut child_m = Measured::default();
-        let mut seen = false;
-        children.for_each(|_, mut child| {
-            let m = child.measure(child_constraints, ctx);
-            if !seen {
-                seen = true;
-                child_m = m;
-            }
-        });
+        let child_m = children.measure_passthrough(child_constraints, ctx);
 
         let height = (sanitize_non_negative(child_m.preferred.y) + pad_v).max(MIN_CONTROL_HEIGHT);
         let min_w = extra_w + MIN_TEXT_AREA_WIDTH;

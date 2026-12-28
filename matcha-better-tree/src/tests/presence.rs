@@ -31,6 +31,8 @@ struct Trace {
     drops: usize,
     polls: Vec<WidgetState>,
     layouts: Vec<Vec<u16>>,
+    measure_states: Vec<WidgetState>,
+    layout_states: Vec<WidgetState>,
     measures: usize,
     renders: usize,
     inputs: usize,
@@ -38,6 +40,7 @@ struct Trace {
 
 struct Item {
     key: u64,
+    size: Measured,
     enter_at: Option<Instant>,
     retain: bool,
     wake: NextPoll,
@@ -49,6 +52,7 @@ impl Item {
     fn new(key: u64) -> Self {
         Self {
             key,
+            size: Measured::exact(bounds()),
             enter_at: None,
             retain: false,
             wake: NextPoll::Wait,
@@ -60,6 +64,7 @@ impl Item {
 
 struct ItemWidget {
     trace: Arc<Mutex<Trace>>,
+    size: Measured,
     enter_at: Option<Instant>,
     exit_at: Option<Instant>,
     retain: bool,
@@ -88,6 +93,7 @@ impl View for Item {
             self.trace.lock().unwrap().builds += 1;
             Box::new(ItemWidget {
                 trace: self.trace.clone(),
+                size: self.size,
                 enter_at: self.enter_at,
                 exit_at: None,
                 retain: self.retain,
@@ -136,9 +142,16 @@ impl Widget for ItemWidget {
         state.effect(Dirty::empty(), self.wake)
     }
 
-    fn measure(&self, _: Constraints, _: MeasureChildren<'_, Slot>, _: &mut Context) -> Measured {
-        self.trace.lock().unwrap().measures += 1;
-        Measured::exact(bounds())
+    fn measure(
+        &self,
+        _: Constraints,
+        mut children: MeasureChildren<'_, Slot>,
+        _: &mut Context,
+    ) -> Measured {
+        let mut trace = self.trace.lock().unwrap();
+        trace.measures += 1;
+        children.for_each(|_, child| trace.measure_states.push(child.state()));
+        self.size
     }
 
     fn layout(
@@ -152,6 +165,7 @@ impl Widget for ItemWidget {
         let mut slots = Vec::new();
         children.for_each(|slot, mut child| {
             slots.push(slot.0);
+            self.trace.lock().unwrap().layout_states.push(child.state());
             child.measure(Constraints::default(), ctx);
             child.layout(position(translation(f32::from(slot.0), 0., 0.)), ctx);
         });
@@ -180,6 +194,112 @@ impl WidgetRender for ItemWidget {
         self.trace.lock().unwrap().renders += 1;
         Draw::default()
     }
+}
+
+#[test]
+fn parent_observes_exit_and_revival_even_when_child_id_order_and_slot_do_not_change() {
+    let env = FrameEnv::default();
+    let mut ui = StandaloneUi::new();
+    let mut root = Item::new(0);
+    let mut child = Item::new(1);
+    child.retain = true;
+    root.children.push((10, child));
+
+    let mut frame = |view: &Item| {
+        ui.update(view, env);
+        let _ = ui.poll(env);
+        let id = ui.tree.root().unwrap();
+        measure_test(&mut ui, id, Constraints::default(), env);
+        ui.layout(bounds(), env);
+    };
+    frame(&root);
+    let link = root.children.pop().unwrap();
+    frame(&root);
+    frame(&root); // Repeating the same omission should hit both caches.
+    root.children.push(link);
+    frame(&root);
+    let trace = root.trace.lock().unwrap();
+    assert_eq!(trace.measure_states, [ACTIVE, EXITING, ACTIVE]);
+    assert_eq!(trace.layout_states, [ACTIVE, EXITING, ACTIVE]);
+}
+
+#[test]
+fn default_wrapper_overlays_all_participating_children_during_replacement_and_revival() {
+    use crate::provide::Provide;
+
+    let env = FrameEnv::default();
+    let mut ui = StandaloneUi::new();
+    let mut a = Item::new(1);
+    a.retain = true;
+    a.size = Measured::new(
+        Bounds::new(10., 2., 1.),
+        Bounds::new(20., 4., 3.),
+        Bounds::new(30., 6., 9.),
+    );
+    let mut b = Item::new(2);
+    b.retain = true;
+    b.size = Measured::new(
+        Bounds::new(1., 8., 2.),
+        Bounds::new(12., 16., 2.),
+        Bounds::new(40., 24., 5.),
+    );
+    let combined = Measured::new(
+        Bounds::new(10., 8., 2.),
+        Bounds::new(20., 16., 3.),
+        Bounds::new(40., 24., 9.),
+    );
+    let mut c = Item::new(3);
+    c.size = Measured::exact(Bounds::new(2., 30., 1.));
+    let all = Measured::new(
+        Bounds::new(10., 30., 2.),
+        Bounds::new(20., 30., 3.),
+        Bounds::new(40., 30., 9.),
+    );
+    let size_a = a.size;
+    let size_b = b.size;
+    let a = Provide::new((), a);
+    let b = Provide::new((), b);
+    let c = Provide::new((), c);
+    let mut frame = |view: &Provide<(), Item>, env: FrameEnv, expected: Measured, count| {
+        ui.update(view, env);
+        let _ = ui.poll(env);
+        let id = ui.tree.root().unwrap();
+        assert_eq!(
+            measure_full_test(&mut ui, id, Constraints::unbounded(), env),
+            expected
+        );
+        ui.layout(bounds(), env);
+        let branch = ui.tree.node_ref(id).unwrap().body().branch();
+        assert_eq!(branch.child_count(), count);
+        for child in branch.child_ids() {
+            let placed = ui.tree.node_ref(child).unwrap().placement().unwrap();
+            assert_eq!(placed.bounds(), bounds());
+            assert_eq!(placed.affine(), Matrix4::identity());
+        }
+    };
+    frame(&a, env, size_a, 1);
+    frame(&b, env, combined, 2); // B, A exiting
+    frame(&c, env, all, 3); // C, B exiting, A exiting
+    frame(&a, env, combined, 2); // B exiting, A revived
+    let due = env.with_frame_time(env.frame_time + DELAY);
+    frame(&a, due, size_a, 1);
+    frame(&b, due, combined, 2);
+    let later = env.with_frame_time(due.frame_time + DELAY);
+    frame(&b, later, size_b, 1);
+    frame(&a, later, combined, 2); // A, B exiting
+
+    let mut pending = Item::new(4);
+    pending.enter_at = Some(later.frame_time + DELAY * 3);
+    let pending = Provide::new((), pending);
+    ui.update(&pending, later);
+    let after_exit = later.with_frame_time(later.frame_time + DELAY);
+    let _ = ui.poll(later);
+    let _ = ui.poll(after_exit);
+    let id = ui.tree.root().unwrap();
+    assert_eq!(
+        measure_full_test(&mut ui, id, Constraints::unbounded(), after_exit),
+        Measured::default()
+    );
 }
 
 #[test]

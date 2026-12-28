@@ -15,11 +15,11 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 
 use matcha_better_tree::context::Context;
-use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
+use matcha_better_tree::metrics::Bounds;
 use matcha_better_tree::widget::{
     DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy, InputEffect, InputPolicy,
-    MeasureChildren, MouseRay, PointerCapture, Presence, Propagation, TreeContext, View, Widget,
-    WidgetEvent, WidgetInput, WidgetRender,
+    MouseRay, PointerCapture, Presence, Propagation, TreeContext, View, Widget, WidgetEvent,
+    WidgetInput, WidgetRender,
 };
 use matcha_window::event::device_event::{DeviceEventData, ElementState, KeyInput, Modifiers};
 
@@ -351,22 +351,6 @@ impl<V: View, R: Visual> KeyAreaWidget<V, R> {
 
 impl<V: View, R: Visual> Widget for KeyAreaWidget<V, R> {
     type V = KeyArea<V, R>;
-
-    fn measure(
-        &self,
-        constraints: Constraints,
-        mut children: MeasureChildren<'_, ()>,
-        ctx: &mut Context<'_>,
-    ) -> Measured {
-        let mut active_m = None;
-        children.for_each(|_, mut child| {
-            let m = child.measure(constraints, ctx);
-            if active_m.is_none() {
-                active_m = Some(m);
-            }
-        });
-        active_m.unwrap_or_default()
-    }
 }
 
 impl<V: View, R: Visual> WidgetInput for KeyAreaWidget<V, R> {
@@ -479,8 +463,8 @@ mod tests {
     use super::*;
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
-    use matcha_better_tree::metrics::Position;
-    use matcha_better_tree::widget::{Children, LayoutEffect};
+    use matcha_better_tree::metrics::{Constraints, Measured, Position};
+    use matcha_better_tree::widget::{Children, LayoutEffect, MeasureChildren};
     use matcha_better_tree::widget::{FocusReason, Presence};
     use matcha_window::event::device_event::{
         Code, DeviceEventState, Key, KeyboardState, Location, NamedKey,

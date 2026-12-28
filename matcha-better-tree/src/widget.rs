@@ -50,7 +50,9 @@ pub trait View: Any + utils::MaybeSendSync {
     ) -> (Box<Self::W>, Dirty);
 }
 
-/// Mounted state. By default, measurement and layout pass through to children.
+/// Mounted state. By default a single child receives the parent's constraints
+/// and bounds unchanged. Multiple children overlap at the origin, including
+/// during exit, and report their combined [`Measured::overlay`] size.
 /// Implement [WidgetInput] and [WidgetRender] with empty blocks when the widget
 /// needs no input, notifications or local drawing.
 ///

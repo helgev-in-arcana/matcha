@@ -133,22 +133,6 @@ pub struct SurfaceWidget<V: View, M: Visual> {
 
 impl<V: View, M: Visual> Widget for SurfaceWidget<V, M> {
     type V = Surface<V, M>;
-
-    fn measure(
-        &self,
-        constraints: Constraints,
-        mut children: MeasureChildren<'_, ()>,
-        ctx: &mut Context<'_>,
-    ) -> Measured {
-        let mut active_m = None;
-        children.for_each(|_, mut child| {
-            let m = child.measure(constraints, ctx);
-            if active_m.is_none() {
-                active_m = Some(m);
-            }
-        });
-        active_m.unwrap_or_default()
-    }
 }
 
 impl<V: View, M: Visual> WidgetInput for SurfaceWidget<V, M> {
@@ -291,22 +275,6 @@ pub struct ClipWidget<V: View, M: Visual> {
 
 impl<V: View, M: Visual> Widget for ClipWidget<V, M> {
     type V = Clip<V, M>;
-
-    fn measure(
-        &self,
-        constraints: Constraints,
-        mut children: MeasureChildren<'_, ()>,
-        ctx: &mut Context<'_>,
-    ) -> Measured {
-        let mut active_m = None;
-        children.for_each(|_, mut child| {
-            let m = child.measure(constraints, ctx);
-            if active_m.is_none() {
-                active_m = Some(m);
-            }
-        });
-        active_m.unwrap_or_default()
-    }
 }
 
 impl<V: View, M: Visual> WidgetInput for ClipWidget<V, M> {
