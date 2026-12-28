@@ -8,47 +8,16 @@ mod routing;
 use matcha_window::event::device_event::{DeviceEvent, DeviceEventData};
 use matcha_window::window::CursorIcon;
 
+use super::WindowEnv;
 use focus::FocusState;
 use pointer::{MouseAction, PointerState};
 
 use crate::arena::Id as NodeId;
 use crate::context::{Context, PendingFocusRequest};
-use crate::env::FrameEnv;
-use crate::provide::InheritedScope;
 use crate::services::{PlatformState, SharedServices};
 use crate::tree::Tree;
 use crate::widget::input::InputEffect;
 use crate::widget::lifecycle::Dirty;
-
-/// The coordinate system and inherited values at the input root. Device events
-/// use the presented geometry, but callbacks always see the event time.
-#[derive(Clone)]
-pub(crate) struct InputEnv {
-    pub scale: f64,
-    pub frame: FrameEnv,
-    pub inherited: InheritedScope,
-}
-
-impl InputEnv {
-    fn context<'a>(
-        &self,
-        platform: &'a PlatformState,
-        services: &'a mut SharedServices,
-    ) -> Context<'a> {
-        Context::new(self.frame, Some(platform), services).with_inherited(self.inherited.clone())
-    }
-}
-
-impl From<FrameEnv> for InputEnv {
-    fn from(frame: FrameEnv) -> Self {
-        Self {
-            // Standalone hosts supply logical coordinates.
-            scale: 1.0,
-            frame,
-            inherited: InheritedScope::empty(),
-        }
-    }
-}
 
 /// Retained pointer and focus state scoped per window (or per [standalone UI](crate::StandaloneUi)).
 #[derive(Default)]
@@ -92,7 +61,7 @@ impl InputState {
 pub(crate) struct InputPass<'a> {
     pub tree: &'a mut Tree,
     pub root: Option<NodeId>,
-    pub env: InputEnv,
+    pub env: WindowEnv,
     pub platform: &'a mut PlatformState,
     pub services: &'a mut SharedServices,
     pub state: &'a mut InputState,

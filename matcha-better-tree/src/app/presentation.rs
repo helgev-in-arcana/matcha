@@ -72,14 +72,13 @@ impl Presentation {
         window: &Window,
         frame: Frame,
         scene: &Scene,
-        scale: f64,
+        logical_size: [f32; 2],
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         let Frame::Surface(frame) = frame else {
             return Ok(());
         };
         let view = window.surface().create_render_view(&frame.texture);
         let region = TextureRegion::whole(&view, window.render_format())?;
-        let logical_size = crate::dpi::logical_size_from_physical(region.size(), scale);
         self.renderer.render(
             scene,
             PlainTarget {

@@ -3,10 +3,9 @@
 use nalgebra::Matrix4;
 use render_interface::{Object, Phase, PixelMask, PixelMaskIndex, Scene};
 
-use super::{LayerRoot, portal_roots};
+use super::{LayerRoot, WindowEnv, portal_roots};
 use crate::arena::Id as NodeId;
 use crate::context::Context;
-use crate::env::FrameEnv;
 use crate::layer::DetachedLayer;
 use crate::metrics::Position;
 use crate::provide::InheritedScope;
@@ -36,20 +35,19 @@ struct RenderPortals {
 pub(crate) fn render_subtree(
     tree: &mut Tree,
     root: NodeId,
-    env: FrameEnv,
-    root_inherited: InheritedScope,
+    env: &WindowEnv,
     platform: &PlatformState,
     services: &mut SharedServices,
 ) -> Result<Scene, RenderError> {
     let mut portals = RenderPortals::default();
-    validate_layout_and_collect_portals(tree, root, None, &root_inherited, &mut portals)?;
+    validate_layout_and_collect_portals(tree, root, None, &env.inherited, &mut portals)?;
 
     let mut scene = Scene::default();
     scene.phases.push(Phase::default());
     let default = LayerRoot {
         node: root,
         anchor: None,
-        inherited: root_inherited,
+        inherited: env.inherited.clone(),
     };
     // All layer roots start at window identity, without an enclosing mask.
     let roots = portals
@@ -58,7 +56,7 @@ pub(crate) fn render_subtree(
         .chain([default])
         .chain(portals.overlay);
     for entry in roots {
-        let mut ctx = Context::new(env, Some(platform), services)
+        let mut ctx = Context::new(env.frame, Some(platform), services)
             .with_inherited(entry.inherited)
             .with_anchor(entry.anchor);
         render_node(

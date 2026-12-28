@@ -32,6 +32,8 @@ use window_ui::WindowedUi;
 const RETRY_DELAY: Duration = Duration::from_millis(100);
 
 /// Retained UI, window schedules and presentation resources for one event loop.
+/// After frame acquisition, the window's viewport, scale, time and inherited
+/// values stay fixed through presentation. Changes apply to the next frame.
 /// Device input uses the last successfully presented viewport, scale and inherited
 /// values at each window boundary, with the current event time. Once a new frame
 /// starts mutating the tree, input waits for successful presentation.
@@ -182,10 +184,12 @@ impl<V: View> App<V> {
             schedule.record(id, retry);
             return;
         };
-        self.ui.begin_frame(id);
+        let Some(env) = self.ui.begin_frame(id, now) else {
+            return;
+        };
         let summary = self
             .runtime
-            .with_context(|| self.ui.poll_window(id, now))
+            .with_context(|| self.ui.poll_frame(id, &env))
             .unwrap_or_default();
         schedule.record(id, summary.next_poll);
         schedule.retain_live(|id| self.ui.window(id).is_some());
@@ -194,9 +198,9 @@ impl<V: View> App<V> {
         {
             request.windows();
         }
-        self.ui.layout_window(id, now);
-        let rendered = match self.ui.render_window(id, now) {
-            Ok(Some(rendered)) => rendered,
+        self.ui.layout_frame(id, &env);
+        let scene = match self.ui.render_frame(id, &env) {
+            Ok(Some(scene)) => scene,
             Ok(None) => return,
             Err(err) => {
                 log::error!("Building scene: {err}");
@@ -207,15 +211,15 @@ impl<V: View> App<V> {
         let Some(window) = self.ui.window(id) else {
             return;
         };
-        if let Err(err) =
-            self.presentation
-                .present(window, frame, &rendered.scene, rendered.env.scale)
+        if let Err(err) = self
+            .presentation
+            .present(window, frame, &scene, env.frame.viewport_size)
         {
             log::error!("Presenting frame: {err}");
             schedule.record(id, retry);
             return;
         }
-        self.ui.end_frame(id, rendered.env);
+        self.ui.end_frame(id, env);
         // Hover changes may request another frame, never loop back into this one.
         let sync = self.ui.sync_input_state_window(id, now);
         self.ui.finish_window_update(id, sync);

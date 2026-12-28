@@ -9,7 +9,8 @@ use crate::arena::Id as NodeId;
 use crate::context::Context;
 use crate::dpi::{logical_size_from_physical, window_scale_factor};
 use crate::env::{EnvMask, FrameEnv};
-use crate::pass::input::{InputEnv, InputPass, InputState};
+use crate::pass::WindowEnv;
+use crate::pass::input::{InputPass, InputState};
 use crate::provide::InheritedScope;
 use crate::services::{PlatformState, SharedServices};
 use crate::tree::Tree;
@@ -24,7 +25,7 @@ pub struct WindowEntry {
     // Logical viewport that the tree last applied to this window's caches.
     applied_viewport: [f32; 2],
     pending_changes: EnvMask,
-    presented: Option<InputEnv>,
+    presented: Option<WindowEnv>,
     occluded: bool,
 }
 
@@ -52,31 +53,30 @@ impl WindowEntry {
         self.pending_changes |= changed;
     }
 
-    fn logical_viewport(&self) -> [f32; 2] {
-        logical_size_from_physical(self.window.inner_size(), window_scale_factor(&self.window))
+    fn logical_viewport(&self, scale: f64) -> [f32; 2] {
+        logical_size_from_physical(self.window.inner_size(), scale)
     }
 
     pub fn check_viewport_changed(&self) -> bool {
-        self.applied_viewport != self.logical_viewport()
+        self.applied_viewport != self.logical_viewport(window_scale_factor(&self.window))
     }
 
     pub fn frame_env(&self, frame_time: Instant) -> FrameEnv {
         FrameEnv {
-            viewport_size: self.logical_viewport(),
+            viewport_size: self.logical_viewport(window_scale_factor(&self.window)),
             frame_time,
         }
     }
 
     /// Consume notifications and compare the actual inputs of the upcoming pass. A queued
     /// resize or scale notification may describe an older state than the live window.
-    pub fn begin_pass(&mut self, frame_time: Instant) -> (FrameEnv, EnvMask) {
-        let env = self.frame_env(frame_time);
+    pub fn take_env_changes(&mut self, env: FrameEnv) -> EnvMask {
         let mut changes = std::mem::take(&mut self.pending_changes);
         if self.applied_viewport != env.viewport_size {
             changes |= EnvMask::VIEWPORT_SIZE;
             self.applied_viewport = env.viewport_size;
         }
-        (env, changes)
+        changes
     }
 
     pub fn widget_context<'a>(
@@ -112,18 +112,22 @@ impl WindowEntry {
         self.presented.is_some()
     }
 
-    pub fn begin_frame(&mut self) {
+    pub fn clear_frame(&mut self) {
         self.presented = None;
     }
 
-    pub fn end_frame(&mut self, env: InputEnv) {
+    pub fn end_frame(&mut self, env: WindowEnv) {
         self.presented = Some(env);
     }
 
-    pub fn snapshot(&self, tree: &Tree, frame: FrameEnv) -> InputEnv {
-        InputEnv {
-            scale: window_scale_factor(&self.window),
-            frame,
+    pub fn snapshot(&self, tree: &Tree, frame_time: Instant) -> WindowEnv {
+        let scale = window_scale_factor(&self.window);
+        WindowEnv {
+            scale,
+            frame: FrameEnv {
+                viewport_size: self.logical_viewport(scale),
+                frame_time,
+            },
             inherited: InheritedScope::resolve_ancestors(tree, self.node),
         }
     }
@@ -138,7 +142,7 @@ impl WindowEntry {
         let mut env = self
             .presented
             .clone()
-            .unwrap_or_else(|| self.snapshot(tree, self.frame_env(now)));
+            .unwrap_or_else(|| self.snapshot(tree, now));
         env.frame.frame_time = now;
         InputPass {
             root: tree
@@ -226,7 +230,7 @@ impl WindowManager {
     pub fn destroy_surfaces(&mut self) {
         for entry in self.entries.values_mut() {
             entry.window.destroy_surface();
-            entry.begin_frame();
+            entry.clear_frame();
         }
     }
 

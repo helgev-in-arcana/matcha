@@ -124,7 +124,7 @@ impl StandaloneUi {
         poll::poll_subtree(
             &mut self.tree,
             root,
-            env,
+            &env.into(),
             EnvMask::empty(),
             true,
             &mut self.services,
@@ -137,7 +137,7 @@ impl StandaloneUi {
             return;
         };
         let (platform, shared) = self.services.parts();
-        layout::layout_subtree(&mut self.tree, root, bounds, env, platform, shared);
+        layout::layout_subtree(&mut self.tree, root, bounds, &env.into(), platform, shared);
     }
 
     /// Build an owned scene from current layout without scheduling GPU work.
@@ -151,14 +151,7 @@ impl StandaloneUi {
             return Ok(Scene::default());
         };
         let (platform, shared) = self.services.parts();
-        render::render_subtree(
-            &mut self.tree,
-            root,
-            env,
-            crate::provide::InheritedScope::empty(),
-            platform,
-            shared,
-        )
+        render::render_subtree(&mut self.tree, root, &env.into(), platform, shared)
     }
 
     fn input_pass(&mut self, env: FrameEnv) -> input::InputPass<'_> {

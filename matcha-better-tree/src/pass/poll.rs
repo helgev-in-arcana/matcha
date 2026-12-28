@@ -1,8 +1,8 @@
 //! Mutable widget work before measurement, layout, and rendering.
 
+use super::WindowEnv;
 use crate::arena::Id as NodeId;
-use crate::env::{EnvMask, FrameEnv};
-use crate::provide::InheritedScope;
+use crate::env::EnvMask;
 use crate::tree::Tree;
 use crate::tree::caches::InvalidatedCaches;
 use crate::tree::mount::ChildChanges;
@@ -22,13 +22,12 @@ pub struct PollSummary {
 pub(crate) fn poll_subtree(
     tree: &mut Tree,
     root: NodeId,
-    env: FrameEnv,
+    env: &WindowEnv,
     changed: EnvMask,
     can_exit: bool,
     host: &mut dyn ReconcileHost,
 ) -> PollSummary {
-    let inherited = InheritedScope::resolve_ancestors(tree, root);
-    let mut ctx = ReconcileCtx::with_inherited(host, env, can_exit, inherited);
+    let mut ctx = ReconcileCtx::with_inherited(host, env.frame, can_exit, env.inherited.clone());
     let polled = poll_node(tree, root, &mut ctx, changed, false)
         .expect("poll roots cannot be retiring children");
     if polled.changes.parent_layout {

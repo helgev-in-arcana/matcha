@@ -2,10 +2,10 @@
 
 use nalgebra::Matrix4;
 
-use super::{LayerRoot, portal_roots};
+use super::{LayerRoot, WindowEnv, portal_roots};
 use crate::arena::Id as NodeId;
 use crate::context::Context;
-use crate::env::{EnvMask, FrameEnv, ReadRecorder};
+use crate::env::{EnvMask, ReadRecorder};
 use crate::metrics::{Bounds, Constraints, Measured, Position};
 use crate::provide::{InheritedScope, ProvidedValue};
 use crate::services::{PlatformState, SharedServices};
@@ -103,12 +103,11 @@ pub(crate) fn layout_subtree(
     tree: &mut Tree,
     root: NodeId,
     bounds: Bounds,
-    env: FrameEnv,
+    env: &WindowEnv,
     platform: &PlatformState,
     services: &mut SharedServices,
 ) {
-    let root_inherited = InheritedScope::resolve_ancestors(tree, root);
-    let mut ctx = Context::new(env, Some(platform), services).with_inherited(root_inherited);
+    let mut ctx = env.context(platform, services);
     let root_position = Position {
         bounds,
         affine: Matrix4::identity(),

@@ -61,6 +61,43 @@ fn measure_content(ui: &mut WindowedUi, window: NodeId, now: Instant) -> Bounds 
 }
 
 #[test]
+fn resizing_during_a_frame_affects_only_the_next_frame() {
+    let events = HeadlessEventLoop::new();
+    let log = Arc::new(Mutex::new(Observations::default()));
+    let view = Window::new(ProbeView(log.clone()))
+        .with_config(config("viewport", Some(Apply::Init([100, 80].into()))));
+    let mut ui = WindowedUi::new();
+    let now = Instant::now();
+    ui.declare(&view, now);
+    let (ready, err) = ui.flush_windows(now, &mut headless_factory(&events));
+    assert!(err.is_none());
+    let id = ready.into_iter().next().unwrap();
+
+    let env = ui.begin_frame(id, now).unwrap();
+    ui.window(id).unwrap().request_inner_size(150, 120);
+    let _ = ui.poll_frame(id, &env).unwrap();
+    ui.window(id).unwrap().request_inner_size(200, 160);
+    assert!(ui.layout_frame(id, &env));
+    ui.window(id).unwrap().request_inner_size(250, 200);
+    ui.render_frame(id, &env).unwrap().unwrap();
+    ui.end_frame(id, env);
+    let _ = ui.input_window(id, &mouse_event(2.0, 2.0), now);
+    assert_eq!(
+        log.lock().unwrap().scopes,
+        ["build", "layout", "render", "input"].map(|stage| (stage, [100.0, 80.0]))
+    );
+
+    present(&mut ui, id, now);
+    let _ = ui.input_window(id, &mouse_event(3.0, 3.0), now);
+    let log = log.lock().unwrap();
+    assert_eq!(log.layout_bounds, [Bounds::xy(100.0, 80.0), Bounds::xy(250.0, 200.0)]);
+    assert_eq!(
+        &log.scopes[4..],
+        ["layout", "render", "input"].map(|stage| (stage, [250.0, 200.0]))
+    );
+}
+
+#[test]
 fn window_content_is_reconciled_in_the_same_arena() {
     let event_loop = HeadlessEventLoop::new();
     let mut ui = WindowedUi::new();
@@ -536,11 +573,11 @@ fn parent_passes_do_not_visit_window_content_even_with_existing_placement() {
 }
 
 pub(super) fn present(ui: &mut WindowedUi, id: WindowId, now: Instant) {
-    ui.begin_frame(id);
-    let _ = ui.poll_window(id, now);
-    ui.layout_window(id, now);
-    let frame = ui.render_window(id, now).unwrap().unwrap();
-    ui.end_frame(id, frame.env);
+    let env = ui.begin_frame(id, now).unwrap();
+    let _ = ui.poll_frame(id, &env).unwrap();
+    assert!(ui.layout_frame(id, &env));
+    ui.render_frame(id, &env).unwrap().unwrap();
+    ui.end_frame(id, env);
 }
 
 #[test]

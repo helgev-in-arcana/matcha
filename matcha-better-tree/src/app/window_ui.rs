@@ -15,22 +15,16 @@ use super::window_manager::{WindowEntry, WindowManager};
 use crate::arena::Id as NodeId;
 use crate::context::Context;
 use crate::env::{EnvMask, FrameEnv};
-use crate::pass::input::InputEnv;
+use crate::pass::WindowEnv;
 use crate::pass::layout::layout_subtree;
 use crate::pass::poll::{PollSummary, poll_subtree};
 use crate::pass::render::{RenderError, render_subtree};
-use crate::provide::InheritedScope;
 use crate::services::SharedServices;
 use crate::shared::{Shared, Weak};
 use crate::tree::Tree;
 use crate::tree::reconcile::host::{ReconcileCtx, ReconcileHost};
 use crate::widget::{AnyView, AppLifecycle, Dirty, InputEffect, NextPoll};
 use crate::window::config::{WindowConfig, WindowSpec};
-
-pub struct WindowFrame {
-    pub scene: Scene,
-    pub env: InputEnv,
-}
 
 #[derive(Default)]
 pub struct WindowedUi {
@@ -186,7 +180,7 @@ impl WindowedUi {
         poll_subtree(
             tree,
             root,
-            FrameEnv::default().with_frame_time(now),
+            &FrameEnv::default().with_frame_time(now).into(),
             EnvMask::empty(),
             false,
             &mut host,
@@ -280,13 +274,11 @@ impl WindowedUi {
 
     // A Window owns the deferred declaration. Run only its own callback here,
     // before picking the content root for the ordinary parent-first walk.
-    fn apply_window(&mut self, id: WindowId, now: Instant) -> Option<NodeId> {
-        let entry = self.windows.entry(id)?;
-        let node = entry.node();
-        let env = entry.frame_env(now);
+    fn apply_window(&mut self, id: WindowId, env: &WindowEnv) -> Option<NodeId> {
+        let node = self.windows.entry(id)?.node();
         let (tree, mut host) = self.parts(Some(id));
-        let inherited = InheritedScope::resolve_ancestors(tree, node);
-        let mut rec = ReconcileCtx::with_inherited(&mut host, env, true, inherited);
+        let mut rec =
+            ReconcileCtx::with_inherited(&mut host, env.frame, true, env.inherited.clone());
         let phase = tree.node_ref(node)?.phase();
         let _ = tree.with_body_mut(node, |tree, body| body.poll(phase, tree, node, &mut rec));
         Some(tree.window_content(node))
@@ -304,7 +296,9 @@ impl WindowedUi {
         while self.has_pending_windows(now) {
             let (ready, error) = self.flush_windows(now, open);
             for id in ready {
-                self.apply_window(id, now);
+                if let Some(entry) = self.windows.entry(id) {
+                    self.apply_window(id, &entry.snapshot(&self.tree, now));
+                }
             }
             if let Some(e) = error {
                 return Err(e);
@@ -332,13 +326,13 @@ impl WindowedUi {
         self.windows.entry(id).is_some_and(WindowEntry::has_frame)
     }
 
-    pub fn begin_frame(&mut self, id: WindowId) {
-        if let Some(entry) = self.windows.entry_mut(id) {
-            entry.begin_frame();
-        }
+    pub fn begin_frame(&mut self, id: WindowId, now: Instant) -> Option<WindowEnv> {
+        let entry = self.windows.entry_mut(id)?;
+        entry.clear_frame();
+        Some(entry.snapshot(&self.tree, now))
     }
 
-    pub fn end_frame(&mut self, id: WindowId, env: InputEnv) {
+    pub fn end_frame(&mut self, id: WindowId, env: WindowEnv) {
         if let Some(entry) = self.windows.entry_mut(id) {
             entry.end_frame(env);
         }
@@ -420,13 +414,13 @@ impl WindowedUi {
 
     /// Poll one window's content before its measurement/layout/rendering passes.
     /// Nested native windows are polled separately.
-    pub fn poll_window(&mut self, id: WindowId, frame_time: Instant) -> Option<PollSummary> {
-        let content = self.apply_window(id, frame_time)?;
-        let (env, changed) = self.windows.entry_mut(id)?.begin_pass(frame_time);
+    pub fn poll_frame(&mut self, id: WindowId, env: &WindowEnv) -> Option<PollSummary> {
+        let content = self.apply_window(id, env)?;
+        let changed = self.windows.entry_mut(id)?.take_env_changes(env.frame);
         let (tree, mut host) = self.parts(Some(id));
         let mut summary = poll_subtree(tree, content, env, changed, true, &mut host);
         if changed.contains(EnvMask::VIEWPORT_SIZE)
-            && self.tree.is_subtree_resized(content, env.bounds())
+            && self.tree.is_subtree_resized(content, env.frame.bounds())
         {
             summary.dirty |= Dirty::LAYOUT;
         }
@@ -434,15 +428,15 @@ impl WindowedUi {
     }
 
     /// Lay out one native window's content in its own viewport, independently of parent placement.
-    pub fn layout_window(&mut self, id: WindowId, frame_time: Instant) -> bool {
-        let Some(entry) = self.windows.entry_mut(id) else {
+    pub fn layout_frame(&mut self, id: WindowId, env: &WindowEnv) -> bool {
+        let Some(entry) = self.windows.entry(id) else {
             return false;
         };
-        let (content, env) = prepare_content(&mut self.tree, entry, frame_time);
+        let content = self.tree.window_content(entry.node());
         layout_subtree(
             &mut self.tree,
             content,
-            env.bounds(),
+            env.frame.bounds(),
             env,
             entry.platform(),
             &mut self.shared,
@@ -451,31 +445,26 @@ impl WindowedUi {
     }
 
     /// Build only this window's Scene. Nested native windows have separate passes.
-    pub fn render_window(
+    pub fn render_frame(
         &mut self,
         id: WindowId,
-        frame_time: Instant,
-    ) -> Result<Option<WindowFrame>, RenderError> {
-        let Some(entry) = self.windows.entry_mut(id) else {
+        env: &WindowEnv,
+    ) -> Result<Option<Scene>, RenderError> {
+        let Some(entry) = self.windows.entry(id) else {
             return Ok(None);
         };
-        let (content, env) = prepare_content(&mut self.tree, entry, frame_time);
-        if self.tree.is_subtree_resized(content, env.bounds()) {
+        let content = self.tree.window_content(entry.node());
+        if self.tree.is_subtree_resized(content, env.frame.bounds()) {
             return Err(RenderError::LayoutRequired);
         }
-        let snapshot = entry.snapshot(&self.tree, env);
-        let scene = render_subtree(
+        render_subtree(
             &mut self.tree,
             content,
             env,
-            snapshot.inherited.clone(),
             entry.platform(),
             &mut self.shared,
-        )?;
-        Ok(Some(WindowFrame {
-            scene,
-            env: snapshot,
-        }))
+        )
+        .map(Some)
     }
 
     /// Dispatch input inside one native window; bubbling ends at its content root.
@@ -556,13 +545,36 @@ impl WindowedUi {
     }
 }
 
-fn prepare_content(
-    tree: &mut Tree,
-    entry: &mut WindowEntry,
-    frame_time: Instant,
-) -> (NodeId, FrameEnv) {
-    let content = tree.window_content(entry.node());
-    let (env, changed) = entry.begin_pass(frame_time);
-    tree.apply_env_changes_subtree(content, changed);
-    (content, env)
+// Low-level tests may drive a single pass without beginning or presenting a frame.
+#[cfg(test)]
+impl WindowedUi {
+    pub fn poll_window(&mut self, id: WindowId, now: Instant) -> Option<PollSummary> {
+        let env = self.windows.entry(id)?.snapshot(&self.tree, now);
+        self.poll_frame(id, &env)
+    }
+
+    fn prepare_content(&mut self, id: WindowId, now: Instant) -> Option<WindowEnv> {
+        let entry = self.windows.entry_mut(id)?;
+        let content = self.tree.window_content(entry.node());
+        let env = entry.snapshot(&self.tree, now);
+        let changed = entry.take_env_changes(env.frame);
+        self.tree.apply_env_changes_subtree(content, changed);
+        Some(env)
+    }
+
+    pub fn layout_window(&mut self, id: WindowId, now: Instant) -> bool {
+        self.prepare_content(id, now)
+            .is_some_and(|env| self.layout_frame(id, &env))
+    }
+
+    pub fn render_window(
+        &mut self,
+        id: WindowId,
+        now: Instant,
+    ) -> Result<Option<Scene>, RenderError> {
+        let Some(env) = self.prepare_content(id, now) else {
+            return Ok(None);
+        };
+        self.render_frame(id, &env)
+    }
 }

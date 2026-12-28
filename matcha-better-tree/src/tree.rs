@@ -13,6 +13,7 @@ use node::UiNode;
 use reconcile::host::ReconcileHost;
 
 use crate::arena::{Arena, Id as NodeId};
+#[cfg(test)]
 use crate::env::EnvMask;
 use crate::metrics::Bounds;
 use crate::provide::InheritedScope;
@@ -176,12 +177,14 @@ impl Tree {
 
     /// Propagate observed environment changes through a window content root without
     /// crossing nested window boundaries.
+    #[cfg(test)]
     pub(crate) fn apply_env_changes_subtree(&mut self, root: NodeId, changed: EnvMask) {
         if !changed.is_empty() && !self.node_ref(root).expect("live content").is_window() {
             self.invalidate_env_from(root, changed);
         }
     }
 
+    #[cfg(test)]
     fn invalidate_env_from(&mut self, id: NodeId, changed: EnvMask) -> InvalidatedCaches {
         let mut affected = InvalidatedCaches::empty();
         let is_detached = self
