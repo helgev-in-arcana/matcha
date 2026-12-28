@@ -366,7 +366,7 @@ fn a_retiring_ancestor_defers_new_window_declarations_until_keyed_revival() {
     let outer = ui.window_ids()[0];
     let _ = ui.poll_window(outer, now);
     let child = rx.try_recv().unwrap();
-    let inner = ui.flush_windows(&mut open).0.into_iter().next().unwrap();
+    let inner = ui.flush_windows(now, &mut open).0.into_iter().next().unwrap();
     let _ = ui.poll_window(inner, now);
 
     ui.try_update(&view(false), now, &mut open).unwrap();
@@ -374,18 +374,18 @@ fn a_retiring_ancestor_defers_new_window_declarations_until_keyed_revival() {
     let _ = ui.poll_window(outer, now);
     rx.try_recv().unwrap();
     assert_eq!(ui.window_ids(), [outer]);
-    assert!(!ui.has_pending_windows());
+    assert!(!ui.has_pending_windows(now));
     // An unrelated dispatch must also skip the deferred declaration.
-    assert!(ui.flush_windows(&mut open).0.is_empty());
+    assert!(ui.flush_windows(now, &mut open).0.is_empty());
     child.try_emit(()).unwrap();
     let _ = ui.poll_window(outer, now);
     rx.try_recv().unwrap();
-    assert!(!ui.has_pending_windows());
+    assert!(!ui.has_pending_windows(now));
 
     ui.try_update(&view(true), now, &mut open).unwrap();
     let _ = ui.poll_window(outer, now);
     assert!(rx.try_recv().is_err(), "retained child should skip view");
-    let ready = ui.flush_windows(&mut open).0;
+    let ready = ui.flush_windows(now, &mut open).0;
     assert_eq!(ready.len(), 1);
     assert!(!ready.contains(&inner));
     assert_eq!(events.created_window_ids().len(), 3);
@@ -395,7 +395,7 @@ fn a_retiring_ancestor_defers_new_window_declarations_until_keyed_revival() {
     let _ = ui.poll_window(outer, now);
     let _ = ui.poll_window(outer, now + Duration::from_secs(1));
     assert!(child.try_emit(()).is_err());
-    assert!(!ui.has_pending_windows());
+    assert!(!ui.has_pending_windows(now));
     assert_eq!(ui.window_ids(), [outer]);
 }
 

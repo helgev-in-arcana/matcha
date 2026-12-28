@@ -8,6 +8,7 @@ use matcha_window::window::{Window as OsWindow, WindowError, WindowId};
 use render_interface::Scene;
 use web_time::Instant;
 
+use super::RETRY_DELAY;
 use super::redraw::RedrawQueue;
 use super::runtime::Runtime;
 use super::window_manager::{WindowEntry, WindowManager};
@@ -23,7 +24,7 @@ use crate::services::SharedServices;
 use crate::shared::{Shared, Weak};
 use crate::tree::Tree;
 use crate::tree::reconcile::host::{ReconcileCtx, ReconcileHost};
-use crate::widget::{AnyView, AppLifecycle, Dirty, InputEffect};
+use crate::widget::{AnyView, AppLifecycle, Dirty, InputEffect, NextPoll};
 use crate::window::config::{WindowConfig, WindowSpec};
 
 pub struct WindowFrame {
@@ -42,15 +43,36 @@ pub struct WindowedUi {
 #[derive(Default)]
 struct WindowChanges {
     // One latest declaration per node. Its tree phase decides when it can open.
-    pending: Vec<(NodeId, WindowSpec)>,
+    pending: Vec<PendingWindow>,
     redraw: HashSet<WindowId>,
+}
+
+struct PendingWindow {
+    node: NodeId,
+    spec: WindowSpec,
+    // An unsuccessful open has no WindowId to schedule a frame on yet.
+    retry_at: Option<Instant>,
+}
+
+impl PendingWindow {
+    fn new(node: NodeId, spec: WindowSpec) -> Self {
+        Self {
+            node,
+            spec,
+            retry_at: None,
+        }
+    }
+
+    fn ready(&self, now: Instant) -> bool {
+        self.retry_at.is_none_or(|deadline| deadline <= now)
+    }
 }
 
 impl WindowChanges {
     /// A newer declaration takes precedence over the last native settings.
     fn reopen(&mut self, node: NodeId, spec: WindowSpec) {
-        if !self.pending.iter().any(|(id, _)| *id == node) {
-            self.pending.push((node, spec));
+        if !self.pending.iter().any(|pending| pending.node == node) {
+            self.pending.push(PendingWindow::new(node, spec));
         }
     }
 }
@@ -80,10 +102,12 @@ impl ReconcileHost for WindowedReconcile<'_> {
 
     fn declare_window(&mut self, node: NodeId, spec: &WindowSpec) {
         // A render callback has no event loop. Open native windows on the next dispatch.
-        if let Some((_, previous)) = self.changes.pending.iter_mut().find(|(id, _)| *id == node) {
-            *previous = spec.clone();
+        let pending = &mut self.changes.pending;
+        if let Some(previous) = pending.iter_mut().find(|p| p.node == node) {
+            // Keep a failed open's deadline even if the parent redraws continuously.
+            previous.spec = spec.clone();
         } else {
-            self.changes.pending.push((node, spec.clone()));
+            pending.push(PendingWindow::new(node, spec.clone()));
         }
     }
 
@@ -98,7 +122,7 @@ impl ReconcileHost for WindowedReconcile<'_> {
     }
 
     fn remove_window(&mut self, node: NodeId) {
-        self.changes.pending.retain(|(id, _)| *id != node);
+        self.changes.pending.retain(|pending| pending.node != node);
         self.windows.remove_node(node);
     }
 }
@@ -169,41 +193,54 @@ impl WindowedUi {
         )
     }
 
-    pub fn has_pending_windows(&self) -> bool {
-        !self.changes.redraw.is_empty()
-            || self
-                .changes
-                .pending
-                .iter()
-                .any(|(id, _)| self.tree.node_ref(*id).is_some_and(|node| node.is_active()))
+    fn active_pending(&self) -> impl Iterator<Item = &PendingWindow> {
+        self.changes.pending.iter().filter(|pending| {
+            self.tree
+                .node_ref(pending.node)
+                .is_some_and(|node| node.is_active())
+        })
+    }
+
+    pub fn has_pending_windows(&self, now: Instant) -> bool {
+        !self.changes.redraw.is_empty() || self.active_pending().any(|p| p.ready(now))
+    }
+
+    pub fn window_retry(&self) -> NextPoll {
+        self.active_pending()
+            .filter_map(|p| p.retry_at)
+            .min()
+            .map_or(NextPoll::Wait, NextPoll::WaitUntil)
     }
 
     pub fn flush_windows(
         &mut self,
+        now: Instant,
         open: &mut dyn FnMut(&WindowConfig) -> Result<OsWindow, WindowError>,
     ) -> (HashSet<WindowId>, Option<WindowError>) {
         let mut error = None;
-        for (node, spec) in std::mem::take(&mut self.changes.pending) {
+        for mut pending in std::mem::take(&mut self.changes.pending) {
+            let node = pending.node;
             let Some(declaration) = self.tree.node_ref(node) else {
                 continue;
             };
-            if !declaration.is_active() {
-                self.changes.pending.push((node, spec));
+            if !declaration.is_active() || !pending.ready(now) {
+                self.changes.pending.push(pending);
                 continue;
             }
             let entry = if let Some(entry) = self.windows.entry_for_node_mut(node) {
-                entry.update(spec);
+                entry.update(pending.spec);
                 entry
             } else {
-                let window = match open(&spec.config) {
+                let window = match open(&pending.spec.config) {
                     Ok(window) => window,
                     Err(e) => {
                         error.get_or_insert(e);
-                        self.changes.pending.push((node, spec));
+                        pending.retry_at = Some(now + RETRY_DELAY);
+                        self.changes.pending.push(pending);
                         continue;
                     }
                 };
-                let entry = self.windows.register(node, window, spec);
+                let entry = self.windows.register(node, window, pending.spec);
                 self.tree
                     .bind_window_content(node, Some(entry.window().id()));
                 entry
@@ -264,8 +301,8 @@ impl WindowedUi {
         open: &mut dyn FnMut(&WindowConfig) -> Result<OsWindow, WindowError>,
     ) -> Result<(), WindowError> {
         self.declare(view, now);
-        while self.has_pending_windows() {
-            let (ready, error) = self.flush_windows(open);
+        while self.has_pending_windows(now) {
+            let (ready, error) = self.flush_windows(now, open);
             for id in ready {
                 self.apply_window(id, now);
             }

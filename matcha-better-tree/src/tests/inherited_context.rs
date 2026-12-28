@@ -1525,9 +1525,9 @@ fn nested_window_input_keeps_its_own_presented_scope_through_local_providers() {
     super::windows::present(&mut ui, outer, now);
     super::windows::present(&mut ui, inner, now);
     ui.declare(&view(2), now);
-    assert_eq!(ui.flush_windows(&mut open).0, [outer].into());
+    assert_eq!(ui.flush_windows(now, &mut open).0, [outer].into());
     super::windows::present(&mut ui, outer, now);
-    assert_eq!(ui.flush_windows(&mut open).0, [inner].into());
+    assert_eq!(ui.flush_windows(now, &mut open).0, [inner].into());
     for expected in [1, 2] {
         log.lock().unwrap().stages.clear();
         let _ = ui.input_window(inner, &mouse_event(5.0, 5.0), now);
@@ -1571,7 +1571,7 @@ fn inherited_invalidations_wake_only_retained_windows_with_observers() {
     let root = |value| Provide::new(NonCloneToken(value), ComponentView::<Retained>::default());
     ui.declare(&root(1), now);
     let _ = ui.poll_root(now);
-    let (ready, error) = ui.flush_windows(&mut open);
+    let (ready, error) = ui.flush_windows(now, &mut open);
     assert!(error.is_none());
     assert_eq!(ready.len(), 3);
     for id in ready {
@@ -1582,11 +1582,11 @@ fn inherited_invalidations_wake_only_retained_windows_with_observers() {
     let observed = super::windows::native_id(&ui, find_by_key(ui.tree(), 1));
     ui.declare(&root(1), now);
     let _ = ui.poll_root(now);
-    assert!(!ui.has_pending_windows());
+    assert!(!ui.has_pending_windows(now));
     ui.declare(&root(2), now);
     let _ = ui.poll_root(now);
-    assert_eq!(ui.flush_windows(&mut open).0, [observed].into());
-    assert!(!ui.has_pending_windows());
+    assert_eq!(ui.flush_windows(now, &mut open).0, [observed].into());
+    assert!(!ui.has_pending_windows(now));
 }
 
 #[test]

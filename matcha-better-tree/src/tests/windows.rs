@@ -149,7 +149,10 @@ fn retrying_a_failed_mount_uses_the_current_declaration_and_retains_live_windows
     assert!(ui.tree().node_ref(inner_node).unwrap().is_window());
 
     let mut open = headless_factory(&event_loop);
-    ui.try_update(&view("retry"), now, &mut open).unwrap();
+    let NextPoll::WaitUntil(retry) = ui.window_retry() else {
+        panic!("failed open should be scheduled for retry");
+    };
+    ui.try_update(&view("retry"), retry, &mut open).unwrap();
     let [first, inner]: [_; 2] = event_loop.created_window_ids().try_into().unwrap();
     assert_eq!(outer, first);
     assert_eq!(ui.window(inner).unwrap().title(), "retry");

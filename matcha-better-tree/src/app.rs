@@ -28,8 +28,8 @@ use runtime::Runtime;
 use schedule::PollSchedule;
 use window_ui::WindowedUi;
 
-/// Retry interval when surface acquisition, scene assembly, or presentation fails transiently.
-const FRAME_RETRY_DELAY: Duration = Duration::from_millis(100);
+/// Retry interval for transient window creation and frame failures.
+const RETRY_DELAY: Duration = Duration::from_millis(100);
 
 /// Retained UI, window schedules and presentation resources for one event loop.
 /// Device input uses the last successfully presented viewport, scale and inherited
@@ -91,9 +91,9 @@ impl<V: View> App<V> {
         self.runtime.with_context(|| self.ui.lifecycle(event, now));
     }
 
-    fn finish_windows(&mut self, event_loop: &impl EventLoop) {
+    fn finish_windows(&mut self, event_loop: &impl EventLoop, now: Instant) {
         let presentation = &self.presentation;
-        let (redraw, err) = self.ui.flush_windows(&mut |config: &WindowConfig| {
+        let (redraw, err) = self.ui.flush_windows(now, &mut |config: &WindowConfig| {
             OsWindow::new(
                 &config.to_inner_config(presentation.surface_config().clone()),
                 event_loop,
@@ -127,7 +127,7 @@ impl<V: View> App<V> {
             schedule.record_root(next_poll);
         }
         if root || create || pending.windows {
-            self.finish_windows(event_loop);
+            self.finish_windows(event_loop, Instant::now());
         } else {
             // A widget wake only needs the owning windows, even with many live windows.
             let redraw = self.ui.take_redraws();
@@ -141,23 +141,28 @@ impl<V: View> App<V> {
             return;
         };
         self.ui.request_redraws(schedule.take_ready_windows(now));
-        if schedule.is_root_due(now) {
+        let root_due = schedule.is_root_due(now);
+        if root_due {
             let next_poll = self
                 .runtime
                 .with_context(|| self.ui.poll_root(now))
                 .next_poll;
             schedule.record_root(next_poll);
-            self.finish_windows(event_loop);
+        }
+        if root_due || self.ui.window_retry().is_due(now) {
+            self.finish_windows(event_loop, now);
         }
         self.set_poll_control_flow(event_loop);
     }
 
     fn set_poll_control_flow(&self, event_loop: &impl EventLoop) {
-        event_loop.set_control_flow(
-            self.active_schedule
-                .as_ref()
-                .map_or(ControlFlow::Wait, PollSchedule::control_flow),
-        );
+        let flow = self
+            .active_schedule
+            .as_ref()
+            .map_or(ControlFlow::Wait, |schedule| {
+                schedule.control_flow().merge(self.ui.window_retry().into())
+            });
+        event_loop.set_control_flow(flow);
     }
 
     fn render_at(&mut self, id: WindowId, now: Instant) {
@@ -167,7 +172,7 @@ impl<V: View> App<V> {
         let Some(window) = self.ui.drawable(id) else {
             return;
         };
-        let retry = NextPoll::WaitUntil(now + FRAME_RETRY_DELAY);
+        let retry = NextPoll::WaitUntil(now + RETRY_DELAY);
         let frame = self.presentation.acquire(window).unwrap_or_else(|err| {
             log::error!("Acquiring frame: {err}");
             None
@@ -184,7 +189,7 @@ impl<V: View> App<V> {
             .unwrap_or_default();
         schedule.record(id, summary.next_poll);
         schedule.retain_live(|id| self.ui.window(id).is_some());
-        if self.ui.has_pending_windows()
+        if self.ui.has_pending_windows(now)
             && let Some(request) = &self.request
         {
             request.windows();

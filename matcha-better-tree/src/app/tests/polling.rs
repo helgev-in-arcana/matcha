@@ -443,6 +443,41 @@ fn suspension_and_window_removal_discard_requests_and_resume_rediscovers_them() 
 }
 
 #[test]
+fn failed_open_retries_on_its_own_deadline_and_stops_after_success() {
+    use matcha_window::window::WindowError;
+
+    let events = HeadlessEventLoop::new();
+    let view = || Window::new(Probe(State::new(NextPoll::Wait)));
+    let mut app = App::new(view(), noop_gpu());
+    app.init(Box::new(HeadlessEventLoopProxy::new()), &events);
+
+    let mut fail = |_: &WindowConfig| Err(WindowError::BackendError("temporary failure".into()));
+    let now = Instant::now() + Duration::from_secs(10);
+    assert!(app.ui.flush_windows(now, &mut fail).1.is_some());
+    app.create_surface(&events);
+    let first = now + crate::app::RETRY_DELAY;
+    assert_eq!(events.control_flow(), ControlFlow::WaitUntil(first));
+
+    // Neither an updated declaration nor a spurious wake should bypass the delay.
+    let early = first - Duration::from_millis(1);
+    app.ui.declare(&view(), early);
+    app.finish_windows(&events, early);
+    app.poll_ready(&events, early);
+    assert!(events.created_window_ids().is_empty());
+    assert!(app.ui.flush_windows(first, &mut fail).1.is_some());
+    app.about_to_wait(&events);
+    let second = first + crate::app::RETRY_DELAY;
+    assert_eq!(events.control_flow(), ControlFlow::WaitUntil(second));
+
+    app.poll_ready(&events, second);
+    let [id]: [_; 1] = events.created_window_ids().try_into().unwrap();
+    assert_eq!(events.redraw_request_count(id), Some(1));
+    assert_eq!(events.control_flow(), ControlFlow::Wait);
+    app.poll_ready(&events, second + crate::app::RETRY_DELAY);
+    assert_eq!(events.created_window_ids(), [id]);
+}
+
+#[test]
 fn failed_attachment_retries_before_consuming_the_declaration_or_accepting_input() {
     let state = State::new(NextPoll::Wait);
     let (mut app, events, _) = setup(std::slice::from_ref(&state));
@@ -454,7 +489,7 @@ fn failed_attachment_retries_before_consuming_the_declaration_or_accepting_input
     assert!(!app.ui.has_frame(id));
     assert!(state.lock().unwrap().polls.is_empty());
     assert!(state.lock().unwrap().layouts_at_input.is_empty());
-    let retry = now + crate::app::FRAME_RETRY_DELAY;
+    let retry = now + crate::app::RETRY_DELAY;
     app.about_to_wait(&events);
     assert_eq!(events.control_flow(), ControlFlow::WaitUntil(retry));
     app.poll_ready(&events, retry);
