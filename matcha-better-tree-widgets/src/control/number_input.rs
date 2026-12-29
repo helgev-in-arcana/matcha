@@ -7,7 +7,6 @@
 //! (such as `"-"` or `"12."`) is allowed freely while focused, then parsed, clamped, and
 //! committed on `Enter` or focus loss (rolling back to the current valid value if invalid).
 
-use std::borrow::Cow;
 use std::fmt;
 use std::ops::RangeInclusive;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -31,7 +30,7 @@ use crate::metrics::{
 };
 use crate::model::{Color, CornerRadius, PaintSink, ShapeStyle, TextStyle, Visual};
 
-use super::style::{ControlPalette, control_text_style, paint_visual_at};
+use super::style::{Appearance, ControlPalette, control_text_style, paint_visual_at};
 
 const DEFAULT_STEP: f64 = 1.0;
 const SCRUB_PIXELS_PER_STEP: f32 = 4.0;
@@ -122,33 +121,6 @@ impl Default for NumberInputStyle {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
-enum NumberInputAppearance {
-    Inherited,
-    Explicit(Box<NumberInputStyle>),
-}
-
-impl NumberInputAppearance {
-    #[must_use]
-    fn layout_style(&self) -> Cow<'_, NumberInputStyle> {
-        match self {
-            Self::Inherited => Cow::Owned(NumberInputStyle::default()),
-            Self::Explicit(style) => Cow::Borrowed(style.as_ref()),
-        }
-    }
-
-    #[must_use]
-    fn resolve(&self, ctx: &mut Context<'_>) -> Cow<'_, NumberInputStyle> {
-        match self {
-            Self::Inherited => {
-                let palette = ControlPalette::inherited(ctx);
-                Cow::Owned(NumberInputStyle::from_palette(&palette))
-            }
-            Self::Explicit(style) => Cow::Borrowed(style.as_ref()),
-        }
-    }
-}
-
 /// Controlled numeric input [`View`] with inline text editing, `−` / `+` steppers, and
 /// optional left-edge horizontal drag-scrubbing.
 #[derive(Clone)]
@@ -162,7 +134,7 @@ pub struct NumberInput {
     invalid: bool,
     disabled: bool,
     read_only: bool,
-    appearance: NumberInputAppearance,
+    appearance: Appearance<Box<NumberInputStyle>>,
     on_change: Option<SharedCallback<f64>>,
     on_commit: Option<SharedCallback<f64>>,
     key: Option<u64>,
@@ -211,7 +183,7 @@ impl NumberInput {
             invalid: false,
             disabled: false,
             read_only: false,
-            appearance: NumberInputAppearance::Inherited,
+            appearance: Appearance::Inherited,
             on_change: None,
             on_commit: None,
             key: None,
@@ -285,7 +257,7 @@ impl NumberInput {
     /// Replaces the [`NumberInputStyle`].
     #[must_use]
     pub fn style(mut self, style: NumberInputStyle) -> Self {
-        self.appearance = NumberInputAppearance::Explicit(Box::new(style));
+        self.appearance = Appearance::Explicit(Box::new(style));
         self
     }
 
@@ -316,7 +288,7 @@ impl NumberInput {
     #[must_use]
     fn configure_input_style(&self, input: TextInput) -> TextInput {
         match &self.appearance {
-            NumberInputAppearance::Inherited => {
+            Appearance::Inherited => {
                 let base = NumberInputStyle::default();
                 let text_style = if self.disabled {
                     base.text_style.color(base.disabled_text_color)
@@ -339,7 +311,7 @@ impl NumberInput {
                         colors.caret = style.caret_color;
                     }))
             }
-            NumberInputAppearance::Explicit(style) => {
+            Appearance::Explicit(style) => {
                 let text_style = if self.disabled {
                     style.text_style.clone().color(style.disabled_text_color)
                 } else {
@@ -664,7 +636,7 @@ impl NumberGeometry {
 pub struct NumberInputWidget {
     bridge: Arc<Mutex<NumberBridge>>,
     text_state: TextState,
-    appearance: NumberInputAppearance,
+    appearance: Appearance<Box<NumberInputStyle>>,
     scrubbable: bool,
     invalid: bool,
     disabled: bool,
@@ -1277,7 +1249,7 @@ impl WidgetInput for NumberInputWidget {
 impl WidgetRender for NumberInputWidget {
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         let mut draw = Draw::default();
-        let style = self.appearance.resolve(ctx);
+        let style = self.appearance.resolve(ctx, NumberInputStyle::from_palette);
         let chrome = InputChrome::from_style(&style, self.disabled, self.invalid);
         chrome.resolve_box_shape(self.hovered, self.focused).paint(
             bounds,
@@ -1671,7 +1643,7 @@ mod tests {
         assert_eq!(input_view.step, 1.0);
         assert_eq!(
             input_view.appearance,
-            NumberInputAppearance::Explicit(Box::new(NumberInputStyle::from_palette(&light)))
+            Appearance::Explicit(Box::new(NumberInputStyle::from_palette(&light)))
         );
         assert_eq!(View::key(&input_view), Some(3));
         assert_eq!(View::label(&input_view), Some("qty"));

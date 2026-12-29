@@ -5,7 +5,6 @@
 //! clickable and keyboard-focusable (`TabStop`), emitting the next boolean state on
 //! activation.
 
-use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
 
@@ -31,8 +30,8 @@ use crate::model::{
 use super::icon::build_mitered_polyline_paint;
 use super::style::LabelFontVersion;
 use super::style::{
-    ControlPalette, FOCUS_RING_WIDTH, PressableState, control_text_style, paint_visual_at,
-    resolve_axis_fit,
+    Appearance, ControlPalette, FOCUS_RING_WIDTH, PressableState, control_text_style,
+    paint_visual_at, resolve_axis_fit,
 };
 
 /// Explicit tri-state value for [`Checkbox`], preventing invalid multi-boolean combinations.
@@ -137,33 +136,6 @@ impl Default for CheckboxStyle {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
-enum CheckboxAppearance {
-    Inherited,
-    Explicit(Box<CheckboxStyle>),
-}
-
-impl CheckboxAppearance {
-    #[must_use]
-    fn layout_style(&self) -> Cow<'_, CheckboxStyle> {
-        match self {
-            Self::Inherited => Cow::Owned(CheckboxStyle::default()),
-            Self::Explicit(style) => Cow::Borrowed(style.as_ref()),
-        }
-    }
-
-    #[must_use]
-    fn resolve(&self, ctx: &mut Context<'_>) -> Cow<'_, CheckboxStyle> {
-        match self {
-            Self::Inherited => {
-                let palette = ControlPalette::inherited(ctx);
-                Cow::Owned(CheckboxStyle::from_palette(&palette))
-            }
-            Self::Explicit(style) => Cow::Borrowed(style.as_ref()),
-        }
-    }
-}
-
 /// Interactive checkbox supporting boolean ([`Checkbox::new`]) and tri-state
 /// ([`Checkbox::tristate`]) values with an optional adjacent label.
 #[derive(Clone)]
@@ -190,7 +162,7 @@ impl Checkbox {
             content: CheckboxLabel {
                 text: None,
                 disabled: false,
-                appearance: CheckboxAppearance::Inherited,
+                appearance: Appearance::Inherited,
             },
             on_change: None,
             key: None,
@@ -215,7 +187,7 @@ impl Checkbox {
     /// Replaces the [`CheckboxStyle`].
     #[must_use]
     pub fn style(mut self, style: CheckboxStyle) -> Self {
-        self.content.appearance = CheckboxAppearance::Explicit(Box::new(style));
+        self.content.appearance = Appearance::Explicit(Box::new(style));
         self
     }
 
@@ -303,7 +275,7 @@ impl View for Checkbox {
 struct CheckboxLabel {
     text: Option<String>,
     disabled: bool,
-    appearance: CheckboxAppearance,
+    appearance: Appearance<Box<CheckboxStyle>>,
 }
 
 impl View for CheckboxLabel {
@@ -353,7 +325,7 @@ impl View for CheckboxLabel {
 struct CheckboxLabelWidget {
     text: String,
     disabled: bool,
-    appearance: CheckboxAppearance,
+    appearance: Appearance<Box<CheckboxStyle>>,
     font_version: LabelFontVersion,
 }
 
@@ -398,7 +370,7 @@ impl WidgetInput for CheckboxLabelWidget {}
 
 impl WidgetRender for CheckboxLabelWidget {
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
-        let style = self.appearance.resolve(ctx);
+        let style = self.appearance.resolve(ctx, CheckboxStyle::from_palette);
         let text_style = if self.disabled {
             style.text_style.clone().color(style.disabled_text_color)
         } else {
@@ -413,7 +385,7 @@ impl WidgetRender for CheckboxLabelWidget {
 
 pub struct CheckboxWidget {
     state: CheckState,
-    appearance: CheckboxAppearance,
+    appearance: Appearance<Box<CheckboxStyle>>,
     pressable: PressableState,
     on_change: Option<SharedCallback<bool>>,
 }
@@ -590,7 +562,7 @@ impl WidgetInput for CheckboxWidget {
 impl WidgetRender for CheckboxWidget {
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         let mut draw = Draw::default();
-        let style = self.appearance.resolve(ctx);
+        let style = self.appearance.resolve(ctx, CheckboxStyle::from_palette);
         let box_size = sanitize_non_negative(style.box_size);
         if !has_positive_xy(bounds) || box_size <= 0.0 {
             return draw;

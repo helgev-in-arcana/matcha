@@ -6,7 +6,6 @@
 //! and Active Descendant keyboard navigation (`ArrowLeft`, `ArrowRight`, `Home`, `End`,
 //! `Space`, `Enter`) skipping disabled segments.
 
-use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
 
@@ -33,7 +32,8 @@ use crate::model::{
 use super::choice::{ChoiceItem, ChoiceKind, ChoiceState, ItemRect, Selection};
 use super::style::LabelFontVersion;
 use super::style::{
-    ControlPalette, FOCUS_RING_WIDTH, control_text_style, paint_visual_at, resolve_axis_fit,
+    Appearance, ControlPalette, FOCUS_RING_WIDTH, control_text_style, paint_visual_at,
+    resolve_axis_fit,
 };
 
 /// Single segment option inside a [`SegmentedControl`].
@@ -122,33 +122,6 @@ impl Default for SegmentedControlStyle {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
-enum SegmentedControlAppearance {
-    Inherited,
-    Explicit(Arc<SegmentedControlStyle>),
-}
-
-impl SegmentedControlAppearance {
-    #[must_use]
-    fn layout_style(&self) -> Cow<'_, SegmentedControlStyle> {
-        match self {
-            Self::Inherited => Cow::Owned(SegmentedControlStyle::default()),
-            Self::Explicit(style) => Cow::Borrowed(style.as_ref()),
-        }
-    }
-
-    #[must_use]
-    fn resolve(&self, ctx: &mut Context<'_>) -> Cow<'_, SegmentedControlStyle> {
-        match self {
-            Self::Inherited => {
-                let palette = ControlPalette::inherited(ctx);
-                Cow::Owned(SegmentedControlStyle::from_palette(&palette))
-            }
-            Self::Explicit(style) => Cow::Borrowed(style.as_ref()),
-        }
-    }
-}
-
 /// Controlled horizontal segmented selection control.
 ///
 /// Renders equal-width segments inside a rounded track pill. The caller owns the
@@ -160,7 +133,7 @@ pub struct SegmentedControl {
     labels: Vec<SegmentLabel>,
     selected: usize,
     disabled: bool,
-    appearance: SegmentedControlAppearance,
+    appearance: Appearance<Arc<SegmentedControlStyle>>,
     on_change: Option<SharedCallback<usize>>,
     key: Option<u64>,
     label: Option<String>,
@@ -179,12 +152,12 @@ impl SegmentedControl {
                     option,
                     group_disabled: false,
                     active: index == selected,
-                    appearance: SegmentedControlAppearance::Inherited,
+                    appearance: Appearance::Inherited,
                 })
                 .collect(),
             selected,
             disabled: false,
-            appearance: SegmentedControlAppearance::Inherited,
+            appearance: Appearance::Inherited,
             on_change: None,
             key: None,
             label: None,
@@ -204,7 +177,7 @@ impl SegmentedControl {
     /// Replaces the [`SegmentedControlStyle`].
     #[must_use]
     pub fn style(mut self, style: SegmentedControlStyle) -> Self {
-        self.appearance = SegmentedControlAppearance::Explicit(Arc::new(style));
+        self.appearance = Appearance::Explicit(Arc::new(style));
         for label in &mut self.labels {
             label.appearance = self.appearance.clone();
         }
@@ -317,7 +290,7 @@ struct SegmentLabel {
     option: SegmentOption,
     group_disabled: bool,
     active: bool,
-    appearance: SegmentedControlAppearance,
+    appearance: Appearance<Arc<SegmentedControlStyle>>,
 }
 
 impl SegmentLabel {
@@ -376,7 +349,7 @@ struct SegmentLabelWidget {
     text: String,
     disabled: bool,
     active: bool,
-    appearance: SegmentedControlAppearance,
+    appearance: Appearance<Arc<SegmentedControlStyle>>,
     font_version: LabelFontVersion,
 }
 
@@ -410,7 +383,7 @@ impl WidgetInput for SegmentLabelWidget {}
 
 impl WidgetRender for SegmentLabelWidget {
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
-        let style = self.appearance.resolve(ctx);
+        let style = self.appearance.resolve(ctx, SegmentedControlStyle::from_palette);
         let text_style = resolve_segment_text_style(&style, self.disabled, self.active);
         let visual = TextVisual::new(self.text.clone())
             .style(text_style)
@@ -425,7 +398,7 @@ impl WidgetRender for SegmentLabelWidget {
 pub struct SegmentedControlWidget {
     choice: ChoiceState,
 
-    appearance: SegmentedControlAppearance,
+    appearance: Appearance<Arc<SegmentedControlStyle>>,
     segment_rects: Vec<ItemRect>,
 }
 
@@ -587,7 +560,7 @@ impl WidgetRender for SegmentedControlWidget {
         if !has_positive_xy(bounds) || self.segment_rects.is_empty() {
             return draw;
         }
-        let style = self.appearance.resolve(ctx);
+        let style = self.appearance.resolve(ctx, SegmentedControlStyle::from_palette);
 
         // 1. Outer track pill.
         let mut track = ShapeStyle::rounded_corners(style.radius).fill(style.track_bg);

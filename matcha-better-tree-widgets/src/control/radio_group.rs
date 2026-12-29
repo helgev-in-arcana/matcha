@@ -6,7 +6,6 @@
 //! navigating across enabled options with arrow keys, `Home`, and `End`, and activating via
 //! `Space`, `Enter`, or pointer click.
 
-use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
 
@@ -32,7 +31,8 @@ use crate::model::{
 use super::choice::{ChoiceItem, ChoiceKind, ChoiceState, ItemRect, Selection};
 use super::style::LabelFontVersion;
 use super::style::{
-    ControlPalette, FOCUS_RING_WIDTH, control_text_style, paint_visual_at, resolve_axis_fit,
+    Appearance, ControlPalette, FOCUS_RING_WIDTH, control_text_style, paint_visual_at,
+    resolve_axis_fit,
 };
 
 const FOCUS_RING_OUTSET: f32 = 3.0;
@@ -130,33 +130,6 @@ impl Default for RadioGroupStyle {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
-enum RadioGroupAppearance {
-    Inherited,
-    Explicit(Arc<RadioGroupStyle>),
-}
-
-impl RadioGroupAppearance {
-    #[must_use]
-    fn layout_style(&self) -> Cow<'_, RadioGroupStyle> {
-        match self {
-            Self::Inherited => Cow::Owned(RadioGroupStyle::default()),
-            Self::Explicit(style) => Cow::Borrowed(style.as_ref()),
-        }
-    }
-
-    #[must_use]
-    fn resolve(&self, ctx: &mut Context<'_>) -> Cow<'_, RadioGroupStyle> {
-        match self {
-            Self::Inherited => {
-                let palette = ControlPalette::inherited(ctx);
-                Cow::Owned(RadioGroupStyle::from_palette(&palette))
-            }
-            Self::Explicit(style) => Cow::Borrowed(style.as_ref()),
-        }
-    }
-}
-
 /// Controlled single-choice radio group laid out vertically (default) or horizontally.
 ///
 /// The caller owns the authoritative `selected` index; clicking an enabled option or
@@ -167,7 +140,7 @@ pub struct RadioGroup {
     selected: Option<usize>,
     axis: Axis,
     disabled: bool,
-    appearance: RadioGroupAppearance,
+    appearance: Appearance<Arc<RadioGroupStyle>>,
     on_change: Option<SharedCallback<usize>>,
     key: Option<u64>,
     label: Option<String>,
@@ -184,13 +157,13 @@ impl RadioGroup {
                 .map(|option| RadioLabel {
                     option,
                     group_disabled: false,
-                    appearance: RadioGroupAppearance::Inherited,
+                    appearance: Appearance::Inherited,
                 })
                 .collect(),
             selected,
             axis: Axis::Vertical,
             disabled: false,
-            appearance: RadioGroupAppearance::Inherited,
+            appearance: Appearance::Inherited,
             on_change: None,
             key: None,
             label: None,
@@ -217,7 +190,7 @@ impl RadioGroup {
     /// Replaces the [`RadioGroupStyle`].
     #[must_use]
     pub fn style(mut self, style: RadioGroupStyle) -> Self {
-        self.appearance = RadioGroupAppearance::Explicit(Arc::new(style));
+        self.appearance = Appearance::Explicit(Arc::new(style));
         for label in &mut self.labels {
             label.appearance = self.appearance.clone();
         }
@@ -328,7 +301,7 @@ impl View for RadioGroup {
 struct RadioLabel {
     option: RadioOption,
     group_disabled: bool,
-    appearance: RadioGroupAppearance,
+    appearance: Appearance<Arc<RadioGroupStyle>>,
 }
 
 impl RadioLabel {
@@ -383,7 +356,7 @@ impl View for RadioLabel {
 struct RadioLabelWidget {
     text: String,
     disabled: bool,
-    appearance: RadioGroupAppearance,
+    appearance: Appearance<Arc<RadioGroupStyle>>,
     font_version: LabelFontVersion,
 }
 
@@ -428,7 +401,7 @@ impl WidgetInput for RadioLabelWidget {}
 
 impl WidgetRender for RadioLabelWidget {
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
-        let style = self.appearance.resolve(ctx);
+        let style = self.appearance.resolve(ctx, RadioGroupStyle::from_palette);
         let text_style = resolve_option_text_style(&style, self.disabled);
         let visual = TextVisual::new(self.text.clone()).style(text_style);
         let mut draw = Draw::default();
@@ -446,7 +419,7 @@ struct RadioItemLayout {
 pub struct RadioGroupWidget {
     choice: ChoiceState,
     axis: Axis,
-    appearance: RadioGroupAppearance,
+    appearance: Appearance<Arc<RadioGroupStyle>>,
     item_layouts: Vec<RadioItemLayout>,
 }
 
@@ -724,7 +697,7 @@ impl WidgetInput for RadioGroupWidget {
 impl WidgetRender for RadioGroupWidget {
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         let mut draw = Draw::default();
-        let style = self.appearance.resolve(ctx);
+        let style = self.appearance.resolve(ctx, RadioGroupStyle::from_palette);
         let indicator = sanitize_non_negative(style.indicator_size);
         if !has_positive_xy(bounds) || indicator <= 0.0 || self.item_layouts.is_empty() {
             return draw;

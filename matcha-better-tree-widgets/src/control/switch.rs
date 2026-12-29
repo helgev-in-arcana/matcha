@@ -4,7 +4,6 @@
 //! adjacent text label. The entire row is clickable and keyboard-focusable (`TabStop`),
 //! emitting `!checked` on activation.
 
-use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
 
@@ -29,8 +28,8 @@ use crate::model::{
 
 use super::style::LabelFontVersion;
 use super::style::{
-    ControlPalette, FOCUS_RING_WIDTH, PressableState, control_text_style, paint_visual_at,
-    resolve_axis_fit,
+    Appearance, ControlPalette, FOCUS_RING_WIDTH, PressableState, control_text_style,
+    paint_visual_at, resolve_axis_fit,
 };
 
 /// Complete visual styling descriptor for [`Switch`].
@@ -98,33 +97,6 @@ impl Default for SwitchStyle {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
-enum SwitchAppearance {
-    Inherited,
-    Explicit(Box<SwitchStyle>),
-}
-
-impl SwitchAppearance {
-    #[must_use]
-    fn layout_style(&self) -> Cow<'_, SwitchStyle> {
-        match self {
-            Self::Inherited => Cow::Owned(SwitchStyle::default()),
-            Self::Explicit(style) => Cow::Borrowed(style.as_ref()),
-        }
-    }
-
-    #[must_use]
-    fn resolve(&self, ctx: &mut Context<'_>) -> Cow<'_, SwitchStyle> {
-        match self {
-            Self::Inherited => {
-                let palette = ControlPalette::inherited(ctx);
-                Cow::Owned(SwitchStyle::from_palette(&palette))
-            }
-            Self::Explicit(style) => Cow::Borrowed(style.as_ref()),
-        }
-    }
-}
-
 /// Interactive on/off pill toggle switch with an optional adjacent text label.
 #[derive(Clone)]
 pub struct Switch {
@@ -144,7 +116,7 @@ impl Switch {
             content: SwitchLabel {
                 text: None,
                 disabled: false,
-                appearance: SwitchAppearance::Inherited,
+                appearance: Appearance::Inherited,
             },
             on_change: None,
             key: None,
@@ -169,7 +141,7 @@ impl Switch {
     /// Replaces the [`SwitchStyle`].
     #[must_use]
     pub fn style(mut self, style: SwitchStyle) -> Self {
-        self.content.appearance = SwitchAppearance::Explicit(Box::new(style));
+        self.content.appearance = Appearance::Explicit(Box::new(style));
         self
     }
 
@@ -257,7 +229,7 @@ impl View for Switch {
 struct SwitchLabel {
     text: Option<String>,
     disabled: bool,
-    appearance: SwitchAppearance,
+    appearance: Appearance<Box<SwitchStyle>>,
 }
 
 impl View for SwitchLabel {
@@ -307,7 +279,7 @@ impl View for SwitchLabel {
 struct SwitchLabelWidget {
     text: String,
     disabled: bool,
-    appearance: SwitchAppearance,
+    appearance: Appearance<Box<SwitchStyle>>,
     font_version: LabelFontVersion,
 }
 
@@ -352,7 +324,7 @@ impl WidgetInput for SwitchLabelWidget {}
 
 impl WidgetRender for SwitchLabelWidget {
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
-        let style = self.appearance.resolve(ctx);
+        let style = self.appearance.resolve(ctx, SwitchStyle::from_palette);
         let text_style = if self.disabled {
             style.text_style.clone().color(style.disabled_text_color)
         } else {
@@ -367,7 +339,7 @@ impl WidgetRender for SwitchLabelWidget {
 
 pub struct SwitchWidget {
     checked: bool,
-    appearance: SwitchAppearance,
+    appearance: Appearance<Box<SwitchStyle>>,
     pressable: PressableState,
     on_change: Option<SharedCallback<bool>>,
 }
@@ -542,7 +514,7 @@ impl WidgetInput for SwitchWidget {
 impl WidgetRender for SwitchWidget {
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         let mut draw = Draw::default();
-        let style = self.appearance.resolve(ctx);
+        let style = self.appearance.resolve(ctx, SwitchStyle::from_palette);
         let track_w = sanitize_non_negative(style.track_width);
         let track_h = sanitize_non_negative(style.track_height);
         if !has_positive_xy(bounds) || track_w <= 0.0 || track_h <= 0.0 {

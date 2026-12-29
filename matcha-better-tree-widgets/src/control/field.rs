@@ -6,7 +6,6 @@
 //! errors never remounts the wrapped control or drops its focus or internal state. Clicking the
 //! label delegates keyboard focus directly to the wrapped control via [`FocusPolicy::Delegate`].
 
-use std::borrow::Cow;
 use std::fmt;
 use std::marker::PhantomData;
 use std::sync::Arc;
@@ -26,7 +25,7 @@ use crate::model::{
 };
 
 use super::style::LabelFontVersion;
-use super::style::{ControlPalette, caption_text_style, label_text_style};
+use super::style::{Appearance, ControlPalette, caption_text_style, label_text_style};
 
 const FIELD_LABEL_KEY: u64 = 1;
 const FIELD_CONTROL_KEY: u64 = 2;
@@ -67,33 +66,6 @@ impl Default for FieldStyle {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
-enum FieldAppearance {
-    Inherited,
-    Explicit(Arc<FieldStyle>),
-}
-
-impl FieldAppearance {
-    #[must_use]
-    fn layout_style(&self) -> Cow<'_, FieldStyle> {
-        match self {
-            Self::Inherited => Cow::Owned(FieldStyle::default()),
-            Self::Explicit(style) => Cow::Borrowed(style.as_ref()),
-        }
-    }
-
-    #[must_use]
-    fn resolve(&self, ctx: &mut Context<'_>) -> Cow<'_, FieldStyle> {
-        match self {
-            Self::Inherited => {
-                let palette = ControlPalette::inherited(ctx);
-                Cow::Owned(FieldStyle::from_palette(&palette))
-            }
-            Self::Explicit(style) => Cow::Borrowed(style.as_ref()),
-        }
-    }
-}
-
 /// Generic form-field wrapper pairing an optional label, a keyed control `V`, and an
 /// optional helper or validation error caption.
 #[derive(Clone)]
@@ -102,7 +74,7 @@ pub struct Field<V: View> {
     field_label: Option<FieldTextSlot>,
     required: bool,
     caption: Option<FieldTextSlot>,
-    appearance: FieldAppearance,
+    appearance: Appearance<Arc<FieldStyle>>,
     key: Option<u64>,
     label: Option<String>,
 }
@@ -130,7 +102,7 @@ impl<V: View> Field<V> {
             field_label: None,
             required: false,
             caption: None,
-            appearance: FieldAppearance::Inherited,
+            appearance: Appearance::Inherited,
             key: None,
             label: None,
         }
@@ -197,7 +169,7 @@ impl<V: View> Field<V> {
     /// Replaces the [`FieldStyle`].
     #[must_use]
     pub fn style(mut self, style: FieldStyle) -> Self {
-        self.appearance = FieldAppearance::Explicit(Arc::new(style));
+        self.appearance = Appearance::Explicit(Arc::new(style));
         for slot in self.field_label.iter_mut().chain(&mut self.caption) {
             slot.appearance = self.appearance.clone();
         }
@@ -552,7 +524,7 @@ impl FieldTextKind {
 #[derive(Debug, Clone, PartialEq)]
 struct FieldTextSlot {
     kind: FieldTextKind,
-    appearance: FieldAppearance,
+    appearance: Appearance<Arc<FieldStyle>>,
 }
 
 impl View for FieldTextSlot {
@@ -606,7 +578,7 @@ impl View for FieldTextSlot {
 
 struct FieldTextSlotWidget {
     kind: FieldTextKind,
-    appearance: FieldAppearance,
+    appearance: Appearance<Arc<FieldStyle>>,
     font_version: LabelFontVersion,
 }
 
@@ -651,7 +623,7 @@ impl WidgetInput for FieldTextSlotWidget {}
 
 impl WidgetRender for FieldTextSlotWidget {
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
-        let style = self.appearance.resolve(ctx);
+        let style = self.appearance.resolve(ctx, FieldStyle::from_palette);
         let visual = self.kind.build_visual(&style);
         let mut draw = Draw::default();
         visual.paint(bounds, ctx, &mut PaintSink::new(&mut draw));

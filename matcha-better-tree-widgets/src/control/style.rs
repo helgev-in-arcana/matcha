@@ -4,6 +4,8 @@
 //! surfaces, borders, text, accent/danger states, and focus rings so every widget in
 //! [`crate::control`] shares consistent visual contrast without duplicating color constants.
 
+use std::borrow::Cow;
+use std::ops::Deref;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use matcha_better_tree::context::Context;
@@ -171,6 +173,37 @@ impl ControlPalette {
             focus_ring: Color::from_hex(0x25_63_EB),
             disabled_fg: Color::from_hex(0x94_A3_B8),
             disabled_bg: Color::from_hex(0xF1_F5_F9),
+        }
+    }
+}
+
+/// Explicit styles are borrowed from the control. Only rendering an inherited
+/// style subscribes the node to palette changes.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum Appearance<S> {
+    Inherited,
+    Explicit(S),
+}
+
+impl<S: Deref> Appearance<S>
+where
+    S::Target: Default + Clone,
+{
+    pub fn layout_style(&self) -> Cow<'_, S::Target> {
+        match self {
+            Self::Inherited => Cow::Owned(S::Target::default()),
+            Self::Explicit(style) => Cow::Borrowed(style),
+        }
+    }
+
+    pub fn resolve(
+        &self,
+        ctx: &mut Context<'_>,
+        from_palette: impl FnOnce(&ControlPalette) -> S::Target,
+    ) -> Cow<'_, S::Target> {
+        match self {
+            Self::Inherited => Cow::Owned(from_palette(&ControlPalette::inherited(ctx))),
+            Self::Explicit(style) => Cow::Borrowed(style),
         }
     }
 }
