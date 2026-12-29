@@ -26,8 +26,8 @@ use crate::model::{
     Color, CornerRadius, PaintSink, ShapeStyle, TextAlign, TextStyle, TextVisual, TextWrap, Visual,
 };
 
+use super::icon::build_mitered_polyline_paint;
 use super::style::LabelFontVersion;
-use super::style::build_mitered_polyline_paint;
 use super::style::{
     ControlPalette, FOCUS_RING_WIDTH, PressableState, control_text_style, paint_visual_at,
     resolve_axis_fit,

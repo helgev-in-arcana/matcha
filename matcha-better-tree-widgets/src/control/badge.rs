@@ -6,7 +6,6 @@
 //! `×` close icon button on the right, hover highlight, [`CursorIcon::Pointer`],
 //! [`FocusPolicy::TabStop`], and `Enter` / `Space` / `Backspace` / `Delete` activation.
 
-use std::f32::consts::FRAC_1_SQRT_2;
 use std::fmt;
 use std::sync::Arc;
 
@@ -14,27 +13,27 @@ use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy,
-    InputEffect, InputPolicy, LayoutEffect, MeasureChildren, MouseRay, Paint, PointerCapture,
-    Presence, Propagation, TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender,
+    InputEffect, InputPolicy, LayoutEffect, MeasureChildren, MouseRay, PointerCapture, Presence,
+    Propagation, TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
 };
 use nalgebra::{Matrix4, Vector3};
-use render_interface::Vertex;
 
 use crate::function::SharedCallback;
 use crate::metrics::{
     EdgeInsets, sanitize_bounds, sanitize_limit, sanitize_measured, sanitize_non_negative,
     sanitize_range,
 };
-use crate::model::resources::{has_positive_xy, mesh_from_triangles, solid_texture};
+use crate::model::resources::has_positive_xy;
 use crate::model::text::TextContent;
 use crate::model::{
     Color, CornerRadius, FontWeight, PaintSink, ShapeStyle, TextAlign, TextEngine, TextStyle,
     TextVisual, TextWrap, Visual,
 };
 
+use super::icon::build_cross_paint;
 use super::style::{
     ControlPalette, FOCUS_RING_WIDTH, caption_text_style, paint_visual_at, resolve_axis_fit,
 };
@@ -940,7 +939,7 @@ impl WidgetRender for BadgeWidget {
                     let arm = cw.min(ch) * 0.30;
                     let half_stroke = (cw.min(ch) * 0.075).clamp(0.6, 1.4);
                     if let Some(paint) =
-                        build_close_cross_paint(center, arm, half_stroke, style.foreground, ctx)
+                        build_cross_paint(center, arm, half_stroke, style.foreground, ctx)
                     {
                         draw.color.push(paint);
                     }
@@ -950,87 +949,6 @@ impl WidgetRender for BadgeWidget {
 
         draw
     }
-}
-
-/// Tessellates a crisp, strictly non-overlapping 12-vertex `×` cross centered at `center`.
-fn build_close_cross_paint(
-    center: [f32; 2],
-    arm_half_len: f32,
-    half_stroke: f32,
-    color: Color,
-    ctx: &mut Context<'_>,
-) -> Option<Paint> {
-    if !arm_half_len.is_finite()
-        || !half_stroke.is_finite()
-        || arm_half_len <= 0.0
-        || half_stroke <= 0.0
-    {
-        return None;
-    }
-    let h = half_stroke.min(arm_half_len * 0.45);
-    let r = arm_half_len.max(h * 1.5);
-
-    // Axis-aligned `+` decomposed into 5 edge-sharing rectangles (zero overlap),
-    // then rotated +45 degrees into an `×`.
-    let local_pts = [
-        [-h, -h], // 0: center TL
-        [h, -h],  // 1: center TR
-        [h, h],   // 2: center BR
-        [-h, h],  // 3: center BL
-        [-h, -r], // 4: top L
-        [h, -r],  // 5: top R
-        [r, -h],  // 6: right T
-        [r, h],   // 7: right B
-        [h, r],   // 8: bottom R
-        [-h, r],  // 9: bottom L
-        [-r, h],  // 10: left B
-        [-r, -h], // 11: left T
-    ];
-
-    let mut min_x = f32::INFINITY;
-    let mut min_y = f32::INFINITY;
-    let mut max_x = f32::NEG_INFINITY;
-    let mut max_y = f32::NEG_INFINITY;
-
-    let vertices: Vec<Vertex> = local_pts
-        .into_iter()
-        .map(|[lx, ly]| {
-            let x = center[0] + (lx - ly) * FRAC_1_SQRT_2;
-            let y = center[1] + (lx + ly) * FRAC_1_SQRT_2;
-            min_x = min_x.min(x);
-            min_y = min_y.min(y);
-            max_x = max_x.max(x);
-            max_y = max_y.max(y);
-            Vertex {
-                position: [x, y, 0.0],
-                uv: [0.5, 0.5],
-            }
-        })
-        .collect();
-
-    let indices = vec![
-        0, 1, 2, 0, 2, 3, // center square
-        4, 5, 1, 4, 1, 0, // top arm
-        1, 6, 7, 1, 7, 2, // right arm
-        3, 2, 8, 3, 8, 9, // bottom arm
-        11, 0, 3, 11, 3, 10, // left arm
-    ];
-
-    let mesh = mesh_from_triangles(
-        vertices,
-        indices,
-        Some([[min_x, min_y, 0.0], [max_x, max_y, 0.0]]),
-        true,
-    )?;
-
-    Some(Paint {
-        mesh,
-        texture: solid_texture(color, ctx),
-        transform: Matrix4::identity(),
-        opacity: 1.0,
-        mask: None,
-        reads_backdrop: false,
-    })
 }
 
 #[cfg(test)]

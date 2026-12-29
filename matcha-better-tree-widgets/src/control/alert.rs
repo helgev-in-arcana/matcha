@@ -5,7 +5,6 @@
 //! title, a wrapping body message, and an optional interactive top-right `×` dismiss
 //! button.
 
-use std::f32::consts::FRAC_1_SQRT_2;
 use std::fmt;
 use std::sync::Arc;
 
@@ -20,20 +19,19 @@ use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
 };
 use nalgebra::{Matrix4, Vector3};
-use render_interface::Vertex;
 
 use crate::function::SharedCallback;
 use crate::metrics::{
     EdgeInsets, sanitize_limit, sanitize_measured, sanitize_non_negative, sanitize_range,
 };
-use crate::model::resources::{has_positive_xy, mesh_from_triangles, solid_texture};
+use crate::model::resources::has_positive_xy;
 use crate::model::text::TextContent;
 use crate::model::{
     Color, CornerRadius, PaintSink, ShapeStyle, TextAlign, TextEngine, TextStyle, TextVisual,
     TextWrap, Visual,
 };
 
-use super::style::build_mitered_polyline_paint;
+use super::icon::{build_cross_paint, build_mitered_polyline_paint};
 use super::style::{
     ControlPalette, FOCUS_RING_WIDTH, control_text_style, label_text_style, paint_visual_at,
 };
@@ -1203,85 +1201,6 @@ fn build_checkmark_paint(
     let half_w = (size * 0.07).clamp(0.75, 2.0);
 
     build_mitered_polyline_paint([p0, p1, p2], half_w, origin, size, color, ctx)
-}
-
-/// Tessellates a crisp, strictly non-overlapping 12-vertex `×` cross centered at `center`.
-fn build_cross_paint(
-    center: [f32; 2],
-    arm_half_len: f32,
-    half_stroke: f32,
-    color: Color,
-    ctx: &mut Context<'_>,
-) -> Option<Paint> {
-    if !arm_half_len.is_finite()
-        || !half_stroke.is_finite()
-        || arm_half_len <= 0.0
-        || half_stroke <= 0.0
-    {
-        return None;
-    }
-    let h = half_stroke.min(arm_half_len * 0.45);
-    let r = arm_half_len.max(h * 1.5);
-
-    let local_pts = [
-        [-h, -h],
-        [h, -h],
-        [h, h],
-        [-h, h],
-        [-h, -r],
-        [h, -r],
-        [r, -h],
-        [r, h],
-        [h, r],
-        [-h, r],
-        [-r, h],
-        [-r, -h],
-    ];
-
-    let mut min_x = f32::INFINITY;
-    let mut min_y = f32::INFINITY;
-    let mut max_x = f32::NEG_INFINITY;
-    let mut max_y = f32::NEG_INFINITY;
-
-    let vertices: Vec<Vertex> = local_pts
-        .into_iter()
-        .map(|[lx, ly]| {
-            let x = center[0] + (lx - ly) * FRAC_1_SQRT_2;
-            let y = center[1] + (lx + ly) * FRAC_1_SQRT_2;
-            min_x = min_x.min(x);
-            min_y = min_y.min(y);
-            max_x = max_x.max(x);
-            max_y = max_y.max(y);
-            Vertex {
-                position: [x, y, 0.0],
-                uv: [0.5, 0.5],
-            }
-        })
-        .collect();
-
-    let indices = vec![
-        0, 1, 2, 0, 2, 3,
-        4, 5, 1, 4, 1, 0,
-        1, 6, 7, 1, 7, 2,
-        3, 2, 8, 3, 8, 9,
-        11, 0, 3, 11, 3, 10,
-    ];
-
-    let mesh = mesh_from_triangles(
-        vertices,
-        indices,
-        Some([[min_x, min_y, 0.0], [max_x, max_y, 0.0]]),
-        true,
-    )?;
-
-    Some(Paint {
-        mesh,
-        texture: solid_texture(color, ctx),
-        transform: Matrix4::identity(),
-        opacity: 1.0,
-        mask: None,
-        reads_backdrop: false,
-    })
 }
 
 #[cfg(test)]

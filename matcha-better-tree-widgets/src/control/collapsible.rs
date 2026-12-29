@@ -14,22 +14,22 @@ use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, HitPolicy, InputEffect, InputPolicy,
-    LayoutEffect, MeasureChildren, MouseRay, NextPoll, Paint, PollEffect, TreeContext, View,
-    Widget, WidgetEvent, WidgetInput, WidgetRender, WidgetState,
+    LayoutEffect, MeasureChildren, MouseRay, NextPoll, PollEffect, TreeContext, View, Widget,
+    WidgetEvent, WidgetInput, WidgetRender, WidgetState,
 };
 use nalgebra::{Matrix4, Vector3};
-use render_interface::Vertex;
 
 use crate::function::SharedCallback;
 use crate::metrics::{
     EdgeInsets, sanitize_limit, sanitize_measured, sanitize_non_negative, sanitize_range,
 };
-use crate::model::resources::{has_positive_xy, mesh_from_triangles, solid_texture};
+use crate::model::resources::has_positive_xy;
 use crate::model::{
     Color, CornerRadius, FontWeight, PaintSink, ShapeStyle, TextAlign, TextEngine, TextStyle,
     TextVisual, TextWrap, Visual,
 };
 
+use super::icon::build_chevron_paint;
 use super::style::{
     ControlPalette, FOCUS_RING_WIDTH, PressableState, control_text_style, paint_visual_at,
     resolve_axis_fit,
@@ -765,64 +765,6 @@ fn rect_hit_test(bounds: Bounds, ray: MouseRay) -> bool {
         && ray
             .intersect_xy()
             .is_some_and(|[x, y]| (0.0..=bounds.x).contains(&x) && (0.0..=bounds.y).contains(&y))
-}
-
-/// Tessellates a crisp, non-overlapping geometric chevron triangle (`▸` closed / `▾` open)
-/// inside a `box_size x box_size` square offset by `origin`.
-pub(super) fn build_chevron_paint(
-    box_size: f32,
-    origin: [f32; 2],
-    open: bool,
-    color: Color,
-    ctx: &mut Context<'_>,
-) -> Option<Paint> {
-    if !box_size.is_finite() || box_size <= 0.0 {
-        return None;
-    }
-    let cx = origin[0] + box_size * 0.5;
-    let cy = origin[1] + box_size * 0.5;
-    let r = box_size * 0.44;
-
-    // Clockwise winding in Y-down screen space; open is a +90 degree clockwise rotation of closed.
-    let pts = if open {
-        [
-            [cx + r * 0.78, cy - r * 0.45],
-            [cx, cy + r * 0.65],
-            [cx - r * 0.78, cy - r * 0.45],
-        ]
-    } else {
-        [
-            [cx - r * 0.45, cy - r * 0.78],
-            [cx + r * 0.65, cy],
-            [cx - r * 0.45, cy + r * 0.78],
-        ]
-    };
-
-    let vertices: Vec<Vertex> = pts
-        .into_iter()
-        .map(|[x, y]| Vertex {
-            position: [x, y, 0.0],
-            uv: [0.5, 0.5],
-        })
-        .collect();
-    let mesh = mesh_from_triangles(
-        vertices,
-        vec![0, 1, 2],
-        Some([
-            [origin[0], origin[1], 0.0],
-            [origin[0] + box_size, origin[1] + box_size, 0.0],
-        ]),
-        true,
-    )?;
-
-    Some(Paint {
-        mesh,
-        texture: solid_texture(color, ctx),
-        transform: Matrix4::identity(),
-        opacity: 1.0,
-        mask: None,
-        reads_backdrop: false,
-    })
 }
 
 #[cfg(test)]

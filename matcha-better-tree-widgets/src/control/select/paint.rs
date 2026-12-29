@@ -10,7 +10,8 @@ use crate::model::{
     TextWrap, Visual,
 };
 
-use super::super::style::{build_mitered_polyline_paint, paint_visual_at};
+use super::super::icon::build_mitered_polyline_paint;
+use super::super::style::paint_visual_at;
 
 #[must_use]
 pub fn select_text_style(font_size: f32, color: Color) -> TextStyle {

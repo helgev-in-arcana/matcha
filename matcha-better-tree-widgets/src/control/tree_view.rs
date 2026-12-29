@@ -29,7 +29,7 @@ use crate::model::{
     Color, CornerRadius, ShapeStyle, TextAlign, TextEngine, TextStyle, TextWrap, Visual,
 };
 
-use super::style::build_mitered_polyline_paint;
+use super::icon::build_mitered_polyline_paint;
 use super::style::{ControlPalette, FOCUS_RING_WIDTH, control_text_style, paint_visual_at};
 
 const ROW_HORIZONTAL_PAD: f32 = 6.0;
