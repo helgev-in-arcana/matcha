@@ -58,6 +58,7 @@ mod switch;
 mod table;
 mod tabs;
 mod text_field;
+mod toggle;
 mod toggle_button;
 mod tooltip;
 mod tree_view;

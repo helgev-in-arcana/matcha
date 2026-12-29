@@ -9,19 +9,15 @@ use std::fmt;
 use std::sync::Arc;
 
 use matcha_better_tree::context::Context;
-use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
+use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, InputEffect, InputPolicy, LayoutEffect,
     MeasureChildren, MouseRay, Paint, TreeContext, View, Widget, WidgetEvent, WidgetInput,
     WidgetRender,
 };
-use nalgebra::{Matrix4, Vector3};
 
 use crate::function::SharedCallback;
-use crate::metrics::{
-    deflate_range, has_positive_xy, rect_hit_test, sanitize_limit, sanitize_measured,
-    sanitize_non_negative,
-};
+use crate::metrics::{has_positive_xy, rect_hit_test, sanitize_non_negative};
 use crate::model::{Color, CornerRadius, ShapeStyle, TextStyle, TextVisual};
 
 use super::icon::build_mitered_polyline_paint;
@@ -29,10 +25,8 @@ use super::label::{
     ControlLabel, LabelFontVersion, LabelWidget, label_dirty, measure_wrapped_text,
 };
 use super::press::PressableState;
-use super::style::{
-    Appearance, ControlPalette, FOCUS_RING_WIDTH, control_text_style, paint_visual_at,
-    resolve_axis_fit,
-};
+use super::style::{Appearance, ControlPalette, FOCUS_RING_WIDTH, control_text_style, paint_visual_at};
+use super::toggle::ToggleLayout;
 
 /// Explicit tri-state value for [`Checkbox`], preventing invalid multi-boolean combinations.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -107,6 +101,10 @@ pub struct CheckboxStyle {
 }
 
 impl CheckboxStyle {
+    fn geometry(&self) -> ToggleLayout {
+        ToggleLayout::new(self.box_size, self.box_size, self.gap)
+    }
+
     /// Derives a [`CheckboxStyle`] from `palette`.
     #[must_use]
     pub fn from_palette(palette: &ControlPalette) -> Self {
@@ -231,11 +229,8 @@ impl View for Checkbox {
 
     fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
         let (widget, dirty) = if let Some(mut widget) = widget {
-            let prev_layout = widget.appearance.layout_style();
-            let next_layout = self.content.appearance.layout_style();
-            let layout_changed = sanitize_non_negative(prev_layout.box_size)
-                != sanitize_non_negative(next_layout.box_size)
-                || sanitize_non_negative(prev_layout.gap) != sanitize_non_negative(next_layout.gap);
+            let layout_changed = widget.appearance.layout_style().geometry()
+                != self.content.appearance.layout_style().geometry();
             let render_changed =
                 widget.state != self.state || widget.appearance != self.content.appearance;
 
@@ -328,14 +323,6 @@ pub struct CheckboxWidget {
 }
 
 impl CheckboxWidget {
-    fn box_size(&self) -> f32 {
-        sanitize_non_negative(self.appearance.layout_style().box_size)
-    }
-
-    fn gap(&self) -> f32 {
-        sanitize_non_negative(self.appearance.layout_style().gap)
-    }
-
     fn box_shape(&self, style: &CheckboxStyle) -> ShapeStyle {
         let click = self.pressable.click_state();
         let active = matches!(self.state, CheckState::Checked | CheckState::Indeterminate);
@@ -382,64 +369,22 @@ impl Widget for CheckboxWidget {
         children: MeasureChildren<'_, ()>,
         ctx: &mut Context<'_>,
     ) -> Measured {
-        let box_size = self.box_size();
-        let prefix = box_size + self.gap();
-        let child_constraints = Constraints::new(
-            deflate_range(constraints.x, prefix),
-            [0.0, sanitize_limit(constraints.y[1])],
-            constraints.z,
-        );
-
-        if children.is_empty() {
-            return Measured::exact(Bounds::xy(box_size, box_size));
-        }
-        let tm = children.measure_passthrough(child_constraints, ctx);
-
-        let max_x = if tm.max.x.is_finite() {
-            prefix + tm.max.x
-        } else {
-            Constraints::UNBOUNDED
-        };
-        let max_y = if tm.max.y.is_finite() {
-            box_size.max(tm.max.y)
-        } else {
-            Constraints::UNBOUNDED
-        };
-        sanitize_measured(
-            Bounds::new(prefix + tm.min.x, box_size.max(tm.min.y), tm.min.z),
-            Bounds::new(
-                prefix + tm.preferred.x,
-                box_size.max(tm.preferred.y),
-                tm.preferred.z,
-            ),
-            Bounds::new(max_x, max_y, tm.max.z),
-        )
+        self.appearance
+            .layout_style()
+            .geometry()
+            .measure(constraints, children, ctx)
     }
 
     fn layout(
         &mut self,
         bounds: Bounds,
-        mut children: Children<'_, ()>,
+        children: Children<'_, ()>,
         ctx: &mut Context<'_>,
     ) -> LayoutEffect {
-        let prefix = self.box_size() + self.gap();
-        let avail_w = (bounds.x - prefix).max(0.0);
-        let avail_h = bounds.y.max(0.0);
-        let child_constraints = Constraints::new([0.0, avail_w], [0.0, avail_h], [0.0, bounds.z.max(0.0)]);
-        children.for_each(|_, mut child| {
-            let tm = child.measure(child_constraints, ctx);
-            let tw = resolve_axis_fit(avail_w, tm.min.x, tm.max.x);
-            let th = resolve_axis_fit(avail_h, tm.min.y, tm.max.y);
-            let ty = ((avail_h - th) * 0.5).max(0.0);
-            child.layout(
-                Position {
-                    bounds: Bounds::new(tw, th, tm.preferred.z),
-                    affine: Matrix4::new_translation(&Vector3::new(prefix, ty, 0.0)),
-                },
-                ctx,
-            );
-        });
-        LayoutEffect::Unchanged
+        self.appearance
+            .layout_style()
+            .geometry()
+            .layout(bounds, children, ctx)
     }
 }
 
