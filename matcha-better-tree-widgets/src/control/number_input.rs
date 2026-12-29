@@ -1503,33 +1503,13 @@ fn format_number(value: f64, precision: Option<usize>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
+    use crate::test_support::{move_mouse, press_mouse, release_mouse, test_ui};
 
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
-    use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
     use matcha_window::event::device_event::{
         Code, DeviceEventState, KeyboardState, Location, Modifiers,
     };
-
-    use crate::model::{GenericFamily, TextEngine};
-
-    fn test_ui() -> StandaloneUi {
-        let mut ui = StandaloneUi::new();
-        let font_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../matcha-web/src/assets/NotoSansJP-VF.ttf");
-        let engine = if let Ok(bytes) = std::fs::read(&font_path) {
-            let engine = TextEngine::empty();
-            let count = engine.register_font_bytes(bytes);
-            assert!(count > 0);
-            assert!(engine.set_generic_family(GenericFamily::SansSerif, "Noto Sans JP"));
-            engine
-        } else {
-            TextEngine::new()
-        };
-        ui.resources_mut().insert_resource(engine);
-        ui
-    }
 
     fn setup_ui<V: View>(view: &V, bounds: Bounds) -> (StandaloneUi, FrameEnv) {
         let env = FrameEnv::default();
@@ -1539,53 +1519,6 @@ mod tests {
         ui.layout(bounds, env);
         let _ = ui.sync_input_state(env);
         (ui, env)
-    }
-
-    fn move_mouse(
-        device: &mut DeviceEventState,
-        ui: &mut StandaloneUi,
-        pos: [f32; 2],
-        env: FrameEnv,
-    ) {
-        let ev = device
-            .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-                event: Some(MouseInput::Moved { position: pos }),
-            }))
-            .expect("move");
-        let _ = ui.input(&ev, env);
-    }
-
-    fn press_mouse(device: &mut DeviceEventState, ui: &mut StandaloneUi, env: FrameEnv) {
-        let ev = device
-            .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-                event: Some(MouseInput::ButtonInput {
-                    state: ElementState::Pressed(0),
-                    button: PhysicalMouseButton::Left,
-                }),
-            }))
-            .expect("press");
-        let _ = ui.input(&ev, env);
-    }
-
-    fn release_mouse(device: &mut DeviceEventState, ui: &mut StandaloneUi, env: FrameEnv) {
-        let ev = device
-            .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-                event: Some(MouseInput::ButtonInput {
-                    state: ElementState::Released(0),
-                    button: PhysicalMouseButton::Left,
-                }),
-            }))
-            .expect("release");
-        let _ = ui.input(&ev, env);
     }
 
     fn click_at(

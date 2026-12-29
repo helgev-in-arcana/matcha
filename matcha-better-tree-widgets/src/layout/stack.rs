@@ -312,6 +312,7 @@ impl WidgetRender for StackWidget {}
 
 #[cfg(test)]
 mod tests {
+    use crate::test_support::run_layout_and_render;
     use std::sync::{Arc, Mutex};
 
     use matcha_better_tree::StandaloneUi;
@@ -537,15 +538,6 @@ mod tests {
     impl WidgetInput for MeasureProbeWidget {}
 
     impl WidgetRender for MeasureProbeWidget {}
-
-    fn run_layout_and_render(view: &impl View, bounds: Bounds) -> render_interface::Scene {
-        let mut ui = StandaloneUi::new();
-        let env = FrameEnv::default().with_viewport_size([bounds.x, bounds.y]);
-        ui.update(view, env);
-        let _ = ui.poll(env);
-        ui.layout(bounds, env);
-        ui.render(env).expect("render succeeds")
-    }
 
     fn object_xy(scene: &render_interface::Scene, index: usize) -> (f32, f32, u64) {
         let obj = &scene.phases[0].objects[index];

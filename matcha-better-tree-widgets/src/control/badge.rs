@@ -680,25 +680,15 @@ impl WidgetRender for BadgeWidget {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{key_event, setup_ui};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
     use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
     use matcha_window::event::device_event::{
-        Code, DeviceEventData, DeviceEventState, ElementState, Key, KeyInput, KeyboardState,
-        Location, Modifiers, MouseInput, NamedKey,
+        DeviceEventData, DeviceEventState, ElementState, Key, Modifiers, MouseInput, NamedKey,
     };
-
-    fn setup_ui<V: View>(view: &V, bounds: Bounds) -> (StandaloneUi, FrameEnv) {
-        let env = FrameEnv::default();
-        let mut ui = StandaloneUi::new();
-        ui.update(view, env);
-        let _ = ui.poll(env);
-        ui.layout(bounds, env);
-        let _ = ui.sync_input_state(env);
-        (ui, env)
-    }
 
     fn move_to(device: &mut DeviceEventState, ui: &mut StandaloneUi, pos: [f32; 2], env: FrameEnv) {
         let ev = device
@@ -733,20 +723,6 @@ mod tests {
                 .expect("click event");
             let _ = ui.input(&ev, env);
         }
-    }
-
-    fn key_event(logical_key: Key, state: ElementState, mods: Modifiers) -> DeviceEvent {
-        let mut snapshot = KeyboardState::new();
-        snapshot.modifiers_changed(mods);
-        DeviceEvent::stateless(DeviceEventData::Keyboard(KeyInput {
-            physical_key: Code::Unidentified,
-            logical_key,
-            text: None,
-            location: Location::Standard,
-            state,
-            repeat: false,
-            snapshot,
-        }))
     }
 
     #[test]

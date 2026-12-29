@@ -1381,6 +1381,7 @@ impl WidgetRender for AccordionWidget {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{click_at, setup_ui};
     use std::marker::PhantomData;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1388,10 +1389,9 @@ mod tests {
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
     use matcha_better_tree::provide::Provide;
-    use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
     use matcha_window::event::device_event::{
-        Code, DeviceEventData, DeviceEventState, ElementState, Key, KeyInput, KeyboardState,
-        Location, Modifiers, MouseInput, NamedKey,
+        Code, DeviceEventData, DeviceEventState, ElementState, Key, KeyInput, KeyboardState, Location,
+        Modifiers, NamedKey,
     };
 
     use crate::model::Text;
@@ -1517,55 +1517,6 @@ mod tests {
     impl<V: View> WidgetInput for MeasureProbeWidget<V> {}
 
     impl<V: View> WidgetRender for MeasureProbeWidget<V> {}
-
-    fn setup_ui<V: View>(view: &V, bounds: Bounds) -> (StandaloneUi, FrameEnv) {
-        let env = FrameEnv::default();
-        let mut ui = StandaloneUi::new();
-        ui.update(view, env);
-        let _ = ui.poll(env);
-        ui.layout(bounds, env);
-        let _ = ui.sync_input_state(env);
-        (ui, env)
-    }
-
-    fn click_at(
-        device: &mut DeviceEventState,
-        ui: &mut StandaloneUi,
-        pos: [f32; 2],
-        env: FrameEnv,
-    ) {
-        for ev_data in [
-            DeviceEventData::MouseInput {
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-                event: Some(MouseInput::Moved { position: pos }),
-            },
-            DeviceEventData::MouseInput {
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-                event: Some(MouseInput::ButtonInput {
-                    state: ElementState::Pressed(0),
-                    button: PhysicalMouseButton::Left,
-                }),
-            },
-            DeviceEventData::MouseInput {
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-                event: Some(MouseInput::ButtonInput {
-                    state: ElementState::Released(0),
-                    button: PhysicalMouseButton::Left,
-                }),
-            },
-        ] {
-            let ev = device
-                .process(DeviceEvent::stateless(ev_data))
-                .expect("mouse event");
-            let _ = ui.input(&ev, env);
-        }
-    }
 
     fn key_event(
         device: &mut DeviceEventState,

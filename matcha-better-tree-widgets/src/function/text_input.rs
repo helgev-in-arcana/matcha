@@ -2114,6 +2114,7 @@ fn scroll_moved(a: [f32; 2], b: [f32; 2]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::test_ui;
     use std::marker::PhantomData;
     use std::path::Path;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -2126,23 +2127,6 @@ mod tests {
     use matcha_window::event::device_event::{Code, DeviceEventState, KeyboardState, Location};
 
     use crate::model::GenericFamily;
-
-    fn test_ui() -> StandaloneUi {
-        let mut ui = StandaloneUi::new();
-        let font_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../matcha-web/src/assets/NotoSansJP-VF.ttf");
-        let engine = if let Ok(bytes) = std::fs::read(&font_path) {
-            let engine = TextEngine::empty();
-            let count = engine.register_font_bytes(bytes);
-            assert!(count > 0);
-            assert!(engine.set_generic_family(GenericFamily::SansSerif, "Noto Sans JP"));
-            engine
-        } else {
-            TextEngine::new()
-        };
-        ui.resources_mut().insert_resource(engine);
-        ui
-    }
 
     fn key_press(
         code: Code,

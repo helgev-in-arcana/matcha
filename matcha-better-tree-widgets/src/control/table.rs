@@ -1446,6 +1446,7 @@ fn build_sort_triangle_paint(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::setup_ui;
     use matcha_better_tree::widget::{Children, LayoutEffect};
     use std::sync::Mutex;
 
@@ -1453,8 +1454,8 @@ mod tests {
     use matcha_better_tree::env::FrameEnv;
     use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
     use matcha_window::event::device_event::{
-        Code, DeviceEventData, DeviceEventState, ElementState, Key, KeyInput, KeyboardState,
-        Location, Modifiers, MouseInput, NamedKey,
+        Code, DeviceEventData, DeviceEventState, ElementState, Key, KeyInput, KeyboardState, Location,
+        Modifiers, MouseInput, NamedKey,
     };
 
     use crate::function::KeyArea;
@@ -1486,16 +1487,6 @@ mod tests {
             TableRow::with_id(2, vec!["Bob".into(), "Designer".into(), "91".into()]),
             TableRow::with_id(3, vec!["Charlie".into(), "Manager".into(), "87".into()]),
         ]
-    }
-
-    fn setup_ui<V: View>(view: &V, bounds: Bounds) -> (StandaloneUi, FrameEnv) {
-        let env = FrameEnv::default();
-        let mut ui = StandaloneUi::new();
-        ui.update(view, env);
-        let _ = ui.poll(env);
-        ui.layout(bounds, env);
-        let _ = ui.sync_input_state(env);
-        (ui, env)
     }
 
     fn send_mouse(

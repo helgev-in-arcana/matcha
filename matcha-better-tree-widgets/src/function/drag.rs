@@ -763,6 +763,7 @@ impl<V: View, M: Visual, R: Visual> WidgetRender for DragAreaWidget<V, M, R> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{move_mouse, setup_ui};
     use matcha_better_tree::metrics::{Constraints, Measured, Position};
     use matcha_better_tree::widget::{Children, LayoutEffect, MeasureChildren};
     use nalgebra::Matrix4;
@@ -932,23 +933,6 @@ mod tests {
 
     impl<V: View> WidgetRender for MovableBoxWidget<V> {}
 
-    fn move_mouse(
-        device: &mut DeviceEventState,
-        ui: &mut StandaloneUi,
-        pos: [f32; 2],
-        env: FrameEnv,
-    ) {
-        let ev = device
-            .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-                event: Some(MouseInput::Moved { position: pos }),
-            }))
-            .expect("move");
-        let _ = ui.input(&ev, env);
-    }
-
     fn press_mouse(
         device: &mut DeviceEventState,
         ui: &mut StandaloneUi,
@@ -987,16 +971,6 @@ mod tests {
             }))
             .expect("release");
         let _ = ui.input(&ev, env);
-    }
-
-    fn setup_ui<V: View>(view: &V, bounds: Bounds) -> (StandaloneUi, FrameEnv) {
-        let env = FrameEnv::default();
-        let mut ui = StandaloneUi::new();
-        ui.update(view, env);
-        let _ = ui.poll(env);
-        ui.layout(bounds, env);
-        let _ = ui.sync_input_state(env);
-        (ui, env)
     }
 
     fn assert_vec2_approx(actual: [f32; 2], expected: [f32; 2]) {

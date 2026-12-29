@@ -662,6 +662,7 @@ impl<V: View, M: Visual, R: Visual> WidgetRender for ClickAreaWidget<V, M, R> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::setup_ui;
     use matcha_better_tree::metrics::{Constraints, Measured, Position};
     use matcha_better_tree::widget::{Children, LayoutEffect, MeasureChildren};
     use nalgebra::Matrix4;
@@ -968,16 +969,6 @@ mod tests {
             repeat,
             snapshot,
         }))
-    }
-
-    fn setup_ui<V: View>(view: &V, bounds: Bounds) -> (StandaloneUi, FrameEnv) {
-        let env = FrameEnv::default();
-        let mut ui = StandaloneUi::new();
-        ui.update(view, env);
-        let _ = ui.poll(env);
-        ui.layout(bounds, env);
-        let _ = ui.sync_input_state(env);
-        (ui, env)
     }
 
     #[test]

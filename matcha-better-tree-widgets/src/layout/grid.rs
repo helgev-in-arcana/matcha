@@ -936,11 +936,10 @@ impl WidgetRender for GridWidget {}
 
 #[cfg(test)]
 mod tests {
+    use crate::test_support::run_layout_and_render;
     use std::sync::{Arc, Mutex};
 
-    use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::context::Context;
-    use matcha_better_tree::env::FrameEnv;
     use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
     use matcha_better_tree::widget::{
         Children, Dirty, Draw, LayoutEffect, MeasureChildren, Paint, TreeContext, View, Widget,
@@ -1179,15 +1178,6 @@ mod tests {
     impl<V: View> WidgetInput for MeasureProbeWidget<V> {}
 
     impl<V: View> WidgetRender for MeasureProbeWidget<V> {}
-
-    fn run_layout_and_render(view: &impl View, bounds: Bounds) -> render_interface::Scene {
-        let mut ui = StandaloneUi::new();
-        let env = FrameEnv::default().with_viewport_size([bounds.x, bounds.y]);
-        ui.update(view, env);
-        let _ = ui.poll(env);
-        ui.layout(bounds, env);
-        ui.render(env).expect("render succeeds")
-    }
 
     fn object_xy(scene: &render_interface::Scene, index: usize) -> (f32, f32, u64) {
         let obj = &scene.phases[0].objects[index];

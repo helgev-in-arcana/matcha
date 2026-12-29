@@ -89,13 +89,11 @@ impl<V: View> WidgetRender for FocusTargetWidget<V> {}
 
 #[cfg(test)]
 mod tests {
+    use crate::test_support::test_ui;
     use matcha_better_tree::context::Context;
     use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
-    use matcha_better_tree::widget::{
-        Children, FocusPolicy, HitPolicy, LayoutEffect, MeasureChildren,
-    };
+    use matcha_better_tree::widget::{Children, FocusPolicy, HitPolicy, LayoutEffect, MeasureChildren};
     use nalgebra::Matrix4;
-    use std::path::Path;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -112,7 +110,6 @@ mod tests {
     use super::*;
     use crate::control::{Button, Field, TextField};
     use crate::function::{FunctionExt, TextState};
-    use crate::model::{GenericFamily, TextEngine};
 
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum FocusCommand {
@@ -300,23 +297,6 @@ mod tests {
     impl WidgetInput for VGroupWidget {}
 
     impl WidgetRender for VGroupWidget {}
-
-    fn test_ui() -> StandaloneUi {
-        let mut ui = StandaloneUi::new();
-        let font_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../matcha-web/src/assets/NotoSansJP-VF.ttf");
-        let engine = if let Ok(bytes) = std::fs::read(&font_path) {
-            let engine = TextEngine::empty();
-            let count = engine.register_font_bytes(bytes);
-            assert!(count > 0);
-            assert!(engine.set_generic_family(GenericFamily::SansSerif, "Noto Sans JP"));
-            engine
-        } else {
-            TextEngine::new()
-        };
-        ui.resources_mut().insert_resource(engine);
-        ui
-    }
 
     fn sync_ui<V: View>(ui: &mut StandaloneUi, view: &V, env: FrameEnv) {
         ui.update(view, env);
