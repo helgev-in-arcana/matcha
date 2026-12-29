@@ -72,7 +72,7 @@ impl StandaloneUi {
     /// Returns whether any widget or component requested a redraw since the last check,
     /// clearing the pending flag.
     pub fn take_redraw_requested(&self) -> bool {
-        self.redraw.take_requested()
+        self.redraw.take_pending().is_some()
     }
 
     /// Deliver an application lifecycle transition to all live widgets in the tree.

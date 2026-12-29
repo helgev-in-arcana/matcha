@@ -115,7 +115,7 @@ impl<V: View> App<V> {
         let Some(schedule) = &mut self.active_schedule else {
             return;
         };
-        let pending = request.take_pending();
+        let pending = request.take_pending().unwrap_or_default();
         let root = self.ui.queue_redraws(pending.nodes) || resuming;
         if create {
             self.ui.queue_unattached_windows();
