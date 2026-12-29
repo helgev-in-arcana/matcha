@@ -799,42 +799,44 @@ impl TextInputWidget {
         self.blink_anchor = None;
     }
 
-    /// Pulls external changes from the bound [`TextState`] when its revision advanced.
-    ///
-    /// Resets the blink anchor whenever text or selection changes. For selection-only changes,
-    /// resolves caret visibility scroll immediately when positive bounds are known, or defers it
-    /// until positive bounds arrive in `layout`, returning `Dirty::RENDER`.
+    /// Pull external changes only when the bound state's revision has advanced.
     fn sync_from_shared(&mut self, ctx: &mut Context<'_>) -> Dirty {
         let Some(binding) = &mut self.shared else {
             return Dirty::empty();
         };
-        let rev = binding.state.revision();
-        if rev == binding.seen_revision {
+        if binding.state.revision() == binding.seen_revision {
             return Dirty::empty();
         }
-        let (text, selection, snap_rev) = binding.state.snapshot();
-        binding.seen_revision = snap_rev;
-        let was_composing = self.buffer.is_composing();
-        let text_differs = self.buffer.text() != text;
-        let changed = self.buffer.replace_external(text, Some(selection));
-        if changed {
-            self.blink_anchor = None;
-            let display_changed = text_differs || was_composing;
-            if display_changed {
-                self.cache().text.invalidate();
-                self.needs_caret_scroll = true;
-                Dirty::LAYOUT | Dirty::RENDER
-            } else if has_positive_xy(self.last_bounds) {
-                let (layout, _) = self.ensure_text_layout(self.last_bounds, ctx);
-                let _ = self.ensure_caret_visible(self.last_bounds, layout.as_deref());
-                Dirty::RENDER
-            } else {
-                self.needs_caret_scroll = true;
-                Dirty::RENDER
-            }
-        } else {
-            Dirty::empty()
+        let (text, selection, revision) = binding.state.snapshot();
+        binding.seen_revision = revision;
+        self.apply_shared_snapshot(text, selection, ctx)
+    }
+
+    fn apply_shared_snapshot(
+        &mut self,
+        text: String,
+        selection: TextSelection,
+        ctx: &mut Context<'_>,
+    ) -> Dirty {
+        let display_changed = self.buffer.is_composing() || self.buffer.text() != text;
+        if !self.buffer.replace_external(text, Some(selection)) {
+            return Dirty::empty();
         }
+        self.blink_anchor = None;
+        if display_changed {
+            self.cache().text.invalidate();
+            self.needs_caret_scroll = true;
+            return Dirty::LAYOUT | Dirty::RENDER;
+        }
+
+        // A selection-only change can use the current geometry when it is visible.
+        if has_positive_xy(self.last_bounds) {
+            let (layout, _) = self.ensure_text_layout(self.last_bounds, ctx);
+            let _ = self.ensure_caret_visible(self.last_bounds, layout.as_deref());
+        } else {
+            self.needs_caret_scroll = true;
+        }
+        Dirty::RENDER
     }
 
     /// Finalizes a user-driven text mutation: invalidates text cache, schedules caret scroll,
@@ -1494,29 +1496,12 @@ impl TextInputWidget {
                 if same_state {
                     dirty |= self.sync_from_shared(ctx);
                 } else {
-                    let (text, selection, rev) = new_state.snapshot();
-                    let was_composing = self.buffer.is_composing();
-                    let text_differs = self.buffer.text() != text;
-                    let changed = self.buffer.replace_external(text, Some(selection));
+                    let (text, selection, seen_revision) = new_state.snapshot();
                     self.shared = Some(SharedTextBinding {
                         state: new_state.clone(),
-                        seen_revision: rev,
+                        seen_revision,
                     });
-                    if changed {
-                        self.blink_anchor = None;
-                        if text_differs || was_composing {
-                            self.cache().text.invalidate();
-                            self.needs_caret_scroll = true;
-                            dirty |= Dirty::LAYOUT | Dirty::RENDER;
-                        } else if has_positive_xy(self.last_bounds) {
-                            let (layout, _) = self.ensure_text_layout(self.last_bounds, ctx);
-                            let _ = self.ensure_caret_visible(self.last_bounds, layout.as_deref());
-                            dirty |= Dirty::RENDER;
-                        } else {
-                            self.needs_caret_scroll = true;
-                            dirty |= Dirty::RENDER;
-                        }
-                    }
+                    dirty |= self.apply_shared_snapshot(text, selection, ctx);
                 }
             }
         }
