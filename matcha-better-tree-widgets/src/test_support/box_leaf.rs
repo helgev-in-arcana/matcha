@@ -127,11 +127,14 @@ impl Widget for BoxLeaf {
         match self.size {
             Size::LayoutOnly(size) => Measured::exact(size),
             Size::Range(m) => Measured::new(m.min, m.preferred, m.max),
-            Size::Flexible(preferred) => Measured::new(
-                c.clamp(Bounds::default()),
-                c.clamp(preferred),
-                Bounds::xy(Constraints::UNBOUNDED, Constraints::UNBOUNDED),
-            ),
+            Size::Flexible(preferred) => {
+                let preferred = c.clamp(preferred);
+                Measured::new(
+                    c.clamp(Bounds::default()),
+                    preferred,
+                    Bounds::new(Constraints::UNBOUNDED, Constraints::UNBOUNDED, preferred.z),
+                )
+            }
             Size::Wrapping {
                 natural_width,
                 expand_max,

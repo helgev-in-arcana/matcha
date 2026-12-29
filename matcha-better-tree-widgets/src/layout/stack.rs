@@ -355,6 +355,19 @@ mod tests {
     }
 
     #[test]
+    fn stack_preserves_a_positive_depth_minimum_when_loosening_xy() {
+        let (leaf, log) = BoxLeaf::flexible(1, 40.0, 20.0);
+        let (measured, _) = measure_and_render(
+            Stack::new().child(leaf),
+            Constraints::new([80.0, 200.0], [80.0, 100.0], [4.0, 10.0]),
+            Bounds::new(200.0, 100.0, 10.0),
+        );
+        assert_eq!(log.lock().expect("log").measures[0].z, [4.0, 10.0]);
+        assert_eq!(measured.preferred, Bounds::new(40.0, 20.0, 4.0));
+        assert_eq!([measured.min.z, measured.max.z], [4.0, 4.0]);
+    }
+
+    #[test]
     fn stack_aligned_placements_respect_default_and_per_child_alignment() {
         let (a, _) = BoxLeaf::fixed(1, 20.0, 10.0);
         let (b, _) = BoxLeaf::fixed(2, 40.0, 20.0);
