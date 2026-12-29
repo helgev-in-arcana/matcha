@@ -461,13 +461,7 @@ impl TextEngine {
         let raw_norm_end = original
             .get(limit - 1)
             .map_or(full_text.len(), |line| line.text_range().end);
-        let raw_end = original_crlf
-            .norm_to_orig(raw_norm_end)
-            .min(full_text.len());
-        let mut end = raw_end;
-        while end > 0 && !full_text.is_char_boundary(end) {
-            end -= 1;
-        }
+        let end = full_text.floor_char_boundary(original_crlf.norm_to_orig(raw_norm_end));
         // Strip only the single line terminator belonging to the final retained line,
         // preserving intentional preceding blank lines (e.g. `A\n\nB` with `max_lines(2)`).
         let prefix = strip_single_trailing_newline(&full_text[..end]);

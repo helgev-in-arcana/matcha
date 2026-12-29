@@ -8,7 +8,7 @@ use std::ops::Range;
 
 use crate::model::{TextAffinity, TextCursor, TextLayout, TextSpan, TextStyle};
 
-use super::state::{TextSelection, clamp_selection_boundary, floor_char_boundary};
+use super::state::{TextSelection, clamp_selection_boundary};
 
 /// Minimum vertical delta in logical pixels that distinguishes two visual lines when checking
 /// whether [`TextLayout::move_cursor_up`] or [`TextLayout::move_cursor_down`] crossed a line.
@@ -76,7 +76,7 @@ impl TextEditBuffer {
     }
 
     /// Returns the active caret's visual line-wrap [`TextAffinity`].
-    #[allow(dead_code)]
+    #[cfg(test)]
     #[inline]
     #[must_use]
     pub(super) fn affinity(&self) -> TextAffinity {
@@ -431,7 +431,7 @@ impl TextEditBuffer {
 
     /// Selects the word (or contiguous whitespace/punctuation run) around `byte_idx` using
     /// [`TextAffinity::Downstream`] for double-click selection. Clears `desired_x`.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(super) fn select_word_at(&mut self, byte_idx: usize) -> bool {
         self.select_word_at_cursor(TextCursor::new(byte_idx, TextAffinity::Downstream))
     }
@@ -444,7 +444,7 @@ impl TextEditBuffer {
         if self.text.is_empty() {
             return self.apply_selection(TextSelection::collapsed(0), TextAffinity::Downstream);
         }
-        let mut idx = floor_char_boundary(&self.text, cursor.index());
+        let mut idx = self.text.floor_char_boundary(cursor.index());
         if idx == self.text.len() || (cursor.affinity() == TextAffinity::Upstream && idx > 0) {
             idx = prev_char_boundary(&self.text, idx);
         }
@@ -495,8 +495,8 @@ impl TextEditBuffer {
             None
         } else {
             let clamped_cursor = cursor.map(|(a, b)| {
-                let ca = floor_char_boundary(&text, a);
-                let cb = floor_char_boundary(&text, b);
+                let ca = text.floor_char_boundary(a);
+                let cb = text.floor_char_boundary(b);
                 (ca.min(cb), ca.max(cb))
             });
             Some(ImePreedit {
@@ -651,7 +651,7 @@ fn is_extending_mark(c: char) -> bool {
 #[inline]
 #[must_use]
 fn prev_char_boundary(s: &str, byte_idx: usize) -> usize {
-    let idx = floor_char_boundary(s, byte_idx);
+    let idx = s.floor_char_boundary(byte_idx);
     s[..idx].char_indices().next_back().map_or(0, |(pos, _)| pos)
 }
 
@@ -659,7 +659,7 @@ fn prev_char_boundary(s: &str, byte_idx: usize) -> usize {
 /// backing up across any trailing combining marks to their base scalar value.
 #[must_use]
 fn prev_cluster_boundary(s: &str, byte_idx: usize) -> usize {
-    let idx = floor_char_boundary(s, byte_idx);
+    let idx = s.floor_char_boundary(byte_idx);
     if idx == 0 {
         return 0;
     }
@@ -678,7 +678,7 @@ fn prev_cluster_boundary(s: &str, byte_idx: usize) -> usize {
 /// including any immediately following combining marks.
 #[must_use]
 fn next_cluster_boundary(s: &str, byte_idx: usize) -> usize {
-    let idx = floor_char_boundary(s, byte_idx);
+    let idx = s.floor_char_boundary(byte_idx);
     if idx >= s.len() {
         return s.len();
     }
@@ -698,25 +698,6 @@ fn next_cluster_boundary(s: &str, byte_idx: usize) -> usize {
         }
     }
     end
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum WordClass {
-    Whitespace,
-    Word,
-    Punctuation,
-}
-
-#[inline]
-#[must_use]
-fn classify_word_char(c: char) -> WordClass {
-    if c.is_whitespace() {
-        WordClass::Whitespace
-    } else if c.is_alphanumeric() || c == '_' || is_extending_mark(c) {
-        WordClass::Word
-    } else {
-        WordClass::Punctuation
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -741,72 +722,32 @@ fn classify_select_char(c: char) -> SelectClass {
     }
 }
 
-/// Finds the start of the previous word/punctuation token before `byte_idx` (skipping preceding
-/// whitespace first).
-#[must_use]
-fn prev_word_boundary(s: &str, byte_idx: usize) -> usize {
-    let idx = floor_char_boundary(s, byte_idx);
-    if idx == 0 {
-        return 0;
-    }
-    let mut iter = s[..idx].char_indices().rev().peekable();
-    let mut pos = idx;
-    while let Some(&(i, c)) = iter.peek() {
-        if classify_word_char(c) == WordClass::Whitespace {
-            pos = i;
-            iter.next();
-        } else {
+/// Word navigation skips whitespace (including newlines), then consumes one
+/// contiguous run of either word characters or punctuation in the given direction.
+fn word_step_bytes(chars: impl Iterator<Item = char>) -> usize {
+    let mut token = None;
+    let mut bytes = 0;
+    for ch in chars {
+        let class = classify_select_char(ch);
+        if token.is_some_and(|previous| previous != class) {
             break;
         }
-    }
-    if let Some(&(first_i, first_c)) = iter.peek() {
-        let target = classify_word_char(first_c);
-        pos = first_i;
-        iter.next();
-        while let Some(&(i, c)) = iter.peek() {
-            if classify_word_char(c) == target {
-                pos = i;
-                iter.next();
-            } else {
-                break;
-            }
+        if matches!(class, SelectClass::Word | SelectClass::Punctuation) {
+            token = Some(class);
         }
+        bytes += ch.len_utf8();
     }
-    pos
+    bytes
 }
 
-/// Finds the end of the next word/punctuation token after `byte_idx` (skipping leading whitespace
-/// first).
-#[must_use]
+fn prev_word_boundary(s: &str, byte_idx: usize) -> usize {
+    let idx = s.floor_char_boundary(byte_idx);
+    idx - word_step_bytes(s[..idx].chars().rev())
+}
+
 fn next_word_boundary(s: &str, byte_idx: usize) -> usize {
-    let idx = floor_char_boundary(s, byte_idx);
-    if idx >= s.len() {
-        return s.len();
-    }
-    let mut iter = s[idx..].char_indices().peekable();
-    let mut rel_end = 0usize;
-    while let Some(&(i, c)) = iter.peek() {
-        if classify_word_char(c) == WordClass::Whitespace {
-            rel_end = i + c.len_utf8();
-            iter.next();
-        } else {
-            break;
-        }
-    }
-    if let Some(&(first_i, first_c)) = iter.peek() {
-        let target = classify_word_char(first_c);
-        rel_end = first_i + first_c.len_utf8();
-        iter.next();
-        while let Some(&(i, c)) = iter.peek() {
-            if classify_word_char(c) == target {
-                rel_end = i + c.len_utf8();
-                iter.next();
-            } else {
-                break;
-            }
-        }
-    }
-    idx + rel_end
+    let idx = s.floor_char_boundary(byte_idx);
+    idx + word_step_bytes(s[idx..].chars())
 }
 
 /// Computes `(start, end)` byte offsets of the logical line containing `byte_idx`, excluding any
@@ -816,7 +757,7 @@ fn logical_line_bounds(s: &str, byte_idx: usize) -> (usize, usize) {
     if s.is_empty() {
         return (0, 0);
     }
-    let idx = floor_char_boundary(s, byte_idx);
+    let idx = s.floor_char_boundary(byte_idx);
     let start = s[..idx].rfind('\n').map_or(0, |pos| pos + 1);
     let raw_end = s[idx..].find('\n').map_or(s.len(), |rel| idx + rel);
     let end = if raw_end > start && s.as_bytes()[raw_end - 1] == b'\r' {

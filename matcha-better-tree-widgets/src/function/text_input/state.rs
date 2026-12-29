@@ -270,23 +270,12 @@ impl TextState {
     }
 }
 
-/// Returns the greatest valid UTF-8 character boundary in `s` that is `<= byte_index`.
-#[inline]
-#[must_use]
-pub(super) fn floor_char_boundary(s: &str, byte_index: usize) -> usize {
-    let mut idx = byte_index.min(s.len());
-    while idx > 0 && !s.is_char_boundary(idx) {
-        idx -= 1;
-    }
-    idx
-}
-
 /// Returns the greatest valid UTF-8 character boundary in `s` that is `<= byte_index`,
 /// snapping back by 1 byte if the index falls directly between `\r` and `\n` of a CRLF pair.
 #[inline]
 #[must_use]
 pub(super) fn clamp_selection_boundary(s: &str, byte_index: usize) -> usize {
-    let idx = floor_char_boundary(s, byte_index);
+    let idx = s.floor_char_boundary(byte_index);
     let bytes = s.as_bytes();
     if idx > 0 && idx < bytes.len() && bytes[idx - 1] == b'\r' && bytes[idx] == b'\n' {
         idx - 1

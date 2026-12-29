@@ -640,7 +640,7 @@ impl TextContent {
     pub(crate) fn slice_prefix_with_ellipsis(&self, byte_end: usize) -> Self {
         match self {
             Self::Plain(text) => {
-                let cut = floor_char_boundary(text, byte_end);
+                let cut = text.floor_char_boundary(byte_end);
                 let mut out = String::with_capacity(cut + ELLIPSIS.len());
                 out.push_str(&text[..cut]);
                 out.push_str(ELLIPSIS);
@@ -664,7 +664,7 @@ impl TextContent {
                         out.push(span.clone());
                         remaining -= span.text.len();
                     } else {
-                        let cut = floor_char_boundary(&span.text, remaining);
+                        let cut = span.text.floor_char_boundary(remaining);
                         if cut > 0 {
                             let mut truncated = span.clone();
                             truncated.text.truncate(cut);
@@ -703,17 +703,6 @@ fn sanitize_oblique_angle(angle: Option<f32>) -> Option<f32> {
     }
     let clamped = degrees.clamp(-90.0, 90.0);
     Some(if clamped == 0.0 { 0.0 } else { clamped })
-}
-
-/// Returns the greatest valid UTF-8 character boundary in `s` that is `<= byte_index`.
-#[inline]
-#[must_use]
-fn floor_char_boundary(s: &str, byte_index: usize) -> usize {
-    let mut idx = byte_index.min(s.len());
-    while idx > 0 && !s.is_char_boundary(idx) {
-        idx -= 1;
-    }
-    idx
 }
 
 #[cfg(test)]
