@@ -10,15 +10,15 @@ use std::sync::Arc;
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
-    Children, CursorIcon, DeviceEvent, Dirty, Draw, InputEffect, InputPolicy, LayoutEffect,
-    MeasureChildren, MouseRay, TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender,
+    Children, DeviceEvent, Dirty, Draw, InputEffect, LayoutEffect, MeasureChildren, MouseRay,
+    TreeContext, View, Widget, WidgetInput, WidgetRender,
 };
 
 use crate::function::SharedCallback;
 use crate::metrics::{has_positive_xy, rect_hit_test, sanitize_non_negative};
 use crate::model::{Color, ShapeStyle, TextStyle};
 
-use super::press::PressableState;
+use super::press::{PressableState, delegate_pressable};
 use super::style::{Appearance, ControlPalette, FOCUS_RING_WIDTH, control_text_style, paint_visual_at};
 use super::toggle::{ToggleLabel, ToggleLayout, ToggleStyle};
 
@@ -292,22 +292,7 @@ impl WidgetInput for SwitchWidget {
         )
     }
 
-    fn notify(&mut self, event: WidgetEvent, _ctx: &mut Context<'_>) -> Dirty {
-        self.pressable.handle_notify(event)
-    }
-
-    fn input_policy(&self) -> InputPolicy {
-        self.pressable.input_policy()
-    }
-
-    fn cursor(
-        &self,
-        _bounds: Bounds,
-        _ray: MouseRay,
-        _ctx: &mut Context<'_>,
-    ) -> Option<CursorIcon> {
-        self.pressable.cursor()
-    }
+    delegate_pressable!(pressable);
 
     fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> bool {
         rect_hit_test(bounds, ray)

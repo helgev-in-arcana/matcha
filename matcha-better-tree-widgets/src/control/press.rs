@@ -9,6 +9,34 @@ use matcha_window::event::device_event::{
 
 use crate::function::{ClickState, FocusChange, SharedCallback};
 
+// Forward the common WidgetInput hooks. Each control owns hit testing
+// and supplies its activation value and callback in input().
+macro_rules! delegate_pressable {
+    ($field:ident) => {
+        fn notify(
+            &mut self,
+            event: matcha_better_tree::widget::WidgetEvent,
+            _: &mut matcha_better_tree::context::Context<'_>,
+        ) -> matcha_better_tree::widget::Dirty {
+            self.$field.handle_notify(event)
+        }
+
+        fn input_policy(&self) -> matcha_better_tree::widget::InputPolicy {
+            self.$field.input_policy()
+        }
+
+        fn cursor(
+            &self,
+            _: matcha_better_tree::metrics::Bounds,
+            _: matcha_better_tree::widget::MouseRay,
+            _: &mut matcha_better_tree::context::Context<'_>,
+        ) -> Option<matcha_better_tree::widget::CursorIcon> {
+            self.$field.cursor()
+        }
+    };
+}
+pub(super) use delegate_pressable;
+
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 enum PointerPress {
     #[default]

@@ -12,9 +12,8 @@ use std::sync::Arc;
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
-    Children, CursorIcon, DeviceEvent, Dirty, Draw, InputEffect, InputPolicy, LayoutEffect,
-    MeasureChildren, MouseRay, NextPoll, PollEffect, TreeContext, View, Widget, WidgetEvent,
-    WidgetInput, WidgetRender, WidgetState,
+    Children, DeviceEvent, Dirty, Draw, InputEffect, LayoutEffect, MeasureChildren, MouseRay,
+    NextPoll, PollEffect, TreeContext, View, Widget, WidgetInput, WidgetRender, WidgetState,
 };
 
 use crate::function::SharedCallback;
@@ -30,7 +29,7 @@ use crate::model::{
 use super::icon::build_chevron_paint;
 use super::label::{layout_font_changes, measure_wrapped_text, text_style_same_layout};
 use super::panel;
-use super::press::PressableState;
+use super::press::{PressableState, delegate_pressable};
 use super::style::{
     ControlPalette, FOCUS_RING_WIDTH, control_text_style, layout_style, paint_visual_at,
     resolve_axis_fit, resolve_style,
@@ -441,22 +440,7 @@ impl WidgetInput for CollapsibleHeaderWidget {
         )
     }
 
-    fn notify(&mut self, event: WidgetEvent, _ctx: &mut Context<'_>) -> Dirty {
-        self.pressable.handle_notify(event)
-    }
-
-    fn input_policy(&self) -> InputPolicy {
-        self.pressable.input_policy()
-    }
-
-    fn cursor(
-        &self,
-        _bounds: Bounds,
-        _ray: MouseRay,
-        _ctx: &mut Context<'_>,
-    ) -> Option<CursorIcon> {
-        self.pressable.cursor()
-    }
+    delegate_pressable!(pressable);
 
     fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> bool {
         rect_hit_test(bounds, ray)
@@ -553,7 +537,7 @@ mod tests {
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
     use matcha_better_tree::provide::Provide;
-    use matcha_better_tree::widget::Propagation;
+    use matcha_better_tree::widget::{CursorIcon, Propagation};
     use matcha_window::event::device_event::{
         Code, DeviceEventData, DeviceEventState, ElementState, Key, Modifiers, NamedKey,
     };
