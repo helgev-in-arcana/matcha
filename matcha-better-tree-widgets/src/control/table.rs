@@ -521,12 +521,25 @@ impl TableWidget {
 
     #[inline]
     #[must_use]
-    fn current_capture(&self) -> PointerCapture {
-        match self.interaction {
+    fn input_effect(&self, dirty: Dirty, propagation: Propagation) -> InputEffect {
+        let capture = match self.interaction {
             TableInteraction::Idle => PointerCapture::None,
             TableInteraction::HeaderPress { .. } => PointerCapture::Shared,
             TableInteraction::ResizeDrag { .. } => PointerCapture::Exclusive,
+        };
+        InputEffect {
+            dirty,
+            propagation,
+            capture,
         }
+    }
+
+    fn set_hover(&mut self, target: TableHover) -> Dirty {
+        if self.hover == target {
+            return Dirty::empty();
+        }
+        self.hover = target;
+        Dirty::RENDER
     }
 
     #[must_use]
@@ -610,18 +623,10 @@ impl TableWidget {
         event: &DeviceEvent,
         mouse_event: Option<MouseInput>,
     ) -> InputEffect {
-        if matches!(
-            mouse_event,
-            Some(MouseInput::Scroll { .. } | MouseInput::ScrollRaw { .. })
-        ) {
-            return InputEffect {
-                dirty: Dirty::empty(),
-                propagation: Propagation::Continue,
-                capture: self.current_capture(),
-            };
-        }
-
         match mouse_event {
+            Some(MouseInput::Scroll { .. } | MouseInput::ScrollRaw { .. }) => {
+                self.input_effect(Dirty::empty(), Propagation::Continue)
+            }
             Some(MouseInput::Click {
                 click_state: ElementState::Pressed(_),
                 button: MouseLogicalButton::Primary,
@@ -630,13 +635,7 @@ impl TableWidget {
                     return InputEffect::default();
                 };
                 let target = self.hit_target(bounds, pos);
-                let hover_dirty = if self.hover != target {
-                    self.hover = target;
-                    Dirty::RENDER
-                } else {
-                    Dirty::empty()
-                };
-
+                let mut dirty = self.set_hover(target);
                 match target {
                     TableHover::ResizeHandle(col) => {
                         let start_width = self
@@ -649,150 +648,80 @@ impl TableWidget {
                             start_x: sanitize_finite(pos[0], 0.0),
                             start_width,
                         };
-                        InputEffect {
-                            dirty: Dirty::RENDER,
-                            propagation: Propagation::Stop,
-                            capture: PointerCapture::Exclusive,
-                        }
+                        dirty |= Dirty::RENDER;
                     }
                     TableHover::Header(col) => {
-                        if self.columns.get(col).is_some_and(|c| c.sortable) {
-                            self.interaction = TableInteraction::HeaderPress { col };
-                            InputEffect {
-                                dirty: hover_dirty,
-                                propagation: Propagation::Stop,
-                                capture: PointerCapture::Shared,
-                            }
+                        self.interaction = if self.columns.get(col).is_some_and(|c| c.sortable) {
+                            TableInteraction::HeaderPress { col }
                         } else {
-                            self.interaction = TableInteraction::Idle;
-                            InputEffect {
-                                dirty: hover_dirty,
-                                propagation: Propagation::Stop,
-                                capture: PointerCapture::None,
-                            }
-                        }
+                            TableInteraction::Idle
+                        };
                     }
                     TableHover::Row(row_idx) => {
                         self.interaction = TableInteraction::Idle;
                         if let Some(cb) = &self.on_select_row {
                             cb(row_idx);
                         }
-                        InputEffect {
-                            dirty: hover_dirty,
-                            propagation: Propagation::Stop,
-                            capture: PointerCapture::None,
-                        }
                     }
-                    TableHover::None => InputEffect {
-                        dirty: hover_dirty,
-                        propagation: Propagation::Continue,
-                        capture: PointerCapture::None,
-                    },
+                    TableHover::None => {
+                        return InputEffect {
+                            dirty,
+                            ..InputEffect::default()
+                        };
+                    }
                 }
+                self.input_effect(dirty, Propagation::Stop)
             }
             Some(MouseInput::Click {
                 click_state: ElementState::Released(_),
                 button: MouseLogicalButton::Primary,
-            }) => match std::mem::replace(&mut self.interaction, TableInteraction::Idle) {
-                TableInteraction::Idle => InputEffect::default(),
-                TableInteraction::ResizeDrag {
-                    col,
-                    start_x,
-                    start_width,
-                } => {
-                    let mut dirty = Dirty::RENDER;
-                    if let Some([x, _]) = event.mouse_position()
-                        && self.apply_column_resize(col, start_x, start_width, x)
-                    {
-                        dirty |= Dirty::LAYOUT;
+            }) => {
+                let mut dirty = Dirty::RENDER;
+                match std::mem::replace(&mut self.interaction, TableInteraction::Idle) {
+                    TableInteraction::Idle => return InputEffect::default(),
+                    TableInteraction::ResizeDrag {
+                        col,
+                        start_x,
+                        start_width,
+                    } => {
+                        if let Some(pos) = event.mouse_position() {
+                            if self.apply_column_resize(col, start_x, start_width, pos[0]) {
+                                dirty |= Dirty::LAYOUT;
+                            }
+                            self.hover = self.hit_target(bounds, pos);
+                        }
                     }
-                    if let Some(pos) = event.mouse_position() {
-                        self.hover = self.hit_target(bounds, pos);
-                    }
-                    InputEffect {
-                        dirty,
-                        propagation: Propagation::Stop,
-                        capture: PointerCapture::None,
-                    }
-                }
-                TableInteraction::HeaderPress { col } => {
-                    let released_on_same = event
-                        .mouse_position()
-                        .is_some_and(|pos| self.hit_target(bounds, pos) == TableHover::Header(col));
-                    if released_on_same {
-                        self.emit_sort_for_column(col);
-                    }
-                    InputEffect {
-                        dirty: Dirty::RENDER,
-                        propagation: Propagation::Stop,
-                        capture: PointerCapture::None,
+                    TableInteraction::HeaderPress { col } => {
+                        if event.mouse_position().is_some_and(|pos| {
+                            self.hit_target(bounds, pos) == TableHover::Header(col)
+                        }) {
+                            self.emit_sort_for_column(col);
+                        }
                     }
                 }
-            },
+                self.input_effect(dirty, Propagation::Stop)
+            }
             None | Some(MouseInput::Moved { .. }) => match self.interaction {
                 TableInteraction::ResizeDrag {
                     col,
                     start_x,
                     start_width,
                 } => {
-                    let mut dirty = Dirty::empty();
-                    if let Some([x, _]) = event.mouse_position()
-                        && self.apply_column_resize(col, start_x, start_width, x)
-                    {
-                        dirty |= Dirty::LAYOUT | Dirty::RENDER;
-                    }
-                    InputEffect {
-                        dirty,
-                        propagation: Propagation::Stop,
-                        capture: PointerCapture::Exclusive,
-                    }
+                    let resized = event.mouse_position().is_some_and(|[x, _]| {
+                        self.apply_column_resize(col, start_x, start_width, x)
+                    });
+                    self.input_effect(super::dirty_flags(resized, resized), Propagation::Stop)
                 }
-                TableInteraction::HeaderPress { .. } => {
-                    let next_hover = event
+                TableInteraction::HeaderPress { .. } | TableInteraction::Idle => {
+                    let target = event
                         .mouse_position()
                         .map_or(TableHover::None, |pos| self.hit_target(bounds, pos));
-                    let dirty = if self.hover != next_hover {
-                        self.hover = next_hover;
-                        Dirty::RENDER
-                    } else {
-                        Dirty::empty()
-                    };
-                    InputEffect {
-                        dirty,
-                        propagation: Propagation::Continue,
-                        capture: PointerCapture::Shared,
-                    }
-                }
-                TableInteraction::Idle => {
-                    let next_hover = event
-                        .mouse_position()
-                        .map_or(TableHover::None, |pos| self.hit_target(bounds, pos));
-                    let dirty = if self.hover != next_hover {
-                        self.hover = next_hover;
-                        Dirty::RENDER
-                    } else {
-                        Dirty::empty()
-                    };
-                    InputEffect {
-                        dirty,
-                        propagation: Propagation::Continue,
-                        capture: PointerCapture::None,
-                    }
+                    let dirty = self.set_hover(target);
+                    self.input_effect(dirty, Propagation::Continue)
                 }
             },
-            _ => match self.interaction {
-                TableInteraction::ResizeDrag { .. } => InputEffect {
-                    dirty: Dirty::empty(),
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::Exclusive,
-                },
-                TableInteraction::HeaderPress { .. } => InputEffect {
-                    dirty: Dirty::empty(),
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::Shared,
-                },
-                TableInteraction::Idle => InputEffect::default(),
-            },
+            _ if matches!(self.interaction, TableInteraction::Idle) => InputEffect::default(),
+            _ => self.input_effect(Dirty::empty(), Propagation::Stop),
         }
     }
 
@@ -827,11 +756,7 @@ impl TableWidget {
             return InputEffect::default();
         }
         if key.ctrl_held() || key.alt_held() || key.super_held() {
-            return InputEffect {
-                dirty: Dirty::empty(),
-                propagation: Propagation::Continue,
-                capture: self.current_capture(),
-            };
+            return self.input_effect(Dirty::empty(), Propagation::Continue);
         }
 
         let row_count = self.rows.len();
@@ -859,11 +784,7 @@ impl TableWidget {
             Key::Named(NamedKey::Home) => (row_count > 0).then_some(0),
             Key::Named(NamedKey::End) => row_count.checked_sub(1),
             _ => {
-                return InputEffect {
-                    dirty: Dirty::empty(),
-                    propagation: Propagation::Continue,
-                    capture: self.current_capture(),
-                };
+                return self.input_effect(Dirty::empty(), Propagation::Continue);
             }
         };
 
@@ -874,11 +795,7 @@ impl TableWidget {
             cb(target);
         }
 
-        InputEffect {
-            dirty: Dirty::empty(),
-            propagation: Propagation::Stop,
-            capture: self.current_capture(),
-        }
+        self.input_effect(Dirty::empty(), Propagation::Stop)
     }
 }
 
@@ -1039,12 +956,8 @@ impl WidgetInput for TableWidget {
     fn notify(&mut self, event: WidgetEvent, _ctx: &mut Context<'_>) -> Dirty {
         match event {
             WidgetEvent::AppLifecycle(_) => Dirty::empty(),
-            WidgetEvent::HoverChanged(presence) => {
-                if !presence.is_within() && self.hover != TableHover::None {
-                    self.hover = TableHover::None;
-                    return Dirty::RENDER;
-                }
-                Dirty::empty()
+            WidgetEvent::HoverChanged(presence) if !presence.is_within() => {
+                self.set_hover(TableHover::None)
             }
             WidgetEvent::FocusChanged { presence, reason } => {
                 let prev = self.focus_visible();
@@ -1063,7 +976,7 @@ impl WidgetInput for TableWidget {
                     Dirty::empty()
                 }
             }
-            WidgetEvent::PressedChanged(_) => Dirty::empty(),
+            WidgetEvent::HoverChanged(_) | WidgetEvent::PressedChanged(_) => Dirty::empty(),
         }
     }
 }
