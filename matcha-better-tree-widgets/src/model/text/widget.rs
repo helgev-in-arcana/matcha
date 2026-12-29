@@ -243,7 +243,7 @@ impl TextVisual {
             && self.wrap == other.wrap
             && self.max_lines == other.max_lines
             && self.ellipsis == other.ellipsis
-            && styles_same_layout(&self.style, &other.style)
+            && self.style.same_layout_as(&other.style)
             && content_same_layout(&self.content, &other.content)
     }
 }
@@ -739,18 +739,6 @@ impl WidgetRender for TextWidget {
         }
         draw
     }
-}
-
-fn styles_same_layout(a: &TextStyle, b: &TextStyle) -> bool {
-    a.family() == b.family()
-        && a.fallback_families() == b.fallback_families()
-        && a.size() == b.size()
-        && a.weight() == b.weight()
-        && a.style() == b.style()
-        && a.height() == b.height()
-        && a.spacing() == b.spacing()
-        && a.has_underline() == b.has_underline()
-        && a.has_strikethrough() == b.has_strikethrough()
 }
 
 fn content_same_layout(a: &TextContent, b: &TextContent) -> bool {

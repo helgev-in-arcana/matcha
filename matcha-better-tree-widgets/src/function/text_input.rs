@@ -1657,7 +1657,7 @@ impl TextInputWidget {
         }
 
         if self.style != view.style {
-            let same_layout = styles_same_layout(&self.style, &view.style);
+            let same_layout = self.style.same_layout_as(&view.style);
             self.style = view.style.clone();
             self.invalidate_all_cache();
             dirty |= if same_layout {
@@ -2301,18 +2301,6 @@ fn push_solid_rect(
 #[inline]
 fn scroll_moved(a: [f32; 2], b: [f32; 2]) -> bool {
     (b[0] - a[0]).abs() > SCROLL_EPSILON || (b[1] - a[1]).abs() > SCROLL_EPSILON
-}
-
-fn styles_same_layout(a: &TextStyle, b: &TextStyle) -> bool {
-    a.family() == b.family()
-        && a.fallback_families() == b.fallback_families()
-        && a.size() == b.size()
-        && a.weight() == b.weight()
-        && a.style() == b.style()
-        && a.height() == b.height()
-        && a.spacing() == b.spacing()
-        && a.has_underline() == b.has_underline()
-        && a.has_strikethrough() == b.has_strikethrough()
 }
 
 #[cfg(test)]

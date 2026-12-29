@@ -254,6 +254,19 @@ impl Default for TextStyle {
 }
 
 impl TextStyle {
+    /// Compare the shaping and layout inputs of Text and TextInput, excluding paint color.
+    pub(crate) fn same_layout_as(&self, other: &Self) -> bool {
+        self.family() == other.family()
+            && self.fallback_families() == other.fallback_families()
+            && self.size() == other.size()
+            && self.weight() == other.weight()
+            && self.style() == other.style()
+            && self.height() == other.height()
+            && self.spacing() == other.spacing()
+            && self.has_underline() == other.has_underline()
+            && self.has_strikethrough() == other.has_strikethrough()
+    }
+
     /// Creates a [`TextStyle`] with default sans-serif 14px black typography.
     #[must_use]
     pub const fn new() -> Self {
