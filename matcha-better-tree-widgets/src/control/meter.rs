@@ -479,95 +479,12 @@ fn smoothstep(t: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use matcha_better_tree::widget::{Children, LayoutEffect};
-    use std::marker::PhantomData;
+    use crate::test_support::MeasureProbe;
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
-    use matcha_better_tree::metrics::Position;
-    use nalgebra::Matrix4;
-
-    struct MeasureProbe<V: View> {
-        constraints: Constraints,
-        observed: Arc<Mutex<Option<Measured>>>,
-        child: V,
-    }
-
-    impl<V: View> View for MeasureProbe<V> {
-        type W = MeasureProbeWidget<V>;
-        type ChildData = ();
-
-        fn apply(
-            &self,
-            widget: Option<Box<Self::W>>,
-            ctx: TreeContext<'_>,
-        ) -> (Box<Self::W>, Dirty) {
-            let (widget, dirty) = if let Some(mut widget) = widget {
-                widget.constraints = self.constraints;
-                (widget, Dirty::LAYOUT)
-            } else {
-                (
-                    Box::new(MeasureProbeWidget::<V> {
-                        constraints: self.constraints,
-                        observed: Arc::clone(&self.observed),
-                        _marker: PhantomData,
-                    }),
-                    Dirty::empty(),
-                )
-            };
-            ctx.children(|children| children.child(&self.child));
-            (widget, dirty)
-        }
-    }
-
-    struct MeasureProbeWidget<V: View> {
-        constraints: Constraints,
-        observed: Arc<Mutex<Option<Measured>>>,
-        _marker: PhantomData<fn() -> V>,
-    }
-
-    impl<V: View> Widget for MeasureProbeWidget<V> {
-        type V = MeasureProbe<V>;
-
-        fn measure(
-            &self,
-            _: Constraints,
-            mut children: MeasureChildren<'_, ()>,
-            ctx: &mut Context<'_>,
-        ) -> Measured {
-            let mut out = Measured::default();
-            children.for_each(|_, mut child| {
-                out = child.measure(self.constraints, ctx);
-            });
-            out
-        }
-
-        fn layout(
-            &mut self,
-            bounds: Bounds,
-            mut children: Children<'_, ()>,
-            ctx: &mut Context<'_>,
-        ) -> LayoutEffect {
-            children.for_each(|_, mut child| {
-                let m = child.measure(self.constraints, ctx);
-                *self.observed.lock().expect("probe lock") = Some(m);
-                child.layout(
-                    Position {
-                        bounds,
-                        affine: Matrix4::identity(),
-                    },
-                    ctx,
-                );
-            });
-            LayoutEffect::Unchanged
-        }
-    }
-
-    impl<V: View> WidgetInput for MeasureProbeWidget<V> {}
-
-    impl<V: View> WidgetRender for MeasureProbeWidget<V> {}
 
     #[test]
     fn meter_fraction_clamping_and_range_sanitization() {
