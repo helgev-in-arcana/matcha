@@ -10,18 +10,17 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 
 use matcha_better_tree::context::Context;
-use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
+use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, InputEffect, InputPolicy, LayoutEffect,
     MeasureChildren, MouseRay, NextPoll, PollEffect, TreeContext, View, Widget, WidgetEvent,
     WidgetInput, WidgetRender, WidgetState,
 };
-use nalgebra::{Matrix4, Vector3};
 
 use crate::function::SharedCallback;
 use crate::metrics::{
-    EdgeInsets, has_positive_xy, rect_hit_test, sanitize_limit, sanitize_measured,
-    sanitize_non_negative, sanitize_range,
+    EdgeInsets, has_positive_xy, rect_hit_test, sanitize_measured, sanitize_non_negative,
+    sanitize_range,
 };
 use crate::model::{
     Color, CornerRadius, FontWeight, PaintSink, ShapeStyle, TextEngine, TextStyle, TextVisual,
@@ -30,6 +29,7 @@ use crate::model::{
 
 use super::icon::build_chevron_paint;
 use super::label::{layout_font_changes, measure_wrapped_text, text_style_same_layout};
+use super::panel;
 use super::press::PressableState;
 use super::style::{
     ControlPalette, FOCUS_RING_WIDTH, control_text_style, layout_style, paint_visual_at,
@@ -170,9 +170,6 @@ impl<C: View> fmt::Debug for Collapsible<C> {
     }
 }
 
-const CHILD_HEADER: u8 = 0;
-const CHILD_CONTENT: u8 = 1;
-
 impl<C: View> View for Collapsible<C> {
     type W = CollapsibleWidget<C>;
     type ChildData = u8;
@@ -205,12 +202,7 @@ impl<C: View> View for Collapsible<C> {
                 Dirty::empty(),
             )
         };
-        ctx.children(|children| {
-            children.child_with(&self.header, CHILD_HEADER);
-            if self.header.open {
-                children.child_with(&self.content, CHILD_CONTENT);
-            }
-        });
+        panel::declare(ctx, &self.header, self.header.open.then_some(&self.content));
         (widget, dirty)
     }
 }
@@ -245,110 +237,19 @@ impl<C: View> Widget for CollapsibleWidget<C> {
     fn measure(
         &self,
         constraints: Constraints,
-        mut children: MeasureChildren<'_, u8>,
+        children: MeasureChildren<'_, u8>,
         ctx: &mut Context<'_>,
     ) -> Measured {
-        let [cx_min, cx_max] = sanitize_range(constraints.x);
-        let cy_max = sanitize_limit(constraints.y[1]);
-        let header_constraints = Constraints::new([cx_min, cx_max], [0.0, cy_max], constraints.z);
-        let content_padding = self.content_padding();
-
-        let mut header_m = Measured::default();
-        let mut content_m = None;
-        children.for_each(|&role, mut child| match role {
-            CHILD_HEADER => {
-                header_m = child.measure(header_constraints, ctx);
-            }
-            CHILD_CONTENT => {
-                let rem_y_max = if cy_max.is_finite() {
-                    (cy_max - header_m.preferred.y).max(0.0)
-                } else {
-                    Constraints::UNBOUNDED
-                };
-                let content_outer =
-                    Constraints::new([cx_min, cx_max], [0.0, rem_y_max], constraints.z);
-                let content_inner = content_padding.deflate_constraints(content_outer);
-                content_m = Some(
-                    content_padding.inflate_measured(child.measure(content_inner, ctx)),
-                );
-            }
-            _ => {}
-        });
-
-        let Some(cm) = content_m else {
-            return header_m;
-        };
-
-        let max_x = if header_m.max.x.is_finite() && cm.max.x.is_finite() {
-            header_m.max.x.max(cm.max.x)
-        } else {
-            Constraints::UNBOUNDED
-        };
-        let max_y = if header_m.max.y.is_finite() && cm.max.y.is_finite() {
-            header_m.max.y + cm.max.y
-        } else {
-            Constraints::UNBOUNDED
-        };
-
-        sanitize_measured(
-            Bounds::new(
-                header_m.min.x.max(cm.min.x),
-                header_m.min.y + cm.min.y,
-                header_m.min.z.max(cm.min.z),
-            ),
-            Bounds::new(
-                header_m.preferred.x.max(cm.preferred.x),
-                header_m.preferred.y + cm.preferred.y,
-                header_m.preferred.z.max(cm.preferred.z),
-            ),
-            Bounds::new(max_x, max_y, header_m.max.z.max(cm.max.z)),
-        )
+        panel::measure(self.content_padding(), constraints, children, ctx)
     }
 
     fn layout(
         &mut self,
         bounds: Bounds,
-        mut children: Children<'_, u8>,
+        children: Children<'_, u8>,
         ctx: &mut Context<'_>,
     ) -> LayoutEffect {
-        let avail_w = bounds.x.max(0.0);
-        let avail_h = bounds.y.max(0.0);
-        let z_range = [0.0, bounds.z.max(0.0)];
-        let header_constraints = Constraints::new([0.0, avail_w], [0.0, avail_h], z_range);
-        let content_padding = self.content_padding();
-
-        let mut header_h = 0.0;
-        children.for_each(|&role, mut child| match role {
-            CHILD_HEADER => {
-                let hm = child.measure(header_constraints, ctx);
-                header_h = hm.preferred.y.min(avail_h).max(0.0);
-                child.layout(
-                    Position {
-                        bounds: Bounds::new(avail_w, header_h, hm.preferred.z),
-                        affine: Matrix4::identity(),
-                    },
-                    ctx,
-                );
-            }
-            CHILD_CONTENT => {
-                let rem_h = (avail_h - header_h).max(0.0);
-                let inner = content_padding.deflate_bounds(Bounds::new(avail_w, rem_h, bounds.z));
-                let affine = Matrix4::new_translation(&Vector3::new(
-                    content_padding.left(),
-                    header_h + content_padding.top(),
-                    0.0,
-                ));
-                child.layout(
-                    Position {
-                        bounds: inner,
-                        affine,
-                    },
-                    ctx,
-                );
-            }
-            _ => {}
-        });
-        LayoutEffect::Unchanged
+        panel::layout(self.content_padding(), bounds, children, ctx)
     }
 }
 

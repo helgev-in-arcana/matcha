@@ -9,7 +9,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use matcha_better_tree::context::Context;
-use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
+use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
     AnyView, Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy,
     InputEffect, InputPolicy, LayoutEffect, MeasureChildren, MouseRay, NextPoll, Paint, PollEffect,
@@ -21,8 +21,7 @@ use render_interface::unit_quad;
 
 use crate::function::SharedCallback;
 use crate::metrics::{
-    Axis, EdgeInsets, has_positive_xy, rect_hit_test, sanitize_limit, sanitize_measured,
-    sanitize_non_negative, sanitize_range,
+    Axis, EdgeInsets, has_positive_xy, rect_hit_test, sanitize_measured, sanitize_non_negative,
 };
 use crate::model::resources::solid_texture;
 use crate::model::{
@@ -32,6 +31,7 @@ use crate::model::{
 
 use super::header::{HeaderAction, HeaderPointer, navigation_target};
 use super::label::{layout_font_changes, text_style_same_layout};
+use super::panel;
 use super::style::{
     ControlPalette, FOCUS_RING_WIDTH, control_text_style, layout_style, paint_visual_at,
     resolve_axis_fit, resolve_style,
@@ -224,9 +224,6 @@ impl fmt::Debug for Tabs {
     }
 }
 
-const CHILD_BAR: u8 = 0;
-const CHILD_PANEL: u8 = 1;
-
 impl View for Tabs {
     type W = TabsWidget;
     type ChildData = u8;
@@ -255,14 +252,11 @@ impl View for Tabs {
                 Dirty::empty(),
             )
         };
-        ctx.children(|children| {
-            children.child_with(&self.bar, CHILD_BAR);
-            if let Some(active) = self.bar.active_index()
-                && let Some(panel) = self.panels.get(active)
-            {
-                children.child_with(panel, CHILD_PANEL);
-            }
-        });
+        let active = self
+            .bar
+            .active_index()
+            .and_then(|index| self.panels.get(index));
+        panel::declare(ctx, &self.bar, active);
         (widget, dirty)
     }
 }
@@ -277,107 +271,19 @@ impl Widget for TabsWidget {
     fn measure(
         &self,
         constraints: Constraints,
-        mut children: MeasureChildren<'_, u8>,
+        children: MeasureChildren<'_, u8>,
         ctx: &mut Context<'_>,
     ) -> Measured {
-        let [cx_min, cx_max] = sanitize_range(constraints.x);
-        let cy_max = sanitize_limit(constraints.y[1]);
-        let bar_constraints = Constraints::new([cx_min, cx_max], [0.0, cy_max], constraints.z);
-
-        let mut bar_m = Measured::default();
-        let mut panel_m = None;
-        children.for_each(|&role, mut child| match role {
-            CHILD_BAR => {
-                bar_m = child.measure(bar_constraints, ctx);
-            }
-            CHILD_PANEL => {
-                let rem_y_max = if cy_max.is_finite() {
-                    (cy_max - bar_m.preferred.y).max(0.0)
-                } else {
-                    Constraints::UNBOUNDED
-                };
-                let panel_outer = Constraints::new([cx_min, cx_max], [0.0, rem_y_max], constraints.z);
-                let panel_inner = self.panel_padding.deflate_constraints(panel_outer);
-                panel_m = Some(self.panel_padding.inflate_measured(child.measure(panel_inner, ctx)));
-            }
-            _ => {}
-        });
-
-        let Some(pm) = panel_m else {
-            return bar_m;
-        };
-
-        let max_x = if bar_m.max.x.is_finite() && pm.max.x.is_finite() {
-            bar_m.max.x.max(pm.max.x)
-        } else {
-            Constraints::UNBOUNDED
-        };
-        let max_y = if bar_m.max.y.is_finite() && pm.max.y.is_finite() {
-            bar_m.max.y + pm.max.y
-        } else {
-            Constraints::UNBOUNDED
-        };
-
-        sanitize_measured(
-            Bounds::new(
-                bar_m.min.x.max(pm.min.x),
-                bar_m.min.y + pm.min.y,
-                bar_m.min.z.max(pm.min.z),
-            ),
-            Bounds::new(
-                bar_m.preferred.x.max(pm.preferred.x),
-                bar_m.preferred.y + pm.preferred.y,
-                bar_m.preferred.z.max(pm.preferred.z),
-            ),
-            Bounds::new(max_x, max_y, bar_m.max.z.max(pm.max.z)),
-        )
+        panel::measure(self.panel_padding, constraints, children, ctx)
     }
 
     fn layout(
         &mut self,
         bounds: Bounds,
-        mut children: Children<'_, u8>,
+        children: Children<'_, u8>,
         ctx: &mut Context<'_>,
     ) -> LayoutEffect {
-        let avail_w = bounds.x.max(0.0);
-        let avail_h = bounds.y.max(0.0);
-        let z_range = [0.0, bounds.z.max(0.0)];
-        let bar_constraints = Constraints::new([0.0, avail_w], [0.0, avail_h], z_range);
-
-        let mut bar_h = 0.0;
-        children.for_each(|&role, mut child| match role {
-            CHILD_BAR => {
-                let bm = child.measure(bar_constraints, ctx);
-                bar_h = bm.preferred.y.min(avail_h).max(0.0);
-                child.layout(
-                    Position {
-                        bounds: Bounds::new(avail_w, bar_h, bm.preferred.z),
-                        affine: Matrix4::identity(),
-                    },
-                    ctx,
-                );
-            }
-            CHILD_PANEL => {
-                let rem_h = (avail_h - bar_h).max(0.0);
-                let inner = self
-                    .panel_padding
-                    .deflate_bounds(Bounds::new(avail_w, rem_h, bounds.z));
-                let affine = Matrix4::new_translation(&Vector3::new(
-                    self.panel_padding.left(),
-                    bar_h + self.panel_padding.top(),
-                    0.0,
-                ));
-                child.layout(
-                    Position {
-                        bounds: inner,
-                        affine,
-                    },
-                    ctx,
-                );
-            }
-            _ => {}
-        });
-        LayoutEffect::Unchanged
+        panel::layout(self.panel_padding, bounds, children, ctx)
     }
 }
 

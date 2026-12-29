@@ -39,6 +39,7 @@ mod label;
 mod list_box;
 mod meter;
 mod number_input;
+mod panel;
 mod popover;
 mod press;
 mod radio_group;
