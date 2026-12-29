@@ -471,7 +471,7 @@ impl InputContent<'_> {
             TextWrap::NoWrap
         };
         match self {
-            Self::Text(buffer) => match buffer.display_spans(style) {
+            Self::Text(buffer) => match buffer.display_spans() {
                 Some(spans) => engine.shape_content(&TextContent::Rich(spans), style, wrap),
                 None => engine.shape_plain_with_wrap(buffer.text(), style, wrap),
             },
