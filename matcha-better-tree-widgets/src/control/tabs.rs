@@ -18,14 +18,14 @@ use matcha_better_tree::widget::{
     WidgetRender, WidgetState,
 };
 use matcha_window::event::device_event::{
-    DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
+    DeviceEventData, ElementState, KeyInput, MouseInput, MouseLogicalButton,
 };
 use nalgebra::{Matrix4, Vector3};
 use render_interface::unit_quad;
 
 use crate::function::SharedCallback;
 use crate::metrics::{
-    EdgeInsets, has_positive_xy, rect_hit_test, sanitize_limit, sanitize_measured,
+    Axis, EdgeInsets, has_positive_xy, rect_hit_test, sanitize_limit, sanitize_measured,
     sanitize_non_negative, sanitize_range,
 };
 use crate::model::resources::solid_texture;
@@ -34,6 +34,7 @@ use crate::model::{
     TextWrap,
 };
 
+use super::header::navigation_target;
 use super::label::{layout_font_changes, text_style_same_layout};
 use super::style::{
     ControlPalette, FOCUS_RING_WIDTH, control_text_style, paint_visual_at, resolve_axis_fit,
@@ -570,48 +571,6 @@ impl TabBarWidget {
         self.is_enabled(idx).then_some(idx)
     }
 
-    #[must_use]
-    fn first_enabled(&self) -> Option<usize> {
-        self.tabs.iter().position(|tab| !tab.disabled)
-    }
-
-    #[must_use]
-    fn last_enabled(&self) -> Option<usize> {
-        self.tabs.iter().rposition(|tab| !tab.disabled)
-    }
-
-    #[must_use]
-    fn next_enabled(&self, from: usize) -> Option<usize> {
-        let len = self.tabs.len();
-        if len == 0 {
-            return None;
-        }
-        let start = from.min(len - 1);
-        for offset in 1..=len {
-            let idx = (start + offset) % len;
-            if self.is_enabled(idx) {
-                return Some(idx);
-            }
-        }
-        None
-    }
-
-    #[must_use]
-    fn prev_enabled(&self, from: usize) -> Option<usize> {
-        let len = self.tabs.len();
-        if len == 0 {
-            return None;
-        }
-        let start = from.min(len - 1);
-        for offset in 1..=len {
-            let idx = (start + len - offset) % len;
-            if self.is_enabled(idx) {
-                return Some(idx);
-            }
-        }
-        None
-    }
-
     fn handle_mouse(&mut self, event: &DeviceEvent, mouse_event: Option<MouseInput>) -> InputEffect {
         let prev_hover = self.hovered_tab;
         let prev_pressed = self.pressed_tab;
@@ -690,48 +649,35 @@ impl TabBarWidget {
         }
     }
 
-    fn handle_keyboard(&mut self, key: &KeyInput) -> InputEffect {
-        if !self.has_enabled_tab() || self.focus.is_none() {
-            return InputEffect::default();
-        }
-        if !matches!(key.state(), ElementState::Pressed(_)) {
-            return InputEffect::default();
-        }
-        if super::has_command_modifier(key) {
-            return InputEffect {
-                dirty: Dirty::empty(),
-                propagation: Propagation::Continue,
-                capture: self.current_capture(),
-            };
-        }
-
-        let current = self.selected.unwrap_or(0);
-        let next = match key.logical_key() {
-            Key::Named(NamedKey::ArrowLeft) => self.prev_enabled(current),
-            Key::Named(NamedKey::ArrowRight) => self.next_enabled(current),
-            Key::Named(NamedKey::Home) => self.first_enabled(),
-            Key::Named(NamedKey::End) => self.last_enabled(),
-            _ => {
-                return InputEffect {
-                    dirty: Dirty::empty(),
-                    propagation: Propagation::Continue,
-                    capture: self.current_capture(),
-                };
-            }
-        };
-
-        if let Some(target) = next
-            && self.selected != Some(target)
-            && let Some(cb) = &self.on_change
+    fn handle_keyboard(&self, key: &KeyInput) -> InputEffect {
+        if !self.has_enabled_tab()
+            || self.focus.is_none()
+            || !matches!(key.state(), ElementState::Pressed(_))
         {
-            cb(target);
+            return InputEffect::default();
         }
-
-        InputEffect {
-            dirty: Dirty::empty(),
-            propagation: Propagation::Stop,
+        let mut effect = InputEffect {
             capture: self.current_capture(),
+            ..InputEffect::default()
+        };
+        if super::has_command_modifier(key) {
+            return effect;
         }
+        if let Some(target) = navigation_target(
+            key.logical_key(),
+            Axis::Horizontal,
+            self.selected.unwrap_or(0),
+            self.tabs.len(),
+            |i| self.is_enabled(i),
+        ) {
+            if self.selected != Some(target)
+                && let Some(cb) = &self.on_change
+            {
+                cb(target);
+            }
+            effect.propagation = Propagation::Stop;
+        }
+        effect
     }
 
     #[inline]

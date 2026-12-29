@@ -33,6 +33,7 @@ mod choice;
 mod collapsible;
 mod dialog;
 mod field;
+mod header;
 mod icon;
 mod label;
 mod list_box;

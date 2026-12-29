@@ -26,7 +26,7 @@ use render_interface::unit_quad;
 
 use crate::function::SharedCallback;
 use crate::metrics::{
-    EdgeInsets, has_positive_xy, sanitize_limit, sanitize_measured, sanitize_non_negative,
+    Axis, EdgeInsets, has_positive_xy, sanitize_limit, sanitize_measured, sanitize_non_negative,
     sanitize_range,
 };
 use crate::model::resources::solid_texture;
@@ -35,6 +35,7 @@ use crate::model::{
     TextWrap, Visual,
 };
 
+use super::header::navigation_target;
 use super::icon::build_chevron_paint;
 use super::label::{layout_font_changes, measure_wrapped_text, text_style_same_layout};
 use super::style::{
@@ -534,7 +535,7 @@ impl AccordionWidget {
 
     fn clamp_focus_to_enabled(&mut self) {
         if !self.is_enabled(self.focused_index)
-            && let Some(first) = self.first_enabled()
+            && let Some(first) = self.disabled.iter().position(|&disabled| !disabled)
         {
             self.focused_index = first;
         }
@@ -557,48 +558,6 @@ impl AccordionWidget {
         let pos = ray.intersect_xy()?;
         let idx = self.header_at(bounds, pos)?;
         self.is_enabled(idx).then_some(idx)
-    }
-
-    #[must_use]
-    fn first_enabled(&self) -> Option<usize> {
-        self.disabled.iter().position(|&disabled| !disabled)
-    }
-
-    #[must_use]
-    fn last_enabled(&self) -> Option<usize> {
-        self.disabled.iter().rposition(|&disabled| !disabled)
-    }
-
-    #[must_use]
-    fn next_enabled(&self, from: usize) -> Option<usize> {
-        let len = self.disabled.len();
-        if len == 0 {
-            return None;
-        }
-        let start = from.min(len - 1);
-        for offset in 1..=len {
-            let idx = (start + offset) % len;
-            if self.is_enabled(idx) {
-                return Some(idx);
-            }
-        }
-        None
-    }
-
-    #[must_use]
-    fn prev_enabled(&self, from: usize) -> Option<usize> {
-        let len = self.disabled.len();
-        if len == 0 {
-            return None;
-        }
-        let start = from.min(len - 1);
-        for offset in 1..=len {
-            let idx = (start + len - offset) % len;
-            if self.is_enabled(idx) {
-                return Some(idx);
-            }
-        }
-        None
     }
 
     fn header_corners(&self, style: &AccordionStyle, index: usize, inset: f32) -> CornerRadius {
@@ -727,107 +686,52 @@ impl AccordionWidget {
         if !self.has_enabled_section() || self.focus.is_none() {
             return InputEffect::default();
         }
+        let mut effect = InputEffect {
+            capture: self.current_capture(),
+            ..InputEffect::default()
+        };
         if super::has_command_modifier(key) {
-            return InputEffect {
-                dirty: Dirty::empty(),
-                propagation: Propagation::Continue,
-                capture: self.current_capture(),
-            };
+            return effect;
         }
 
         self.clamp_focus_to_enabled();
         let prev = self.visual_snapshot();
-
-        match key.logical_key() {
-            Key::Named(NamedKey::ArrowDown) if matches!(key.state(), ElementState::Pressed(_)) => {
-                if let Some(next) = self.next_enabled(self.focused_index) {
-                    self.focused_index = next;
-                }
-                return InputEffect {
-                    dirty: self.dirty_since(prev),
-                    propagation: Propagation::Stop,
-                    capture: self.current_capture(),
-                };
-            }
-            Key::Named(NamedKey::ArrowUp) if matches!(key.state(), ElementState::Pressed(_)) => {
-                if let Some(prev_idx) = self.prev_enabled(self.focused_index) {
-                    self.focused_index = prev_idx;
-                }
-                return InputEffect {
-                    dirty: self.dirty_since(prev),
-                    propagation: Propagation::Stop,
-                    capture: self.current_capture(),
-                };
-            }
-            Key::Named(NamedKey::Home) if matches!(key.state(), ElementState::Pressed(_)) => {
-                if let Some(first) = self.first_enabled() {
-                    self.focused_index = first;
-                }
-                return InputEffect {
-                    dirty: self.dirty_since(prev),
-                    propagation: Propagation::Stop,
-                    capture: self.current_capture(),
-                };
-            }
-            Key::Named(NamedKey::End) if matches!(key.state(), ElementState::Pressed(_)) => {
-                if let Some(last) = self.last_enabled() {
-                    self.focused_index = last;
-                }
-                return InputEffect {
-                    dirty: self.dirty_since(prev),
-                    propagation: Propagation::Stop,
-                    capture: self.current_capture(),
-                };
-            }
-            Key::Named(NamedKey::Enter) if matches!(key.state(), ElementState::Pressed(_)) => {
+        match (key.logical_key(), key.state()) {
+            (Key::Named(NamedKey::Enter), ElementState::Pressed(_)) => {
                 if !key.is_repeat() && self.is_enabled(self.focused_index) {
                     self.mode.emit_toggle(self.focused_index);
                 }
-                return InputEffect {
-                    dirty: Dirty::empty(),
-                    propagation: Propagation::Stop,
-                    capture: self.current_capture(),
-                };
             }
-            Key::Character(text) if text == " " => match key.state() {
-                ElementState::Pressed(_) => {
-                    if !key.is_repeat() {
-                        self.space_pressed = true;
-                        return InputEffect {
-                            dirty: self.dirty_since(prev),
-                            propagation: Propagation::Stop,
-                            capture: self.current_capture(),
-                        };
-                    } else if self.space_pressed {
-                        return InputEffect {
-                            dirty: Dirty::empty(),
-                            propagation: Propagation::Stop,
-                            capture: self.current_capture(),
-                        };
-                    }
+            (Key::Character(text), ElementState::Pressed(_))
+                if text == " " && (!key.is_repeat() || self.space_pressed) =>
+            {
+                self.space_pressed = true;
+            }
+            (Key::Character(text), ElementState::Released(_))
+                if text == " " && self.space_pressed =>
+            {
+                self.space_pressed = false;
+                if self.is_enabled(self.focused_index) {
+                    self.mode.emit_toggle(self.focused_index);
                 }
-                ElementState::Released(_) if self.space_pressed => {
-                    self.space_pressed = false;
-                    let dirty = self.dirty_since(prev);
-                    if self.is_enabled(self.focused_index) {
-                        self.mode.emit_toggle(self.focused_index);
-                    }
-                    return InputEffect {
-                        dirty,
-                        propagation: Propagation::Stop,
-                        capture: self.current_capture(),
-                    };
-                }
-                _ => {}
-            },
-            _ => {}
+            }
+            (_, ElementState::Pressed(_)) => {
+                let Some(next) = navigation_target(
+                    key.logical_key(),
+                    Axis::Vertical,
+                    self.focused_index,
+                    self.disabled.len(),
+                    |i| self.is_enabled(i),
+                ) else {
+                    return effect;
+                };
+                self.focused_index = next;
+            }
+            _ => return effect,
         }
-
-        InputEffect {
-            dirty: Dirty::empty(),
-            propagation: Propagation::Continue,
-            capture: self.current_capture(),
-        }
+        effect.propagation = Propagation::Stop;
+        effect.dirty = self.dirty_since(prev);
+        effect
     }
 
     #[inline]
