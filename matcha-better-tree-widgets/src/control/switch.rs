@@ -145,7 +145,7 @@ impl Switch {
     /// Replaces the [`SwitchStyle`].
     #[must_use]
     pub fn style(mut self, style: SwitchStyle) -> Self {
-        self.content.appearance = Appearance::Explicit(Box::new(style));
+        self.content.appearance = Appearance::Explicit(Arc::new(style));
         self
     }
 
@@ -217,7 +217,7 @@ impl View for Switch {
 
 pub struct SwitchWidget {
     checked: bool,
-    appearance: Appearance<Box<SwitchStyle>>,
+    appearance: Appearance<SwitchStyle>,
     pressable: PressableState,
     on_change: Option<SharedCallback<bool>>,
 }

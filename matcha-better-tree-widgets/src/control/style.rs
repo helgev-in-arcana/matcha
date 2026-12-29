@@ -5,7 +5,7 @@
 //! [`crate::control`] shares consistent visual contrast without duplicating color constants.
 
 use std::borrow::Cow;
-use std::ops::Deref;
+use std::sync::Arc;
 
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::Bounds;
@@ -131,34 +131,31 @@ impl ControlPalette {
     }
 }
 
-/// Explicit styles are borrowed from the control. Only rendering an inherited
-/// style subscribes the node to palette changes.
+/// The view, mounted control and labels share immutable overrides. Only an
+/// inherited style read during rendering subscribes a node to palette changes.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Appearance<S> {
     Inherited,
-    Explicit(S),
+    Explicit(Arc<S>),
 }
 
-impl<S: Deref> Appearance<S>
-where
-    S::Target: Default + Clone,
-{
-    fn explicit(&self) -> Option<&S::Target> {
+impl<S: Default + Clone> Appearance<S> {
+    fn explicit(&self) -> Option<&S> {
         match self {
             Self::Inherited => None,
             Self::Explicit(style) => Some(style),
         }
     }
 
-    pub fn layout_style(&self) -> Cow<'_, S::Target> {
+    pub fn layout_style(&self) -> Cow<'_, S> {
         layout_style(self.explicit())
     }
 
     pub fn resolve(
         &self,
         ctx: &mut Context<'_>,
-        from_palette: impl FnOnce(&ControlPalette) -> S::Target,
-    ) -> Cow<'_, S::Target> {
+        from_palette: impl FnOnce(&ControlPalette) -> S,
+    ) -> Cow<'_, S> {
         resolve_style(self.explicit(), ctx, from_palette)
     }
 }

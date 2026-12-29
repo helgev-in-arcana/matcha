@@ -138,7 +138,7 @@ pub struct RadioGroup {
     selected: Option<usize>,
     axis: Axis,
     disabled: bool,
-    appearance: Appearance<Arc<RadioGroupStyle>>,
+    appearance: Appearance<RadioGroupStyle>,
     on_change: Option<SharedCallback<usize>>,
     key: Option<u64>,
     label: Option<String>,
@@ -296,7 +296,7 @@ impl View for RadioGroup {
 struct RadioLabel {
     option: RadioOption,
     group_disabled: bool,
-    appearance: Appearance<Arc<RadioGroupStyle>>,
+    appearance: Appearance<RadioGroupStyle>,
 }
 
 impl RadioLabel {
@@ -363,7 +363,7 @@ struct RadioItemLayout {
 pub struct RadioGroupWidget {
     choice: ChoiceState,
     axis: Axis,
-    appearance: Appearance<Arc<RadioGroupStyle>>,
+    appearance: Appearance<RadioGroupStyle>,
     item_layouts: Vec<RadioItemLayout>,
 }
 

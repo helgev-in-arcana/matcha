@@ -72,7 +72,7 @@ pub struct Field<V: View> {
     field_label: Option<FieldTextSlot>,
     required: bool,
     caption: Option<FieldTextSlot>,
-    appearance: Appearance<Arc<FieldStyle>>,
+    appearance: Appearance<FieldStyle>,
     key: Option<u64>,
     label: Option<String>,
 }
@@ -522,7 +522,7 @@ impl FieldTextKind {
 #[derive(Debug, Clone, PartialEq)]
 struct FieldTextSlot {
     kind: FieldTextKind,
-    appearance: Appearance<Arc<FieldStyle>>,
+    appearance: Appearance<FieldStyle>,
 }
 
 impl View for FieldTextSlot {

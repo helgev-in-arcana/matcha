@@ -86,7 +86,7 @@ pub(super) trait ToggleStyle:
     fn disabled_text_color(&self) -> Color;
 }
 
-impl<S: ToggleStyle> Appearance<Box<S>> {
+impl<S: ToggleStyle> Appearance<S> {
     pub fn toggle_layout(&self) -> ToggleLayout {
         self.layout_style().geometry()
     }
@@ -96,7 +96,7 @@ impl<S: ToggleStyle> Appearance<Box<S>> {
 pub(super) struct ToggleLabel<S> {
     pub text: Option<String>,
     pub disabled: bool,
-    pub appearance: Appearance<Box<S>>,
+    pub appearance: Appearance<S>,
 }
 
 impl<S: ToggleStyle> ToggleLabel<S> {

@@ -129,7 +129,7 @@ pub struct SegmentedControl {
     labels: Vec<SegmentLabel>,
     selected: usize,
     disabled: bool,
-    appearance: Appearance<Arc<SegmentedControlStyle>>,
+    appearance: Appearance<SegmentedControlStyle>,
     on_change: Option<SharedCallback<usize>>,
     key: Option<u64>,
     label: Option<String>,
@@ -283,7 +283,7 @@ struct SegmentLabel {
     option: SegmentOption,
     group_disabled: bool,
     active: bool,
-    appearance: Appearance<Arc<SegmentedControlStyle>>,
+    appearance: Appearance<SegmentedControlStyle>,
 }
 
 impl SegmentLabel {
@@ -351,7 +351,7 @@ impl ControlLabel for SegmentLabel {
 pub struct SegmentedControlWidget {
     choice: ChoiceState,
 
-    appearance: Appearance<Arc<SegmentedControlStyle>>,
+    appearance: Appearance<SegmentedControlStyle>,
     segment_rects: Vec<ItemRect>,
 }
 

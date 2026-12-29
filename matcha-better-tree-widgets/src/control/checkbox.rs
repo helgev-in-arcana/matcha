@@ -192,7 +192,7 @@ impl Checkbox {
     /// Replaces the [`CheckboxStyle`].
     #[must_use]
     pub fn style(mut self, style: CheckboxStyle) -> Self {
-        self.content.appearance = Appearance::Explicit(Box::new(style));
+        self.content.appearance = Appearance::Explicit(Arc::new(style));
         self
     }
 
@@ -266,7 +266,7 @@ impl View for Checkbox {
 
 pub struct CheckboxWidget {
     state: CheckState,
-    appearance: Appearance<Box<CheckboxStyle>>,
+    appearance: Appearance<CheckboxStyle>,
     pressable: PressableState,
     on_change: Option<SharedCallback<bool>>,
 }

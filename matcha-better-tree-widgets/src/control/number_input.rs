@@ -134,7 +134,7 @@ pub struct NumberInput {
     invalid: bool,
     disabled: bool,
     read_only: bool,
-    appearance: Appearance<Box<NumberInputStyle>>,
+    appearance: Appearance<NumberInputStyle>,
     on_change: Option<SharedCallback<f64>>,
     on_commit: Option<SharedCallback<f64>>,
     key: Option<u64>,
@@ -257,7 +257,7 @@ impl NumberInput {
     /// Replaces the [`NumberInputStyle`].
     #[must_use]
     pub fn style(mut self, style: NumberInputStyle) -> Self {
-        self.appearance = Appearance::Explicit(Box::new(style));
+        self.appearance = Appearance::Explicit(Arc::new(style));
         self
     }
 
@@ -636,7 +636,7 @@ impl NumberGeometry {
 pub struct NumberInputWidget {
     bridge: Arc<Mutex<NumberBridge>>,
     text_state: TextState,
-    appearance: Appearance<Box<NumberInputStyle>>,
+    appearance: Appearance<NumberInputStyle>,
     scrubbable: bool,
     invalid: bool,
     disabled: bool,
@@ -1526,7 +1526,7 @@ mod tests {
         assert_eq!(input_view.step, 1.0);
         assert_eq!(
             input_view.appearance,
-            Appearance::Explicit(Box::new(NumberInputStyle::from_palette(&light)))
+            Appearance::Explicit(Arc::new(NumberInputStyle::from_palette(&light)))
         );
         assert_eq!(View::key(&input_view), Some(3));
         assert_eq!(View::label(&input_view), Some("qty"));
