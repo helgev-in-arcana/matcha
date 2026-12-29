@@ -31,6 +31,11 @@ use window_ui::WindowedUi;
 /// Retry interval for transient window creation and frame failures.
 const RETRY_DELAY: Duration = Duration::from_millis(100);
 
+enum Dispatch {
+    UiCommand,
+    CreateSurface,
+}
+
 /// Retained UI, window schedules and presentation resources for one event loop.
 /// After frame acquisition, the window's viewport, scale, time and inherited
 /// values stay fixed through presentation. Changes apply to the next frame.
@@ -110,23 +115,32 @@ impl<V: View> App<V> {
         self.ui.request_redraws(redraw);
     }
 
-    fn dispatch(&mut self, event_loop: &impl EventLoop, create: bool, resuming: bool) {
-        let Some(request) = &self.request else { return };
-        let Some(schedule) = &mut self.active_schedule else {
+    fn poll_root(&mut self, now: Instant) {
+        if let Some(schedule) = &mut self.active_schedule {
+            schedule.root = self
+                .runtime
+                .with_context(|| self.ui.poll_root(now))
+                .next_poll;
+        }
+    }
+
+    fn dispatch(&mut self, event_loop: &impl EventLoop, source: Dispatch) {
+        let create = matches!(source, Dispatch::CreateSurface);
+        let resuming = self.active_schedule.is_none();
+        if create {
+            self.active_schedule.get_or_insert_default();
+        } else if resuming {
+            // Keep commands queued while there are no surfaces.
             return;
-        };
+        }
+        let Some(request) = &self.request else { return };
         let pending = request.take_pending().unwrap_or_default();
         let root = self.ui.queue_redraws(pending.nodes) || resuming;
         if create {
             self.ui.queue_unattached_windows();
         }
         if root {
-            let now = Instant::now();
-            let next_poll = self
-                .runtime
-                .with_context(|| self.ui.poll_root(now))
-                .next_poll;
-            schedule.record_root(next_poll);
+            self.poll_root(Instant::now());
         }
         if root || create || pending.windows {
             self.finish_windows(event_loop, Instant::now());
@@ -143,13 +157,9 @@ impl<V: View> App<V> {
             return;
         };
         self.ui.request_redraws(schedule.take_ready_windows(now));
-        let root_due = schedule.is_root_due(now);
+        let root_due = schedule.root.is_due(now);
         if root_due {
-            let next_poll = self
-                .runtime
-                .with_context(|| self.ui.poll_root(now))
-                .next_poll;
-            schedule.record_root(next_poll);
+            self.poll_root(now);
         }
         if root_due || self.ui.window_retry().is_due(now) {
             self.finish_windows(event_loop, now);
@@ -245,9 +255,7 @@ impl<V: View> Application for App<V> {
     }
 
     fn create_surface(&mut self, event_loop: &impl EventLoop) {
-        let resuming = self.active_schedule.is_none();
-        self.active_schedule.get_or_insert_default();
-        self.dispatch(event_loop, true, resuming);
+        self.dispatch(event_loop, Dispatch::CreateSurface);
         self.ui.sync_all_platforms();
     }
 
@@ -308,7 +316,7 @@ impl<V: View> Application for App<V> {
     }
 
     fn ui_command(&mut self, event_loop: &impl EventLoop, (): ()) {
-        self.dispatch(event_loop, false, false);
+        self.dispatch(event_loop, Dispatch::UiCommand);
     }
 
     fn poll(&mut self, event_loop: &impl EventLoop) {
