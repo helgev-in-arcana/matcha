@@ -945,7 +945,7 @@ impl WidgetInput for TreeViewWidget {
                     Dirty::empty()
                 }
             }
-            WidgetEvent::CaptureLost | WidgetEvent::ActiveChanged(_) => Dirty::empty(),
+            WidgetEvent::CaptureLost | WidgetEvent::PressedChanged(_) => Dirty::empty(),
         }
     }
 }

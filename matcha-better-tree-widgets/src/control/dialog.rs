@@ -922,7 +922,7 @@ impl<C: View> WidgetInput for DialogSurfaceWidget<C> {
             WidgetEvent::CaptureLost => {
                 self.press = DialogPress::None;
             }
-            WidgetEvent::ActiveChanged(_) | WidgetEvent::FocusChanged { .. } => {}
+            WidgetEvent::PressedChanged(_) | WidgetEvent::FocusChanged { .. } => {}
         }
         self.dirty_close(prev_highlight)
     }

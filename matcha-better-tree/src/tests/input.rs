@@ -1088,7 +1088,50 @@ fn hover_presence_transitions_and_notify_invalidations() {
 }
 
 #[test]
-fn active_presence_transitions_track_press_and_release_outside_bounds() {
+fn stopping_preview_blocks_device_delivery_but_not_pointer_presence() {
+    let log = Arc::default();
+    let notes = Arc::default();
+    let leaf = InputView::node(2, &log, vec![]).with_notifications(&notes);
+    let mut root = InputView::node(1, &log, vec![leaf]);
+    root.preview.propagation = Propagation::Stop;
+    let mut ui = ready(&root);
+    let env = FrameEnv::default();
+
+    let press = mouse_click_event(5., 5., PhysicalMouseButton::Left, ElementState::Pressed(1));
+    let _ = ui.input(&press, env);
+    assert_eq!(order(&root), [(1, true)]);
+    assert_eq!(
+        *notes.lock().unwrap(),
+        [
+            (2, WidgetEvent::HoverChanged(Presence::Direct)),
+            (2, WidgetEvent::PressedChanged(Presence::Direct)),
+        ]
+    );
+
+    // Leaving the target ends hover, but the press stays on the original path.
+    notes.lock().unwrap().clear();
+    let _ = ui.input(&mouse_event(50., 50.), env);
+    assert_eq!(
+        *notes.lock().unwrap(),
+        [(2, WidgetEvent::HoverChanged(Presence::None))]
+    );
+    notes.lock().unwrap().clear();
+    let release = mouse_click_event(
+        50.,
+        50.,
+        PhysicalMouseButton::Left,
+        ElementState::Released(1),
+    );
+    let _ = ui.input(&release, env);
+    assert_eq!(order(&root), [(1, true)]);
+    assert_eq!(
+        *notes.lock().unwrap(),
+        [(2, WidgetEvent::PressedChanged(Presence::None))]
+    );
+}
+
+#[test]
+fn pressed_presence_transitions_track_press_and_release_outside_bounds() {
     let log = Arc::default();
     let notes = Arc::default();
     let leaf = InputView::node(3, &log, vec![])
@@ -1104,7 +1147,7 @@ fn active_presence_transitions_track_press_and_release_outside_bounds() {
     let mut ui = ready(&root);
     let env = FrameEnv::default();
 
-    // Press primary on leaf sets active path [1, 2, 3].
+    // Press primary on leaf sets pressed path [1, 2, 3].
     let _ = ui.input(
         &mouse_click_event(
             5.0,
@@ -1114,23 +1157,23 @@ fn active_presence_transitions_track_press_and_release_outside_bounds() {
         ),
         env,
     );
-    let active_events: Vec<_> = notes
+    let pressed_events: Vec<_> = notes
         .lock()
         .unwrap()
         .iter()
-        .filter(|(_, ev)| matches!(ev, WidgetEvent::ActiveChanged(_)))
+        .filter(|(_, ev)| matches!(ev, WidgetEvent::PressedChanged(_)))
         .copied()
         .collect();
     assert_eq!(
-        active_events,
+        pressed_events,
         vec![
-            (1, WidgetEvent::ActiveChanged(Presence::Descendant)),
-            (2, WidgetEvent::ActiveChanged(Presence::Descendant)),
-            (3, WidgetEvent::ActiveChanged(Presence::Direct)),
+            (1, WidgetEvent::PressedChanged(Presence::Descendant)),
+            (2, WidgetEvent::PressedChanged(Presence::Descendant)),
+            (3, WidgetEvent::PressedChanged(Presence::Direct)),
         ]
     );
 
-    // Pressing secondary while primary is held keeps active_path intact; releasing secondary alone keeps it.
+    // The secondary press and release leave the original press path intact.
     notes.lock().unwrap().clear();
     let _ = ui.input(
         &mouse_click_event(
@@ -1155,10 +1198,10 @@ fn active_presence_transitions_track_press_and_release_outside_bounds() {
             .lock()
             .unwrap()
             .iter()
-            .any(|(_, ev)| matches!(ev, WidgetEvent::ActiveChanged(_)))
+            .any(|(_, ev)| matches!(ev, WidgetEvent::PressedChanged(_)))
     );
 
-    // Releasing primary outside the pressed widget clears active_path for all ancestors and leaf.
+    // Releasing primary outside the pressed widget clears pressed_path for all ancestors and leaf.
     notes.lock().unwrap().clear();
     let _ = ui.input(
         &mouse_click_event(
@@ -1169,19 +1212,19 @@ fn active_presence_transitions_track_press_and_release_outside_bounds() {
         ),
         env,
     );
-    let active_events: Vec<_> = notes
+    let pressed_events: Vec<_> = notes
         .lock()
         .unwrap()
         .iter()
-        .filter(|(_, ev)| matches!(ev, WidgetEvent::ActiveChanged(_)))
+        .filter(|(_, ev)| matches!(ev, WidgetEvent::PressedChanged(_)))
         .copied()
         .collect();
     assert_eq!(
-        active_events,
+        pressed_events,
         vec![
-            (3, WidgetEvent::ActiveChanged(Presence::None)),
-            (2, WidgetEvent::ActiveChanged(Presence::None)),
-            (1, WidgetEvent::ActiveChanged(Presence::None)),
+            (3, WidgetEvent::PressedChanged(Presence::None)),
+            (2, WidgetEvent::PressedChanged(Presence::None)),
+            (1, WidgetEvent::PressedChanged(Presence::None)),
         ]
     );
 }
@@ -1733,7 +1776,7 @@ fn capture_lifecycle_handles_exiting_removal_type_replacement_and_focus_loss() {
     assert!(alt_notes.lock().unwrap().is_empty());
 
     // Test WindowEvent::Focus(false) via standalone window_focus(false, env):
-    // forcibly releases captures, clears active/hover, and resets cursor to Default.
+    // forcibly releases captures, clears pressed/hover, and resets cursor to Default.
     let focus_notes = Arc::default();
     let focus_widget = InputView::node(10, &log, vec![])
         .with_notifications(&focus_notes)
@@ -1758,7 +1801,7 @@ fn capture_lifecycle_handles_exiting_removal_type_replacement_and_focus_loss() {
     let _ = focus_ui.window_focus(false, env);
     let lost_events = focus_notes.lock().unwrap().clone();
     assert!(lost_events.contains(&(10, WidgetEvent::CaptureLost)));
-    assert!(lost_events.contains(&(10, WidgetEvent::ActiveChanged(Presence::None))));
+    assert!(lost_events.contains(&(10, WidgetEvent::PressedChanged(Presence::None))));
     assert!(lost_events.contains(&(10, WidgetEvent::HoverChanged(Presence::None))));
     assert_eq!(focus_ui.cursor_icon(), CursorIcon::Default);
 }

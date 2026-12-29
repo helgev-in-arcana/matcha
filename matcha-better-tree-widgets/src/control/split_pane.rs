@@ -830,7 +830,7 @@ impl<A: View, B: View> WidgetInput for SplitPaneWidget<A, B> {
                     Dirty::empty()
                 }
             }
-            WidgetEvent::ActiveChanged(_) => Dirty::empty(),
+            WidgetEvent::PressedChanged(_) => Dirty::empty(),
         }
     }
 }

@@ -541,7 +541,7 @@ fn provide_propagates_non_clone_value_across_all_callbacks() {
     ui.render(env).unwrap();
 
     // Pointer press hits probe (via Provide HitPolicy::PASSTHROUGH), focuses it, triggers
-    // hit_test, notify (HoverChanged, ActiveChanged, FocusChanged), preview_input, input, cursor, ime.
+    // hit_test, notify (hover, press, focus), preview_input, input, cursor, ime.
     let press = mouse_click_event(
         10.0,
         10.0,

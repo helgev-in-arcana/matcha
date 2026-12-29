@@ -12,6 +12,7 @@ use crate::pass::{input, layout, poll, render};
 use crate::services::{Services, SharedServices};
 use crate::shared::Shared;
 use crate::tree::Tree;
+use crate::tree::reconcile::host::ReconcileHost;
 use crate::widget::{AppLifecycle, DeviceEvent, Dirty, ImeConfig, InputEffect, View};
 
 /// A retained UI with its own input state, clipboard, and typed resources.
@@ -75,9 +76,11 @@ impl StandaloneUi {
     }
 
     /// Deliver an application lifecycle transition to all live widgets in the tree.
+    /// Focus requests are queued for the next input pass or [`Self::sync_input_state`].
     pub fn lifecycle(&mut self, event: AppLifecycle, env: FrameEnv) {
-        let (platform, shared) = self.services.parts();
-        self.tree.lifecycle(event, shared, |_| (env, Some(platform)));
+        self.tree.lifecycle(event, &mut self.services, |host, _| {
+            host.widget_context(env)
+        });
     }
 
     /// Reconcile the root and its descendants, retaining matching widgets.
@@ -165,7 +168,7 @@ impl StandaloneUi {
         self.input_pass(env).dispatch(event)
     }
 
-    /// Refresh hover, capture, focus, cursor and IME after layout or tree changes.
+    /// Refresh hover, press, capture, focus, cursor and IME after layout or tree changes.
     pub fn sync_input_state(&mut self, env: FrameEnv) -> Dirty {
         self.input_pass(env).sync()
     }

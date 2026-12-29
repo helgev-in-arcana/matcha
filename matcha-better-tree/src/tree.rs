@@ -17,10 +17,8 @@ use crate::arena::{Arena, Id as NodeId};
 use crate::context::Context;
 #[cfg(test)]
 use crate::env::EnvMask;
-use crate::env::FrameEnv;
 use crate::metrics::Bounds;
 use crate::provide::InheritedScope;
-use crate::services::{PlatformState, SharedServices};
 use crate::widget::{AppLifecycle, Dirty, WidgetEvent};
 
 #[derive(Default)]
@@ -87,25 +85,25 @@ impl Tree {
     }
 
     /// Notify all live nodes in parent-first order, crossing window and portal boundaries.
-    pub(crate) fn lifecycle<'a>(
+    /// Borrow the owning host's input state for each callback, just as in apply and poll.
+    pub(crate) fn lifecycle<H>(
         &mut self,
         event: AppLifecycle,
-        shared: &mut SharedServices,
-        environment: impl Fn(Option<WindowId>) -> (FrameEnv, Option<&'a PlatformState>),
+        host: &mut H,
+        context: impl Fn(&mut H, Option<WindowId>) -> Context<'_>,
     ) {
-        fn visit<'a>(
+        fn visit<H>(
             tree: &mut Tree,
             id: NodeId,
             inherited: &InheritedScope,
             event: AppLifecycle,
-            shared: &mut SharedServices,
-            environment: &impl Fn(Option<WindowId>) -> (FrameEnv, Option<&'a PlatformState>),
+            host: &mut H,
+            context: &impl Fn(&mut H, Option<WindowId>) -> Context<'_>,
         ) {
             let Some(node) = tree.node_ref_mut(id) else {
                 return;
             };
-            let (env, platform) = environment(node.window());
-            let mut ctx = Context::new(env, platform, shared)
+            let mut ctx = context(host, node.window())
                 .with_focus_node(id)
                 .with_inherited(inherited.clone());
             let child_inherited = inherited.push_if_provided(node.provided_value());
@@ -116,19 +114,12 @@ impl Tree {
                 tree.invalidate_node(id, dirty);
             }
             tree.for_each_child(id, |tree, child| {
-                visit(tree, child, &child_inherited, event, shared, environment);
+                visit(tree, child, &child_inherited, event, host, context);
             });
         }
 
         if let Some(root) = self.root {
-            visit(
-                self,
-                root,
-                &InheritedScope::empty(),
-                event,
-                shared,
-                &environment,
-            );
+            visit(self, root, &InheritedScope::empty(), event, host, &context);
         }
     }
 

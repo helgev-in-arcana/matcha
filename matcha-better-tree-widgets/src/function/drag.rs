@@ -735,7 +735,7 @@ impl<V: View, M: Visual, R: Visual> WidgetInput for DragAreaWidget<V, M, R> {
                 self.cancel_active_drag(self.button);
                 self.visual.sync_state(self.current_state())
             }
-            WidgetEvent::ActiveChanged(_) | WidgetEvent::FocusChanged { .. } => Dirty::empty(),
+            WidgetEvent::PressedChanged(_) | WidgetEvent::FocusChanged { .. } => Dirty::empty(),
         }
     }
 

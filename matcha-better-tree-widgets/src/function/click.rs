@@ -3,7 +3,7 @@
 //! `ClickArea` is a single-child wrapper (headless by default, or optionally decorated with
 //! a state-driven [`ClickArea::visual`] and [`ClickArea::clip`]) that converts pointer
 //! press/release gestures, long presses, and WAI-ARIA APG keyboard activation (`Enter` and
-//! `Space`) into [`ClickEvent`] callbacks while forwarding hover, active, and focus transitions.
+//! `Space`) into [`ClickEvent`] callbacks while forwarding hover, press, and focus transitions.
 //!
 //! To cooperate cleanly with nested [`super::DragArea`] widgets, `ClickArea` holds only
 //! [`PointerCapture::Shared`] while pressed so a child drag gesture can upgrade to
@@ -58,7 +58,7 @@ pub struct ClickEvent {
     pub position: Option<[f32; 2]>,
 }
 
-/// Single-child wrapper that handles pointer clicks, long presses, hover/active/focus
+/// Single-child wrapper that handles pointer clicks, long presses, hover/press/focus
 /// observation, keyboard (`Enter` / `Space`) activation, and optional state-driven visuals.
 ///
 /// When pairing with [`super::DragArea`] on the same element, place `DragArea` inside
@@ -229,7 +229,9 @@ impl<V: View, M: Visual, R: Visual> ClickArea<V, M, R> {
         self
     }
 
-    /// Registers a handler invoked whenever pointer-active [`Presence`] changes.
+    /// Receives [`WidgetEvent::PressedChanged`] for any pointer button, including
+    /// presses on descendants. [`ClickState::pressed`] separately tracks whether
+    /// the configured button or Space should show the pressed visual.
     #[must_use]
     pub fn on_active_change(
         mut self,
@@ -608,7 +610,7 @@ impl<V: View, M: Visual, R: Visual> WidgetInput for ClickAreaWidget<V, M, R> {
                 }
                 self.visual.sync_state(self.current_state())
             }
-            WidgetEvent::ActiveChanged(presence) => {
+            WidgetEvent::PressedChanged(presence) => {
                 if let Some(cb) = &self.on_active_change {
                     cb(presence);
                 }

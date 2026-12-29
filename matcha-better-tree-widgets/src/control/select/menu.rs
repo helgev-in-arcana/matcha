@@ -724,7 +724,7 @@ impl WidgetInput for SelectMenuWidget {
                     Dirty::empty()
                 }
             }
-            WidgetEvent::ActiveChanged(_) | WidgetEvent::FocusChanged { .. } => Dirty::empty(),
+            WidgetEvent::PressedChanged(_) | WidgetEvent::FocusChanged { .. } => Dirty::empty(),
         }
     }
 

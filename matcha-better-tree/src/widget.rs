@@ -150,7 +150,8 @@ pub trait WidgetInput {
     }
 
     /// Observe or intercept an event from root to target (inclusive), before normal input.
-    /// `mouse_position()` is widget-local. Stop cancels the rest of preview and normal input.
+    /// `mouse_position()` is widget-local. Stop cancels the rest of the normal
+    /// route for this event. It does not undo [`Self::notify`] state changes.
     fn preview_input(
         &mut self,
         bounds: Bounds,
@@ -161,8 +162,8 @@ pub trait WidgetInput {
         InputEffect::default()
     }
 
-    /// Handle an event from target to root. `mouse_position()` is widget-local.
-    /// The framework routes events; widgets do not forward them to children.
+    /// Handle a device event from target to root. `mouse_position()` is widget-local.
+    /// Pointer capture can also deliver moves and button events directly to the holder.
     /// Report LAYOUT and/or RENDER independently, even when stopping propagation.
     /// Defaults to a no-op that continues propagation with no invalidation.
     fn input(&mut self, bounds: Bounds, event: &DeviceEvent, ctx: &mut Context) -> InputEffect {
@@ -170,7 +171,8 @@ pub trait WidgetInput {
         InputEffect::default()
     }
 
-    /// Receive framework-synthesized state transitions including app lifecycle events.
+    /// Receive [`WidgetEvent`] state transitions directly, without preview or bubbling.
+    /// Use these to reflect hover and pressed state or cancel a gesture on capture loss.
     /// Report LAYOUT and/or RENDER if the transition changes layout or appearance.
     fn notify(&mut self, event: WidgetEvent, ctx: &mut Context) -> Dirty {
         let _ = (event, ctx);
@@ -180,8 +182,9 @@ pub trait WidgetInput {
     /// Choose a cursor icon for the widget-local mouse ray. For 2D regions,
     /// [`MouseRay::intersect_xy`] returns the position on this widget's plane.
     ///
-    /// The framework queries the active or hovered path from leaf to root, selecting the
-    /// first `Some(icon)` and falling back to [`CursorIcon::Default`].
+    /// The framework queries the exclusive capture path or the hovered path
+    /// from leaf to root. Shared holders are fallbacks if the hover path has
+    /// no icon. The first `Some(icon)` wins, defaulting to [`CursorIcon::Default`].
     fn cursor(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context) -> Option<CursorIcon> {
         let _ = (bounds, ray, ctx);
         None

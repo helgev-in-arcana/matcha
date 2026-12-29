@@ -413,7 +413,7 @@ impl WidgetInput for SelectWidget {
             WidgetEvent::CaptureLost => {
                 self.pressed = false;
             }
-            WidgetEvent::ActiveChanged(_) => {}
+            WidgetEvent::PressedChanged(_) => {}
         }
         if self.is_hovered() != prev_hovered || self.is_focus_visible() != prev_focus {
             Dirty::RENDER

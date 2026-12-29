@@ -654,7 +654,7 @@ impl WidgetInput for ScrollbarWidget {
                     Dirty::empty()
                 }
             }
-            WidgetEvent::ActiveChanged(_) | WidgetEvent::FocusChanged { .. } => Dirty::empty(),
+            WidgetEvent::PressedChanged(_) | WidgetEvent::FocusChanged { .. } => Dirty::empty(),
         }
     }
 }

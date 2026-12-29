@@ -185,7 +185,7 @@ impl UiId {
     }
 }
 
-/// Relationship of a pointer, active press, or keyboard focus target to a widget.
+/// Relationship of the hover, pointer press, or keyboard focus target to a widget.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Presence {
     /// Neither this widget nor any descendant is targeted.
@@ -227,22 +227,34 @@ pub struct ImeConfig {
     pub size: [f32; 2],
 }
 
-/// Framework-synthesized state transition delivered to [`super::WidgetInput::notify`].
+/// Framework state transitions delivered to [`super::WidgetInput::notify`].
+///
+/// Pointer notifications describe changes to targeting or capture. They are
+/// independent of [`Propagation`]. A widget may receive one even if a parent
+/// intercepts the corresponding [`super::DeviceEvent`] during preview.
+/// Use [`super::WidgetInput::input`] for coordinates, individual buttons and gestures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WidgetEvent {
     /// Sent to all live widgets in parent-first order, including inactive subtrees,
     /// nested windows and detached layers.
     AppLifecycle(super::AppLifecycle),
-    /// This widget's hover presence changed.
+    /// This widget's relationship to the hover target changed. Layout changes
+    /// can trigger this under a stationary pointer. Moving between two descendants
+    /// leaves [`Presence::Descendant`] unchanged.
     HoverChanged(Presence),
-    /// This widget's active (pointer-pressed) presence changed.
-    ActiveChanged(Presence),
+    /// The pointer press started on this widget or a descendant, or ended.
+    /// The target stays fixed across movement and additional button presses.
+    /// The last button release, loss of window focus or an invalidated press
+    /// path clears it. This neither confirms a click nor grants pointer capture.
+    PressedChanged(Presence),
     /// This widget's keyboard focus presence changed.
     FocusChanged {
         presence: Presence,
         reason: FocusReason,
     },
-    /// A previously held [`PointerCapture`] was forcibly revoked.
+    /// A previously held [`PointerCapture`] was forcibly revoked. Cancel any
+    /// gesture that depends on it, since a release event may never arrive.
+    /// Voluntarily returning [`PointerCapture::None`] does not send this event.
     CaptureLost,
 }
 

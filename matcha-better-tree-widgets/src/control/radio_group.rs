@@ -1198,7 +1198,7 @@ impl WidgetInput for RadioGroupWidget {
                     Dirty::empty()
                 }
             }
-            WidgetEvent::ActiveChanged(_) => Dirty::empty(),
+            WidgetEvent::PressedChanged(_) => Dirty::empty(),
         }
     }
 

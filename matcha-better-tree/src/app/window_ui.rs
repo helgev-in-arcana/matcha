@@ -143,12 +143,13 @@ impl WindowedUi {
     }
 
     pub fn lifecycle(&mut self, event: AppLifecycle, now: Instant) {
-        let windows = &self.windows;
-        self.tree.lifecycle(event, &mut self.shared, |window| {
-            window.and_then(|wid| windows.entry(wid)).map_or_else(
-                || (FrameEnv::default().with_frame_time(now), None),
-                |entry| (entry.frame_env(now), Some(entry.platform())),
-            )
+        let (tree, mut host) = self.parts(None);
+        tree.lifecycle(event, &mut host, |host, window| {
+            if let Some(entry) = window.and_then(|id| host.windows.entry_mut(id)) {
+                entry.widget_context(entry.frame_env(now), host.shared)
+            } else {
+                Context::new(FrameEnv::default().with_frame_time(now), None, host.shared)
+            }
         });
     }
 
@@ -488,7 +489,7 @@ impl WindowedUi {
             .dispatch(event)
     }
 
-    /// Re-synchronize pointer hover/active/capture state, validate and flush focus, and
+    /// Re-synchronize pointer hover, press and capture state, validate and flush focus, and
     /// resolve declarative cursor and IME state after layout or tree changes.
     pub fn sync_input_state_window(&mut self, id: WindowId, frame_time: Instant) -> Dirty {
         let Some(entry) = self.windows.entry_mut(id) else {

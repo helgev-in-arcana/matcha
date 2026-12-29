@@ -2120,7 +2120,7 @@ impl WidgetInput for TextInputWidget {
                 self.dragging_selection = false;
                 Dirty::empty()
             }
-            WidgetEvent::HoverChanged(_) | WidgetEvent::ActiveChanged(_) => Dirty::empty(),
+            WidgetEvent::HoverChanged(_) | WidgetEvent::PressedChanged(_) => Dirty::empty(),
         }
     }
 }

@@ -1042,7 +1042,7 @@ impl WidgetInput for SegmentedControlWidget {
                     Dirty::empty()
                 }
             }
-            WidgetEvent::ActiveChanged(_) => Dirty::empty(),
+            WidgetEvent::PressedChanged(_) => Dirty::empty(),
         }
     }
 

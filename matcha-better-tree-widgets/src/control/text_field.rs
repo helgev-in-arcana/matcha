@@ -523,7 +523,7 @@ impl WidgetInput for TextFieldWidget {
                 }
                 Dirty::empty()
             }
-            WidgetEvent::ActiveChanged(_) | WidgetEvent::CaptureLost => Dirty::empty(),
+            WidgetEvent::PressedChanged(_) | WidgetEvent::CaptureLost => Dirty::empty(),
         }
     }
 }

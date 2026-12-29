@@ -1212,7 +1212,7 @@ impl WidgetInput for AccordionWidget {
                     self.hovered_header = None;
                 }
             }
-            WidgetEvent::ActiveChanged(_) => {}
+            WidgetEvent::PressedChanged(_) => {}
             WidgetEvent::FocusChanged { presence, reason } => {
                 self.focus_presence = presence;
                 self.focus_reason = if presence.is_within() {
