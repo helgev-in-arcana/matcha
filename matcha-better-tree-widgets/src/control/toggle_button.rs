@@ -26,7 +26,7 @@ use crate::model::{
 
 use super::label::{ControlLabel, LabelFontVersion, LabelWidget, label_dirty, measure_single_line};
 use super::press::PressableState;
-use super::style::{ControlPalette, FOCUS_RING_WIDTH, control_text_style, resolve_axis_fit};
+use super::style::{Appearance, ControlPalette, FOCUS_RING_WIDTH, control_text_style, resolve_axis_fit};
 
 /// Complete visual and spacing styling descriptor for [`ToggleButton`].
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -102,33 +102,6 @@ impl Default for ToggleButtonStyle {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
-enum ToggleButtonAppearance {
-    Inherited,
-    Explicit(Box<ToggleButtonStyle>),
-}
-
-impl ToggleButtonAppearance {
-    #[must_use]
-    fn layout_style(&self) -> ToggleButtonStyle {
-        match self {
-            Self::Inherited => ToggleButtonStyle::default(),
-            Self::Explicit(style) => **style,
-        }
-    }
-
-    #[must_use]
-    fn resolve(&self, ctx: &mut Context<'_>) -> ToggleButtonStyle {
-        match self {
-            Self::Inherited => {
-                let palette = ControlPalette::inherited(ctx);
-                ToggleButtonStyle::from_palette(&palette)
-            }
-            Self::Explicit(style) => **style,
-        }
-    }
-}
-
 /// Interactive controlled ON/OFF toggle button supporting labeled text ([`ToggleButton::new`])
 /// or custom child content ([`ToggleButton::with_child`]).
 #[derive(Clone)]
@@ -148,7 +121,7 @@ enum ToggleButtonContent<V> {
 #[derive(Debug, Clone, PartialEq)]
 struct ToggleButtonProps {
     pressed: bool,
-    appearance: ToggleButtonAppearance,
+    appearance: Appearance<ToggleButtonStyle>,
     disabled: bool,
 }
 
@@ -156,7 +129,7 @@ impl ToggleButtonProps {
     fn new(pressed: bool) -> Self {
         Self {
             pressed,
-            appearance: ToggleButtonAppearance::Inherited,
+            appearance: Appearance::Inherited,
             disabled: false,
         }
     }
@@ -209,7 +182,7 @@ impl<V: View> ToggleButton<V> {
     /// Overrides the full [`ToggleButtonStyle`] explicitly.
     #[must_use]
     pub fn style(mut self, style: ToggleButtonStyle) -> Self {
-        self.props_mut().appearance = ToggleButtonAppearance::Explicit(Box::new(style));
+        self.props_mut().appearance = Appearance::Explicit(Arc::new(style));
         self
     }
 
@@ -268,8 +241,8 @@ impl<V: View> View for ToggleButton<V> {
     view_metadata!();
 
     fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        let props = self.props();
         let (widget, dirty) = if let Some(mut widget) = widget {
-            let props = self.props();
             let layout_changed =
                 widget.appearance.layout_style().padding != props.appearance.layout_style().padding;
             let render_changed =
@@ -282,7 +255,6 @@ impl<V: View> View for ToggleButton<V> {
                 | super::dirty_flags(layout_changed, render_changed);
             (widget, dirty)
         } else {
-            let props = self.props();
             (
                 Box::new(ToggleButtonWidget::<V> {
                     pressed: props.pressed,
@@ -343,7 +315,10 @@ impl ControlLabel for ThemedToggleLabel {
     }
 
     fn visual(&self, ctx: &mut Context<'_>) -> TextVisual {
-        let style = self.props.appearance.resolve(ctx);
+        let style = self
+            .props
+            .appearance
+            .resolve(ctx, ToggleButtonStyle::from_palette);
         let fg = self.props.foreground(&style);
         TextVisual::new(self.text.clone())
             .style(control_text_style(fg).font_weight(FontWeight::MEDIUM))
@@ -353,7 +328,7 @@ impl ControlLabel for ThemedToggleLabel {
 
 pub struct ToggleButtonWidget<V: View> {
     pressed: bool,
-    appearance: ToggleButtonAppearance,
+    appearance: Appearance<ToggleButtonStyle>,
     pressable: PressableState,
     on_change: Option<SharedCallback<bool>>,
     _marker: PhantomData<fn() -> V>,
@@ -487,8 +462,10 @@ impl<V: View> WidgetInput for ToggleButtonWidget<V> {
 impl<V: View> WidgetRender for ToggleButtonWidget<V> {
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         let mut draw = Draw::default();
-        let style = self.appearance.resolve(ctx);
-        self.resolved_shape(style)
+        let style = self
+            .appearance
+            .resolve(ctx, ToggleButtonStyle::from_palette);
+        self.resolved_shape(*style)
             .paint(bounds, ctx, &mut PaintSink::new(&mut draw));
         draw
     }

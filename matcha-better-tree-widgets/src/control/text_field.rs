@@ -7,6 +7,8 @@
 //! with [`super::Field`] when a form label, required indicator, or helper/error caption is
 //! needed.
 
+use std::sync::Arc;
+
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
@@ -19,7 +21,7 @@ use crate::function::{TextInput, TextState};
 use crate::metrics::{EdgeInsets, sanitize_measured, sanitize_non_negative};
 use crate::model::{Color, CornerRadius, PaintSink, ShapeStyle, TextStyle, Visual};
 
-use super::style::{ControlPalette, control_text_style};
+use super::style::{Appearance, ControlPalette, control_text_style};
 
 const DEFAULT_PREFERRED_WIDTH: f32 = 200.0;
 
@@ -88,18 +90,9 @@ impl Default for TextFieldStyle {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
-enum TextFieldAppearance {
-    Inherited,
-    Explicit(Box<TextFieldStyle>),
-}
-
-impl TextFieldAppearance {
+impl Appearance<TextFieldStyle> {
     fn configure(&self, input: TextInput) -> TextInput {
-        let style = match self {
-            Self::Inherited => &TextFieldStyle::default(),
-            Self::Explicit(style) => style.as_ref(),
-        };
+        let style = self.layout_style();
         let text = if input.is_disabled() {
             style.text_style.clone().color(style.disabled_text_color)
         } else {
@@ -126,32 +119,6 @@ impl TextFieldAppearance {
                 }),
             })
     }
-    #[must_use]
-    fn layout_padding(&self) -> EdgeInsets {
-        match self {
-            Self::Inherited => TextFieldStyle::default().padding,
-            Self::Explicit(style) => style.padding,
-        }
-    }
-
-    #[must_use]
-    fn layout_radius(&self) -> CornerRadius {
-        match self {
-            Self::Inherited => TextFieldStyle::default().radius,
-            Self::Explicit(style) => style.radius,
-        }
-    }
-
-    #[must_use]
-    fn resolve_chrome(&self, disabled: bool, invalid: bool, ctx: &mut Context<'_>) -> BoxChrome {
-        match self {
-            Self::Inherited => {
-                let palette = ControlPalette::inherited(ctx);
-                BoxChrome::from_style(&TextFieldStyle::from_palette(&palette), disabled, invalid)
-            }
-            Self::Explicit(style) => BoxChrome::from_style(style, disabled, invalid),
-        }
-    }
 }
 
 /// Styled text-input [`View`] wrapping [`TextInput`] in a reactive rounded box.
@@ -162,7 +129,7 @@ impl TextFieldAppearance {
 pub struct TextField {
     input: TextInput,
     invalid: bool,
-    appearance: TextFieldAppearance,
+    appearance: Appearance<TextFieldStyle>,
     key: Option<u64>,
     label: Option<String>,
 }
@@ -191,7 +158,7 @@ impl TextField {
 
     #[must_use]
     fn from_input(input: TextInput) -> Self {
-        let appearance = TextFieldAppearance::Inherited;
+        let appearance = Appearance::Inherited;
         Self {
             input: appearance.configure(input),
             invalid: false,
@@ -254,7 +221,7 @@ impl TextField {
     /// Replaces the [`TextFieldStyle`].
     #[must_use]
     pub fn style(mut self, style: TextFieldStyle) -> Self {
-        self.appearance = TextFieldAppearance::Explicit(Box::new(style));
+        self.appearance = Appearance::Explicit(Arc::new(style));
         self.input = self.appearance.configure(self.input);
         self
     }
@@ -297,7 +264,7 @@ impl View for TextField {
     fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
         let (widget, dirty) = if let Some(mut widget) = widget {
             let padding_changed =
-                widget.appearance.layout_padding() != self.appearance.layout_padding();
+                widget.appearance.layout_style().padding != self.appearance.layout_style().padding;
             let render_changed = widget.appearance != self.appearance
                 || widget.disabled != self.input.is_disabled()
                 || widget.invalid != self.invalid;
@@ -393,7 +360,7 @@ impl BoxChrome {
 }
 
 pub struct TextFieldWidget {
-    appearance: TextFieldAppearance,
+    appearance: Appearance<TextFieldStyle>,
     disabled: bool,
     invalid: bool,
     hovered: bool,
@@ -409,7 +376,7 @@ impl Widget for TextFieldWidget {
         children: MeasureChildren<'_, ()>,
         ctx: &mut Context<'_>,
     ) -> Measured {
-        let padding = self.appearance.layout_padding();
+        let padding = self.appearance.layout_style().padding;
         let inner_constraints = padding.deflate_constraints(constraints);
         let child_m = children.measure_passthrough(inner_constraints, ctx);
         let inflated = padding.inflate_measured(child_m);
@@ -430,7 +397,7 @@ impl Widget for TextFieldWidget {
         mut children: Children<'_, ()>,
         ctx: &mut Context<'_>,
     ) -> LayoutEffect {
-        let padding = self.appearance.layout_padding();
+        let padding = self.appearance.layout_style().padding;
         let inner_bounds = padding.deflate_bounds(bounds);
         let affine =
             Matrix4::new_translation(&Vector3::new(padding.left(), padding.top(), 0.0));
@@ -474,7 +441,8 @@ impl WidgetInput for TextFieldWidget {
     }
 
     fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context<'_>) -> bool {
-        ShapeStyle::rounded_corners(self.appearance.layout_radius()).hit_test(bounds, ray, ctx)
+        ShapeStyle::rounded_corners(self.appearance.layout_style().radius)
+            .hit_test(bounds, ray, ctx)
     }
 
     fn notify(&mut self, event: WidgetEvent, _ctx: &mut Context<'_>) -> Dirty {
@@ -508,9 +476,8 @@ impl WidgetInput for TextFieldWidget {
 impl WidgetRender for TextFieldWidget {
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         let mut draw = Draw::default();
-        let chrome = self
-            .appearance
-            .resolve_chrome(self.disabled, self.invalid, ctx);
+        let style = self.appearance.resolve(ctx, TextFieldStyle::from_palette);
+        let chrome = BoxChrome::from_style(&style, self.disabled, self.invalid);
         chrome
             .resolve_shape(self.hovered, self.focused)
             .paint(bounds, ctx, &mut PaintSink::new(&mut draw));
@@ -748,7 +715,7 @@ mod tests {
         let themed = TextField::new().value("hello").palette(&light);
         assert_eq!(
             themed.appearance,
-            TextFieldAppearance::Explicit(Box::new(expected_style.clone()))
+            Appearance::Explicit(Arc::new(expected_style.clone()))
         );
         assert_eq!(expected_style.disabled_text_color, light.disabled_fg);
 
