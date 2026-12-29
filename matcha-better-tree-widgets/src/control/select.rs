@@ -221,6 +221,7 @@ impl fmt::Debug for Select {
 
 impl Select {
     /// Creates a `Select` control populated with `options`.
+    /// Accepts strings or [ChoiceOption] values. Use [ChoiceOption::disabled] to disable an item.
     ///
     /// Defaults to `selected = None`, `placeholder = "Select..."`, `disabled = false`,
     /// `invalid = false`, `placement = AnchorPlacement::BottomStart`, and

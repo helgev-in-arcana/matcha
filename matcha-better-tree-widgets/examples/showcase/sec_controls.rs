@@ -1137,20 +1137,22 @@ impl ControlsSection {
         palette: &ControlPalette,
         events: &EventSender<ControlsMsg>,
     ) -> impl View {
-        let profile_names = ["Debug", "Release", "Profiling", "Legacy (disabled)"];
-        let profile_opts = vec![
-            ChoiceOption::new("Debug"),
-            ChoiceOption::new("Release"),
-            ChoiceOption::new("Profiling"),
+        let profile_opts = [
+            "Debug".into(),
+            "Release".into(),
+            "Profiling".into(),
             ChoiceOption::new("Legacy (disabled)").disabled(true),
         ];
-
         let density_names = ["Compact", "Standard", "Relaxed"];
-        let density_opts = vec![
-            ChoiceOption::new("Compact"),
-            ChoiceOption::new("Standard"),
-            ChoiceOption::new("Relaxed"),
-        ];
+        let summary = format!(
+            "Profile: {} · Density: {}",
+            self.radio_profile
+                .and_then(|i| profile_opts.get(i))
+                .map_or("(none)", |option| option.label.as_str()),
+            self.radio_density
+                .and_then(|i| density_names.get(i).copied())
+                .unwrap_or("(none)"),
+        );
 
         let radio_col = column()
             .gap(10.0)
@@ -1163,32 +1165,27 @@ impl ControlsSection {
                     .label("controls_radio_profile"),
             )
             .child(
-                RadioGroup::new(density_opts, self.radio_density)
+                RadioGroup::new(density_names, self.radio_density)
                     .axis(Axis::Horizontal)
                     .on_change(events.map(ControlsMsg::RadioDensityChanged))
                     .label("controls_radio_density"),
             )
-            .child(Self::palette_mono(
-                format!(
-                    "Profile: {} · Density: {}",
-                    self.radio_profile
-                        .and_then(|i| profile_names.get(i).copied())
-                        .unwrap_or("(none)"),
-                    self.radio_density
-                        .and_then(|i| density_names.get(i).copied())
-                        .unwrap_or("(none)"),
-                ),
-                palette,
-            ));
+            .child(Self::palette_mono(summary, palette));
 
-        let segment_names = ["Day", "Week", "Month", "Year", "Archive"];
-        let segment_opts = vec![
-            ChoiceOption::new("Day"),
-            ChoiceOption::new("Week"),
-            ChoiceOption::new("Month"),
-            ChoiceOption::new("Year"),
+        let segment_opts = [
+            "Day".into(),
+            "Week".into(),
+            "Month".into(),
+            "Year".into(),
             ChoiceOption::new("Archive").disabled(true),
         ];
+        let window = format!(
+            "Active window: {} (index {})",
+            segment_opts
+                .get(self.segment_index)
+                .map_or("?", |option| option.label.as_str()),
+            self.segment_index
+        );
 
         let segmented_col = column()
             .gap(10.0)
@@ -1199,14 +1196,7 @@ impl ControlsSection {
                     .on_change(events.map(ControlsMsg::SegmentChanged))
                     .label("controls_segmented_timeframe"),
             )
-            .child(Self::palette_mono(
-                format!(
-                    "Active window: {} (index {})",
-                    segment_names.get(self.segment_index).copied().unwrap_or("?"),
-                    self.segment_index
-                ),
-                palette,
-            ));
+            .child(Self::palette_mono(window, palette));
 
         let single_items = vec![
             ListBoxItem::new("Vulkan Backend").secondary("High-throughput native GPU"),
@@ -2214,10 +2204,9 @@ impl ControlsSection {
             );
 
         // 3. Select (dropdown with disabled option, plus invalid and disabled previews).
-        let export_options: Vec<ChoiceOption> = EXPORT_PRESETS
+        let export_options = EXPORT_PRESETS
             .iter()
-            .map(|&(name, disabled)| ChoiceOption::new(name).disabled(disabled))
-            .collect();
+            .map(|&(name, disabled)| ChoiceOption::new(name).disabled(disabled));
         let active_preset_label = self
             .export_preset
             .and_then(|idx| EXPORT_PRESETS.get(idx))
@@ -2265,10 +2254,9 @@ impl ControlsSection {
             .child(select_row);
 
         // 4. Modal Dialog containing a nested Select and nested Tooltip!
-        let deploy_options: Vec<ChoiceOption> = DEPLOY_TARGETS
+        let deploy_options = DEPLOY_TARGETS
             .iter()
-            .map(|&(name, disabled)| ChoiceOption::new(name).disabled(disabled))
-            .collect();
+            .map(|&(name, disabled)| ChoiceOption::new(name).disabled(disabled));
 
         let dialog_body = column()
             .gap(14.0)

@@ -119,14 +119,18 @@ pub struct RadioGroup {
 
 impl RadioGroup {
     /// Creates a `RadioGroup` with `options` and the currently `selected` option index.
+    /// Accepts strings or [ChoiceOption] values. Use [ChoiceOption::disabled] to disable an item.
     #[must_use]
-    pub fn new(options: impl Into<Vec<ChoiceOption>>, selected: Option<usize>) -> Self {
+    pub fn new<I, O>(options: I, selected: Option<usize>) -> Self
+    where
+        I: IntoIterator<Item = O>,
+        O: Into<ChoiceOption>,
+    {
         Self {
             labels: options
-                .into()
                 .into_iter()
                 .map(|option| RadioLabel {
-                    option,
+                    option: option.into(),
                     group_disabled: false,
                     appearance: Appearance::Inherited,
                 })
@@ -717,7 +721,7 @@ mod tests {
     fn radio_group_navigation_before_the_parent_updates_selection() {
         let changes = Arc::new(Mutex::new(Vec::new()));
         let log = changes.clone();
-        let view = RadioGroup::new(vec![ChoiceOption::new("A"), ChoiceOption::new("B")], Some(0))
+        let view = RadioGroup::new(["A", "B"], Some(0))
             .on_change(move |i| log.lock().expect("lock").push(i));
         let (mut ui, env) = setup_ui(&view, Bounds::xy(240.0, 120.0));
 
@@ -868,12 +872,9 @@ mod tests {
         assert_eq!(RadioGroupStyle::default(), dark);
         assert_ne!(dark.bg, light.bg);
 
-        let group = RadioGroup::new(
-            vec![ChoiceOption::new("One"), ChoiceOption::new("Two")],
-            Some(1),
-        )
-        .axis(Axis::Horizontal)
-        .palette(&ControlPalette::light());
+        let group = RadioGroup::new(["One", "Two"], Some(1))
+            .axis(Axis::Horizontal)
+            .palette(&ControlPalette::light());
 
         let (mut ui, env) = setup_ui(&group, Bounds::xy(240.0, 40.0));
         let scene = ui.render(env).expect("render");
@@ -883,7 +884,7 @@ mod tests {
         // Disabled group ignores clicks and produces valid render.
         let emitted = Arc::new(Mutex::new(Vec::new()));
         let emitted_c = Arc::clone(&emitted);
-        let disabled = RadioGroup::new(vec![ChoiceOption::new("A"), ChoiceOption::new("B")], None)
+        let disabled = RadioGroup::new(["A", "B"], None)
             .disabled(true)
             .on_change(move |i| emitted_c.lock().expect("lock").push(i));
         ui.update(&disabled, env);
@@ -903,12 +904,7 @@ mod tests {
         let dark = ControlPalette::dark();
         let light = ControlPalette::light();
 
-        let make_inherited = || {
-            RadioGroup::new(
-                vec![ChoiceOption::new("Small"), ChoiceOption::new("Large")],
-                Some(0),
-            )
-        };
+        let make_inherited = || RadioGroup::new(["Small", "Large"], Some(0));
         let (mut ui, env) = setup_with_font(&Provide::new(dark, make_inherited()), bounds);
         let dark_textures = first_phase_textures(&ui.render(env).expect("dark"));
         // 2 circles (fill+border) + 1 dot + 2 text labels = 7 objects.
@@ -922,13 +918,7 @@ mod tests {
         assert_ne!(light_textures[5], dark_textures[5], "first option label must update");
         assert_ne!(light_textures[6], dark_textures[6], "second option label must update");
 
-        let make_explicit = || {
-            RadioGroup::new(
-                vec![ChoiceOption::new("Small"), ChoiceOption::new("Large")],
-                Some(0),
-            )
-            .palette(&dark)
-        };
+        let make_explicit = || RadioGroup::new(["Small", "Large"], Some(0)).palette(&dark);
         let (mut ov_ui, ov_env) = setup_with_font(&Provide::new(light, make_explicit()), bounds);
         let ov_1 = first_phase_textures(&ov_ui.render(ov_env).expect("ov1"));
         ov_ui.update(&Provide::new(dark, make_explicit()), ov_env);

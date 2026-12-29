@@ -110,15 +110,19 @@ pub struct SegmentedControl {
 
 impl SegmentedControl {
     /// Creates a `SegmentedControl` with `options` and the currently `selected` index.
+    /// Accepts strings or [ChoiceOption] values. Use [ChoiceOption::disabled] to disable an item.
     #[must_use]
-    pub fn new(options: impl Into<Vec<ChoiceOption>>, selected: usize) -> Self {
+    pub fn new<I, O>(options: I, selected: usize) -> Self
+    where
+        I: IntoIterator<Item = O>,
+        O: Into<ChoiceOption>,
+    {
         Self {
             labels: options
-                .into()
                 .into_iter()
                 .enumerate()
                 .map(|(index, option)| SegmentLabel {
-                    option,
+                    option: option.into(),
                     group_disabled: false,
                     active: index == selected,
                     appearance: Appearance::Inherited,
@@ -569,7 +573,7 @@ mod tests {
     fn segmented_control_navigation_before_the_parent_updates_selection() {
         let changes = Arc::new(Mutex::new(Vec::new()));
         let log = changes.clone();
-        let view = SegmentedControl::new(vec![ChoiceOption::new("A"), ChoiceOption::new("B")], 0)
+        let view = SegmentedControl::new(["A", "B"], 0)
             .on_change(move |i| log.lock().expect("lock").push(i));
         let (mut ui, env) = setup_ui(&view, Bounds::xy(240.0, 120.0));
 
@@ -714,11 +718,7 @@ mod tests {
         assert_eq!(SegmentedControlStyle::default(), dark);
         assert_ne!(dark.track_bg, light.track_bg);
 
-        let control = SegmentedControl::new(
-            vec![ChoiceOption::new("A"), ChoiceOption::new("B")],
-            1,
-        )
-        .palette(&ControlPalette::light());
+        let control = SegmentedControl::new(["A", "B"], 1).palette(&ControlPalette::light());
         let (mut ui, env) = setup_ui(&control, Bounds::xy(200.0, 36.0));
         let scene = ui.render(env).expect("render");
         // Track (fill + border) + active pill (fill + border) >= 4 paint objects.
@@ -727,12 +727,9 @@ mod tests {
         // Disabled control ignores clicks.
         let emitted = Arc::new(Mutex::new(Vec::new()));
         let emitted_c = Arc::clone(&emitted);
-        let disabled = SegmentedControl::new(
-            vec![ChoiceOption::new("A"), ChoiceOption::new("B")],
-            0,
-        )
-        .disabled(true)
-        .on_change(move |i| emitted_c.lock().expect("lock").push(i));
+        let disabled = SegmentedControl::new(["A", "B"], 0)
+            .disabled(true)
+            .on_change(move |i| emitted_c.lock().expect("lock").push(i));
         ui.update(&disabled, env);
         let _ = ui.poll(env);
         ui.layout(Bounds::xy(200.0, 36.0), env);
@@ -750,12 +747,7 @@ mod tests {
         let dark = ControlPalette::dark();
         let light = ControlPalette::light();
 
-        let make_inherited = || {
-            SegmentedControl::new(
-                vec![ChoiceOption::new("Day"), ChoiceOption::new("Month")],
-                0,
-            )
-        };
+        let make_inherited = || SegmentedControl::new(["Day", "Month"], 0);
         let (mut ui, env) = setup_with_font(&Provide::new(dark, make_inherited()), bounds);
         let dark_textures = first_phase_textures(&ui.render(env).expect("dark"));
         // Track (fill+border) + active pill (fill+border) + 2 segment labels = 6 objects.
@@ -772,13 +764,7 @@ mod tests {
             "inactive segment label must update"
         );
 
-        let make_explicit = || {
-            SegmentedControl::new(
-                vec![ChoiceOption::new("Day"), ChoiceOption::new("Month")],
-                0,
-            )
-            .palette(&dark)
-        };
+        let make_explicit = || SegmentedControl::new(["Day", "Month"], 0).palette(&dark);
         let (mut ov_ui, ov_env) = setup_with_font(&Provide::new(light, make_explicit()), bounds);
         let ov_1 = first_phase_textures(&ov_ui.render(ov_env).expect("ov1"));
         ov_ui.update(&Provide::new(dark, make_explicit()), ov_env);

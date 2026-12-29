@@ -15,6 +15,18 @@ use crate::function::SharedCallback;
 /// A labeled option for [RadioGroup](super::RadioGroup),
 /// [SegmentedControl](super::SegmentedControl), or [Select](super::Select).
 /// Both `&str` and `String` convert to enabled options.
+///
+/// ```
+/// use matcha_better_tree_widgets::control::{ChoiceOption, RadioGroup, SegmentedControl, Select};
+///
+/// let labels = ["Small", "Large"];
+/// let radio = RadioGroup::new(labels, Some(0));
+/// let segments = SegmentedControl::new(labels, 0);
+/// let menu = Select::new(labels.into_iter().map(String::from)).selected(Some(0));
+///
+/// let options = ["Small".into(), ChoiceOption::new("Large").disabled(true)];
+/// let menu = Select::new(options);
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChoiceOption {
     /// Label displayed by the control.
