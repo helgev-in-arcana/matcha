@@ -842,3 +842,43 @@ fn unkeyed_siblings_follow_type_order_and_cannot_revive_a_retiring_instance() {
     assert_eq!(children(&ui.tree), [container_id, first, fresh, second]);
     assert!(ui.tree.node_ref(second).unwrap().is_exiting());
 }
+
+#[test]
+fn wide_shuffle_matches_explicit_keys_and_unkeyed_occurrences_across_exits() {
+    const COUNT: usize = 256;
+    let mut ui = StandaloneUi::new();
+    let env = FrameEnv::default();
+    let keyed = |i| Box::new(NodeView::new(i as u64, 1.0, vec![])) as Box<dyn AnyView>;
+    let unkeyed = || Box::new(ProbeView(Arc::default())) as Box<dyn AnyView>;
+    let mut children: Vec<_> = (0..COUNT).map(keyed).collect();
+    children.extend([unkeyed(), unkeyed(), unkeyed()]);
+    let mut host = DynHost(children);
+    ui.update(&host, env);
+    let _ = ui.poll(env);
+    let root = ui.tree.root().expect("host");
+    let ids = |ui: &StandaloneUi| {
+        ui.tree
+            .node_ref(root)
+            .expect("host")
+            .child_ids()
+            .collect::<Vec<_>>()
+    };
+    let original = ids(&ui);
+
+    // Omit one of each kind, then redeclare both before the next poll.
+    host.0.pop();
+    host.0.remove(1);
+    ui.update(&host, env);
+    host.0.insert(1, keyed(1));
+    host.0[..COUNT].reverse();
+    host.0.push(unkeyed());
+    ui.update(&host, env);
+
+    let next = ids(&ui);
+    assert!(next[..COUNT].iter().eq(original[..COUNT].iter().rev()));
+    assert_eq!(next[COUNT..COUNT + 2], original[COUNT..COUNT + 2]);
+    assert_ne!(next[COUNT + 2], original[COUNT + 2]);
+    assert_eq!(next[COUNT + 3..], original[COUNT + 2..]);
+    let _ = ui.poll(env);
+    assert_eq!(ids(&ui), next[..COUNT + 3]);
+}

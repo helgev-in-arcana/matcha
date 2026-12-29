@@ -4,6 +4,8 @@ pub(crate) mod host;
 
 use std::collections::HashMap;
 
+use smallvec::SmallVec;
+
 use super::Tree;
 use super::mount::{AnyView, BodyUpdate, ChildChanges, ChildLink, Mount, NodeBody};
 use super::node::{UiKey, UiNode};
@@ -32,11 +34,19 @@ pub struct DeclContext<'a, P = ()> {
     pub(super) provided: Option<ProvidedValue>,
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct Candidate {
     key: UiKey,
     pub(super) node: NodeId,
     index: usize,
     exiting: bool,
+}
+
+impl Candidate {
+    // Only an explicit key can revive an exiting child.
+    fn reusable(&self) -> bool {
+        !self.exiting || matches!(self.key, UiKey::Key(_))
+    }
 }
 
 struct Reconciled {
@@ -100,13 +110,61 @@ impl<'a, P: PartialEq> DeclContext<'a, P> {
         }
     }
 
+    fn match_children(&mut self) {
+        // Same-order matches cost one probe. Allow a few full scans for local
+        // edits, then bound the search and shifting work on wide shuffles.
+        const FULL_SCANS: usize = 8;
+        const SMALL_LIST: usize = 64;
+        let old = &mut self.old_children;
+        let mut probes_left = old.len() * FULL_SCANS;
+        for index in 0..self.queued.len() {
+            if old.is_empty() {
+                break;
+            }
+            if probes_left == 0 && old.len().min(self.queued.len() - index) > SMALL_LIST {
+                return Self::match_reordered(old, &mut self.queued[index..]);
+            }
+            let child = &mut self.queued[index];
+            let pos = old
+                .iter()
+                .rposition(|item| item.key == child.key && item.reusable());
+            probes_left = probes_left.saturating_sub(old.len() - pos.unwrap_or(0));
+            child.existing = pos.map(|i| old.remove(i));
+        }
+    }
+
+    // Index only a large out-of-order suffix. Consume both lists in declaration
+    // order for repeated types, then restore the retirement order of omissions.
+    fn match_reordered(old: &mut Vec<Candidate>, queued: &mut [QueuedView<'_, P>]) {
+        let mut targets = HashMap::<UiKey, SmallVec<[_; 1]>>::with_capacity(queued.len());
+        for child in queued.iter_mut().rev() {
+            targets
+                .entry(child.key)
+                .or_default()
+                .push(&mut child.existing);
+        }
+        old.reverse();
+        old.retain(|item| {
+            if item.reusable()
+                && let Some(slots) = targets.get_mut(&item.key)
+                && let Some(slot) = slots.pop()
+            {
+                *slot = Some(*item);
+                return false;
+            }
+            true
+        });
+        old.reverse();
+    }
+
     fn reconcile_children(
-        self,
+        mut self,
         tree: &mut Tree,
         rec: &mut ReconcileCtx<'_>,
         links: &mut Vec<ChildLink<P>>,
         update: &mut BodyUpdate,
     ) {
+        self.match_children();
         // Retirees need their old parent properties. A newly built or replaced parent
         // has no links of its own, even when it inherits matching candidates.
         let parent = tree.node_ref(self.current);
@@ -232,14 +290,9 @@ impl<'a, P> DeclContext<'a, P> {
             matches!(key, UiKey::Type(_)) || self.queued.iter().all(|q| q.key != key),
             "explicit key {key:?} is used by more than one sibling"
         );
-        let existing = self
-            .old_children
-            .iter()
-            .rposition(|old| old.key == key && (!old.exiting || matches!(key, UiKey::Key(_))))
-            .map(|index| self.old_children.remove(index));
         self.queued.push(QueuedView {
             key,
-            existing,
+            existing: None,
             view,
             data,
             z_index,
