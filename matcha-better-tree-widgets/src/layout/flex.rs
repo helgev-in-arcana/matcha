@@ -618,7 +618,7 @@ impl WidgetRender for FlexWidget {}
 #[cfg(test)]
 mod tests {
     use crate::test_support::{
-        MeasureAndLayoutProbe, opaque_object_xy as object_xy, probe_draw, run_layout_and_render,
+        BoxLeaf, MeasureAndLayoutProbe, opaque_object_xy as object_xy, run_layout_and_render,
     };
     use std::sync::{Arc, Mutex};
 
@@ -626,152 +626,9 @@ mod tests {
     use matcha_better_tree::context::Context;
     use matcha_better_tree::env::FrameEnv;
     use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
-    use matcha_better_tree::widget::{
-        Children, Dirty, Draw, LayoutEffect, MeasureChildren, View, Widget,
-    };
+    use matcha_better_tree::widget::{Children, Dirty, LayoutEffect, MeasureChildren, View, Widget};
 
     use super::*;
-
-    #[derive(Clone, Default)]
-    struct ProbeLog {
-        measures: Vec<Constraints>,
-        layouts: Vec<Bounds>,
-    }
-
-    #[derive(Clone)]
-    struct BoxLeaf {
-        key: u64,
-        min: Bounds,
-        preferred: Bounds,
-        max: Bounds,
-        height_for_width: bool,
-        log: Arc<Mutex<ProbeLog>>,
-    }
-
-    impl BoxLeaf {
-        fn fixed(key: u64, w: f32, h: f32) -> (Self, Arc<Mutex<ProbeLog>>) {
-            Self::ranged(
-                key,
-                Bounds::xy(w, h),
-                Bounds::xy(w, h),
-                Bounds::xy(w, h),
-            )
-        }
-
-        fn ranged(
-            key: u64,
-            min: Bounds,
-            preferred: Bounds,
-            max: Bounds,
-        ) -> (Self, Arc<Mutex<ProbeLog>>) {
-            let log = Arc::new(Mutex::new(ProbeLog::default()));
-            (
-                Self {
-                    key,
-                    min,
-                    preferred,
-                    max,
-                    height_for_width: false,
-                    log: Arc::clone(&log),
-                },
-                log,
-            )
-        }
-
-        fn wrapping(key: u64) -> (Self, Arc<Mutex<ProbeLog>>) {
-            let log = Arc::new(Mutex::new(ProbeLog::default()));
-            (
-                Self {
-                    key,
-                    min: Bounds::xy(20.0, 20.0),
-                    preferred: Bounds::xy(100.0, 20.0),
-                    max: Bounds::xy(200.0, 20.0),
-                    height_for_width: true,
-                    log: Arc::clone(&log),
-                },
-                log,
-            )
-        }
-    }
-
-    struct BoxLeafWidget {
-        view: BoxLeaf,
-    }
-
-    impl View for BoxLeaf {
-        type W = BoxLeafWidget;
-        type ChildData = ();
-
-        fn key(&self) -> Option<u64> {
-            Some(self.key)
-        }
-
-        fn apply(
-            &self,
-            widget: Option<Box<Self::W>>,
-            _: TreeContext<'_>,
-        ) -> (Box<Self::W>, Dirty) {
-            if let Some(mut widget) = widget {
-                let changed = widget.view.min != self.min
-                    || widget.view.preferred != self.preferred
-                    || widget.view.max != self.max
-                    || widget.view.height_for_width != self.height_for_width;
-                widget.view = self.clone();
-                let dirty = if changed {
-                    Dirty::LAYOUT | Dirty::RENDER
-                } else {
-                    Dirty::empty()
-                };
-                (widget, dirty)
-            } else {
-                (
-                    Box::new(BoxLeafWidget { view: self.clone() }),
-                    Dirty::empty(),
-                )
-            }
-        }
-    }
-
-    impl Widget for BoxLeafWidget {
-        type V = BoxLeaf;
-
-        fn measure(
-            &self,
-            c: Constraints,
-            _children: MeasureChildren<'_>,
-            _ctx: &mut Context,
-        ) -> Measured {
-            self.view.log.lock().expect("lock").measures.push(c);
-            if self.view.height_for_width {
-                // Models area-preserving wrapped text: area = 2000 when width is bounded.
-                let width = if c.x[1].is_finite() {
-                    c.x[1].max(20.0)
-                } else {
-                    100.0
-                };
-                let height = (2000.0 / width).ceil();
-                return Measured::new(
-                    Bounds::xy(20.0, height),
-                    Bounds::xy(width, height),
-                    Bounds::xy(200.0, height),
-                );
-            }
-            Measured::new(self.view.min, self.view.preferred, self.view.max)
-        }
-
-        fn layout(&mut self, bounds: Bounds, _children: Children<'_>, _ctx: &mut Context) -> LayoutEffect {
-            self.view.log.lock().expect("lock").layouts.push(bounds);
-            LayoutEffect::Unchanged
-        }
-    }
-
-    impl WidgetInput for BoxLeafWidget {}
-
-    impl WidgetRender for BoxLeafWidget {
-        fn render(&self, _bounds: Bounds, _ctx: &mut Context) -> Draw {
-            probe_draw(self.view.key)
-        }
-    }
 
     #[test]
     fn empty_flex_measures_zero_and_layouts_cleanly() {
@@ -941,7 +798,7 @@ mod tests {
     #[test]
     fn measure_finite_main_max_wrapping_child_reports_wrapped_cross_size() {
         let (fixed, _) = BoxLeaf::fixed(1, 20.0, 10.0);
-        let (wrap, _) = BoxLeaf::wrapping(2);
+        let (wrap, _) = BoxLeaf::wrapping(2, 100.0);
 
         // Under finite x: [0, 70], fixed takes 20 and expand(wrap) gets 50 -> wrapped height = ceil(2000/50) = 40.
         let out_bounded = Arc::new(Mutex::new(None));
@@ -1099,7 +956,7 @@ mod tests {
     #[test]
     fn height_for_width_remeasures_when_assigned_main_differs_from_initial_pref() {
         // Case 1: Single-child wrapping now wraps directly in Pass 1 at available_main = 50 -> no Pass 2 needed!
-        let (single_wrap, log_single) = BoxLeaf::wrapping(1);
+        let (single_wrap, log_single) = BoxLeaf::wrapping(1, 100.0);
         run_layout_and_render(&row().expand(single_wrap, 1.0), Bounds::xy(50.0, 200.0));
         {
             let log = log_single.lock().expect("lock");
@@ -1111,7 +968,7 @@ mod tests {
         // Case 2: Two-child [fixed(20), expand(wrap)] in 70px -> Pass 1 measures wrap at [0, 70] (pref=70, h=29),
         // assigned_main = 50 differs from 70 -> Pass 2 re-measures at [50, 50] -> height = 40!
         let (fixed, _) = BoxLeaf::fixed(2, 20.0, 10.0);
-        let (pair_wrap, log_pair) = BoxLeaf::wrapping(3);
+        let (pair_wrap, log_pair) = BoxLeaf::wrapping(3, 100.0);
         run_layout_and_render(
             &row().child(fixed).expand(pair_wrap, 1.0),
             Bounds::xy(70.0, 200.0),

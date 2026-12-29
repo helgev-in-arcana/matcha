@@ -394,106 +394,15 @@ impl WidgetRender for WrapWidget {}
 
 #[cfg(test)]
 mod tests {
-    use crate::test_support::{MeasureAndLayoutProbe, object_xy, probe_draw, run_layout_and_render};
+    use crate::test_support::{BoxLeaf, MeasureAndLayoutProbe, object_xy, run_layout_and_render};
     use std::sync::{Arc, Mutex};
 
-    use matcha_better_tree::context::Context;
     use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
-    use matcha_better_tree::widget::{
-        Children, Dirty, Draw, LayoutEffect, MeasureChildren, TreeContext, View, Widget,
-    };
+    use matcha_better_tree::widget::View;
 
     use super::*;
     use crate::function::ScrollView;
     use crate::layout::column;
-
-    #[derive(Clone, Default)]
-    struct ProbeLog {
-        layouts: Vec<Bounds>,
-    }
-
-    #[derive(Clone)]
-    struct BoxLeaf {
-        key: u64,
-        size: Bounds,
-        log: Arc<Mutex<ProbeLog>>,
-    }
-
-    impl BoxLeaf {
-        fn fixed(key: u64, w: f32, h: f32) -> (Self, Arc<Mutex<ProbeLog>>) {
-            let log = Arc::new(Mutex::new(ProbeLog::default()));
-            (
-                Self {
-                    key,
-                    size: Bounds::xy(w, h),
-                    log: Arc::clone(&log),
-                },
-                log,
-            )
-        }
-    }
-
-    struct BoxLeafWidget {
-        view: BoxLeaf,
-    }
-
-    impl View for BoxLeaf {
-        type W = BoxLeafWidget;
-        type ChildData = ();
-
-        fn key(&self) -> Option<u64> {
-            Some(self.key)
-        }
-
-        fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
-            if let Some(mut widget) = widget {
-                let changed = widget.view.size != self.size;
-                widget.view = self.clone();
-                let dirty = if changed {
-                    Dirty::LAYOUT | Dirty::RENDER
-                } else {
-                    Dirty::empty()
-                };
-                (widget, dirty)
-            } else {
-                (
-                    Box::new(BoxLeafWidget { view: self.clone() }),
-                    Dirty::empty(),
-                )
-            }
-        }
-    }
-
-    impl Widget for BoxLeafWidget {
-        type V = BoxLeaf;
-
-        fn measure(
-            &self,
-            _c: Constraints,
-            _children: MeasureChildren<'_>,
-            _ctx: &mut Context<'_>,
-        ) -> Measured {
-            Measured::exact(self.view.size)
-        }
-
-        fn layout(
-            &mut self,
-            bounds: Bounds,
-            _children: Children<'_>,
-            _ctx: &mut Context<'_>,
-        ) -> LayoutEffect {
-            self.view.log.lock().expect("lock").layouts.push(bounds);
-            LayoutEffect::Unchanged
-        }
-    }
-
-    impl WidgetInput for BoxLeafWidget {}
-
-    impl WidgetRender for BoxLeafWidget {
-        fn render(&self, _bounds: Bounds, _ctx: &mut Context<'_>) -> Draw {
-            probe_draw(self.view.key)
-        }
-    }
 
     #[test]
     fn empty_wrap_measures_zero_and_sanitizes_negative_gaps() {
@@ -523,10 +432,10 @@ mod tests {
 
     #[test]
     fn horizontal_wrap_breaks_runs_greedily_and_places_oversized_first_item() {
-        let (a, _) = BoxLeaf::fixed(1, 60.0, 20.0);
-        let (b, _) = BoxLeaf::fixed(2, 50.0, 30.0);
-        let (c, _) = BoxLeaf::fixed(3, 150.0, 25.0); // wider than 130 limit -> alone on run 1
-        let (d, _) = BoxLeaf::fixed(4, 40.0, 15.0);
+        let (a, _) = BoxLeaf::layout_only(1, 60.0, 20.0);
+        let (b, _) = BoxLeaf::layout_only(2, 50.0, 30.0);
+        let (c, _) = BoxLeaf::layout_only(3, 150.0, 25.0); // wider than 130 limit -> alone on run 1
+        let (d, _) = BoxLeaf::layout_only(4, 40.0, 15.0);
 
         // Limit 130, spacing 10, run_spacing 6:
         // Run 0: a(60) + 10 + b(50) = 120 <= 130 (height 30)
@@ -562,9 +471,9 @@ mod tests {
 
     #[test]
     fn unbounded_main_places_all_children_in_single_run() {
-        let (a, _) = BoxLeaf::fixed(1, 50.0, 20.0);
-        let (b, _) = BoxLeaf::fixed(2, 60.0, 35.0);
-        let (c, _) = BoxLeaf::fixed(3, 70.0, 25.0);
+        let (a, _) = BoxLeaf::layout_only(1, 50.0, 20.0);
+        let (b, _) = BoxLeaf::layout_only(2, 60.0, 35.0);
+        let (c, _) = BoxLeaf::layout_only(3, 70.0, 25.0);
 
         let wrap = Wrap::new().gap(10.0).child(a).child(b).child(c);
         let out = Arc::new(Mutex::new(None));
@@ -583,9 +492,9 @@ mod tests {
 
     #[test]
     fn vertical_wrap_and_run_alignments() {
-        let (a, log_a) = BoxLeaf::fixed(1, 30.0, 40.0);
-        let (b, log_b) = BoxLeaf::fixed(2, 50.0, 40.0);
-        let (c, log_c) = BoxLeaf::fixed(3, 40.0, 50.0);
+        let (a, log_a) = BoxLeaf::layout_only(1, 30.0, 40.0);
+        let (b, log_b) = BoxLeaf::layout_only(2, 50.0, 40.0);
+        let (c, log_c) = BoxLeaf::layout_only(3, 40.0, 50.0);
 
         // Vertical limit 100, spacing 10, run_spacing 8:
         // Run 0 (col 0): a(40) + 10 + b(40) = 90 <= 100, cross_pref = 50
@@ -627,10 +536,10 @@ mod tests {
 
     #[test]
     fn wrap_inside_column_under_scroll_view_preserves_natural_height() {
-        let (c1, _) = BoxLeaf::fixed(1, 80.0, 24.0);
-        let (c2, _) = BoxLeaf::fixed(2, 80.0, 24.0);
-        let (c3, _) = BoxLeaf::fixed(3, 80.0, 24.0);
-        let (footer, _) = BoxLeaf::fixed(4, 100.0, 200.0);
+        let (c1, _) = BoxLeaf::layout_only(1, 80.0, 24.0);
+        let (c2, _) = BoxLeaf::layout_only(2, 80.0, 24.0);
+        let (c3, _) = BoxLeaf::layout_only(3, 80.0, 24.0);
+        let (footer, _) = BoxLeaf::layout_only(4, 100.0, 200.0);
 
         // Viewport width 200: run 0 holds c1(80)+8+c2(80)=168, run 1 holds c3(80).
         // Wrap height = 24 + 8 + 24 = 56. Footer starts at 56 + 12 = 68.

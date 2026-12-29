@@ -923,145 +923,15 @@ impl WidgetRender for GridWidget {}
 
 #[cfg(test)]
 mod tests {
-    use crate::test_support::{MeasureAndLayoutProbe, object_xy, probe_draw, run_layout_and_render};
+    use crate::test_support::{BoxLeaf, MeasureAndLayoutProbe, object_xy, run_layout_and_render};
     use std::sync::{Arc, Mutex};
 
-    use matcha_better_tree::context::Context;
     use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
-    use matcha_better_tree::widget::{
-        Children, Dirty, Draw, LayoutEffect, MeasureChildren, TreeContext, View, Widget,
-    };
+    use matcha_better_tree::widget::View;
 
     use super::*;
     use crate::function::ScrollView;
     use crate::layout::column;
-
-    #[derive(Clone, Default)]
-    struct ProbeLog {
-        measures: Vec<Constraints>,
-        layouts: Vec<Bounds>,
-    }
-
-    #[derive(Clone)]
-    struct BoxLeaf {
-        key: u64,
-        min: Bounds,
-        preferred: Bounds,
-        max: Bounds,
-        height_for_width: bool,
-        log: Arc<Mutex<ProbeLog>>,
-    }
-
-    impl BoxLeaf {
-        fn fixed(key: u64, w: f32, h: f32) -> (Self, Arc<Mutex<ProbeLog>>) {
-            let log = Arc::new(Mutex::new(ProbeLog::default()));
-            (
-                Self {
-                    key,
-                    min: Bounds::xy(w, h),
-                    preferred: Bounds::xy(w, h),
-                    max: Bounds::xy(w, h),
-                    height_for_width: false,
-                    log: Arc::clone(&log),
-                },
-                log,
-            )
-        }
-
-        fn wrapping(key: u64) -> (Self, Arc<Mutex<ProbeLog>>) {
-            let log = Arc::new(Mutex::new(ProbeLog::default()));
-            (
-                Self {
-                    key,
-                    min: Bounds::xy(20.0, 20.0),
-                    preferred: Bounds::xy(200.0, 20.0),
-                    max: Bounds::xy(400.0, 20.0),
-                    height_for_width: true,
-                    log: Arc::clone(&log),
-                },
-                log,
-            )
-        }
-    }
-
-    struct BoxLeafWidget {
-        view: BoxLeaf,
-    }
-
-    impl View for BoxLeaf {
-        type W = BoxLeafWidget;
-        type ChildData = ();
-
-        fn key(&self) -> Option<u64> {
-            Some(self.key)
-        }
-
-        fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
-            if let Some(mut widget) = widget {
-                let changed = widget.view.min != self.min
-                    || widget.view.preferred != self.preferred
-                    || widget.view.max != self.max
-                    || widget.view.height_for_width != self.height_for_width;
-                widget.view = self.clone();
-                let dirty = if changed {
-                    Dirty::LAYOUT | Dirty::RENDER
-                } else {
-                    Dirty::empty()
-                };
-                (widget, dirty)
-            } else {
-                (
-                    Box::new(BoxLeafWidget { view: self.clone() }),
-                    Dirty::empty(),
-                )
-            }
-        }
-    }
-
-    impl Widget for BoxLeafWidget {
-        type V = BoxLeaf;
-
-        fn measure(
-            &self,
-            c: Constraints,
-            _children: MeasureChildren<'_>,
-            _ctx: &mut Context<'_>,
-        ) -> Measured {
-            self.view.log.lock().expect("lock").measures.push(c);
-            if self.view.height_for_width {
-                let width = if c.x[1].is_finite() {
-                    c.x[1].max(20.0)
-                } else {
-                    200.0
-                };
-                let height = (4000.0 / width).ceil();
-                return Measured::new(
-                    Bounds::xy(20.0, height),
-                    Bounds::xy(width, height),
-                    Bounds::xy(width.max(400.0), height),
-                );
-            }
-            Measured::new(self.view.min, self.view.preferred, self.view.max)
-        }
-
-        fn layout(
-            &mut self,
-            bounds: Bounds,
-            _children: Children<'_>,
-            _ctx: &mut Context<'_>,
-        ) -> LayoutEffect {
-            self.view.log.lock().expect("lock").layouts.push(bounds);
-            LayoutEffect::Unchanged
-        }
-    }
-
-    impl WidgetInput for BoxLeafWidget {}
-
-    impl WidgetRender for BoxLeafWidget {
-        fn render(&self, _bounds: Bounds, _ctx: &mut Context<'_>) -> Draw {
-            probe_draw(self.view.key)
-        }
-    }
 
     #[test]
     fn empty_grid_measures_zero_and_sanitizes_builders() {
@@ -1228,7 +1098,7 @@ mod tests {
 
     #[test]
     fn wrapped_text_child_gets_accurate_row_height_from_resolved_column_width() {
-        let (wrap_leaf, log_w) = BoxLeaf::wrapping(1);
+        let (wrap_leaf, log_w) = BoxLeaf::wrapping_with_expanding_max(1, 200.0);
         let (fixed_leaf, _) = BoxLeaf::fixed(2, 50.0, 10.0);
 
         // 2 columns: [Auto(50 -> wait, wrap_leaf is in col 0 1fr, fixed_leaf in col 1 Fixed(100))]
