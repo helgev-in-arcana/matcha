@@ -446,6 +446,11 @@ impl View for TextInput {
     }
 }
 
+enum SharedEdit {
+    Text,
+    Selection,
+}
+
 struct SharedTextBinding {
     state: TextState,
     seen_revision: u64,
@@ -730,73 +735,44 @@ impl TextInputWidget {
         self.caret_visible != prev
     }
 
-    /// Commits current buffer text & selection to the bound [`TextState`] with revision checking
-    /// (releasing its lock immediately before returning) so callbacks never execute while holding
-    /// the lock.
-    ///
-    /// Returns `true` if the commit succeeded (or no shared state is bound), or `false` if a
-    /// concurrent external mutation raced ahead and refreshed `self.buffer` instead.
-    fn commit_shared_text(&mut self) -> bool {
+    /// Return false when a concurrent edit wins. The state lock is released
+    /// before processing conflicts or invoking any user callbacks.
+    fn commit_shared(&mut self, edit: SharedEdit) -> bool {
         let Some(binding) = &mut self.shared else {
             return true;
         };
-        match binding.state.commit_from_widget(
-            binding.seen_revision,
-            self.buffer.text(),
-            self.buffer.selection(),
-        ) {
-            Ok(rev) => {
-                binding.seen_revision = rev;
+        let text = match edit {
+            SharedEdit::Text => Some(self.buffer.text()),
+            SharedEdit::Selection => None,
+        };
+        match binding
+            .state
+            .commit_from_widget(binding.seen_revision, text, self.buffer.selection())
+        {
+            Ok(revision) => {
+                binding.seen_revision = revision;
                 true
             }
-            Err((latest_text, latest_sel, latest_rev)) => {
-                self.apply_shared_conflict(latest_text, latest_sel, latest_rev);
+            Err((text, selection, revision)) => {
+                binding.seen_revision = revision;
+                let display_changed = self.buffer.is_composing() || self.buffer.text() != text;
+                self.buffer.replace_external(text, Some(selection));
+                if display_changed {
+                    self.cache().text.invalidate();
+                }
+                self.needs_caret_scroll = true;
+                self.blink_anchor = None;
                 false
             }
         }
     }
 
-    /// Commits only the current buffer selection to the bound [`TextState`] in O(1) with
-    /// revision checking.
-    ///
-    /// Returns `Dirty::empty()` on success (or when unbound), or `Dirty::LAYOUT | Dirty::RENDER`
-    /// if a concurrent external mutation conflicted and refreshed `self.buffer`.
     fn commit_shared_selection(&mut self) -> Dirty {
-        let Some(binding) = &mut self.shared else {
-            return Dirty::empty();
-        };
-        match binding
-            .state
-            .commit_selection_from_widget(binding.seen_revision, self.buffer.selection())
-        {
-            Ok(rev) => {
-                binding.seen_revision = rev;
-                Dirty::empty()
-            }
-            Err((latest_text, latest_sel, latest_rev)) => {
-                self.apply_shared_conflict(latest_text, latest_sel, latest_rev);
-                Dirty::LAYOUT | Dirty::RENDER
-            }
+        if self.commit_shared(SharedEdit::Selection) {
+            Dirty::empty()
+        } else {
+            Dirty::LAYOUT | Dirty::RENDER
         }
-    }
-
-    fn apply_shared_conflict(
-        &mut self,
-        latest_text: String,
-        latest_sel: TextSelection,
-        latest_rev: u64,
-    ) {
-        if let Some(binding) = &mut self.shared {
-            binding.seen_revision = latest_rev;
-        }
-        let was_composing = self.buffer.is_composing();
-        let text_differs = self.buffer.text() != latest_text;
-        let _ = self.buffer.replace_external(latest_text, Some(latest_sel));
-        if text_differs || was_composing {
-            self.cache().text.invalidate();
-        }
-        self.needs_caret_scroll = true;
-        self.blink_anchor = None;
     }
 
     /// Pull external changes only when the bound state's revision has advanced.
@@ -846,8 +822,7 @@ impl TextInputWidget {
         self.cache().text.invalidate();
         self.needs_caret_scroll = true;
         self.reset_blink(ctx);
-        // DEADLOCK RULE: release `TextState`'s lock inside `commit_shared_text` before user callbacks.
-        let committed = self.commit_shared_text();
+        let committed = self.commit_shared(SharedEdit::Text);
         if committed && let Some(cb) = &self.on_change {
             cb(self.buffer.text().to_owned());
         }

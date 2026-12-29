@@ -204,53 +204,25 @@ impl TextState {
         (inner.text.clone(), inner.selection, inner.revision)
     }
 
-    /// Commits widget-edited text and selection back into this state handle if the stored
-    /// revision still matches `expected_revision`.
-    ///
-    /// If another writer advanced the revision in the meantime, leaves the stored state untouched
-    /// and returns `Err((latest_text, latest_selection, latest_revision))`. Otherwise updates text
-    /// and clamped selection, bumps the revision only when something changed, drops the mutex guard
-    /// before returning, and returns `Ok(new_revision)`.
+    /// Commit a widget edit or return the current snapshot on a revision conflict.
+    /// A selection-only edit passes no text, so it need not scan or copy the buffer.
     pub(super) fn commit_from_widget(
         &self,
         expected_revision: u64,
-        text: &str,
+        text: Option<&str>,
         selection: TextSelection,
     ) -> Result<u64, (String, TextSelection, u64)> {
         let mut inner = self.lock_inner();
         if inner.revision != expected_revision {
             return Err((inner.text.clone(), inner.selection, inner.revision));
         }
-        let clamped = selection.clamped(text);
-        let text_changed = inner.text != text;
-        let selection_changed = inner.selection != clamped;
-        if text_changed || selection_changed {
-            if text_changed {
-                inner.text.clear();
-                inner.text.push_str(text);
-            }
-            inner.selection = clamped;
-            inner.revision = inner.revision.wrapping_add(1);
-        }
-        Ok(inner.revision)
-    }
-
-    /// Commits only a widget-driven selection change in O(1) without scanning the text buffer,
-    /// provided the stored revision still matches `expected_revision`.
-    ///
-    /// On revision mismatch, leaves the stored state untouched and returns
-    /// `Err((latest_text, latest_selection, latest_revision))`.
-    pub(super) fn commit_selection_from_widget(
-        &self,
-        expected_revision: u64,
-        selection: TextSelection,
-    ) -> Result<u64, (String, TextSelection, u64)> {
-        let mut inner = self.lock_inner();
-        if inner.revision != expected_revision {
-            return Err((inner.text.clone(), inner.selection, inner.revision));
+        let replacement = text.filter(|&text| text != inner.text);
+        if let Some(text) = replacement {
+            inner.text.clear();
+            inner.text.push_str(text);
         }
         let clamped = selection.clamped(&inner.text);
-        if inner.selection != clamped {
+        if replacement.is_some() || inner.selection != clamped {
             inner.selection = clamped;
             inner.revision = inner.revision.wrapping_add(1);
         }
@@ -427,22 +399,22 @@ mod tests {
         );
 
         // Identical commit with matching revision succeeds without bumping revision.
-        let r0 = state.commit_from_widget(0, "hello", TextSelection::collapsed(5));
+        let r0 = state.commit_from_widget(0, Some("hello"), TextSelection::collapsed(5));
         assert_eq!(r0, Ok(0));
 
         // Selection-only commit succeeds in O(1) and bumps revision.
-        let r1 = state.commit_selection_from_widget(0, TextSelection::new(0, 5));
+        let r1 = state.commit_from_widget(0, None, TextSelection::new(0, 5));
         assert_eq!(r1, Ok(1));
         assert_eq!(state.selection(), TextSelection::new(0, 5));
 
         // No-op selection commit does not bump revision.
         assert_eq!(
-            state.commit_selection_from_widget(1, TextSelection::new(0, 5)),
+            state.commit_from_widget(1, None, TextSelection::new(0, 5)),
             Ok(1)
         );
 
         // Text + out-of-bounds selection clamps cleanly and bumps revision.
-        let r2 = state.commit_from_widget(1, "日本", TextSelection::new(1, 99));
+        let r2 = state.commit_from_widget(1, Some("日本"), TextSelection::new(1, 99));
         assert_eq!(r2, Ok(2));
         assert_eq!(
             state.snapshot(),
@@ -453,7 +425,7 @@ mod tests {
         state.set_text("external");
         assert_eq!(state.revision(), 3);
 
-        let stale_text = state.commit_from_widget(2, "stale", TextSelection::collapsed(5));
+        let stale_text = state.commit_from_widget(2, Some("stale"), TextSelection::collapsed(5));
         assert_eq!(
             stale_text,
             Err(("external".to_owned(), TextSelection::new(0, 6), 3))
@@ -461,7 +433,7 @@ mod tests {
         assert_eq!(state.text(), "external");
         assert_eq!(state.revision(), 3);
 
-        let stale_sel = state.commit_selection_from_widget(2, TextSelection::collapsed(1));
+        let stale_sel = state.commit_from_widget(2, None, TextSelection::collapsed(1));
         assert_eq!(
             stale_sel,
             Err(("external".to_owned(), TextSelection::new(0, 6), 3))
