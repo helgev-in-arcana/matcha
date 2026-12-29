@@ -24,8 +24,9 @@ use matcha_window::event::device_event::{
 use crate::metrics::{
     has_positive_xy, rect_hit_test, sanitize_finite, sanitize_measured, sanitize_non_negative,
 };
-use crate::model::{Color, ShapeStyle};
+use crate::model::ShapeStyle;
 
+use super::SliderStyle as RangeSliderStyle;
 use super::style::{ControlPalette, FOCUS_RING_WIDTH, paint_visual_at};
 
 const THUMB_BORDER_WIDTH: f32 = 2.0;
@@ -39,68 +40,6 @@ type RangeCallback = Arc<dyn Fn(f32, f32) + Send + Sync + 'static>;
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 type RangeCallback = Arc<dyn Fn(f32, f32) + 'static>;
-
-/// Visual and dimensional styling descriptor for [`RangeSlider`].
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct RangeSliderStyle {
-    /// Fixed control height in logical pixels (also the pointer hit height).
-    pub height: f32,
-    /// Minimum negotiated width in logical pixels.
-    pub min_width: f32,
-    /// Preferred negotiated width in logical pixels.
-    pub preferred_width: f32,
-    /// Thickness of the horizontal track bar in logical pixels.
-    pub track_height: f32,
-    /// Diameter of each circular thumb handle in logical pixels.
-    pub thumb_size: f32,
-    /// Background color of the unfilled track.
-    pub track_color: Color,
-    /// Color of the active filled span between the low and high thumbs when enabled.
-    pub fill_color: Color,
-    /// Fill color of a thumb at rest.
-    pub thumb_color: Color,
-    /// Fill color of a thumb when hovered.
-    pub thumb_hover_color: Color,
-    /// Fill color of a thumb while actively dragged.
-    pub thumb_active_color: Color,
-    /// Stroke color of each circular thumb border when enabled.
-    pub thumb_border_color: Color,
-    /// Stroke color of the keyboard focus-visible ring drawn around the active thumb.
-    pub focus_ring_color: Color,
-    /// Color of the active filled span when disabled.
-    pub disabled_fill_color: Color,
-    /// Fill color of both thumbs when disabled.
-    pub disabled_thumb_color: Color,
-}
-
-impl RangeSliderStyle {
-    /// Constructs a [`RangeSliderStyle`] derived from `palette`.
-    #[must_use]
-    pub const fn from_palette(palette: &ControlPalette) -> Self {
-        Self {
-            height: 28.0,
-            min_width: 80.0,
-            preferred_width: 200.0,
-            track_height: 6.0,
-            thumb_size: 18.0,
-            track_color: palette.well,
-            fill_color: palette.accent,
-            thumb_color: palette.text_on_accent,
-            thumb_hover_color: palette.accent_hover,
-            thumb_active_color: palette.accent_pressed,
-            thumb_border_color: palette.accent,
-            focus_ring_color: palette.focus_ring,
-            disabled_fill_color: palette.disabled_fg,
-            disabled_thumb_color: palette.disabled_bg,
-        }
-    }
-}
-
-impl Default for RangeSliderStyle {
-    fn default() -> Self {
-        Self::from_palette(&ControlPalette::default())
-    }
-}
 
 /// Controlled horizontal dual-thumb range slider leaf [`View`].
 ///
@@ -1035,6 +974,7 @@ fn snap_within(raw: f32, grid_origin: f32, lo: f32, hi: f32, step: Option<f32>) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::Color;
     use std::sync::Mutex;
 
     use matcha_better_tree::StandaloneUi;

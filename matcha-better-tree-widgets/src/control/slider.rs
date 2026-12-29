@@ -34,7 +34,7 @@ const FOCUS_RING_OUTSET: f32 = 3.0;
 const KEYBOARD_PAGE_MULTIPLIER: f32 = 10.0;
 const DEFAULT_KEYBOARD_DIVISIONS: f32 = 100.0;
 
-/// Visual and dimensional styling descriptor for [`Slider`].
+/// Visual and dimensional styling for [`Slider`] and [`RangeSlider`](super::RangeSlider).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SliderStyle {
     /// Fixed control height in logical pixels (also the pointer hit height).
