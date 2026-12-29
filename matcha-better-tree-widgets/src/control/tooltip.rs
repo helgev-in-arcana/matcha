@@ -552,6 +552,7 @@ fn tooltip_text_style(style: &TooltipStyle) -> TextStyle {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::scene_textures;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use matcha_better_tree::StandaloneUi;
@@ -889,14 +890,6 @@ mod tests {
         assert_ne!(dark.text_color, light.text_color);
         assert_eq!(dark.offset, 6.0);
         assert_eq!(dark.viewport_margin, 8.0);
-    }
-
-    fn scene_textures(scene: &render_interface::Scene) -> Vec<render_interface::TextureId> {
-        scene
-            .phases
-            .iter()
-            .flat_map(|p| p.objects.iter().map(|o| o.texture))
-            .collect()
     }
 
     #[test]

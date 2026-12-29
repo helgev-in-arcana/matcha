@@ -648,6 +648,7 @@ impl<C: View> WidgetRender for PopoverPanelWidget<C> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::scene_textures;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use matcha_better_tree::StandaloneUi;
@@ -1386,14 +1387,6 @@ mod tests {
             "focus tabbed out with trap_focus(false) must remain on External after close"
         );
         assert_eq!(trigger_clicks.load(Ordering::Relaxed), 2);
-    }
-
-    fn scene_textures(scene: &render_interface::Scene) -> Vec<render_interface::TextureId> {
-        scene
-            .phases
-            .iter()
-            .flat_map(|p| p.objects.iter().map(|o| o.texture))
-            .collect()
     }
 
     #[test]

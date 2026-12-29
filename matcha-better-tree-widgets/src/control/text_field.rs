@@ -521,7 +521,7 @@ impl WidgetRender for TextFieldWidget {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::test_ui;
+    use crate::test_support::{first_phase_textures, test_ui};
     use std::sync::{Arc, Mutex};
 
     use matcha_better_tree::StandaloneUi;
@@ -967,20 +967,12 @@ mod tests {
         );
         let dark_scene = ui.render(env).expect("render dark");
         assert!(dark_scene.phases[0].objects.len() >= 3);
-        let dark_textures: Vec<_> = dark_scene.phases[0]
-            .objects
-            .iter()
-            .map(|o| o.texture)
-            .collect();
+        let dark_textures = first_phase_textures(&dark_scene);
 
         ui.update(&Provide::new(light, make_inherited()), env);
         let _ = ui.poll(env);
         let light_scene = ui.render(env).expect("render light");
-        let light_textures: Vec<_> = light_scene.phases[0]
-            .objects
-            .iter()
-            .map(|o| o.texture)
-            .collect();
+        let light_textures = first_phase_textures(&light_scene);
         assert_ne!(light_textures[0], dark_textures[0], "box fill must update");
         assert_ne!(light_textures[1], dark_textures[1], "box border must update");
         assert_ne!(
@@ -1003,19 +995,11 @@ mod tests {
             Bounds::xy(240.0, 44.0),
         );
         let ov_under_light = ov_ui.render(ov_env).expect("ov1");
-        let ov_tex_1: Vec<_> = ov_under_light.phases[0]
-            .objects
-            .iter()
-            .map(|o| o.texture)
-            .collect();
+        let ov_tex_1 = first_phase_textures(&ov_under_light);
         ov_ui.update(&Provide::new(dark, make_explicit()), ov_env);
         let _ = ov_ui.poll(ov_env);
         let ov_under_dark = ov_ui.render(ov_env).expect("ov2");
-        let ov_tex_2: Vec<_> = ov_under_dark.phases[0]
-            .objects
-            .iter()
-            .map(|o| o.texture)
-            .collect();
+        let ov_tex_2 = first_phase_textures(&ov_under_dark);
         assert_eq!(
             ov_tex_1, ov_tex_2,
             "explicit .palette() must override ancestor Provide<ControlPalette>"

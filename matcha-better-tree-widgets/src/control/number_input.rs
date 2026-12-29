@@ -1497,7 +1497,7 @@ fn format_number(value: f64, precision: Option<usize>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{move_mouse, press_mouse, release_mouse, test_ui};
+    use crate::test_support::{first_phase_textures, move_mouse, press_mouse, release_mouse, test_ui};
 
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
@@ -1913,22 +1913,14 @@ mod tests {
             Bounds::xy(200.0, 32.0),
         );
         let dark_scene = ui.render(env).expect("render dark");
-        let dark_textures: Vec<_> = dark_scene.phases[0]
-            .objects
-            .iter()
-            .map(|o| o.texture)
-            .collect();
+        let dark_textures = first_phase_textures(&dark_scene);
         assert!(dark_textures.len() >= 4);
 
         // Toggle Dark -> Light: box fill, border, dividers/icons, and inner TextInput all update.
         ui.update(&Provide::new(light, make_inherited()), env);
         let _ = ui.poll(env);
         let light_scene = ui.render(env).expect("render light");
-        let light_textures: Vec<_> = light_scene.phases[0]
-            .objects
-            .iter()
-            .map(|o| o.texture)
-            .collect();
+        let light_textures = first_phase_textures(&light_scene);
         assert_ne!(light_textures[0], dark_textures[0], "box fill must update");
         assert_ne!(light_textures[1], dark_textures[1], "box border must update");
         assert_ne!(
@@ -1944,18 +1936,10 @@ mod tests {
             &Provide::new(light, make_explicit()),
             Bounds::xy(200.0, 32.0),
         );
-        let ov_under_light: Vec<_> = ov_ui.render(ov_env).expect("ov1").phases[0]
-            .objects
-            .iter()
-            .map(|o| o.texture)
-            .collect();
+        let ov_under_light = first_phase_textures(&ov_ui.render(ov_env).expect("ov1"));
         ov_ui.update(&Provide::new(dark, make_explicit()), ov_env);
         let _ = ov_ui.poll(ov_env);
-        let ov_under_dark: Vec<_> = ov_ui.render(ov_env).expect("ov2").phases[0]
-            .objects
-            .iter()
-            .map(|o| o.texture)
-            .collect();
+        let ov_under_dark = first_phase_textures(&ov_ui.render(ov_env).expect("ov2"));
         assert_eq!(
             ov_under_light, ov_under_dark,
             "explicit .style() must override ancestor Provide<ControlPalette>"

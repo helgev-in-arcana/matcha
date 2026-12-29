@@ -74,6 +74,20 @@ pub(crate) fn run_layout_and_render(view: &impl View, bounds: Bounds) -> render_
     ui.render(env).expect("render succeeds")
 }
 
+pub(crate) fn scene_textures(scene: &render_interface::Scene) -> Vec<render_interface::TextureId> {
+    scene
+        .phases
+        .iter()
+        .flat_map(|p| p.objects.iter().map(|o| o.texture))
+        .collect()
+}
+
+pub(crate) fn first_phase_textures(
+    scene: &render_interface::Scene,
+) -> Vec<render_interface::TextureId> {
+    scene.phases[0].objects.iter().map(|o| o.texture).collect()
+}
+
 pub(crate) fn key_event(logical_key: Key, state: ElementState, mods: Modifiers) -> DeviceEvent {
     let mut snapshot = KeyboardState::new();
     snapshot.modifiers_changed(mods);

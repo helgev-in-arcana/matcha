@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::scene_textures;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -916,14 +917,6 @@ fn disabling_select_while_open_closes_silently_without_stealing_focus() {
         env,
     );
     assert_eq!(other_clicks.load(Ordering::Relaxed), 1);
-}
-
-fn scene_textures(scene: &render_interface::Scene) -> Vec<render_interface::TextureId> {
-    scene
-        .phases
-        .iter()
-        .flat_map(|p| p.objects.iter().map(|o| o.texture))
-        .collect()
 }
 
 #[test]

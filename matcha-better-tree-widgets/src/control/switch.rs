@@ -498,7 +498,7 @@ impl WidgetRender for SwitchWidget {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{click_at, setup_ui, setup_with_font};
+    use crate::test_support::{click_at, first_phase_textures, setup_ui, setup_with_font};
     use std::sync::Mutex;
 
     use matcha_window::event::device_event::{
@@ -596,21 +596,13 @@ mod tests {
 
         let make_inherited = || Switch::new(false).text("Dark mode");
         let (mut ui, env) = setup_with_font(&Provide::new(dark, make_inherited()), bounds);
-        let dark_textures: Vec<_> = ui.render(env).expect("dark").phases[0]
-            .objects
-            .iter()
-            .map(|o| o.texture)
-            .collect();
+        let dark_textures = first_phase_textures(&ui.render(env).expect("dark"));
         // Track fill + track border + thumb + label text = 4 objects.
         assert_eq!(dark_textures.len(), 4);
 
         ui.update(&Provide::new(light, make_inherited()), env);
         let _ = ui.poll(env);
-        let light_textures: Vec<_> = ui.render(env).expect("light").phases[0]
-            .objects
-            .iter()
-            .map(|o| o.texture)
-            .collect();
+        let light_textures = first_phase_textures(&ui.render(env).expect("light"));
         assert_eq!(light_textures.len(), 4);
         assert_ne!(light_textures[0], dark_textures[0], "track fill must update");
         assert_ne!(light_textures[1], dark_textures[1], "track border must update");
@@ -618,18 +610,10 @@ mod tests {
 
         let make_explicit = || Switch::new(false).text("Dark mode").palette(&dark);
         let (mut ov_ui, ov_env) = setup_with_font(&Provide::new(light, make_explicit()), bounds);
-        let ov_1: Vec<_> = ov_ui.render(ov_env).expect("ov1").phases[0]
-            .objects
-            .iter()
-            .map(|o| o.texture)
-            .collect();
+        let ov_1 = first_phase_textures(&ov_ui.render(ov_env).expect("ov1"));
         ov_ui.update(&Provide::new(dark, make_explicit()), ov_env);
         let _ = ov_ui.poll(ov_env);
-        let ov_2: Vec<_> = ov_ui.render(ov_env).expect("ov2").phases[0]
-            .objects
-            .iter()
-            .map(|o| o.texture)
-            .collect();
+        let ov_2 = first_phase_textures(&ov_ui.render(ov_env).expect("ov2"));
         assert_eq!(ov_1, ov_2, "explicit .palette() must override Provide");
     }
 }

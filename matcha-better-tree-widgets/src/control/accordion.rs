@@ -1369,7 +1369,7 @@ impl WidgetRender for AccordionWidget {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{click_at, setup_ui};
+    use crate::test_support::{click_at, scene_textures, setup_ui};
     use std::marker::PhantomData;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1733,14 +1733,6 @@ mod tests {
         assert!(cm.preferred.y > 40.0 && cm.preferred.y < 120.0);
         // Open: closed height + 80px content + 12px bottom padding.
         assert!((om.preferred.y - (cm.preferred.y + 92.0)).abs() < 1.0);
-    }
-
-    fn scene_textures(scene: &render_interface::Scene) -> Vec<render_interface::TextureId> {
-        scene
-            .phases
-            .iter()
-            .flat_map(|p| p.objects.iter().map(|o| o.texture))
-            .collect()
     }
 
     #[test]
