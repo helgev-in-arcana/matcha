@@ -265,78 +265,11 @@ impl<V: View> WidgetRender for SizedBoxWidget<V> {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{MeasureProbe, ProbeState, probe_draw};
+    use crate::test_support::{MeasureProbe, ProbeState, ResizableLeaf};
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
-    use matcha_better_tree::widget::Draw;
     use nalgebra::Matrix4;
     use std::sync::{Arc, Mutex};
-
-    #[derive(Clone)]
-    struct ProbeLeaf {
-        reported: Measured,
-        state: Arc<Mutex<ProbeState>>,
-    }
-
-    impl View for ProbeLeaf {
-        type W = Self;
-        type ChildData = ();
-
-        fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
-            if let Some(mut widget) = widget {
-                let dirty = if widget.reported != self.reported {
-                    Dirty::LAYOUT
-                } else {
-                    Dirty::empty()
-                };
-                widget.reported = self.reported;
-                widget.state = Arc::clone(&self.state);
-                (widget, dirty)
-            } else {
-                (Box::new(self.clone()), Dirty::empty())
-            }
-        }
-    }
-
-    impl Widget for ProbeLeaf {
-        type V = Self;
-
-        fn measure(
-            &self,
-            constraints: Constraints,
-            _: MeasureChildren<'_, ()>,
-            _: &mut Context<'_>,
-        ) -> Measured {
-            self.state
-                .lock()
-                .expect("probe lock")
-                .measured_constraints
-                .push(constraints);
-            self.reported
-        }
-
-        fn layout(
-            &mut self,
-            bounds: Bounds,
-            _: Children<'_, ()>,
-            _: &mut Context<'_>,
-        ) -> LayoutEffect {
-            self.state
-                .lock()
-                .expect("probe lock")
-                .layout_bounds
-                .push(bounds);
-            LayoutEffect::Unchanged
-        }
-    }
-
-    impl WidgetInput for ProbeLeaf {}
-
-    impl WidgetRender for ProbeLeaf {
-        fn render(&self, _: Bounds, _: &mut Context<'_>) -> Draw {
-            probe_draw(1)
-        }
-    }
 
     fn run_driver<V: View>(
         view: &MeasureProbe<V, ProbeState>,
@@ -374,7 +307,7 @@ mod tests {
         let sized = SizedBox::fixed(
             200.0,
             150.0,
-            ProbeLeaf {
+            ResizableLeaf {
                 reported: child_m,
                 state: Arc::clone(&state),
             },
@@ -430,7 +363,7 @@ mod tests {
         );
         // min_width(80) > max_width(60) -> min wins (80).
         // max_height(45) caps preferred(50)->45 and max(120)->45, keeping min(30).
-        let sized = SizedBox::new(ProbeLeaf {
+        let sized = SizedBox::new(ResizableLeaf {
             reported: child_m,
             state: Arc::clone(&state),
         })
@@ -463,7 +396,7 @@ mod tests {
             Bounds::xy(90.0, 100.0),
         );
 
-        let full_capped = SizedBox::full(ProbeLeaf {
+        let full_capped = SizedBox::full(ResizableLeaf {
             reported: child_m,
             state: Arc::clone(&state),
         })
@@ -491,7 +424,7 @@ mod tests {
 
         // Unbounded incoming + sanitized NaN/negative inputs
         let state2 = Arc::new(Mutex::new(ProbeState::default()));
-        let sanitized_view = SizedBox::full(ProbeLeaf {
+        let sanitized_view = SizedBox::full(ResizableLeaf {
             reported: child_m,
             state: Arc::clone(&state2),
         })
@@ -523,7 +456,7 @@ mod tests {
             Bounds::xy(Constraints::UNBOUNDED, 140.0),
         );
         // Setting a finite cap and then clearing it with UNBOUNDED / INFINITY restores unboundedness.
-        let view = SizedBox::new(ProbeLeaf {
+        let view = SizedBox::new(ResizableLeaf {
             reported: child_m,
             state: Arc::clone(&state),
         })
@@ -560,7 +493,7 @@ mod tests {
         let malformed_state = Arc::new(Mutex::new(ProbeState::default()));
         let env = FrameEnv::default();
         let mut ui = StandaloneUi::new();
-        let boxed = SizedBox::new(ProbeLeaf {
+        let boxed = SizedBox::new(ResizableLeaf {
             reported: child_m,
             state: Arc::clone(&malformed_state),
         });
@@ -576,7 +509,7 @@ mod tests {
     #[test]
     fn update_reports_layout_dirty_only_on_spec_change() {
         let state = Arc::new(Mutex::new(ProbeState::default()));
-        let leaf = ProbeLeaf {
+        let leaf = ResizableLeaf {
             reported: Measured::exact(Bounds::xy(10.0, 10.0)),
             state: Arc::clone(&state),
         };

@@ -121,72 +121,10 @@ impl<V: View> WidgetRender for PaddingWidget<V> {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{MeasureProbe, ProbeState, probe_draw};
+    use crate::test_support::{FixedLeaf, MeasureProbe, ProbeState};
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
-    use matcha_better_tree::widget::Draw;
     use std::sync::{Arc, Mutex};
-
-    #[derive(Clone)]
-    struct ProbeLeaf {
-        reported: Measured,
-        state: Arc<Mutex<ProbeState>>,
-    }
-
-    impl View for ProbeLeaf {
-        type W = Self;
-        type ChildData = ();
-
-        fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
-            if let Some(mut widget) = widget {
-                widget.reported = self.reported;
-                widget.state = Arc::clone(&self.state);
-                (widget, Dirty::empty())
-            } else {
-                (Box::new(self.clone()), Dirty::empty())
-            }
-        }
-    }
-
-    impl Widget for ProbeLeaf {
-        type V = Self;
-
-        fn measure(
-            &self,
-            constraints: Constraints,
-            _: MeasureChildren<'_, ()>,
-            _: &mut Context<'_>,
-        ) -> Measured {
-            self.state
-                .lock()
-                .expect("probe lock")
-                .measured_constraints
-                .push(constraints);
-            self.reported
-        }
-
-        fn layout(
-            &mut self,
-            bounds: Bounds,
-            _: Children<'_, ()>,
-            _: &mut Context<'_>,
-        ) -> LayoutEffect {
-            self.state
-                .lock()
-                .expect("probe lock")
-                .layout_bounds
-                .push(bounds);
-            LayoutEffect::Unchanged
-        }
-    }
-
-    impl WidgetInput for ProbeLeaf {}
-
-    impl WidgetRender for ProbeLeaf {
-        fn render(&self, _: Bounds, _: &mut Context<'_>) -> Draw {
-            probe_draw(1)
-        }
-    }
 
     #[test]
     fn padding_deflates_constraints_inflates_measured_and_translates_child() {
@@ -201,7 +139,7 @@ mod tests {
             10.0,
             15.0,
             20.0,
-            ProbeLeaf {
+            FixedLeaf {
                 reported: child_m,
                 state: Arc::clone(&state),
             },
@@ -255,7 +193,7 @@ mod tests {
     #[test]
     fn padding_clamps_small_bounds_to_zero_and_updates_insets() {
         let state = Arc::new(Mutex::new(ProbeState::default()));
-        let leaf = ProbeLeaf {
+        let leaf = FixedLeaf {
             reported: Measured::exact(Bounds::xy(10.0, 10.0)),
             state: Arc::clone(&state),
         };

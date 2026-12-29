@@ -1,11 +1,11 @@
-//! Test parents for measuring a child under explicit constraints.
+//! Record the constraints, measured sizes and bounds used by test layouts.
 use std::marker::PhantomData;
 use std::sync::{Arc, Mutex};
 
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
-    Children, Dirty, LayoutEffect, MeasureChildren, TreeContext, View, Widget, WidgetInput,
+    Children, Dirty, Draw, LayoutEffect, MeasureChildren, TreeContext, View, Widget, WidgetInput,
     WidgetRender,
 };
 
@@ -114,3 +114,68 @@ impl<V: View, T: MeasureLog> Widget for MeasureProbeWidget<V, T> {
 impl<V: View, T: MeasureLog> WidgetInput for MeasureProbeWidget<V, T> {}
 
 impl<V: View, T: MeasureLog> WidgetRender for MeasureProbeWidget<V, T> {}
+
+// A fixed leaf leaves invalidation to its parent. The resizable leaf also
+// invalidates layout when its own reported size changes.
+pub(crate) type FixedLeaf = ProbeLeaf<false>;
+pub(crate) type ResizableLeaf = ProbeLeaf<true>;
+
+#[derive(Clone)]
+pub(crate) struct ProbeLeaf<const RELAYOUT: bool> {
+    pub reported: Measured,
+    pub state: Arc<Mutex<ProbeState>>,
+}
+
+impl<const RELAYOUT: bool> View for ProbeLeaf<RELAYOUT> {
+    type W = Self;
+    type ChildData = ();
+
+    fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        if let Some(mut widget) = widget {
+            let dirty = if RELAYOUT && widget.reported != self.reported {
+                Dirty::LAYOUT
+            } else {
+                Dirty::empty()
+            };
+            *widget = self.clone();
+            (widget, dirty)
+        } else {
+            (Box::new(self.clone()), Dirty::empty())
+        }
+    }
+}
+
+impl<const RELAYOUT: bool> Widget for ProbeLeaf<RELAYOUT> {
+    type V = Self;
+
+    fn measure(
+        &self,
+        constraints: Constraints,
+        _: MeasureChildren<'_, ()>,
+        _: &mut Context<'_>,
+    ) -> Measured {
+        self.state
+            .lock()
+            .expect("probe lock")
+            .measured_constraints
+            .push(constraints);
+        self.reported
+    }
+
+    fn layout(&mut self, bounds: Bounds, _: Children<'_, ()>, _: &mut Context<'_>) -> LayoutEffect {
+        self.state
+            .lock()
+            .expect("probe lock")
+            .layout_bounds
+            .push(bounds);
+        LayoutEffect::Unchanged
+    }
+}
+
+impl<const RELAYOUT: bool> WidgetInput for ProbeLeaf<RELAYOUT> {}
+
+impl<const RELAYOUT: bool> WidgetRender for ProbeLeaf<RELAYOUT> {
+    fn render(&self, _: Bounds, _: &mut Context<'_>) -> Draw {
+        super::probe_draw(1)
+    }
+}

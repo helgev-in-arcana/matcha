@@ -132,72 +132,10 @@ impl<V: View> WidgetRender for AlignWidget<V> {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{MeasureProbe, ProbeState, probe_draw};
+    use crate::test_support::{FixedLeaf, MeasureProbe, ProbeState};
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
-    use matcha_better_tree::widget::Draw;
     use std::sync::{Arc, Mutex};
-
-    #[derive(Clone)]
-    struct ProbeLeaf {
-        reported: Measured,
-        state: Arc<Mutex<ProbeState>>,
-    }
-
-    impl View for ProbeLeaf {
-        type W = Self;
-        type ChildData = ();
-
-        fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
-            if let Some(mut widget) = widget {
-                widget.reported = self.reported;
-                widget.state = Arc::clone(&self.state);
-                (widget, Dirty::empty())
-            } else {
-                (Box::new(self.clone()), Dirty::empty())
-            }
-        }
-    }
-
-    impl Widget for ProbeLeaf {
-        type V = Self;
-
-        fn measure(
-            &self,
-            constraints: Constraints,
-            _: MeasureChildren<'_, ()>,
-            _: &mut Context<'_>,
-        ) -> Measured {
-            self.state
-                .lock()
-                .expect("probe lock")
-                .measured_constraints
-                .push(constraints);
-            self.reported
-        }
-
-        fn layout(
-            &mut self,
-            bounds: Bounds,
-            _: Children<'_, ()>,
-            _: &mut Context<'_>,
-        ) -> LayoutEffect {
-            self.state
-                .lock()
-                .expect("probe lock")
-                .layout_bounds
-                .push(bounds);
-            LayoutEffect::Unchanged
-        }
-    }
-
-    impl WidgetInput for ProbeLeaf {}
-
-    impl WidgetRender for ProbeLeaf {
-        fn render(&self, _: Bounds, _: &mut Context<'_>) -> Draw {
-            probe_draw(1)
-        }
-    }
 
     #[test]
     fn align_loosens_measure_prefers_finite_max_and_centers_child() {
@@ -207,7 +145,7 @@ mod tests {
             Bounds::new(40.0, 20.0, 3.0),
             Bounds::new(80.0, 60.0, 5.0),
         );
-        let align = Align::center(ProbeLeaf {
+        let align = Align::center(FixedLeaf {
             reported: child_m,
             state: Arc::clone(&state),
         })
@@ -261,7 +199,7 @@ mod tests {
             Bounds::new(40.0, 20.0, 2.0),
             Bounds::new(60.0, 30.0, 4.0),
         );
-        let leaf = ProbeLeaf {
+        let leaf = FixedLeaf {
             reported: child_m,
             state: Arc::clone(&state),
         };
@@ -312,7 +250,7 @@ mod tests {
             preferred: Bounds::new(f32::NAN, f32::INFINITY, -3.0),
             max: Bounds::new(-5.0, f32::NAN, f32::NEG_INFINITY),
         };
-        let align = Align::center(ProbeLeaf {
+        let align = Align::center(FixedLeaf {
             reported: malformed,
             state: Arc::clone(&state),
         });
