@@ -35,13 +35,7 @@ impl View for Select {
     type W = SelectWidget;
     type ChildData = ();
 
-    fn label(&self) -> Option<&str> {
-        self.label.as_deref()
-    }
-
-    fn key(&self) -> Option<u64> {
-        self.key
-    }
+    view_metadata!();
 
     fn apply(
         &self,

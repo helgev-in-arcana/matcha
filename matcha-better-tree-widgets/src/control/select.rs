@@ -343,19 +343,7 @@ impl Select {
         self
     }
 
-    /// Assigns an explicit sibling reconciliation key.
-    #[must_use]
-    pub fn with_key(mut self, key: u64) -> Self {
-        self.key = Some(key);
-        self
-    }
-
-    /// Assigns a diagnostic label for this node.
-    #[must_use]
-    pub fn with_label(mut self, label: impl Into<String>) -> Self {
-        self.label = Some(label.into());
-        self
-    }
+    view_builders!(with_key, with_label);
 
     fn overlay(&self, popup: &PopupState) -> Overlay<SelectPopupBackdrop> {
         let menu = SelectMenu::new(

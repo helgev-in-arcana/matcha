@@ -150,19 +150,7 @@ impl<V: View, M: Visual, R: Visual> HoverArea<V, M, R> {
         self
     }
 
-    /// Assigns an explicit sibling reconciliation key.
-    #[must_use]
-    pub fn key(mut self, key: u64) -> Self {
-        self.key = Some(key);
-        self
-    }
-
-    /// Assigns a diagnostic label for this node.
-    #[must_use]
-    pub fn label(mut self, label: impl Into<String>) -> Self {
-        self.label = Some(label.into());
-        self
-    }
+    view_builders!(key, label);
 }
 
 impl<V: View + fmt::Debug, M: Visual + fmt::Debug, R: Visual> fmt::Debug for HoverArea<V, M, R> {
@@ -183,13 +171,7 @@ impl<V: View, M: Visual, R: Visual> View for HoverArea<V, M, R> {
     type W = HoverAreaWidget<V, M, R>;
     type ChildData = ();
 
-    fn label(&self) -> Option<&str> {
-        self.label.as_deref()
-    }
-
-    fn key(&self) -> Option<u64> {
-        self.key
-    }
+    view_metadata!();
 
     fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
         let (widget, dirty) = if let Some(mut widget) = widget {
