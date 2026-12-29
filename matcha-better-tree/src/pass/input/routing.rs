@@ -7,6 +7,7 @@ use crate::context::Context;
 use crate::layer::DetachedLayer;
 use crate::metrics::Bounds;
 use crate::tree::Tree;
+use crate::tree::node::UiNode;
 use crate::widget::MouseRay;
 use crate::widget::input::{InputEffect, PointerCapture, Presence, Propagation, WidgetEvent};
 use crate::widget::lifecycle::Dirty;
@@ -42,8 +43,12 @@ pub(super) fn collect_active_portals(tree: &Tree, root: NodeId) -> ActivePortals
     portals
 }
 
-/// Walk toward the root until a missing, inactive or window node ends the path.
-pub(super) fn active_ancestors(tree: &Tree, target: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+/// Walk from target through root (inclusive), stopping at missing, inactive or window nodes.
+pub(super) fn active_ancestors(
+    tree: &Tree,
+    root: NodeId,
+    target: NodeId,
+) -> impl Iterator<Item = (NodeId, &UiNode)> {
     let mut next = Some(target);
     std::iter::from_fn(move || {
         let id = next.take()?;
@@ -51,13 +56,15 @@ pub(super) fn active_ancestors(tree: &Tree, target: NodeId) -> impl Iterator<Ite
         if !node.accepts_input() || node.is_window() {
             return None;
         }
-        next = node.parent();
-        Some(id)
+        if id != root {
+            next = node.parent();
+        }
+        Some((id, node))
     })
 }
 
 pub(super) fn is_live_active_in_subtree(tree: &Tree, root: NodeId, id: NodeId) -> bool {
-    active_ancestors(tree, id).any(|ancestor| ancestor == root)
+    active_ancestors(tree, root, id).any(|(ancestor, _)| ancestor == root)
 }
 
 /// Return the active visual/event dispatch path `[visual_root, ..., target]` if `target`
@@ -72,32 +79,38 @@ pub(super) fn active_visual_path(
     window_root: NodeId,
     target: NodeId,
 ) -> Option<Vec<NodeId>> {
-    let mut visual_path = Vec::new();
-    let mut hit_portal = false;
-    let mut reached_window_root = false;
-
-    for id in active_ancestors(tree, target) {
-        let node = tree.node_ref(id)?;
-        if node.is_detached_layer() {
-            if visual_path.is_empty() {
-                return None;
-            }
-            hit_portal = true;
-        } else if !hit_portal {
-            visual_path.push(id);
-        }
-
-        if id == window_root {
-            reached_window_root = true;
-            break;
-        }
-    }
-
-    if !reached_window_root || visual_path.is_empty() {
+    let mut path = Vec::new();
+    if !walk_visual_path(tree, window_root, target, |id| {
+        path.push(id);
+        true
+    }) {
         return None;
     }
-    visual_path.reverse();
-    Some(visual_path)
+    path.reverse();
+    Some(path)
+}
+
+/// Visit the visual path from the target up. Beyond a portal, only check that
+/// the remaining logical ancestors are active all the way to the window root.
+pub(super) fn walk_visual_path(
+    tree: &Tree,
+    root: NodeId,
+    target: NodeId,
+    mut visit: impl FnMut(NodeId) -> bool,
+) -> bool {
+    let mut ancestors = active_ancestors(tree, root, target);
+    while let Some((id, node)) = ancestors.next() {
+        if node.is_detached_layer() {
+            return id != target && (id == root || ancestors.any(|(id, _)| id == root));
+        }
+        if !visit(id) {
+            return false;
+        }
+        if id == root {
+            return true;
+        }
+    }
+    false
 }
 
 /// Reverse paint order: frontmost child's subtree first, then this widget itself,
