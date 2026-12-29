@@ -24,17 +24,23 @@ pub(super) type VisualResolver<S, R> = Arc<dyn Fn(S) -> R + Send + Sync + 'stati
 pub(super) type VisualResolver<S, R> = Arc<dyn Fn(S) -> R + 'static>;
 
 /// Retained slot holding an optional [`VisualResolver`] and its last resolved [`Visual`].
-pub(super) struct VisualSlot<S, R: Visual> {
-    resolver: Option<VisualResolver<S, R>>,
-    resolved: Option<R>,
+pub(super) enum VisualSlot<S, R: Visual> {
+    Headless,
+    Resolved {
+        resolver: VisualResolver<S, R>,
+        visual: R,
+    },
 }
 
 impl<S, R: Visual> VisualSlot<S, R> {
     /// Constructs a slot and eagerly resolves `initial_state` if `resolver` is present.
     #[must_use]
     pub(super) fn build(resolver: Option<VisualResolver<S, R>>, initial_state: S) -> Self {
-        let resolved = resolver.as_ref().map(|f| f(initial_state));
-        Self { resolver, resolved }
+        let Some(resolver) = resolver else {
+            return Self::Headless;
+        };
+        let visual = resolver(initial_state);
+        Self::Resolved { resolver, visual }
     }
 
     /// Replaces the stored resolver and re-evaluates `current_state`.
@@ -47,11 +53,12 @@ impl<S, R: Visual> VisualSlot<S, R> {
         resolver: Option<VisualResolver<S, R>>,
         current_state: S,
     ) -> Dirty {
-        let next = resolver.as_ref().map(|f| f(current_state));
-        self.resolver = resolver;
-        let changed = self.resolved != next;
-        self.resolved = next;
-        if changed {
+        let next = Self::build(resolver, current_state);
+        let previous = match std::mem::replace(self, next) {
+            Self::Headless => None,
+            Self::Resolved { visual, .. } => Some(visual),
+        };
+        if previous.as_ref() != self.resolved() {
             Dirty::RENDER
         } else {
             Dirty::empty()
@@ -63,12 +70,12 @@ impl<S, R: Visual> VisualSlot<S, R> {
     /// Returns [`Dirty::RENDER`] only when the resolved visual changes (`!=`); returns
     /// [`Dirty::empty()`] immediately when no resolver is installed.
     pub(super) fn sync_state(&mut self, current_state: S) -> Dirty {
-        let Some(resolver) = &self.resolver else {
+        let Self::Resolved { resolver, visual } = self else {
             return Dirty::empty();
         };
         let next = resolver(current_state);
-        if self.resolved.as_ref() != Some(&next) {
-            self.resolved = Some(next);
+        if *visual != next {
+            *visual = next;
             Dirty::RENDER
         } else {
             Dirty::empty()
@@ -79,7 +86,10 @@ impl<S, R: Visual> VisualSlot<S, R> {
     #[inline]
     #[must_use]
     pub(super) fn resolved(&self) -> Option<&R> {
-        self.resolved.as_ref()
+        match self {
+            Self::Headless => None,
+            Self::Resolved { visual, .. } => Some(visual),
+        }
     }
 
     /// Hit-tests `ray` against `hit_shape` if provided, otherwise the resolved visual,
