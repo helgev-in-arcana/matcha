@@ -26,8 +26,8 @@ use nalgebra::{Matrix4, Vector3};
 use crate::function::SharedCallback;
 use crate::layout::{AnchorPlacement, Anchored};
 use crate::metrics::{
-    has_positive_xy, sanitize_bounds, sanitize_limit, sanitize_measured, sanitize_non_negative,
-    sanitize_range,
+    has_positive_xy, measure_flexible_viewport, sanitize_bounds, sanitize_limit, sanitize_measured,
+    sanitize_non_negative, sanitize_range,
 };
 use crate::model::{Color, PaintSink, ShapeStyle, Visual};
 
@@ -356,21 +356,7 @@ impl<C: View> Widget for PopoverBackdropWidget<C> {
         _children: MeasureChildren<'_, ()>,
         _ctx: &mut Context<'_>,
     ) -> Measured {
-        let [min_x, max_x] = sanitize_range(constraints.x);
-        let [min_y, max_y] = sanitize_range(constraints.y);
-        let [min_z, max_z] = sanitize_range(constraints.z);
-        let pref_x = if max_x.is_finite() { max_x } else { min_x };
-        let pref_y = if max_y.is_finite() { max_y } else { min_y };
-        let pref_z = if max_z.is_finite() { max_z } else { min_z };
-        sanitize_measured(
-            Bounds::default(),
-            Bounds::new(pref_x, pref_y, pref_z),
-            Bounds::new(
-                Constraints::UNBOUNDED,
-                Constraints::UNBOUNDED,
-                Constraints::UNBOUNDED,
-            ),
-        )
+        measure_flexible_viewport(constraints)
     }
 
     fn layout(

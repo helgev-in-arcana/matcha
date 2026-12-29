@@ -23,9 +23,7 @@ use matcha_window::event::device_event::{
 use nalgebra::{Matrix4, Vector3};
 
 use crate::function::SharedCallback;
-use crate::metrics::{
-    has_positive_xy, sanitize_limit, sanitize_measured, sanitize_non_negative, sanitize_range,
-};
+use crate::metrics::{has_positive_xy, measure_viewport, sanitize_limit, sanitize_non_negative};
 use crate::model::{
     Color, FontFamily, FontWeight, LineHeight, PaintSink, ShapeStyle, TextAlign, TextEngine,
     TextStyle, TextVisual, TextWrap, Visual,
@@ -671,17 +669,7 @@ impl<C: View> Widget for DialogSurfaceWidget<C> {
         _children: MeasureChildren<'_, ()>,
         _ctx: &mut Context<'_>,
     ) -> Measured {
-        let [x_min, x_max] = sanitize_range(constraints.x);
-        let [y_min, y_max] = sanitize_range(constraints.y);
-        let [z_min, z_max] = sanitize_range(constraints.z);
-        let pref_x = if x_max.is_finite() { x_max } else { x_min };
-        let pref_y = if y_max.is_finite() { y_max } else { y_min };
-        let pref_z = if z_max.is_finite() { z_max } else { z_min };
-        sanitize_measured(
-            Bounds::new(x_min, y_min, z_min),
-            Bounds::new(pref_x, pref_y, pref_z),
-            Bounds::new(x_max, y_max, z_max),
-        )
+        measure_viewport(constraints)
     }
 
     fn layout(

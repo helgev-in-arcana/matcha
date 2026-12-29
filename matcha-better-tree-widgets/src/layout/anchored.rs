@@ -20,7 +20,8 @@ use matcha_better_tree::widget::{
 use nalgebra::{Matrix4, Point3, Vector3};
 
 use crate::metrics::{
-    sanitize_bounds, sanitize_finite, sanitize_measured, sanitize_non_negative, sanitize_range,
+    measure_flexible_viewport, sanitize_bounds, sanitize_finite, sanitize_measured,
+    sanitize_non_negative,
 };
 
 /// Preferred placement of an [`Anchored`] child relative to its anchor's window-space bounds.
@@ -415,21 +416,7 @@ impl<V: View> Widget for AnchoredWidget<V> {
         _children: MeasureChildren<'_, ()>,
         _ctx: &mut Context<'_>,
     ) -> Measured {
-        let [min_x, max_x] = sanitize_range(constraints.x);
-        let [min_y, max_y] = sanitize_range(constraints.y);
-        let [min_z, max_z] = sanitize_range(constraints.z);
-        let pref_x = if max_x.is_finite() { max_x } else { min_x };
-        let pref_y = if max_y.is_finite() { max_y } else { min_y };
-        let pref_z = if max_z.is_finite() { max_z } else { min_z };
-        sanitize_measured(
-            Bounds::default(),
-            Bounds::new(pref_x, pref_y, pref_z),
-            Bounds::new(
-                Constraints::UNBOUNDED,
-                Constraints::UNBOUNDED,
-                Constraints::UNBOUNDED,
-            ),
-        )
+        measure_flexible_viewport(constraints)
     }
 
     fn layout(
