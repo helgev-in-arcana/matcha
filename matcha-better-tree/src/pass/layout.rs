@@ -1,5 +1,7 @@
 //! Measurement, relative placement, child geometry queries, and layout cache management.
 
+use std::cell::Cell;
+
 use nalgebra::Matrix4;
 
 use super::{LayerRoot, WindowEnv, portal_roots};
@@ -10,21 +12,27 @@ use crate::metrics::{Bounds, Constraints, Measured, Position};
 use crate::provide::{InheritedScope, ProvidedValue};
 use crate::services::{PlatformState, SharedServices};
 use crate::tree::Tree;
-use crate::widget::MouseRay;
+use crate::widget::{MouseRay, WidgetState};
 
-/// Environment and inherited dependencies of child geometry consumed by one widget callback.
+/// Geometry dependencies collected during one measurement or layout callback.
 #[derive(Default)]
 pub(crate) struct ChildGeometry {
     pub dependencies: ReadRecorder,
+    reads_child_state: Cell<bool>,
 }
 
 impl ChildGeometry {
+    pub fn child_state(&self, tree: &Tree, id: NodeId) -> WidgetState {
+        self.reads_child_state.set(true);
+        tree.node_ref(id).expect("live child link").state()
+    }
+
     /// Include reads from child geometry, except for values supplied inside this subtree.
     fn observe<R>(
         ctx: &mut Context,
         provided: Option<ProvidedValue>,
         callback: impl FnOnce(&mut Self, &mut Context<'_>) -> R,
-    ) -> (R, ReadRecorder) {
+    ) -> (R, ReadRecorder, bool) {
         let provided_ty = provided.as_ref().map(ProvidedValue::type_id);
         let mut geometry = Self::default();
         let (result, mut reads) = ctx.with_child_scope(provided, |ctx| {
@@ -34,7 +42,7 @@ impl ChildGeometry {
         if let Some(ty) = provided_ty {
             reads.remove_inherited(ty);
         }
-        (result, reads)
+        (result, reads, geometry.reads_child_state.get())
     }
 
     pub fn measure(
@@ -54,7 +62,7 @@ impl ChildGeometry {
             return measured;
         }
 
-        let (measured, reads) = tree.with_body(id, |tree, body| {
+        let (measured, reads, reads_child_state) = tree.with_body(id, |tree, body| {
             Self::observe(ctx, body.branch().provided_value(), |geometry, ctx| {
                 body.measure(constraints, tree, geometry, ctx)
             })
@@ -64,8 +72,13 @@ impl ChildGeometry {
         let node = tree
             .node_ref_mut(id)
             .expect("tree cannot be changed during measurement");
-        node.caches_mut()
-            .store_measure(constraints, env, measured, dependencies);
+        node.caches_mut().store_measure(
+            constraints,
+            env,
+            measured,
+            dependencies,
+            reads_child_state,
+        );
         measured
     }
 
@@ -83,6 +96,7 @@ impl ChildGeometry {
     ) -> Option<bool> {
         // Placement can reflect an earlier layout, even if no child callback runs here.
         self.dependencies.record_env(EnvMask::VIEWPORT_SIZE);
+        self.reads_child_state.set(true);
         let node = tree.node_ref(id).expect("live child");
         if node.is_exiting() {
             return Some(false);
@@ -211,7 +225,7 @@ fn layout_node(
         return;
     }
 
-    let (result, reads) = tree.with_body_mut(id, |tree, body| {
+    let (result, reads, reads_child_state) = tree.with_body_mut(id, |tree, body| {
         ChildGeometry::observe(ctx, body.branch().provided_value(), |geometry, ctx| {
             body.layout(position.bounds, tree, geometry, ctx)
         })
@@ -223,6 +237,11 @@ fn layout_node(
     let node = tree
         .node_ref_mut(id)
         .expect("tree cannot be changed during layout");
-    node.caches_mut()
-        .store_layout(position.bounds, env, dependencies, result);
+    node.caches_mut().store_layout(
+        position.bounds,
+        env,
+        dependencies,
+        result,
+        reads_child_state,
+    );
 }

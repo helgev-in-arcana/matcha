@@ -6,8 +6,8 @@ use std::time::Duration;
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
-    Children, Dirty, Draw, LayoutEffect, MeasureChildren, NextPoll, Paint, PollEffect, TreeContext,
-    View, Widget, WidgetPhase,
+    Dirty, Draw, MeasureChildren, NextPoll, Paint, PollEffect, TreeContext, View, Widget,
+    WidgetInput, WidgetRender, WidgetState,
 };
 use matcha_better_tree::window::Window;
 use matcha_better_tree::window::config::{Apply, WindowConfig};
@@ -61,10 +61,10 @@ struct Square {
 impl Widget for Square {
     type V = MovingSquare;
 
-    fn poll(&mut self, phase: WidgetPhase, mut pass: TreeContext<'_>) -> PollEffect {
+    fn poll(&mut self, state: WidgetState, mut pass: TreeContext<'_>) -> PollEffect {
         let ctx = &mut pass.context();
-        if phase != WidgetPhase::Active {
-            return phase.default_effect();
+        if !state.declared {
+            return state.default_effect();
         }
         let elapsed = ctx.frame_time().duration_since(self.start);
         let frame = (elapsed.as_millis() / FRAME.as_millis()).min(LAST_FRAME.into()) as u32;
@@ -81,7 +81,7 @@ impl Widget for Square {
         } else {
             NextPoll::Wait
         };
-        phase.effect(update, next_poll)
+        state.effect(update, next_poll)
     }
 
     fn measure(
@@ -96,11 +96,11 @@ impl Widget for Square {
             z: 0.0,
         })
     }
+}
 
-    fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutEffect {
-        LayoutEffect::Unchanged
-    }
+impl WidgetInput for Square {}
 
+impl WidgetRender for Square {
     fn render(&self, bounds: Bounds, _: &mut Context) -> Draw {
         let side = 48.0_f32.min(bounds.x).min(bounds.y);
         let progress = self.frame as f32 / LAST_FRAME as f32;

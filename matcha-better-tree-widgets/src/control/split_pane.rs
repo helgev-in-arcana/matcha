@@ -14,8 +14,8 @@ use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy,
-    InputEffect, LayoutEffect, MeasureChildren, MouseRay, PointerCapture, Presence, Propagation,
-    TreeContext, View, Widget, WidgetEvent,
+    InputEffect, InputPolicy, LayoutEffect, MeasureChildren, MouseRay, PointerCapture, Presence,
+    Propagation, TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -641,81 +641,6 @@ impl<A: View, B: View> SplitPaneWidget<A, B> {
 impl<A: View, B: View> Widget for SplitPaneWidget<A, B> {
     type V = SplitPane<A, B>;
 
-    fn hit_policy(&self) -> HitPolicy {
-        HitPolicy::OPAQUE
-    }
-
-    fn focus_policy(&self) -> FocusPolicy {
-        FocusPolicy::TabStop
-    }
-
-    fn cursor(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> Option<CursorIcon> {
-        if self.drag.is_some() {
-            return Some(self.resize_cursor());
-        }
-        let geom = self.geometry(bounds)?;
-        let pos = ray.intersect_xy()?;
-        geom.contains_divider_point(self.axis, pos)
-            .then(|| self.resize_cursor())
-    }
-
-    fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> bool {
-        if bounds.z < 0.0 {
-            return false;
-        }
-        let Some(geom) = self.geometry(bounds) else {
-            return false;
-        };
-        ray.intersect_xy()
-            .is_some_and(|pos| geom.contains_divider_point(self.axis, pos))
-    }
-
-    fn input(
-        &mut self,
-        bounds: Bounds,
-        event: &DeviceEvent,
-        _ctx: &mut Context<'_>,
-    ) -> InputEffect {
-        match event.event() {
-            DeviceEventData::MouseInput {
-                event: mouse_event, ..
-            } => self.handle_mouse(bounds, event, *mouse_event),
-            DeviceEventData::Keyboard(key) => self.handle_keyboard(bounds, key),
-            _ => InputEffect::default(),
-        }
-    }
-
-    fn notify(&mut self, event: WidgetEvent, _ctx: &mut Context<'_>) -> Dirty {
-        match event {
-            WidgetEvent::HoverChanged(presence) => {
-                let hovered = presence.is_direct();
-                if self.divider_hovered != hovered {
-                    self.divider_hovered = hovered;
-                    return Dirty::RENDER;
-                }
-                Dirty::empty()
-            }
-            WidgetEvent::FocusChanged { presence, reason } => {
-                let prev_ring = self.focus_visible();
-                self.focus_presence = presence;
-                self.focus_reason = Some(reason);
-                if self.focus_visible() != prev_ring {
-                    Dirty::RENDER
-                } else {
-                    Dirty::empty()
-                }
-            }
-            WidgetEvent::CaptureLost => {
-                if self.drag.take().is_some() {
-                    Dirty::RENDER
-                } else {
-                    Dirty::empty()
-                }
-            }
-            WidgetEvent::ActiveChanged(_) => Dirty::empty(),
-        }
-    }
-
     fn measure(
         &self,
         constraints: Constraints,
@@ -830,7 +755,87 @@ impl<A: View, B: View> Widget for SplitPaneWidget<A, B> {
 
         LayoutEffect::Unchanged
     }
+}
 
+impl<A: View, B: View> WidgetInput for SplitPaneWidget<A, B> {
+    fn input_policy(&self) -> InputPolicy {
+        InputPolicy {
+            hit: HitPolicy::OPAQUE,
+            focus: FocusPolicy::TabStop,
+            ..Default::default()
+        }
+    }
+
+    fn cursor(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> Option<CursorIcon> {
+        if self.drag.is_some() {
+            return Some(self.resize_cursor());
+        }
+        let geom = self.geometry(bounds)?;
+        let pos = ray.intersect_xy()?;
+        geom.contains_divider_point(self.axis, pos)
+            .then(|| self.resize_cursor())
+    }
+
+    fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> bool {
+        if bounds.z < 0.0 {
+            return false;
+        }
+        let Some(geom) = self.geometry(bounds) else {
+            return false;
+        };
+        ray.intersect_xy()
+            .is_some_and(|pos| geom.contains_divider_point(self.axis, pos))
+    }
+
+    fn input(
+        &mut self,
+        bounds: Bounds,
+        event: &DeviceEvent,
+        _ctx: &mut Context<'_>,
+    ) -> InputEffect {
+        match event.event() {
+            DeviceEventData::MouseInput {
+                event: mouse_event, ..
+            } => self.handle_mouse(bounds, event, *mouse_event),
+            DeviceEventData::Keyboard(key) => self.handle_keyboard(bounds, key),
+            _ => InputEffect::default(),
+        }
+    }
+
+    fn notify(&mut self, event: WidgetEvent, _ctx: &mut Context<'_>) -> Dirty {
+        match event {
+            WidgetEvent::AppLifecycle(_) => Dirty::empty(),
+            WidgetEvent::HoverChanged(presence) => {
+                let hovered = presence.is_direct();
+                if self.divider_hovered != hovered {
+                    self.divider_hovered = hovered;
+                    return Dirty::RENDER;
+                }
+                Dirty::empty()
+            }
+            WidgetEvent::FocusChanged { presence, reason } => {
+                let prev_ring = self.focus_visible();
+                self.focus_presence = presence;
+                self.focus_reason = Some(reason);
+                if self.focus_visible() != prev_ring {
+                    Dirty::RENDER
+                } else {
+                    Dirty::empty()
+                }
+            }
+            WidgetEvent::CaptureLost => {
+                if self.drag.take().is_some() {
+                    Dirty::RENDER
+                } else {
+                    Dirty::empty()
+                }
+            }
+            WidgetEvent::PressedChanged(_) => Dirty::empty(),
+        }
+    }
+}
+
+impl<A: View, B: View> WidgetRender for SplitPaneWidget<A, B> {
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         let Some(geom) = self.geometry(bounds) else {
             return Draw::default();
@@ -1243,11 +1248,11 @@ mod tests {
             });
             LayoutEffect::Unchanged
         }
-
-        fn render(&self, _: Bounds, _: &mut Context<'_>) -> Draw {
-            Draw::default()
-        }
     }
+
+    impl<V: View> WidgetInput for MeasureProbeWidget<V> {}
+
+    impl<V: View> WidgetRender for MeasureProbeWidget<V> {}
 
     #[test]
     fn measure_does_not_inflate_to_finite_incoming_constraints() {

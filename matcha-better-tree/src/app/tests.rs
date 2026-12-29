@@ -12,8 +12,8 @@ use crate::context::Context;
 use crate::metrics::{Bounds, Constraints};
 use crate::tests::WindowList;
 use crate::widget::{
-    AppLifecycle, Children, Dirty, Draw, HitPolicy, InputEffect, LayoutEffect, MeasureChildren,
-    TreeContext, View, Widget,
+    AppLifecycle, Children, Dirty, Draw, HitPolicy, InputEffect, InputPolicy, LayoutEffect,
+    MeasureChildren, TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender,
 };
 use crate::window::Window;
 use crate::window::config::{Apply, WindowConfig};
@@ -76,15 +76,6 @@ impl View for Button {
 impl Widget for Button {
     type V = Self;
 
-    fn hit_policy(&self) -> HitPolicy {
-        HitPolicy::OPAQUE
-    }
-
-    fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputEffect {
-        (self.on_input)();
-        InputEffect::default()
-    }
-
     fn measure(
         &self,
         _: Constraints,
@@ -93,11 +84,23 @@ impl Widget for Button {
     ) -> crate::metrics::Measured {
         crate::metrics::Measured::default()
     }
+}
 
-    fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutEffect {
-        LayoutEffect::Unchanged
+impl WidgetInput for Button {
+    fn input_policy(&self) -> InputPolicy {
+        InputPolicy {
+            hit: HitPolicy::OPAQUE,
+            ..Default::default()
+        }
     }
 
+    fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputEffect {
+        (self.on_input)();
+        InputEffect::default()
+    }
+}
+
+impl WidgetRender for Button {
     fn render(&self, _: Bounds, _: &mut Context) -> Draw {
         self.observed.send(Observed::Rendered(self.value)).unwrap();
         Draw::default()
@@ -197,15 +200,6 @@ async fn lifecycle_uses_app_runtime_mounts_in_init_and_reaches_window_widgets() 
     impl Widget for ChildProbe {
         type V = Self;
 
-        fn lifecycle(&mut self, event: AppLifecycle, _: &mut Context) {
-            let tag = match event {
-                AppLifecycle::Resumed => "child:resumed",
-                AppLifecycle::Suspended => "child:suspended",
-                AppLifecycle::Exiting => "child:exiting",
-            };
-            self.0.send((tag, Handle::current().id())).unwrap();
-        }
-
         fn measure(
             &self,
             _: Constraints,
@@ -214,13 +208,27 @@ async fn lifecycle_uses_app_runtime_mounts_in_init_and_reaches_window_widgets() 
         ) -> crate::metrics::Measured {
             crate::metrics::Measured::default()
         }
+
         fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutEffect {
             LayoutEffect::Unchanged
         }
-        fn render(&self, _: Bounds, _: &mut Context) -> Draw {
-            Draw::default()
+    }
+
+    impl WidgetInput for ChildProbe {
+        fn notify(&mut self, event: WidgetEvent, _ctx: &mut Context) -> Dirty {
+            if let WidgetEvent::AppLifecycle(event) = event {
+                let tag = match event {
+                    AppLifecycle::Resumed => "child:resumed",
+                    AppLifecycle::Suspended => "child:suspended",
+                    AppLifecycle::Exiting => "child:exiting",
+                };
+                self.0.send((tag, Handle::current().id())).unwrap();
+            }
+            Dirty::empty()
         }
     }
+
+    impl WidgetRender for ChildProbe {}
 
     struct RootProbe {
         tx: mpsc::Sender<(&'static str, Id)>,

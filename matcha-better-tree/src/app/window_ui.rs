@@ -37,7 +37,7 @@ pub struct WindowedUi {
 
 #[derive(Default)]
 struct WindowChanges {
-    // One latest declaration per node. Its tree phase decides when it can open.
+    // One latest declaration per node. Its tree state decides when it can open.
     pending: Vec<PendingWindow>,
     redraw: HashSet<WindowId>,
 }
@@ -143,19 +143,14 @@ impl WindowedUi {
     }
 
     pub fn lifecycle(&mut self, event: AppLifecycle, now: Instant) {
-        let windows = &self.windows;
-        let shared = &mut self.shared;
-        self.tree
-            .visit_all_widgets_mut(|widget, id, window, inherited| {
-                let (env, platform) = window.and_then(|wid| windows.entry(wid)).map_or_else(
-                    || (FrameEnv::default().with_frame_time(now), None),
-                    |entry| (entry.frame_env(now), Some(entry.platform())),
-                );
-                let mut ctx = Context::new(env, platform, shared)
-                    .with_focus_node(id)
-                    .with_inherited(inherited.clone());
-                widget.lifecycle(event, &mut ctx);
-            });
+        let (tree, mut host) = self.parts(None);
+        tree.lifecycle(event, &mut host, |host, window| {
+            if let Some(entry) = window.and_then(|id| host.windows.entry_mut(id)) {
+                entry.widget_context(entry.frame_env(now), host.shared)
+            } else {
+                Context::new(FrameEnv::default().with_frame_time(now), None, host.shared)
+            }
+        });
     }
 
     fn parts(&mut self, window: Option<WindowId>) -> (&mut Tree, WindowedReconcile<'_>) {
@@ -199,7 +194,7 @@ impl WindowedUi {
         self.changes.pending.iter().filter(|pending| {
             self.tree
                 .node_ref(pending.node)
-                .is_some_and(|node| node.is_active())
+                .is_some_and(|node| node.state().active)
         })
     }
 
@@ -225,7 +220,7 @@ impl WindowedUi {
             let Some(declaration) = self.tree.node_ref(node) else {
                 continue;
             };
-            if !declaration.is_active() || !pending.ready(now) {
+            if !declaration.state().active || !pending.ready(now) {
                 self.changes.pending.push(pending);
                 continue;
             }
@@ -287,8 +282,8 @@ impl WindowedUi {
         let (tree, mut host) = self.parts(Some(id));
         let mut rec =
             ReconcileCtx::with_inherited(&mut host, env.frame, true, env.inherited.clone());
-        let phase = tree.node_ref(node)?.phase();
-        let _ = tree.with_body_mut(node, |tree, body| body.poll(phase, tree, node, &mut rec));
+        let state = tree.node_ref(node)?.state();
+        let _ = tree.with_body_mut(node, |tree, body| body.poll(state, tree, node, &mut rec));
         Some(tree.window_content(node))
     }
 
@@ -494,7 +489,7 @@ impl WindowedUi {
             .dispatch(event)
     }
 
-    /// Re-synchronize pointer hover/active/capture state, validate and flush focus, and
+    /// Re-synchronize pointer hover, press and capture state, validate and flush focus, and
     /// resolve declarative cursor and IME state after layout or tree changes.
     pub fn sync_input_state_window(&mut self, id: WindowId, frame_time: Instant) -> Dirty {
         let Some(entry) = self.windows.entry_mut(id) else {

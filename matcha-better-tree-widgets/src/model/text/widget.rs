@@ -10,13 +10,11 @@ use std::sync::{Arc, Mutex};
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
-    Children, Dirty, Draw, HitPolicy, LayoutEffect, MeasureChildren, MouseRay, NextPoll,
-    PollEffect, TreeContext, View, Widget, WidgetPhase,
+    Children, Dirty, Draw, LayoutEffect, MeasureChildren, MouseRay, NextPoll, PollEffect,
+    TreeContext, View, Widget, WidgetInput, WidgetRender, WidgetState,
 };
 
-use crate::metrics::{
-    sanitize_bounds, sanitize_limit, sanitize_measured, sanitize_non_negative,
-};
+use crate::metrics::{sanitize_bounds, sanitize_limit, sanitize_measured, sanitize_non_negative};
 use crate::model::color::{Color, sanitize_unit};
 use crate::model::resources::has_positive_xy;
 use crate::model::visual::{PaintSink, Visual};
@@ -291,7 +289,8 @@ impl Visual for TextVisual {
 /// - [`TextWrap::Wrap`] measures `min` (soft-wrapped minimum word/cluster width),
 ///   `preferred` (broken at `constraints.max_x()`), and `max` (unbroken content width).
 ///
-/// `Text` uses [`HitPolicy::PASSTHROUGH`] and does not clip overflowing glyphs by default.
+/// `Text` uses [`HitPolicy::PASSTHROUGH`](matcha_better_tree::widget::HitPolicy::PASSTHROUGH) and
+/// does not clip overflowing glyphs by default.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Text {
     visual: TextVisual,
@@ -674,20 +673,12 @@ impl TextWidget {
 impl Widget for TextWidget {
     type V = Text;
 
-    fn poll(&mut self, phase: WidgetPhase, mut pass: TreeContext<'_>) -> PollEffect {
+    fn poll(&mut self, state: WidgetState, mut pass: TreeContext<'_>) -> PollEffect {
         if self.check_font_generation(&pass.context()) {
-            phase.effect(Dirty::LAYOUT | Dirty::RENDER, NextPoll::Wait)
+            state.effect(Dirty::LAYOUT | Dirty::RENDER, NextPoll::Wait)
         } else {
-            phase.default_effect()
+            state.default_effect()
         }
-    }
-
-    fn hit_policy(&self) -> HitPolicy {
-        HitPolicy::PASSTHROUGH
-    }
-
-    fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context<'_>) -> bool {
-        self.visual.hit_test(bounds, ray, ctx)
     }
 
     fn measure(
@@ -751,7 +742,15 @@ impl Widget for TextWidget {
             LayoutEffect::Unchanged
         }
     }
+}
 
+impl WidgetInput for TextWidget {
+    fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context<'_>) -> bool {
+        self.visual.hit_test(bounds, ray, ctx)
+    }
+}
+
+impl WidgetRender for TextWidget {
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         let mut draw = Draw::default();
         let opacity = self.visual.opacity_value();
@@ -848,6 +847,7 @@ fn content_same_layout(a: &TextContent, b: &TextContent) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use matcha_better_tree::widget::HitPolicy;
     use std::marker::PhantomData;
     use std::path::Path;
 
@@ -950,11 +950,11 @@ mod tests {
             });
             LayoutEffect::Unchanged
         }
-
-        fn render(&self, _: Bounds, _: &mut Context<'_>) -> Draw {
-            Draw::default()
-        }
     }
+
+    impl<V: View> WidgetInput for MeasureDriverWidget<V> {}
+
+    impl<V: View> WidgetRender for MeasureDriverWidget<V> {}
 
     fn measure_text(view: Text, constraints: Constraints) -> Measured {
         let recorded = Arc::new(Mutex::new(Vec::new()));
@@ -1126,7 +1126,7 @@ mod tests {
                 visual: base.visual.clone(),
                 cache: Mutex::new(TextLayoutCache::default()),
             };
-            assert_eq!(widget.hit_policy(), HitPolicy::PASSTHROUGH);
+            assert_eq!(widget.input_policy().hit, HitPolicy::PASSTHROUGH);
             assert_eq!(widget.update(&base, ctx), Dirty::empty());
 
             let opacity_only = base.clone().opacity(0.5);

@@ -6,7 +6,7 @@
 //! type replaces the widget; its children can still match the new declarations.
 //!
 //! [Polling](StandaloneUi::poll) visits parents before their updated children and drives entry, exit, and the
-//! next wake time. Pending children can wake the host before they participate in layout.
+//! next wake time. Inactive subtrees still poll and can wake the host.
 //! Exiting children still participate in layout and drawing and are excluded from hit testing.
 //!
 //! Parents [measure and place](StandaloneUi::layout) their children in logical pixels.
@@ -21,12 +21,16 @@
 //!
 //! [Pointer hit testing](StandaloneUi::input) maps a [mouse ray](widget::MouseRay) into each
 //! widget's local coordinates and visits siblings in reverse paint order. The default
-//! [hit test](widget::Widget::hit_test) uses the intersection with the local XY plane.
+//! [hit test](widget::WidgetInput::hit_test) uses the intersection with the local XY plane.
 //! Parents can query an individual child's shape through [`Child::hit_test`](widget::Child::hit_test)
 //! with a ray in the parent's coordinates.
-//! Events travel down the target path for preview and back up for ordinary input
-//! until propagation stops. When a widget receives both callbacks, its ordinary
-//! input response determines its capture request.
+//! [Device events](widget::DeviceEvent) normally travel down the target path for
+//! preview and back up for ordinary input until propagation stops. When a widget
+//! receives both callbacks, its ordinary input response determines its capture request.
+//! [Widget notifications](widget::WidgetEvent) report changes to hover, press,
+//! focus and capture directly to the affected widgets. On a normal pointer press,
+//! hover and press notifications precede preview. The last button release clears
+//! the pressed path after input dispatch, even when released outside the target.
 //!
 //! [StandaloneUi] groups a tree with its resources and input state for a caller-driven host.
 //! [`App`](app::App) drives a root view and its declared windows. Windows share

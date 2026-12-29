@@ -4,9 +4,7 @@ use std::any::TypeId;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use matcha_window::event::device_event::{
-    ElementState, mouse_input::PhysicalMouseButton,
-};
+use matcha_window::event::device_event::{ElementState, mouse_input::PhysicalMouseButton};
 use matcha_window::headless_interface::HeadlessEventLoop;
 use matcha_window::window::CursorIcon;
 use web_time::Instant;
@@ -155,6 +153,44 @@ impl View for FullProbeView {
 impl Widget for FullProbeWidget {
     type V = FullProbeView;
 
+    fn poll(&mut self, state: WidgetState, mut pass: TreeContext<'_>) -> PollEffect {
+        let ctx = &mut pass.context();
+        let val = read_token(ctx);
+        self.log.lock().unwrap().stages.push(("poll", val));
+        state.default_effect()
+    }
+
+    fn measure(&self, _: Constraints, _: MeasureChildren<'_>, ctx: &mut Context) -> Measured {
+        let val = if self.read_in_measure {
+            read_token(ctx)
+        } else {
+            None
+        };
+        let mut log = self.log.lock().unwrap();
+        log.measure_calls += 1;
+        log.stages.push(("measure", val));
+        let width = if self.size_from_token {
+            val.unwrap_or(10) as f32
+        } else {
+            50.0
+        };
+        Measured::exact(Bounds::xy(width, 20.0))
+    }
+
+    fn layout(&mut self, _: Bounds, _: Children<'_>, ctx: &mut Context) -> LayoutEffect {
+        let val = if self.read_in_layout {
+            read_token(ctx)
+        } else {
+            None
+        };
+        let mut log = self.log.lock().unwrap();
+        log.layout_calls += 1;
+        log.stages.push(("layout", val));
+        LayoutEffect::Unchanged
+    }
+}
+
+impl WidgetInput for FullProbeWidget {
     fn preview_input(&mut self, _: Bounds, _: &DeviceEvent, ctx: &mut Context) -> InputEffect {
         let val = read_token(ctx);
         self.log.lock().unwrap().stages.push(("preview_input", val));
@@ -175,15 +211,15 @@ impl Widget for FullProbeWidget {
         Dirty::empty()
     }
 
-    fn hit_policy(&self) -> HitPolicy {
-        HitPolicy::OPAQUE
-    }
-
-    fn focus_policy(&self) -> FocusPolicy {
-        if self.focusable {
-            FocusPolicy::TabStop
-        } else {
-            FocusPolicy::None
+    fn input_policy(&self) -> InputPolicy {
+        InputPolicy {
+            hit: HitPolicy::OPAQUE,
+            focus: if self.focusable {
+                FocusPolicy::TabStop
+            } else {
+                FocusPolicy::None
+            },
+            ..Default::default()
         }
     }
 
@@ -222,47 +258,12 @@ impl Widget for FullProbeWidget {
         let mut log = self.log.lock().unwrap();
         log.hit_test_calls += 1;
         log.stages.push(("hit_test", val));
-        ray.intersect_xy().is_some_and(|[x, y]| {
-            (0.0..=bounds.x).contains(&x) && (0.0..=bounds.y).contains(&y)
-        })
+        ray.intersect_xy()
+            .is_some_and(|[x, y]| (0.0..=bounds.x).contains(&x) && (0.0..=bounds.y).contains(&y))
     }
+}
 
-    fn poll(&mut self, phase: WidgetPhase, mut pass: TreeContext<'_>) -> PollEffect {
-        let ctx = &mut pass.context();
-        let val = read_token(ctx);
-        self.log.lock().unwrap().stages.push(("poll", val));
-        phase.default_effect()
-    }
-
-    fn measure(&self, _: Constraints, _: MeasureChildren<'_>, ctx: &mut Context) -> Measured {
-        let val = if self.read_in_measure {
-            read_token(ctx)
-        } else {
-            None
-        };
-        let mut log = self.log.lock().unwrap();
-        log.measure_calls += 1;
-        log.stages.push(("measure", val));
-        let width = if self.size_from_token {
-            val.unwrap_or(10) as f32
-        } else {
-            50.0
-        };
-        Measured::exact(Bounds::xy(width, 20.0))
-    }
-
-    fn layout(&mut self, _: Bounds, _: Children<'_>, ctx: &mut Context) -> LayoutEffect {
-        let val = if self.read_in_layout {
-            read_token(ctx)
-        } else {
-            None
-        };
-        let mut log = self.log.lock().unwrap();
-        log.layout_calls += 1;
-        log.stages.push(("layout", val));
-        LayoutEffect::Unchanged
-    }
-
+impl WidgetRender for FullProbeWidget {
     fn render(&self, _: Bounds, ctx: &mut Context) -> Draw {
         let val = if self.read_in_render {
             read_token(ctx)
@@ -406,7 +407,11 @@ impl<C: View> Widget for StackWidget<C> {
         *self.last_measured_widths.lock().unwrap() = widths;
         LayoutEffect::Unchanged
     }
+}
 
+impl<C: View> WidgetInput for StackWidget<C> {}
+
+impl<C: View> WidgetRender for StackWidget<C> {
     fn render(&self, _: Bounds, _: &mut Context) -> Draw {
         self.render_calls.fetch_add(1, Ordering::Relaxed);
         Draw::default()
@@ -486,7 +491,11 @@ impl<N: View, P: View> Widget for PortalWrapperWidget<N, P> {
         });
         LayoutEffect::Unchanged
     }
+}
 
+impl<N: View, P: View> WidgetInput for PortalWrapperWidget<N, P> {}
+
+impl<N: View, P: View> WidgetRender for PortalWrapperWidget<N, P> {
     fn render(&self, _: Bounds, _: &mut Context) -> Draw {
         self.render_calls.fetch_add(1, Ordering::Relaxed);
         Draw::default()
@@ -532,7 +541,7 @@ fn provide_propagates_non_clone_value_across_all_callbacks() {
     ui.render(env).unwrap();
 
     // Pointer press hits probe (via Provide HitPolicy::PASSTHROUGH), focuses it, triggers
-    // hit_test, notify (HoverChanged, ActiveChanged, FocusChanged), preview_input, input, cursor, ime.
+    // hit_test, notify (hover, press, focus), preview_input, input, cursor, ime.
     let press = mouse_click_event(
         10.0,
         10.0,
@@ -653,6 +662,7 @@ fn selective_invalidation_isolates_measure_layout_render_and_non_readers() {
     let env = FrameEnv::default().with_viewport_size([300.0, 100.0]);
 
     ui.update(&make_view(1, 100, false), env);
+    let _ = ui.poll(env);
     let root = ui.tree.root().unwrap();
     measure_test(&mut ui, root, Constraints::default(), env);
     ui.layout(Bounds::xy(300.0, 100.0), env);
@@ -748,6 +758,7 @@ fn equal_value_and_shared_arc_trigger_zero_invalidation() {
         FullProbeView::new(Arc::clone(&log)).with_key(10),
     );
     ui.update(&view_shared, env);
+    let _ = ui.poll(env);
     let root = ui.tree.root().unwrap();
     measure_test(&mut ui, root, Constraints::default(), env);
     ui.layout(Bounds::xy(200.0, 100.0), env);
@@ -809,6 +820,7 @@ fn shadowing_isolates_outer_updates_and_inner_change_remeasures_parent() {
     let env = FrameEnv::default().with_viewport_size([300.0, 100.0]);
 
     ui.update(&make_view(100, 25), env);
+    let _ = ui.poll(env);
     let root = ui.tree.root().unwrap();
     assert_eq!(
         measure_test(&mut ui, root, Constraints::default(), env).x,
@@ -886,6 +898,7 @@ fn replacing_or_removing_shadowing_provide_restores_outer_and_inserting_provide_
     ])
     .with_key(2);
     ui.update(&without_provide, env);
+    let _ = ui.poll(env);
     ui.layout(Bounds::xy(200.0, 100.0), env);
     ui.render(env).unwrap();
     assert_eq!(log.lock().unwrap().render_calls, 1);
@@ -909,6 +922,7 @@ fn replacing_or_removing_shadowing_provide_restores_outer_and_inserting_provide_
     )
     .with_key(2);
     ui.update(&with_provide, env);
+    let _ = ui.poll(env);
     assert_eq!(find_by_key(&ui.tree, 10), leaf_id);
     assert!(!ui.tree.node_ref(leaf_id).unwrap().caches().has_render());
     ui.layout(Bounds::xy(200.0, 100.0), env);
@@ -935,6 +949,7 @@ fn replacing_or_removing_shadowing_provide_restores_outer_and_inserting_provide_
         .with_key(2),
     );
     ui.update(&nested_shadow, env);
+    let _ = ui.poll(env);
     ui.layout(Bounds::xy(200.0, 100.0), env);
     ui.render(env).unwrap();
     let leaf_id = find_by_key(&ui.tree, 10);
@@ -950,6 +965,7 @@ fn replacing_or_removing_shadowing_provide_restores_outer_and_inserting_provide_
         .with_key(2),
     );
     ui.update(&shadow_removed, env);
+    let _ = ui.poll(env);
     assert_eq!(find_by_key(&ui.tree, 10), leaf_id);
     assert!(!ui.tree.node_ref(leaf_id).unwrap().caches().has_render());
     ui.layout(Bounds::xy(200.0, 100.0), env);
@@ -972,6 +988,7 @@ fn replacing_or_removing_shadowing_provide_restores_outer_and_inserting_provide_
     };
     let typed_a = Provide::new(NonCloneToken(55), probe()).with_key(2);
     ui.update(&typed_a, env);
+    let _ = ui.poll(env);
     ui.layout(Bounds::xy(200.0, 100.0), env);
     ui.render(env).unwrap();
     let leaf_id = find_by_key(&ui.tree, 10);
@@ -981,6 +998,7 @@ fn replacing_or_removing_shadowing_provide_restores_outer_and_inserting_provide_
 
     let typed_b = Provide::new(OtherToken(9), probe()).with_key(2);
     ui.update(&typed_b, env);
+    let _ = ui.poll(env);
     assert_eq!(find_by_key(&ui.tree, 10), leaf_id);
     let cached = ui.tree.node_ref(leaf_id).unwrap().caches();
     assert!(!cached.has_layout());
@@ -1182,6 +1200,7 @@ fn nested_overlays_inherit_outer_and_shadowing_inner_provide() {
     let env = FrameEnv::default().with_viewport_size([200.0, 100.0]);
 
     ui.update(&make_view(1, 2), env);
+    let _ = ui.poll(env);
     ui.layout(Bounds::xy(200.0, 100.0), env);
     ui.render(env).unwrap();
 
@@ -1263,11 +1282,11 @@ impl<A: View, B: View, C: View> Widget for ThreeWindowsWidget<A, B, C> {
     fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutEffect {
         LayoutEffect::Unchanged
     }
-
-    fn render(&self, _: Bounds, _: &mut Context) -> Draw {
-        Draw::default()
-    }
 }
+
+impl<A: View, B: View, C: View> WidgetInput for ThreeWindowsWidget<A, B, C> {}
+
+impl<A: View, B: View, C: View> WidgetRender for ThreeWindowsWidget<A, B, C> {}
 
 #[test]
 fn provide_selectively_invalidates_across_window_boundaries_and_respects_shadowing() {
@@ -1476,6 +1495,7 @@ fn provide_inside_overlay_invalidates_overlay_without_reopening_outer_layout() {
     let env = FrameEnv::default().with_viewport_size([200.0, 100.0]);
 
     ui.update(&make_view(1), env);
+    let _ = ui.poll(env);
     ui.layout(Bounds::xy(200.0, 100.0), env);
     ui.render(env).unwrap();
     assert_eq!(wrapper_layouts.load(Ordering::Relaxed), 1);

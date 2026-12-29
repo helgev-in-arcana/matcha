@@ -9,8 +9,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::Bounds;
 use matcha_better_tree::widget::{
-    CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, InputEffect, MouseRay, NextPoll,
-    Paint, PointerCapture, PollEffect, Presence, Propagation, WidgetEvent, WidgetPhase,
+    CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, InputEffect, MouseRay,
+    NextPoll, Paint, PointerCapture, PollEffect, Presence, Propagation, WidgetEvent, WidgetState,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -50,11 +50,11 @@ impl LabelFontVersion {
         version.replace(current).is_some_and(|old| old != current)
     }
 
-    pub fn poll(&mut self, phase: WidgetPhase, ctx: &Context<'_>) -> PollEffect {
+    pub fn poll(&mut self, state: WidgetState, ctx: &Context<'_>) -> PollEffect {
         if self.changed(ctx) {
-            phase.effect(Dirty::LAYOUT | Dirty::RENDER, NextPoll::Wait)
+            state.effect(Dirty::LAYOUT | Dirty::RENDER, NextPoll::Wait)
         } else {
-            phase.default_effect()
+            state.default_effect()
         }
     }
 }
@@ -401,10 +401,11 @@ impl PressableState {
     pub(crate) fn handle_notify(&mut self, event: WidgetEvent) -> Dirty {
         let prev = self.click_state();
         match event {
+            WidgetEvent::AppLifecycle(_) => return Dirty::empty(),
             WidgetEvent::HoverChanged(presence) => {
                 self.hover_presence = presence;
             }
-            WidgetEvent::ActiveChanged(_) => {}
+            WidgetEvent::PressedChanged(_) => {}
             WidgetEvent::FocusChanged { presence, reason } => {
                 self.focus_presence = presence;
                 self.focus_reason = if presence.is_within() {

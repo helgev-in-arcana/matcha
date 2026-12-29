@@ -15,6 +15,16 @@ impl Bounds {
     pub const fn xy(x: f32, y: f32) -> Self {
         Self { x, y, z: 0.0 }
     }
+
+    /// Take the larger extent on each axis independently.
+    #[must_use]
+    pub fn max(self, other: Self) -> Self {
+        Self::new(
+            self.x.max(other.x),
+            self.y.max(other.y),
+            self.z.max(other.z),
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -135,6 +145,17 @@ pub struct Measured {
 }
 
 impl Measured {
+    /// Combine children sharing an origin. Each extent is the largest reported
+    /// on that axis, including the largest size any child can use.
+    #[must_use]
+    pub fn overlay(self, other: Self) -> Self {
+        Self {
+            min: self.min.max(other.min),
+            preferred: self.preferred.max(other.preferred),
+            max: self.max.max(other.max),
+        }
+    }
+
     /// Fixed/exact measurement where `min == preferred == max`.
     pub const fn exact(bounds: Bounds) -> Self {
         Self {

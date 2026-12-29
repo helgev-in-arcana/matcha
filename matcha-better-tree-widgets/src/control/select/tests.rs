@@ -8,8 +8,9 @@ use matcha_better_tree::env::FrameEnv;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::pass::poll::PollSummary;
 use matcha_better_tree::widget::{
-    Children, DeviceEvent, Dirty, Draw, HitPolicy, InputEffect, LayoutEffect, MeasureChildren,
-    NextPoll, PointerCapture, Propagation, TreeContext, View, Widget,
+    Children, DeviceEvent, Dirty, HitPolicy, InputEffect, InputPolicy, LayoutEffect,
+    MeasureChildren, NextPoll, PointerCapture, Propagation, TreeContext, View, Widget, WidgetInput,
+    WidgetRender,
 };
 use matcha_window::event::device_event::mouse_input::{PhysicalMouseButton, ScrollDelta};
 use matcha_window::event::device_event::{
@@ -95,42 +96,6 @@ struct SelectTestSceneWidget<V: View> {
 impl<V: View> Widget for SelectTestSceneWidget<V> {
     type V = SelectTestScene<V>;
 
-    fn hit_policy(&self) -> HitPolicy {
-        if self.bg_clicks.is_some() {
-            HitPolicy::OPAQUE
-        } else {
-            HitPolicy::PASSTHROUGH
-        }
-    }
-
-    fn input(
-        &mut self,
-        _bounds: Bounds,
-        event: &DeviceEvent,
-        _ctx: &mut Context<'_>,
-    ) -> InputEffect {
-        if let Some(counter) = &self.bg_clicks
-            && matches!(
-                event.event(),
-                DeviceEventData::MouseInput {
-                    event: Some(MouseInput::Click {
-                        click_state: ElementState::Pressed(_),
-                        button: MouseLogicalButton::Primary,
-                    }),
-                    ..
-                }
-            )
-        {
-            counter.fetch_add(1, Ordering::Relaxed);
-            return InputEffect {
-                dirty: Dirty::empty(),
-                propagation: Propagation::Stop,
-                capture: PointerCapture::None,
-            };
-        }
-        InputEffect::default()
-    }
-
     fn measure(
         &self,
         constraints: Constraints,
@@ -169,11 +134,50 @@ impl<V: View> Widget for SelectTestSceneWidget<V> {
         });
         LayoutEffect::Unchanged
     }
+}
 
-    fn render(&self, _bounds: Bounds, _ctx: &mut Context<'_>) -> Draw {
-        Draw::default()
+impl<V: View> WidgetInput for SelectTestSceneWidget<V> {
+    fn input_policy(&self) -> InputPolicy {
+        InputPolicy {
+            hit: if self.bg_clicks.is_some() {
+                HitPolicy::OPAQUE
+            } else {
+                HitPolicy::PASSTHROUGH
+            },
+            ..Default::default()
+        }
+    }
+
+    fn input(
+        &mut self,
+        _bounds: Bounds,
+        event: &DeviceEvent,
+        _ctx: &mut Context<'_>,
+    ) -> InputEffect {
+        if let Some(counter) = &self.bg_clicks
+            && matches!(
+                event.event(),
+                DeviceEventData::MouseInput {
+                    event: Some(MouseInput::Click {
+                        click_state: ElementState::Pressed(_),
+                        button: MouseLogicalButton::Primary,
+                    }),
+                    ..
+                }
+            )
+        {
+            counter.fetch_add(1, Ordering::Relaxed);
+            return InputEffect {
+                dirty: Dirty::empty(),
+                propagation: Propagation::Stop,
+                capture: PointerCapture::None,
+            };
+        }
+        InputEffect::default()
     }
 }
+
+impl<V: View> WidgetRender for SelectTestSceneWidget<V> {}
 
 fn setup_ui<V: View>(view: &V, viewport: Bounds) -> (StandaloneUi, FrameEnv) {
     let env = FrameEnv::default().with_viewport_size([viewport.x, viewport.y]);

@@ -14,8 +14,9 @@ use matcha_better_tree::layer::Overlay;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusScope, HitPolicy,
-    InputEffect, LayoutEffect, MeasureChildren, MouseRay, NextPoll, Paint, PointerCapture,
-    PollEffect, Propagation, TreeContext, View, Widget, WidgetEvent, WidgetPhase,
+    InputEffect, InputPolicy, LayoutEffect, MeasureChildren, MouseRay, NextPoll, Paint,
+    PointerCapture, PollEffect, Propagation, TreeContext, View, Widget, WidgetEvent, WidgetInput,
+    WidgetRender, WidgetState,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -305,14 +306,6 @@ pub struct DialogHostWidget<C: View>(PhantomData<fn() -> C>);
 impl<C: View> Widget for DialogHostWidget<C> {
     type V = Dialog<C>;
 
-    fn hit_policy(&self) -> HitPolicy {
-        HitPolicy::PASSTHROUGH
-    }
-
-    fn hit_test(&self, _bounds: Bounds, _ray: MouseRay, _ctx: &mut Context<'_>) -> bool {
-        false
-    }
-
     fn measure(
         &self,
         _constraints: Constraints,
@@ -331,6 +324,14 @@ impl<C: View> Widget for DialogHostWidget<C> {
         LayoutEffect::Unchanged
     }
 }
+
+impl<C: View> WidgetInput for DialogHostWidget<C> {
+    fn hit_test(&self, _bounds: Bounds, _ray: MouseRay, _ctx: &mut Context<'_>) -> bool {
+        false
+    }
+}
+
+impl<C: View> WidgetRender for DialogHostWidget<C> {}
 
 struct DialogSurface<C: View> {
     props: DialogProps,
@@ -682,68 +683,17 @@ impl<C: View> DialogSurfaceWidget<C> {
 impl<C: View> Widget for DialogSurfaceWidget<C> {
     type V = DialogSurface<C>;
 
-    fn poll(&mut self, phase: WidgetPhase, mut pass: TreeContext<'_>) -> PollEffect {
+    fn poll(&mut self, state: WidgetState, mut pass: TreeContext<'_>) -> PollEffect {
         if self.has_header_text()
             && let Some(engine) = pass.context().resource::<TextEngine>()
         {
             let version = engine.version();
             if self.font_version.is_some() && self.font_version != Some(version) {
                 self.font_version = Some(version);
-                return phase.effect(Dirty::LAYOUT | Dirty::RENDER, NextPoll::Wait);
+                return state.effect(Dirty::LAYOUT | Dirty::RENDER, NextPoll::Wait);
             }
         }
-        phase.default_effect()
-    }
-
-    fn input(
-        &mut self,
-        _bounds: Bounds,
-        event: &DeviceEvent,
-        _ctx: &mut Context<'_>,
-    ) -> InputEffect {
-        match event.event() {
-            DeviceEventData::MouseInput {
-                event: mouse_event, ..
-            } => self.handle_mouse(event, *mouse_event),
-            DeviceEventData::Keyboard(key) => self.handle_keyboard(key),
-            _ => InputEffect::default(),
-        }
-    }
-
-    fn notify(&mut self, event: WidgetEvent, _ctx: &mut Context<'_>) -> Dirty {
-        let prev_highlight = self.is_close_highlighted();
-        match event {
-            WidgetEvent::HoverChanged(presence) => {
-                if !presence.is_direct() {
-                    self.close_hovered = false;
-                }
-            }
-            WidgetEvent::CaptureLost => {
-                self.press = DialogPress::None;
-            }
-            WidgetEvent::ActiveChanged(_) | WidgetEvent::FocusChanged { .. } => {}
-        }
-        self.dirty_close(prev_highlight)
-    }
-
-    fn hit_policy(&self) -> HitPolicy {
-        HitPolicy::OPAQUE
-    }
-
-    fn focus_policy(&self) -> FocusPolicy {
-        FocusPolicy::Focusable
-    }
-
-    fn focus_scope(&self) -> FocusScope {
-        FocusScope::MODAL
-    }
-
-    fn cursor(&self, _bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> Option<CursorIcon> {
-        if self.hit_close_button(ray) {
-            Some(CursorIcon::Pointer)
-        } else {
-            None
-        }
+        state.default_effect()
     }
 
     fn measure(
@@ -942,7 +892,60 @@ impl<C: View> Widget for DialogSurfaceWidget<C> {
             LayoutEffect::Unchanged
         }
     }
+}
 
+impl<C: View> WidgetInput for DialogSurfaceWidget<C> {
+    fn input(
+        &mut self,
+        _bounds: Bounds,
+        event: &DeviceEvent,
+        _ctx: &mut Context<'_>,
+    ) -> InputEffect {
+        match event.event() {
+            DeviceEventData::MouseInput {
+                event: mouse_event, ..
+            } => self.handle_mouse(event, *mouse_event),
+            DeviceEventData::Keyboard(key) => self.handle_keyboard(key),
+            _ => InputEffect::default(),
+        }
+    }
+
+    fn notify(&mut self, event: WidgetEvent, _ctx: &mut Context<'_>) -> Dirty {
+        let prev_highlight = self.is_close_highlighted();
+        match event {
+            WidgetEvent::AppLifecycle(_) => return Dirty::empty(),
+            WidgetEvent::HoverChanged(presence) => {
+                if !presence.is_direct() {
+                    self.close_hovered = false;
+                }
+            }
+            WidgetEvent::CaptureLost => {
+                self.press = DialogPress::None;
+            }
+            WidgetEvent::PressedChanged(_) | WidgetEvent::FocusChanged { .. } => {}
+        }
+        self.dirty_close(prev_highlight)
+    }
+
+    fn input_policy(&self) -> InputPolicy {
+        InputPolicy {
+            hit: HitPolicy::OPAQUE,
+            focus: FocusPolicy::Focusable,
+            scope: FocusScope::MODAL,
+            ..Default::default()
+        }
+    }
+
+    fn cursor(&self, _bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> Option<CursorIcon> {
+        if self.hit_close_button(ray) {
+            Some(CursorIcon::Pointer)
+        } else {
+            None
+        }
+    }
+}
+
+impl<C: View> WidgetRender for DialogSurfaceWidget<C> {
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         let mut draw = Draw::default();
         if !has_positive_xy(bounds) {
@@ -1231,11 +1234,11 @@ mod tests {
             self.placements.lock().expect("lock").push(bounds);
             LayoutEffect::Unchanged
         }
-
-        fn render(&self, _bounds: Bounds, _ctx: &mut Context<'_>) -> Draw {
-            Draw::default()
-        }
     }
+
+    impl WidgetInput for LayoutProbe {}
+
+    impl WidgetRender for LayoutProbe {}
 
     struct OverlayHost<V: View> {
         inner: Overlay<V>,
@@ -1278,11 +1281,11 @@ mod tests {
         ) -> LayoutEffect {
             LayoutEffect::Unchanged
         }
-
-        fn render(&self, _bounds: Bounds, _ctx: &mut Context<'_>) -> Draw {
-            Draw::default()
-        }
     }
+
+    impl<V: View> WidgetInput for OverlayHostWidget<V> {}
+
+    impl<V: View> WidgetRender for OverlayHostWidget<V> {}
 
     /// Places a single child at an explicit top-left window coordinate inside a full-viewport overlay.
     struct FixedOverlayBox<V: View> {
@@ -1328,10 +1331,6 @@ mod tests {
     impl<V: View> Widget for FixedOverlayBoxWidget<V> {
         type V = FixedOverlayBox<V>;
 
-        fn hit_policy(&self) -> HitPolicy {
-            HitPolicy::PASSTHROUGH
-        }
-
         fn measure(
             &self,
             _constraints: Constraints,
@@ -1359,11 +1358,11 @@ mod tests {
             });
             LayoutEffect::Unchanged
         }
-
-        fn render(&self, _bounds: Bounds, _ctx: &mut Context<'_>) -> Draw {
-            Draw::default()
-        }
     }
+
+    impl<V: View> WidgetInput for FixedOverlayBoxWidget<V> {}
+
+    impl<V: View> WidgetRender for FixedOverlayBoxWidget<V> {}
 
     fn setup_ui<V: View>(view: &V, bounds: Bounds) -> (StandaloneUi, FrameEnv) {
         let env = FrameEnv::default().with_viewport_size([bounds.x, bounds.y]);

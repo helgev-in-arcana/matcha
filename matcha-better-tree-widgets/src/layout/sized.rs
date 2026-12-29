@@ -8,13 +8,13 @@
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
-    Children, Dirty, LayoutEffect, MeasureChildren, TreeContext, View, Widget,
+    Children, Dirty, LayoutEffect, MeasureChildren, TreeContext, View, Widget, WidgetInput,
+    WidgetRender,
 };
 
 use super::empty::Empty;
 use crate::metrics::{
-    AxisMeasured, Length, sanitize_bounds, sanitize_limit, sanitize_measured,
-    sanitize_non_negative,
+    AxisMeasured, Length, sanitize_bounds, sanitize_limit, sanitize_measured, sanitize_non_negative,
 };
 
 fn sanitize_length(length: Length) -> Length {
@@ -255,7 +255,7 @@ impl<V: View> Widget for SizedBoxWidget<V> {
     fn measure(
         &self,
         constraints: Constraints,
-        mut children: MeasureChildren<'_, ()>,
+        children: MeasureChildren<'_, ()>,
         ctx: &mut Context<'_>,
     ) -> Measured {
         let child_constraints = Constraints::new(
@@ -263,14 +263,7 @@ impl<V: View> Widget for SizedBoxWidget<V> {
             self.y_spec.child_constraint(constraints.y),
             constraints.z,
         );
-        let mut active_m = None;
-        children.for_each(|_, mut child| {
-            let m = child.measure(child_constraints, ctx);
-            if active_m.is_none() {
-                active_m = Some(m);
-            }
-        });
-        let child_m = active_m.unwrap_or_default();
+        let child_m = children.measure_passthrough(child_constraints, ctx);
 
         let x = self.x_spec.resolve(
             constraints.x,
@@ -297,6 +290,10 @@ impl<V: View> Widget for SizedBoxWidget<V> {
         children.layout_passthrough(sanitize_bounds(bounds), ctx)
     }
 }
+
+impl<V: View> WidgetInput for SizedBoxWidget<V> {}
+
+impl<V: View> WidgetRender for SizedBoxWidget<V> {}
 
 #[cfg(test)]
 mod tests {
@@ -373,7 +370,11 @@ mod tests {
                 .push(bounds);
             LayoutEffect::Unchanged
         }
+    }
 
+    impl WidgetInput for ProbeLeaf {}
+
+    impl WidgetRender for ProbeLeaf {
         fn render(&self, _: Bounds, _: &mut Context<'_>) -> Draw {
             let mut draw = Draw::default();
             draw.color.push(Paint {
@@ -469,16 +470,21 @@ mod tests {
             });
             LayoutEffect::Unchanged
         }
-
-        fn render(&self, _: Bounds, _: &mut Context<'_>) -> Draw {
-            Draw::default()
-        }
     }
+
+    impl<V: View> WidgetInput for MeasureDriverWidget<V> {}
+
+    impl<V: View> WidgetRender for MeasureDriverWidget<V> {}
 
     fn run_driver<V: View>(
         view: &MeasureDriver<V>,
         root_bounds: Bounds,
-    ) -> (Measured, Vec<Constraints>, Vec<Bounds>, render_interface::Scene) {
+    ) -> (
+        Measured,
+        Vec<Constraints>,
+        Vec<Bounds>,
+        render_interface::Scene,
+    ) {
         let env = FrameEnv::default();
         let mut ui = StandaloneUi::new();
         ui.update(view, env);

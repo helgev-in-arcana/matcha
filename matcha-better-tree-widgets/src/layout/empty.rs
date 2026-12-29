@@ -3,7 +3,7 @@
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
-    Children, Dirty, LayoutEffect, MeasureChildren, TreeContext, View, Widget,
+    Dirty, MeasureChildren, TreeContext, View, Widget, WidgetInput, WidgetRender,
 };
 
 /// A zero-size leaf view with no children and no visual output.
@@ -69,23 +69,19 @@ impl Widget for EmptyWidget {
     ) -> Measured {
         Measured::exact(Bounds::default())
     }
-
-    fn layout(
-        &mut self,
-        _bounds: Bounds,
-        _children: Children<'_, ()>,
-        _ctx: &mut Context<'_>,
-    ) -> LayoutEffect {
-        LayoutEffect::Unchanged
-    }
 }
+
+impl WidgetInput for EmptyWidget {}
+
+impl WidgetRender for EmptyWidget {}
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
-    use matcha_better_tree::widget::Draw;
+    use matcha_better_tree::widget::{Children, LayoutEffect};
+
     use matcha_better_tree::widget::{FocusPolicy, HitPolicy};
     use nalgebra::Matrix4;
 
@@ -141,11 +137,11 @@ mod tests {
             });
             LayoutEffect::Unchanged
         }
-
-        fn render(&self, _bounds: Bounds, _ctx: &mut Context<'_>) -> Draw {
-            Draw::default()
-        }
     }
+
+    impl WidgetInput for MeasureHarnessWidget {}
+
+    impl WidgetRender for MeasureHarnessWidget {}
 
     #[test]
     fn empty_measures_zero_and_renders_nothing() {
@@ -179,7 +175,7 @@ mod tests {
         let scene = ui.render(env).expect("render succeeds");
         assert!(scene.phases[0].objects.is_empty());
 
-        assert_eq!(EmptyWidget.hit_policy(), HitPolicy::PASSTHROUGH);
-        assert_eq!(EmptyWidget.focus_policy(), FocusPolicy::None);
+        assert_eq!(EmptyWidget.input_policy().hit, HitPolicy::PASSTHROUGH);
+        assert_eq!(EmptyWidget.input_policy().focus, FocusPolicy::None);
     }
 }

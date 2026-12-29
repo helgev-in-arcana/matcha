@@ -7,10 +7,9 @@ use async_channel::{Receiver, Sender};
 
 use crate::app::RedrawHandle;
 use crate::context::Context;
-use crate::metrics::{Bounds, Constraints, Measured};
 use crate::widget::{
-    AppLifecycle, Children, Dirty, LayoutEffect, MeasureChildren, PollEffect, TreeContext,
-    View, Widget, WidgetPhase,
+    AppLifecycle, Dirty, PollEffect, TreeContext, View, Widget, WidgetEvent, WidgetInput,
+    WidgetRender, WidgetState,
 };
 
 pub use async_channel::TrySendError as TryEmitError;
@@ -222,13 +221,9 @@ impl<C: Component> View for ComponentView<C> {
 impl<C: Component> Widget for ComponentWidget<C> {
     type V = ComponentView<C>;
 
-    fn lifecycle(&mut self, event: AppLifecycle, ctx: &mut Context) {
-        self.component.lifecycle(event, ctx, &self.events);
-    }
-
-    fn poll(&mut self, phase: WidgetPhase, mut pass: TreeContext<'_>) -> PollEffect {
-        let effect = phase.default_effect();
-        if effect == PollEffect::FinishExit {
+    fn poll(&mut self, state: WidgetState, mut pass: TreeContext<'_>) -> PollEffect {
+        let effect = state.default_effect();
+        if !state.declared {
             return effect;
         }
         let requested = std::mem::take(&mut self.needs_view);
@@ -250,25 +245,18 @@ impl<C: Component> Widget for ComponentWidget<C> {
         pass.children(|children| children.child(&view));
         effect
     }
+}
 
-    fn measure(
-        &self,
-        constraints: Constraints,
-        children: MeasureChildren<'_>,
-        ctx: &mut Context,
-    ) -> Measured {
-        children.measure_passthrough(constraints, ctx)
-    }
-
-    fn layout(
-        &mut self,
-        bounds: Bounds,
-        children: Children<'_>,
-        ctx: &mut Context,
-    ) -> LayoutEffect {
-        children.layout_passthrough(bounds, ctx)
+impl<C: Component> WidgetInput for ComponentWidget<C> {
+    fn notify(&mut self, event: WidgetEvent, ctx: &mut Context) -> Dirty {
+        if let WidgetEvent::AppLifecycle(event) = event {
+            self.component.lifecycle(event, ctx, &self.events);
+        }
+        Dirty::empty()
     }
 }
+
+impl<C: Component> WidgetRender for ComponentWidget<C> {}
 
 impl<C: Component> Drop for ComponentWidget<C> {
     fn drop(&mut self) {

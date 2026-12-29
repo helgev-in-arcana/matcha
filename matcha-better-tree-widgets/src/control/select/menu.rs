@@ -6,8 +6,9 @@ use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, HitPolicy, InputEffect,
-    LayoutEffect, Mask, MeasureChildren, MouseRay, NextPoll, PointerCapture, PollEffect,
-    Propagation, TreeContext, View, Widget, WidgetEvent, WidgetPhase,
+    InputPolicy, LayoutEffect, Mask, MeasureChildren, MouseRay, NextPoll, PointerCapture,
+    PollEffect, Propagation, TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender,
+    WidgetState,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -553,7 +554,7 @@ impl SelectMenuWidget {
 impl Widget for SelectMenuWidget {
     type V = SelectMenu;
 
-    fn poll(&mut self, phase: WidgetPhase, mut pass: TreeContext<'_>) -> PollEffect {
+    fn poll(&mut self, state: WidgetState, mut pass: TreeContext<'_>) -> PollEffect {
         let ctx = &mut pass.context();
         let (open, shared_active, take_focus) = self.popup.poll_menu();
 
@@ -589,70 +590,7 @@ impl Widget for SelectMenuWidget {
             }
         }
 
-        phase.effect(extra_dirty, NextPoll::Wait)
-    }
-
-    fn input(
-        &mut self,
-        _bounds: Bounds,
-        event: &DeviceEvent,
-        ctx: &mut Context<'_>,
-    ) -> InputEffect {
-        match event.event() {
-            DeviceEventData::MouseInput {
-                event: mouse_event, ..
-            } => self.handle_mouse(event, *mouse_event, ctx),
-            DeviceEventData::Keyboard(key) => self.handle_keyboard(key, ctx),
-            _ => InputEffect::default(),
-        }
-    }
-
-    fn notify(&mut self, event: WidgetEvent, _ctx: &mut Context<'_>) -> Dirty {
-        match event {
-            WidgetEvent::HoverChanged(presence) => {
-                if !presence.is_within() && self.hovered_index.take().is_some() {
-                    return Dirty::RENDER;
-                }
-                Dirty::empty()
-            }
-            WidgetEvent::CaptureLost => {
-                if self.pressed_index.take().is_some() {
-                    Dirty::RENDER
-                } else {
-                    Dirty::empty()
-                }
-            }
-            WidgetEvent::ActiveChanged(_) | WidgetEvent::FocusChanged { .. } => Dirty::empty(),
-        }
-    }
-
-    fn hit_policy(&self) -> HitPolicy {
-        if self.last_open {
-            HitPolicy::OPAQUE
-        } else {
-            HitPolicy::PASSTHROUGH
-        }
-    }
-
-    fn focus_policy(&self) -> FocusPolicy {
-        if self.last_open {
-            FocusPolicy::Focusable
-        } else {
-            FocusPolicy::None
-        }
-    }
-
-    fn cursor(&self, _bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> Option<CursorIcon> {
-        if !self.last_open {
-            return None;
-        }
-        let pos = ray.intersect_xy()?;
-        self.enabled_option_at_point(pos)
-            .map(|_| CursorIcon::Pointer)
-    }
-
-    fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> bool {
-        self.last_open && rect_hit_test(bounds, ray)
+        state.effect(extra_dirty, NextPoll::Wait)
     }
 
     fn measure(
@@ -752,7 +690,75 @@ impl Widget for SelectMenuWidget {
             LayoutEffect::Unchanged
         }
     }
+}
 
+impl WidgetInput for SelectMenuWidget {
+    fn input(
+        &mut self,
+        _bounds: Bounds,
+        event: &DeviceEvent,
+        ctx: &mut Context<'_>,
+    ) -> InputEffect {
+        match event.event() {
+            DeviceEventData::MouseInput {
+                event: mouse_event, ..
+            } => self.handle_mouse(event, *mouse_event, ctx),
+            DeviceEventData::Keyboard(key) => self.handle_keyboard(key, ctx),
+            _ => InputEffect::default(),
+        }
+    }
+
+    fn notify(&mut self, event: WidgetEvent, _ctx: &mut Context<'_>) -> Dirty {
+        match event {
+            WidgetEvent::AppLifecycle(_) => Dirty::empty(),
+            WidgetEvent::HoverChanged(presence) => {
+                if !presence.is_within() && self.hovered_index.take().is_some() {
+                    return Dirty::RENDER;
+                }
+                Dirty::empty()
+            }
+            WidgetEvent::CaptureLost => {
+                if self.pressed_index.take().is_some() {
+                    Dirty::RENDER
+                } else {
+                    Dirty::empty()
+                }
+            }
+            WidgetEvent::PressedChanged(_) | WidgetEvent::FocusChanged { .. } => Dirty::empty(),
+        }
+    }
+
+    fn input_policy(&self) -> InputPolicy {
+        InputPolicy {
+            hit: if self.last_open {
+                HitPolicy::OPAQUE
+            } else {
+                HitPolicy::PASSTHROUGH
+            },
+            focus: if self.last_open {
+                FocusPolicy::Focusable
+            } else {
+                FocusPolicy::None
+            },
+            ..Default::default()
+        }
+    }
+
+    fn cursor(&self, _bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> Option<CursorIcon> {
+        if !self.last_open {
+            return None;
+        }
+        let pos = ray.intersect_xy()?;
+        self.enabled_option_at_point(pos)
+            .map(|_| CursorIcon::Pointer)
+    }
+
+    fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> bool {
+        self.last_open && rect_hit_test(bounds, ray)
+    }
+}
+
+impl WidgetRender for SelectMenuWidget {
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         let mut draw = Draw::default();
         if !self.last_open || !has_positive_xy(bounds) {

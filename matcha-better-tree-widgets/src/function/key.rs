@@ -15,11 +15,11 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 
 use matcha_better_tree::context::Context;
-use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
+use matcha_better_tree::metrics::Bounds;
 use matcha_better_tree::widget::{
-    Children, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy, InputEffect,
-    LayoutEffect, MeasureChildren, MouseRay, PointerCapture, Presence, Propagation, TreeContext,
-    View, Widget, WidgetEvent,
+    DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy, InputEffect, InputPolicy,
+    MouseRay, PointerCapture, Presence, Propagation, TreeContext, View, Widget, WidgetEvent,
+    WidgetInput, WidgetRender,
 };
 use matcha_window::event::device_event::{DeviceEventData, ElementState, KeyInput, Modifiers};
 
@@ -351,26 +351,28 @@ impl<V: View, R: Visual> KeyAreaWidget<V, R> {
 
 impl<V: View, R: Visual> Widget for KeyAreaWidget<V, R> {
     type V = KeyArea<V, R>;
+}
 
-    fn hit_policy(&self) -> HitPolicy {
-        if self.clip {
-            HitPolicy::new(true, self.hit_policy.hits_self())
-        } else {
-            self.hit_policy
+impl<V: View, R: Visual> WidgetInput for KeyAreaWidget<V, R> {
+    fn input_policy(&self) -> InputPolicy {
+        InputPolicy {
+            hit: if self.clip {
+                HitPolicy::new(true, self.hit_policy.hits_self())
+            } else {
+                self.hit_policy
+            },
+            focus: if self.disabled {
+                FocusPolicy::None
+            } else {
+                self.focus_policy
+            },
+            ..Default::default()
         }
     }
 
     fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context<'_>) -> bool {
         self.visual
             .hit_test_with::<ShapeStyle>(None, bounds, ray, ctx)
-    }
-
-    fn focus_policy(&self) -> FocusPolicy {
-        if self.disabled {
-            FocusPolicy::None
-        } else {
-            self.focus_policy
-        }
     }
 
     fn preview_input(
@@ -447,32 +449,9 @@ impl<V: View, R: Visual> Widget for KeyAreaWidget<V, R> {
         }
         Dirty::empty()
     }
+}
 
-    fn measure(
-        &self,
-        constraints: Constraints,
-        mut children: MeasureChildren<'_, ()>,
-        ctx: &mut Context<'_>,
-    ) -> Measured {
-        let mut active_m = None;
-        children.for_each(|_, mut child| {
-            let m = child.measure(constraints, ctx);
-            if active_m.is_none() {
-                active_m = Some(m);
-            }
-        });
-        active_m.unwrap_or_default()
-    }
-
-    fn layout(
-        &mut self,
-        bounds: Bounds,
-        children: Children<'_, ()>,
-        ctx: &mut Context<'_>,
-    ) -> LayoutEffect {
-        children.layout_passthrough(bounds, ctx)
-    }
-
+impl<V: View, R: Visual> WidgetRender for KeyAreaWidget<V, R> {
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         self.visual
             .render_with::<ShapeStyle>(None, self.clip, bounds, ctx)
@@ -484,7 +463,8 @@ mod tests {
     use super::*;
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
-    use matcha_better_tree::metrics::Position;
+    use matcha_better_tree::metrics::{Constraints, Measured, Position};
+    use matcha_better_tree::widget::{Children, LayoutEffect, MeasureChildren};
     use matcha_better_tree::widget::{FocusReason, Presence};
     use matcha_window::event::device_event::{
         Code, DeviceEventState, Key, KeyboardState, Location, NamedKey,
@@ -547,11 +527,11 @@ mod tests {
             self.layout_bounds.lock().expect("bounds lock").push(bounds);
             LayoutEffect::Unchanged
         }
-
-        fn render(&self, _: Bounds, _: &mut Context<'_>) -> Draw {
-            Draw::default()
-        }
     }
+
+    impl WidgetInput for Leaf {}
+
+    impl WidgetRender for Leaf {}
 
     struct Pair<A: View, B: View> {
         first: A,
@@ -613,11 +593,11 @@ mod tests {
             });
             LayoutEffect::Unchanged
         }
-
-        fn render(&self, _: Bounds, _: &mut Context<'_>) -> Draw {
-            Draw::default()
-        }
     }
+
+    impl<A: View, B: View> WidgetInput for PairWidget<A, B> {}
+
+    impl<A: View, B: View> WidgetRender for PairWidget<A, B> {}
 
     fn key_event(
         device: &mut DeviceEventState,
@@ -1162,8 +1142,31 @@ mod tests {
         impl Widget for ClickCountingLeaf {
             type V = Self;
 
-            fn hit_policy(&self) -> HitPolicy {
-                HitPolicy::OPAQUE
+            fn measure(
+                &self,
+                _: Constraints,
+                _: MeasureChildren<'_, ()>,
+                _: &mut Context<'_>,
+            ) -> Measured {
+                Measured::exact(Bounds::xy(100.0, 100.0))
+            }
+
+            fn layout(
+                &mut self,
+                _: Bounds,
+                _: Children<'_, ()>,
+                _: &mut Context<'_>,
+            ) -> LayoutEffect {
+                LayoutEffect::Unchanged
+            }
+        }
+
+        impl WidgetInput for ClickCountingLeaf {
+            fn input_policy(&self) -> InputPolicy {
+                InputPolicy {
+                    hit: HitPolicy::OPAQUE,
+                    ..Default::default()
+                }
             }
 
             fn input(
@@ -1182,29 +1185,9 @@ mod tests {
                 }
                 InputEffect::default()
             }
-
-            fn measure(
-                &self,
-                _: Constraints,
-                _: MeasureChildren<'_, ()>,
-                _: &mut Context<'_>,
-            ) -> Measured {
-                Measured::exact(Bounds::xy(100.0, 100.0))
-            }
-
-            fn layout(
-                &mut self,
-                _: Bounds,
-                _: Children<'_, ()>,
-                _: &mut Context<'_>,
-            ) -> LayoutEffect {
-                LayoutEffect::Unchanged
-            }
-
-            fn render(&self, _: Bounds, _: &mut Context<'_>) -> Draw {
-                Draw::default()
-            }
         }
+
+        impl WidgetRender for ClickCountingLeaf {}
 
         let clicks = Arc::new(Mutex::new(0usize));
         let make_view = |clip: bool| {

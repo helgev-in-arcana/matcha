@@ -1,4 +1,4 @@
-//! Widget invalidation, polling schedule, and lifecycle phase value types.
+//! Widget invalidation, polling schedule, and widget state.
 
 use web_time::Instant;
 
@@ -46,47 +46,34 @@ impl NextPoll {
     }
 }
 
-/// This widget's participation in its parent's layout. An inactive ancestor can still
-/// hide an active descendant.
+/// Local state observed during polling, measurement and layout.
+/// Ancestors can hide an active subtree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WidgetPhase {
-    /// Mounted and polled, but not yet included in layout, drawing, or hit testing.
-    PendingEnter,
-    /// Declared and participating in the tree.
-    Active,
-    /// No longer declared. Still included in layout and drawing, but not in hit testing.
-    Exiting,
+pub struct WidgetState {
+    /// Whether the parent still declares this widget. False during exit.
+    pub declared: bool,
+    /// Participation in layout and drawing. Initially false in a standalone tree
+    /// or window content. Only declared, active widgets accept input.
+    pub active: bool,
 }
 
-impl WidgetPhase {
-    /// Whether this widget participates in parent layout and rendering.
-    pub fn is_participating(self) -> bool {
-        !matches!(self, Self::PendingEnter)
-    }
-
-    /// Whether this widget accepts pointer hit-testing.
-    pub fn accepts_input(self) -> bool {
-        matches!(self, Self::Active)
-    }
-
-    /// Enter or finish exiting on this poll; while active, request no work.
+impl WidgetState {
+    /// Show a declared widget or finish its exit, without scheduling work.
     pub fn default_effect(self) -> PollEffect {
         self.effect(Dirty::empty(), NextPoll::Wait)
     }
 
-    /// Report work while following the default entry and exit behavior.
-    /// Exiting widgets finish immediately, discarding both requests. Return
-    /// [`PollEffect::Keep`] explicitly to continue an exit animation.
+    /// Report work with the default participation policy.
     pub fn effect(self, dirty: Dirty, next_poll: NextPoll) -> PollEffect {
-        match self {
-            Self::PendingEnter => PollEffect::Enter { dirty, next_poll },
-            Self::Active => PollEffect::Keep { dirty, next_poll },
-            Self::Exiting => PollEffect::FinishExit,
+        PollEffect {
+            active: self.declared,
+            dirty,
+            next_poll,
         }
     }
 }
 
-/// Application lifecycle transition delivered to [`super::Widget::lifecycle`].
+/// Application lifecycle transition delivered to [`super::WidgetInput::notify`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AppLifecycle {
     /// The application resumed (before the host creates or reattaches surfaces).
@@ -97,44 +84,50 @@ pub enum AppLifecycle {
     Exiting,
 }
 
-/// This widget's requested action. Only the cache and timing requests are aggregated;
-/// entry and exit apply to this node alone.
+/// Result of one widget's poll. An undeclared, inactive widget is removed
+/// along with its subtree, discarding its work and wake requests.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[must_use]
-pub enum PollEffect {
-    /// Keep the current phase. In particular, `NextPoll::Wait` does not remove a widget.
-    Keep { dirty: Dirty, next_poll: NextPoll },
-    /// Join the active children. The tree handles relayout. In any other phase
-    /// this behaves like `Keep` with the same work.
-    Enter { dirty: Dirty, next_poll: NextPoll },
-    /// Release this subtree, including its wake requests. In any phase other than
-    /// `Exiting`, this has no effect.
-    FinishExit,
+pub struct PollEffect {
+    /// Participate in layout and drawing. The tree handles changes in participation.
+    pub active: bool,
+    /// Invalidate local caches even while hidden.
+    pub dirty: Dirty,
+    /// Schedule the next poll even while hidden.
+    pub next_poll: NextPoll,
 }
 
-impl Default for PollEffect {
-    fn default() -> Self {
-        Self::Keep {
-            dirty: Dirty::empty(),
-            next_poll: NextPoll::Wait,
-        }
+impl PollEffect {
+    /// Restrict participation without prolonging a default exit.
+    pub fn active_if(mut self, condition: bool) -> Self {
+        self.active &= condition;
+        self
     }
 }
 
 #[test]
-fn phase_effect_preserves_work_until_exit() {
+fn default_participation_follows_declaration_and_can_be_restricted() {
     let dirty = Dirty::LAYOUT | Dirty::RENDER;
     let next_poll = NextPoll::WaitUntil(Instant::now());
-    assert_eq!(
-        WidgetPhase::PendingEnter.effect(dirty, next_poll),
-        PollEffect::Enter { dirty, next_poll }
-    );
-    assert_eq!(
-        WidgetPhase::Active.effect(dirty, next_poll),
-        PollEffect::Keep { dirty, next_poll }
-    );
-    assert_eq!(
-        WidgetPhase::Exiting.effect(dirty, next_poll),
-        PollEffect::FinishExit
-    );
+    for declared in [false, true] {
+        for active in [false, true] {
+            let effect = WidgetState { declared, active }.effect(dirty, next_poll);
+            assert_eq!(
+                effect.active_if(true),
+                PollEffect {
+                    active: declared,
+                    dirty,
+                    next_poll
+                }
+            );
+            assert_eq!(
+                effect.active_if(false),
+                PollEffect {
+                    active: false,
+                    dirty,
+                    next_poll
+                }
+            );
+        }
+    }
 }

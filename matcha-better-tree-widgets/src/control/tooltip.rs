@@ -14,8 +14,9 @@ use matcha_better_tree::context::Context;
 use matcha_better_tree::layer::Overlay;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
-    Children, Dirty, Draw, FocusPolicy, HitPolicy, LayoutEffect, MeasureChildren, NextPoll,
-    PollEffect, Presence, TreeContext, View, Widget, WidgetEvent, WidgetPhase,
+    Children, Dirty, Draw, HitPolicy, InputPolicy, LayoutEffect, MeasureChildren, NextPoll,
+    PollEffect, Presence, TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender,
+    WidgetState,
 };
 
 use crate::layout::{AnchorPlacement, Anchored};
@@ -304,35 +305,13 @@ impl<T: View> TooltipWidget<T> {
 impl<T: View> Widget for TooltipWidget<T> {
     type V = Tooltip<T>;
 
-    fn hit_policy(&self) -> HitPolicy {
-        // Children are hit-tested first, while non-opaque triggers (e.g. `Text`) still receive hover.
-        HitPolicy::OPAQUE
-    }
-
-    fn notify(&mut self, event: WidgetEvent, ctx: &mut Context<'_>) -> Dirty {
-        if let WidgetEvent::HoverChanged(presence) = event {
-            self.hover_presence = presence;
-            if self.sync_hover_state(ctx) {
-                return Dirty::RENDER;
-            }
-        }
-        Dirty::empty()
-    }
-
     fn measure(
         &self,
         constraints: Constraints,
-        mut children: MeasureChildren<'_, ()>,
+        children: MeasureChildren<'_, ()>,
         ctx: &mut Context<'_>,
     ) -> Measured {
-        let mut measured = None;
-        children.for_each(|_, mut child| {
-            let m = child.measure(constraints, ctx);
-            if measured.is_none() {
-                measured = Some(m);
-            }
-        });
-        let raw = measured.unwrap_or_default();
+        let raw = children.measure_passthrough(constraints, ctx);
         sanitize_measured(raw.min, raw.preferred, raw.max)
     }
 
@@ -345,6 +324,28 @@ impl<T: View> Widget for TooltipWidget<T> {
         children.layout_passthrough(sanitize_bounds(bounds), ctx)
     }
 }
+
+impl<T: View> WidgetInput for TooltipWidget<T> {
+    fn input_policy(&self) -> InputPolicy {
+        InputPolicy {
+            // Children are hit-tested first, while non-opaque triggers (e.g. `Text`) still receive hover.
+            hit: HitPolicy::OPAQUE,
+            ..Default::default()
+        }
+    }
+
+    fn notify(&mut self, event: WidgetEvent, ctx: &mut Context<'_>) -> Dirty {
+        if let WidgetEvent::HoverChanged(presence) = event {
+            self.hover_presence = presence;
+            if self.sync_hover_state(ctx) {
+                return Dirty::RENDER;
+            }
+        }
+        Dirty::empty()
+    }
+}
+
+impl<T: View> WidgetRender for TooltipWidget<T> {}
 
 /// Private overlay bubble parameterized by `T` so `TooltipWidget<T>` and `TooltipBubbleWidget<T>`
 /// are always built and replaced in lockstep.
@@ -437,15 +438,7 @@ impl<T: View> TooltipBubbleWidget<T> {
 impl<T: View> Widget for TooltipBubbleWidget<T> {
     type V = TooltipBubble<T>;
 
-    fn hit_policy(&self) -> HitPolicy {
-        HitPolicy::PASSTHROUGH
-    }
-
-    fn focus_policy(&self) -> FocusPolicy {
-        FocusPolicy::None
-    }
-
-    fn poll(&mut self, phase: WidgetPhase, mut pass: TreeContext<'_>) -> PollEffect {
+    fn poll(&mut self, state: WidgetState, mut pass: TreeContext<'_>) -> PollEffect {
         let ctx = &mut pass.context();
         let (shown, next_poll) = {
             let mut shared = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
@@ -487,7 +480,7 @@ impl<T: View> Widget for TooltipBubbleWidget<T> {
             }
         }
 
-        phase.effect(dirty, next_poll)
+        state.effect(dirty, next_poll)
     }
 
     fn measure(
@@ -531,7 +524,11 @@ impl<T: View> Widget for TooltipBubbleWidget<T> {
         }
         LayoutEffect::Unchanged
     }
+}
 
+impl<T: View> WidgetInput for TooltipBubbleWidget<T> {}
+
+impl<T: View> WidgetRender for TooltipBubbleWidget<T> {
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         let mut draw = Draw::default();
         if !self.shown || self.text.is_empty() || !has_positive_xy(bounds) {

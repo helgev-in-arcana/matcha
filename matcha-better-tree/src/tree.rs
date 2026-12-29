@@ -8,16 +8,18 @@ pub mod reconcile;
 use std::any::TypeId;
 
 use caches::InvalidatedCaches;
-use mount::{AnyWidget, ChildLink, NodeBody};
+use matcha_window::window::WindowId;
+use mount::{ChildLink, NodeBody};
 use node::UiNode;
 use reconcile::host::ReconcileHost;
 
 use crate::arena::{Arena, Id as NodeId};
+use crate::context::Context;
 #[cfg(test)]
 use crate::env::EnvMask;
 use crate::metrics::Bounds;
 use crate::provide::InheritedScope;
-use crate::widget::Dirty;
+use crate::widget::{AppLifecycle, Dirty, WidgetEvent};
 
 #[derive(Default)]
 struct InheritedChanges {
@@ -82,42 +84,42 @@ impl Tree {
         result
     }
 
-    /// Visit every live node in parent-before-child DFS order, crossing window and portal boundaries.
-    pub(crate) fn visit_all_widgets_mut(
+    /// Notify all live nodes in parent-first order, crossing window and portal boundaries.
+    /// Borrow the owning host's input state for each callback, just as in apply and poll.
+    pub(crate) fn lifecycle<H>(
         &mut self,
-        mut visit: impl FnMut(
-            &mut dyn AnyWidget,
-            NodeId,
-            Option<matcha_window::window::WindowId>,
-            &InheritedScope,
-        ),
+        event: AppLifecycle,
+        host: &mut H,
+        context: impl Fn(&mut H, Option<WindowId>) -> Context<'_>,
     ) {
-        fn visit_node(
+        fn visit<H>(
             tree: &mut Tree,
             id: NodeId,
             inherited: &InheritedScope,
-            visit: &mut impl FnMut(
-                &mut dyn AnyWidget,
-                NodeId,
-                Option<matcha_window::window::WindowId>,
-                &InheritedScope,
-            ),
+            event: AppLifecycle,
+            host: &mut H,
+            context: &impl Fn(&mut H, Option<WindowId>) -> Context<'_>,
         ) {
             let Some(node) = tree.node_ref_mut(id) else {
                 return;
             };
-            let window = node.window();
-            let provided = node.provided_value();
-            visit(node.body_mut().widget_mut(), id, window, inherited);
-
-            let child_inherited = inherited.push_if_provided(provided);
+            let mut ctx = context(host, node.window())
+                .with_focus_node(id)
+                .with_inherited(inherited.clone());
+            let child_inherited = inherited.push_if_provided(node.provided_value());
+            let widget = node.body_mut().widget_mut();
+            let dirty = widget.notify(WidgetEvent::AppLifecycle(event), &mut ctx);
+            if !dirty.is_empty() {
+                ctx.request_redraw();
+                tree.invalidate_node(id, dirty);
+            }
             tree.for_each_child(id, |tree, child| {
-                visit_node(tree, child, &child_inherited, visit);
+                visit(tree, child, &child_inherited, event, host, context);
             });
         }
 
         if let Some(root) = self.root {
-            visit_node(self, root, &InheritedScope::empty(), &mut visit);
+            visit(self, root, &InheritedScope::empty(), event, host, &context);
         }
     }
 
@@ -291,7 +293,7 @@ impl Tree {
     pub(crate) fn bind_window_content(
         &mut self,
         root: NodeId,
-        id: Option<matcha_window::window::WindowId>,
+        id: Option<WindowId>,
     ) {
         self.for_each_child(root, |tree, child| {
             let node = tree.node_ref_mut(child).expect("live child link");

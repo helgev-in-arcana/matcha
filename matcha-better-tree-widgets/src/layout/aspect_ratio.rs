@@ -9,7 +9,8 @@
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
-    Children, Dirty, LayoutEffect, MeasureChildren, TreeContext, View, Widget,
+    Children, Dirty, LayoutEffect, MeasureChildren, TreeContext, View, Widget, WidgetInput,
+    WidgetRender,
 };
 use nalgebra::{Matrix4, Vector3};
 
@@ -152,19 +153,15 @@ pub struct AspectRatioWidget<V: View> {
     _marker: std::marker::PhantomData<fn() -> V>,
 }
 
-fn measure_first_child(
+fn measure_content(
     children: &mut MeasureChildren<'_, ()>,
     constraints: Constraints,
     ctx: &mut Context<'_>,
 ) -> Measured {
-    let mut out = None;
+    let mut raw = Measured::default();
     children.for_each(|_, mut child| {
-        let m = child.measure(constraints, ctx);
-        if out.is_none() {
-            out = Some(m);
-        }
+        raw = raw.overlay(child.measure(constraints, ctx));
     });
-    let raw = out.unwrap_or_default();
     sanitize_measured(raw.min, raw.preferred, raw.max)
 }
 
@@ -183,7 +180,7 @@ impl<V: View> Widget for AspectRatioWidget<V> {
         let (w, h, child_m) = match (max_x.is_finite(), max_y.is_finite()) {
             (true, true) => {
                 let (w, h) = fit_box(max_x, max_y, self.ratio);
-                let child_m = measure_first_child(
+                let child_m = measure_content(
                     &mut children,
                     Constraints::new([w, w], [h, h], constraints.z),
                     ctx,
@@ -193,7 +190,7 @@ impl<V: View> Widget for AspectRatioWidget<V> {
             (true, false) => {
                 let w = max_x;
                 let h = sanitize_non_negative(w / self.ratio);
-                let child_m = measure_first_child(
+                let child_m = measure_content(
                     &mut children,
                     Constraints::new([w, w], [h, h], constraints.z),
                     ctx,
@@ -203,7 +200,7 @@ impl<V: View> Widget for AspectRatioWidget<V> {
             (false, true) => {
                 let h = max_y;
                 let w = sanitize_non_negative(h * self.ratio);
-                let child_m = measure_first_child(
+                let child_m = measure_content(
                     &mut children,
                     Constraints::new([w, w], [h, h], constraints.z),
                     ctx,
@@ -211,7 +208,7 @@ impl<V: View> Widget for AspectRatioWidget<V> {
                 (w, h, child_m)
             }
             (false, false) => {
-                let probe_m = measure_first_child(
+                let probe_m = measure_content(
                     &mut children,
                     Constraints::new(
                         [min_x, Constraints::UNBOUNDED],
@@ -228,7 +225,7 @@ impl<V: View> Widget for AspectRatioWidget<V> {
                 let final_m = if (w - probe_m.preferred.x).abs() > EPSILON
                     || (h - probe_m.preferred.y).abs() > EPSILON
                 {
-                    measure_first_child(
+                    measure_content(
                         &mut children,
                         Constraints::new([w, w], [h, h], constraints.z),
                         ctx,
@@ -274,6 +271,10 @@ impl<V: View> Widget for AspectRatioWidget<V> {
         LayoutEffect::Unchanged
     }
 }
+
+impl<V: View> WidgetInput for AspectRatioWidget<V> {}
+
+impl<V: View> WidgetRender for AspectRatioWidget<V> {}
 
 #[cfg(test)]
 mod tests {
@@ -375,7 +376,11 @@ mod tests {
                 .push(bounds);
             LayoutEffect::Unchanged
         }
+    }
 
+    impl WidgetInput for ProbeLeaf {}
+
+    impl WidgetRender for ProbeLeaf {
         fn render(&self, _: Bounds, _: &mut Context<'_>) -> Draw {
             let tag = u32::try_from(self.key).expect("small test key").max(1);
             let mut draw = Draw::default();
@@ -473,11 +478,11 @@ mod tests {
             });
             LayoutEffect::Unchanged
         }
-
-        fn render(&self, _: Bounds, _: &mut Context<'_>) -> Draw {
-            Draw::default()
-        }
     }
+
+    impl<V: View> WidgetInput for MeasureDriverWidget<V> {}
+
+    impl<V: View> WidgetRender for MeasureDriverWidget<V> {}
 
     fn run_layout_and_render(view: &impl View, bounds: Bounds) -> render_interface::Scene {
         let mut ui = StandaloneUi::new();

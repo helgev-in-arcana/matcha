@@ -1,4 +1,4 @@
-//! Node identity, placement, phase, and cache invariants.
+//! Node identity, placement, state, and cache invariants.
 
 use std::any::TypeId;
 
@@ -13,7 +13,7 @@ use crate::metrics::{Bounds, Position};
 use crate::provide::ProvidedValue;
 use crate::widget::MouseRay;
 use crate::widget::draw::Draw;
-use crate::widget::lifecycle::{Dirty, WidgetPhase};
+use crate::widget::lifecycle::{Dirty, WidgetState};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NodeKind {
@@ -80,7 +80,7 @@ pub struct UiNode {
     // tree
     parent: Option<NodeId>,
     kind: NodeKind,
-    phase: WidgetPhase,
+    state: WidgetState,
     window: Option<matcha_window::window::WindowId>,
 
     // Current placement assigned by the parent, independent of layout cache validity.
@@ -98,7 +98,7 @@ impl UiNode {
         key: UiKey,
         parent: Option<NodeId>,
         kind: NodeKind,
-        phase: WidgetPhase,
+        allow_transitions: bool,
         body: NodeBody,
     ) -> Self {
         Self {
@@ -106,7 +106,10 @@ impl UiNode {
             key,
             parent,
             kind,
-            phase,
+            state: WidgetState {
+                declared: true,
+                active: !allow_transitions || kind == NodeKind::Window,
+            },
             window: None,
             placement: None,
             caches: NodeCaches::default(),
@@ -157,20 +160,20 @@ impl UiNode {
         self.is_participating() && !self.is_detached_layer()
     }
 
-    pub fn phase(&self) -> WidgetPhase {
-        self.phase
+    pub fn state(&self) -> WidgetState {
+        self.state
     }
 
     pub fn is_participating(&self) -> bool {
-        self.phase.is_participating()
+        self.state.active
     }
 
-    pub fn is_active(&self) -> bool {
-        self.phase.accepts_input()
+    pub fn accepts_input(&self) -> bool {
+        self.state.declared && self.state.active
     }
 
     pub fn is_exiting(&self) -> bool {
-        self.phase == WidgetPhase::Exiting
+        !self.state.declared
     }
 
     pub fn set_identity(&mut self, label: Option<&str>, key: UiKey) {
@@ -180,30 +183,21 @@ impl UiNode {
         self.key = key;
     }
 
-    pub fn revive_if_needed(&mut self, allow_transitions: bool) {
-        // A Window -> ordinary host replacement may preserve its children's identities.
-        // Outside a visual scope, entry and exit are immediate. A deferred window
-        // stays pending until poll confirms that all its ancestors have revived.
-        if self.phase == WidgetPhase::Exiting || (!allow_transitions && !self.is_window()) {
-            self.phase = WidgetPhase::Active;
+    pub fn redeclare(&mut self, allow_transitions: bool) {
+        self.state.declared = true;
+        // A reused child outside a visual scope cannot wait for entry.
+        // A deferred native window resumes in its enclosing poll.
+        if !allow_transitions && !self.is_window() {
+            self.state.active = true;
         }
     }
 
     pub fn mark_exiting(&mut self) {
-        self.phase = WidgetPhase::Exiting;
+        self.state.declared = false;
     }
 
-    pub fn defer_window(&mut self) {
-        debug_assert!(self.is_window());
-        self.phase = WidgetPhase::PendingEnter;
-    }
-
-    pub fn enter(&mut self) -> bool {
-        if self.phase != WidgetPhase::PendingEnter {
-            return false;
-        }
-        self.phase = WidgetPhase::Active;
-        true
+    pub fn set_active(&mut self, active: bool) {
+        self.state.active = active;
     }
 
     pub fn placement(&self) -> Option<Placement> {

@@ -11,10 +11,10 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 
 use matcha_better_tree::context::Context;
-use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
+use matcha_better_tree::metrics::Bounds;
 use matcha_better_tree::widget::{
-    Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, HitPolicy, InputEffect,
-    LayoutEffect, MeasureChildren, MouseRay, Presence, TreeContext, View, Widget, WidgetEvent,
+    CursorIcon, DeviceEvent, Dirty, Draw, HitPolicy, InputEffect, InputPolicy, MouseRay, Presence,
+    TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender,
 };
 use matcha_window::event::device_event::{DeviceEventData, MouseInput};
 
@@ -245,7 +245,9 @@ pub struct HoverAreaWidget<V: View, M: Visual, R: Visual> {
 
 impl<V: View, M: Visual, R: Visual> Widget for HoverAreaWidget<V, M, R> {
     type V = HoverArea<V, M, R>;
+}
 
+impl<V: View, M: Visual, R: Visual> WidgetInput for HoverAreaWidget<V, M, R> {
     fn input(
         &mut self,
         _bounds: Bounds,
@@ -281,19 +283,23 @@ impl<V: View, M: Visual, R: Visual> Widget for HoverAreaWidget<V, M, R> {
         Dirty::empty()
     }
 
-    fn hit_policy(&self) -> HitPolicy {
-        if self.clip {
-            HitPolicy::CLIP_OPAQUE
-        } else {
-            HitPolicy::OPAQUE
+    fn input_policy(&self) -> InputPolicy {
+        InputPolicy {
+            hit: if self.clip {
+                HitPolicy::CLIP_OPAQUE
+            } else {
+                HitPolicy::OPAQUE
+            },
+            ..Default::default()
         }
     }
 
-    fn focus_policy(&self) -> FocusPolicy {
-        FocusPolicy::None
-    }
-
-    fn cursor(&self, _bounds: Bounds, _ray: MouseRay, _ctx: &mut Context<'_>) -> Option<CursorIcon> {
+    fn cursor(
+        &self,
+        _bounds: Bounds,
+        _ray: MouseRay,
+        _ctx: &mut Context<'_>,
+    ) -> Option<CursorIcon> {
         self.cursor
     }
 
@@ -301,32 +307,9 @@ impl<V: View, M: Visual, R: Visual> Widget for HoverAreaWidget<V, M, R> {
         self.visual
             .hit_test_with(self.hit_shape.as_ref(), bounds, ray, ctx)
     }
+}
 
-    fn measure(
-        &self,
-        constraints: Constraints,
-        mut children: MeasureChildren<'_, ()>,
-        ctx: &mut Context<'_>,
-    ) -> Measured {
-        let mut active_m = None;
-        children.for_each(|_, mut child| {
-            let m = child.measure(constraints, ctx);
-            if active_m.is_none() {
-                active_m = Some(m);
-            }
-        });
-        active_m.unwrap_or_default()
-    }
-
-    fn layout(
-        &mut self,
-        bounds: Bounds,
-        children: Children<'_, ()>,
-        ctx: &mut Context<'_>,
-    ) -> LayoutEffect {
-        children.layout_passthrough(bounds, ctx)
-    }
-
+impl<V: View, M: Visual, R: Visual> WidgetRender for HoverAreaWidget<V, M, R> {
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         self.visual
             .render_with(self.hit_shape.as_ref(), self.clip, bounds, ctx)
@@ -336,7 +319,8 @@ impl<V: View, M: Visual, R: Visual> Widget for HoverAreaWidget<V, M, R> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use matcha_better_tree::metrics::Position;
+    use matcha_better_tree::metrics::{Constraints, Measured, Position};
+    use matcha_better_tree::widget::{Children, LayoutEffect, MeasureChildren};
     use nalgebra::Matrix4;
     use std::sync::{Arc, Mutex};
 
@@ -381,10 +365,6 @@ mod tests {
     impl Widget for Leaf {
         type V = Self;
 
-        fn hit_policy(&self) -> HitPolicy {
-            self.hit_policy
-        }
-
         fn measure(
             &self,
             _constraints: Constraints,
@@ -402,11 +382,18 @@ mod tests {
         ) -> LayoutEffect {
             LayoutEffect::Unchanged
         }
+    }
 
-        fn render(&self, _bounds: Bounds, _ctx: &mut Context<'_>) -> Draw {
-            Draw::default()
+    impl WidgetInput for Leaf {
+        fn input_policy(&self) -> InputPolicy {
+            InputPolicy {
+                hit: self.hit_policy,
+                ..Default::default()
+            }
         }
     }
+
+    impl WidgetRender for Leaf {}
 
     struct OffsetBox<V: View> {
         offset: [f32; 2],
@@ -497,11 +484,11 @@ mod tests {
             });
             LayoutEffect::Unchanged
         }
-
-        fn render(&self, _bounds: Bounds, _ctx: &mut Context<'_>) -> Draw {
-            Draw::default()
-        }
     }
+
+    impl<V: View> WidgetInput for OffsetBoxWidget<V> {}
+
+    impl<V: View> WidgetRender for OffsetBoxWidget<V> {}
 
     fn move_mouse(
         device: &mut DeviceEventState,

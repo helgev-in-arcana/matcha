@@ -13,9 +13,9 @@ use std::sync::Arc;
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
-    Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy,
-    InputEffect, LayoutEffect, Mask, MeasureChildren, MouseRay, Paint, PointerCapture, Presence,
-    Propagation, TreeContext, View, Widget, WidgetEvent,
+    CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy, InputEffect,
+    InputPolicy, Mask, MeasureChildren, MouseRay, Paint, PointerCapture, Presence, Propagation,
+    TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -25,7 +25,9 @@ use render_interface::Vertex;
 
 use crate::function::SharedCallback;
 use crate::metrics::{sanitize_finite, sanitize_measured, sanitize_non_negative};
-use crate::model::resources::{has_positive_xy, mesh_from_triangles, solid_mask_source, solid_texture};
+use crate::model::resources::{
+    has_positive_xy, mesh_from_triangles, solid_mask_source, solid_texture,
+};
 use crate::model::text::{TextContent, build_text_paint};
 use crate::model::{
     Color, CornerRadius, ShapeStyle, TextAlign, TextEngine, TextStyle, TextWrap, Visual,
@@ -991,12 +993,41 @@ impl TableWidget {
 impl Widget for TableWidget {
     type V = Table;
 
-    fn hit_policy(&self) -> HitPolicy {
-        HitPolicy::OPAQUE
-    }
+    fn measure(
+        &self,
+        _constraints: Constraints,
+        _children: MeasureChildren<'_, ()>,
+        _ctx: &mut Context<'_>,
+    ) -> Measured {
+        let border = self.border_width();
+        let min_cols_w: f32 = self
+            .columns
+            .iter()
+            .map(TableColumn::sanitized_min_width)
+            .sum();
+        let active_cols_w: f32 = self.column_widths.iter().copied().sum();
+        let min_w = border * 2.0 + min_cols_w;
+        let pref_w = (border * 2.0 + active_cols_w).max(min_w);
 
-    fn focus_policy(&self) -> FocusPolicy {
-        FocusPolicy::TabStop
+        let header_h = self.header_height();
+        let body_h = (self.rows.len() as f32) * self.row_height();
+        let total_h = border * 2.0 + header_h + body_h;
+
+        sanitize_measured(
+            Bounds::xy(min_w, total_h),
+            Bounds::xy(pref_w, total_h),
+            Bounds::xy(Constraints::UNBOUNDED, total_h),
+        )
+    }
+}
+
+impl WidgetInput for TableWidget {
+    fn input_policy(&self) -> InputPolicy {
+        InputPolicy {
+            hit: HitPolicy::OPAQUE,
+            focus: FocusPolicy::TabStop,
+            ..Default::default()
+        }
     }
 
     fn cursor(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> Option<CursorIcon> {
@@ -1041,6 +1072,7 @@ impl Widget for TableWidget {
 
     fn notify(&mut self, event: WidgetEvent, _ctx: &mut Context<'_>) -> Dirty {
         match event {
+            WidgetEvent::AppLifecycle(_) => Dirty::empty(),
             WidgetEvent::HoverChanged(presence) => {
                 if !presence.is_within() && self.hover != TableHover::None {
                     self.hover = TableHover::None;
@@ -1070,46 +1102,12 @@ impl Widget for TableWidget {
                     Dirty::empty()
                 }
             }
-            WidgetEvent::ActiveChanged(_) => Dirty::empty(),
+            WidgetEvent::PressedChanged(_) => Dirty::empty(),
         }
     }
+}
 
-    fn measure(
-        &self,
-        _constraints: Constraints,
-        _children: MeasureChildren<'_, ()>,
-        _ctx: &mut Context<'_>,
-    ) -> Measured {
-        let border = self.border_width();
-        let min_cols_w: f32 = self
-            .columns
-            .iter()
-            .map(TableColumn::sanitized_min_width)
-            .sum();
-        let active_cols_w: f32 = self.column_widths.iter().copied().sum();
-        let min_w = border * 2.0 + min_cols_w;
-        let pref_w = (border * 2.0 + active_cols_w).max(min_w);
-
-        let header_h = self.header_height();
-        let body_h = (self.rows.len() as f32) * self.row_height();
-        let total_h = border * 2.0 + header_h + body_h;
-
-        sanitize_measured(
-            Bounds::xy(min_w, total_h),
-            Bounds::xy(pref_w, total_h),
-            Bounds::xy(Constraints::UNBOUNDED, total_h),
-        )
-    }
-
-    fn layout(
-        &mut self,
-        _bounds: Bounds,
-        _children: Children<'_, ()>,
-        _ctx: &mut Context<'_>,
-    ) -> LayoutEffect {
-        LayoutEffect::Unchanged
-    }
-
+impl WidgetRender for TableWidget {
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         let mut draw = Draw::default();
         if !has_positive_xy(bounds) {
@@ -1472,6 +1470,7 @@ fn build_sort_triangle_paint(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use matcha_better_tree::widget::{Children, LayoutEffect};
     use std::sync::Mutex;
 
     use matcha_better_tree::StandaloneUi;
@@ -1881,6 +1880,7 @@ mod tests {
                 });
                 res
             }
+
             fn layout(
                 &mut self,
                 bounds: Bounds,
@@ -1900,10 +1900,11 @@ mod tests {
                 });
                 LayoutEffect::Unchanged
             }
-            fn render(&self, _bounds: Bounds, _ctx: &mut Context<'_>) -> Draw {
-                Draw::default()
-            }
         }
+
+        impl<V: View> WidgetInput for MeasureProbeWidget<V> {}
+
+        impl<V: View> WidgetRender for MeasureProbeWidget<V> {}
 
         let rows: Vec<TableRow> = (0..20)
             .map(|i| TableRow::with_id(i, vec![format!("Row {i}"), "Value".into(), "42".into()]))

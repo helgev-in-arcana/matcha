@@ -1,6 +1,27 @@
 use super::*;
 
 #[test]
+fn lifecycle_dirty_invalidates_local_drawing_and_ancestor_layout_and_requests_redraw() {
+    let (mut ui, root, child) = setup(ViewportWidthView(Arc::default()));
+    let env = FrameEnv::default();
+    ui.layout(bounds(), env);
+    ui.render(env).unwrap();
+    assert!(ui.tree.node_ref(root).unwrap().caches().has_layout());
+    assert!(ui.tree.node_ref(child).unwrap().caches().has_render());
+    ui.take_redraw_requested();
+
+    ui.lifecycle(AppLifecycle::Suspended, env);
+    assert!(!ui.take_redraw_requested());
+    assert!(ui.tree.node_ref(root).unwrap().caches().has_layout());
+    assert!(ui.tree.node_ref(child).unwrap().caches().has_render());
+
+    ui.lifecycle(AppLifecycle::Resumed, env);
+    assert!(ui.take_redraw_requested());
+    assert!(!ui.tree.node_ref(root).unwrap().caches().has_layout());
+    assert!(!ui.tree.node_ref(child).unwrap().caches().has_render());
+}
+
+#[test]
 fn layout_invalidation_recomputes_measurement_and_layout_but_keeps_drawing() {
     let observations = Arc::default();
     let (mut ui, _, child) = setup(ViewportWidthView(Arc::clone(&observations)));
@@ -118,11 +139,11 @@ fn measured_range_round_trips_through_measure_cache() {
         fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutEffect {
             LayoutEffect::Unchanged
         }
-
-        fn render(&self, _: Bounds, _: &mut Context) -> Draw {
-            Draw::default()
-        }
     }
+
+    impl WidgetInput for RangeWidget {}
+
+    impl WidgetRender for RangeWidget {}
 
     let calls = Arc::default();
     let (mut ui, _, child) = setup(RangeView(Arc::clone(&calls)));

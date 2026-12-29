@@ -13,9 +13,9 @@ use std::sync::Arc;
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
-    Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy,
-    InputEffect, LayoutEffect, MeasureChildren, MouseRay, PointerCapture, Presence, Propagation,
-    TreeContext, View, Widget, WidgetEvent,
+    CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy, InputEffect,
+    InputPolicy, MeasureChildren, MouseRay, PointerCapture, Presence, Propagation, TreeContext,
+    View, Widget, WidgetEvent, WidgetInput, WidgetRender,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -605,19 +605,43 @@ impl SliderWidget {
 impl Widget for SliderWidget {
     type V = Slider;
 
-    fn hit_policy(&self) -> HitPolicy {
-        HitPolicy::OPAQUE
+    fn measure(
+        &self,
+        _constraints: Constraints,
+        _children: MeasureChildren<'_, ()>,
+        _ctx: &mut Context<'_>,
+    ) -> Measured {
+        let style = self.layout_style();
+        let height = sanitize_non_negative(style.height);
+        let min_w = sanitize_non_negative(style.min_width);
+        let pref_w = sanitize_non_negative(style.preferred_width).max(min_w);
+        sanitize_measured(
+            Bounds::xy(min_w, height),
+            Bounds::xy(pref_w, height),
+            Bounds::xy(Constraints::UNBOUNDED, height),
+        )
     }
+}
 
-    fn focus_policy(&self) -> FocusPolicy {
-        if self.disabled {
-            FocusPolicy::None
-        } else {
-            FocusPolicy::TabStop
+impl WidgetInput for SliderWidget {
+    fn input_policy(&self) -> InputPolicy {
+        InputPolicy {
+            hit: HitPolicy::OPAQUE,
+            focus: if self.disabled {
+                FocusPolicy::None
+            } else {
+                FocusPolicy::TabStop
+            },
+            ..Default::default()
         }
     }
 
-    fn cursor(&self, _bounds: Bounds, _ray: MouseRay, _ctx: &mut Context<'_>) -> Option<CursorIcon> {
+    fn cursor(
+        &self,
+        _bounds: Bounds,
+        _ray: MouseRay,
+        _ctx: &mut Context<'_>,
+    ) -> Option<CursorIcon> {
         if self.disabled {
             None
         } else if self.drag.is_some() {
@@ -652,6 +676,7 @@ impl Widget for SliderWidget {
 
     fn notify(&mut self, event: WidgetEvent, _ctx: &mut Context<'_>) -> Dirty {
         match event {
+            WidgetEvent::AppLifecycle(_) => Dirty::empty(),
             WidgetEvent::HoverChanged(presence) => {
                 let hovered = presence.is_within();
                 if self.hovered != hovered {
@@ -679,36 +704,12 @@ impl Widget for SliderWidget {
                     Dirty::empty()
                 }
             }
-            WidgetEvent::ActiveChanged(_) => Dirty::empty(),
+            WidgetEvent::PressedChanged(_) => Dirty::empty(),
         }
     }
+}
 
-    fn measure(
-        &self,
-        _constraints: Constraints,
-        _children: MeasureChildren<'_, ()>,
-        _ctx: &mut Context<'_>,
-    ) -> Measured {
-        let style = self.layout_style();
-        let height = sanitize_non_negative(style.height);
-        let min_w = sanitize_non_negative(style.min_width);
-        let pref_w = sanitize_non_negative(style.preferred_width).max(min_w);
-        sanitize_measured(
-            Bounds::xy(min_w, height),
-            Bounds::xy(pref_w, height),
-            Bounds::xy(Constraints::UNBOUNDED, height),
-        )
-    }
-
-    fn layout(
-        &mut self,
-        _bounds: Bounds,
-        _children: Children<'_, ()>,
-        _ctx: &mut Context<'_>,
-    ) -> LayoutEffect {
-        LayoutEffect::Unchanged
-    }
-
+impl WidgetRender for SliderWidget {
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         let style = self.resolve_render_style(ctx);
         let Some(geom) = SliderGeometry::compute(bounds, &style) else {

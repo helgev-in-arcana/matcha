@@ -327,71 +327,24 @@ impl View for FocusNode {
 impl Widget for FocusWidget {
     type V = FocusNode;
 
-    fn poll(&mut self, phase: WidgetPhase, mut pass: TreeContext<'_, Position>) -> PollEffect {
+    fn poll(&mut self, state: WidgetState, mut pass: TreeContext<'_, Position>) -> PollEffect {
         let ctx = &mut pass.context();
         if self.record_ids {
-            self.log
-                .lock()
-                .unwrap()
-                .node_ids
-                .push((self.key, "poll", ctx.node_id(), ctx.focused_id()));
+            self.log.lock().unwrap().node_ids.push((
+                self.key,
+                "poll",
+                ctx.node_id(),
+                ctx.focused_id(),
+            ));
         }
-        if phase == WidgetPhase::Exiting && self.retain_on_exit {
-            PollEffect::default()
+        if !state.declared && self.retain_on_exit {
+            PollEffect {
+                active: true,
+                ..state.default_effect()
+            }
         } else {
-            phase.default_effect()
+            state.default_effect()
         }
-    }
-
-    fn input(&mut self, _: Bounds, event: &DeviceEvent, ctx: &mut Context) -> InputEffect {
-        if matches!(event.event(), DeviceEventData::Keyboard(_)) {
-            self.log.lock().unwrap().keys_received.push(self.key);
-        }
-        if self.record_ids {
-            self.log
-                .lock()
-                .unwrap()
-                .node_ids
-                .push((self.key, "input", ctx.node_id(), ctx.focused_id()));
-        }
-        InputEffect::default()
-    }
-
-    fn notify(&mut self, event: WidgetEvent, ctx: &mut Context) -> Dirty {
-        if let WidgetEvent::FocusChanged { presence, reason } = event {
-            self.log
-                .lock()
-                .unwrap()
-                .focus_changes
-                .push((self.key, presence, reason, ctx.focused_id()));
-        }
-        Dirty::empty()
-    }
-
-    fn hit_policy(&self) -> HitPolicy {
-        self.hit_policy
-    }
-
-    fn focus_policy(&self) -> FocusPolicy {
-        self.focus_policy
-    }
-
-    fn focus_scope(&self) -> FocusScope {
-        self.focus_scope
-    }
-
-    fn focus_handle(&self) -> Option<FocusHandle> {
-        self.focus_handle
-    }
-
-    fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context) -> bool {
-        if let Some(f) = &self.on_hit_test {
-            f(ctx);
-        }
-        bounds.z >= 0.0
-            && ray.intersect_xy().is_some_and(|[x, y]| {
-                (0.0..=bounds.x).contains(&x) && (0.0..=bounds.y).contains(&y)
-            })
     }
 
     fn measure(
@@ -425,14 +378,65 @@ impl Widget for FocusWidget {
         children.for_each(|pos, mut child| child.layout(*pos, ctx));
         LayoutEffect::Unchanged
     }
+}
 
+impl WidgetInput for FocusWidget {
+    fn input(&mut self, _: Bounds, event: &DeviceEvent, ctx: &mut Context) -> InputEffect {
+        if matches!(event.event(), DeviceEventData::Keyboard(_)) {
+            self.log.lock().unwrap().keys_received.push(self.key);
+        }
+        if self.record_ids {
+            self.log.lock().unwrap().node_ids.push((
+                self.key,
+                "input",
+                ctx.node_id(),
+                ctx.focused_id(),
+            ));
+        }
+        InputEffect::default()
+    }
+
+    fn notify(&mut self, event: WidgetEvent, ctx: &mut Context) -> Dirty {
+        if let WidgetEvent::FocusChanged { presence, reason } = event {
+            self.log.lock().unwrap().focus_changes.push((
+                self.key,
+                presence,
+                reason,
+                ctx.focused_id(),
+            ));
+        }
+        Dirty::empty()
+    }
+
+    fn input_policy(&self) -> InputPolicy {
+        InputPolicy {
+            hit: self.hit_policy,
+            focus: self.focus_policy,
+            scope: self.focus_scope,
+            handle: self.focus_handle,
+        }
+    }
+
+    fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context) -> bool {
+        if let Some(f) = &self.on_hit_test {
+            f(ctx);
+        }
+        bounds.z >= 0.0
+            && ray.intersect_xy().is_some_and(|[x, y]| {
+                (0.0..=bounds.x).contains(&x) && (0.0..=bounds.y).contains(&y)
+            })
+    }
+}
+
+impl WidgetRender for FocusWidget {
     fn render(&self, _: Bounds, ctx: &mut Context) -> Draw {
         if self.record_ids {
-            self.log
-                .lock()
-                .unwrap()
-                .node_ids
-                .push((self.key, "render", ctx.node_id(), ctx.focused_id()));
+            self.log.lock().unwrap().node_ids.push((
+                self.key,
+                "render",
+                ctx.node_id(),
+                ctx.focused_id(),
+            ));
         }
         if let Some(f) = &self.on_render {
             f(ctx);
@@ -453,6 +457,92 @@ fn update_and_sync(ui: &mut StandaloneUi, view: &FocusNode, env: FrameEnv) {
     let _ = ui.poll(env);
     ui.layout(Bounds::xy(400.0, 400.0), env);
     let _ = ui.sync_input_state(env);
+}
+
+#[test]
+fn lifecycle_focus_requests_wait_for_sync_and_stay_in_their_own_window() {
+    #[derive(Clone, Default)]
+    struct Probe(Arc<Mutex<Vec<Presence>>>);
+
+    impl View for Probe {
+        type W = Self;
+        type ChildData = ();
+
+        fn apply(&self, widget: Option<Box<Self>>, _: TreeContext<'_>) -> (Box<Self>, Dirty) {
+            (
+                widget.unwrap_or_else(|| Box::new(self.clone())),
+                Dirty::empty(),
+            )
+        }
+    }
+
+    impl Widget for Probe {
+        type V = Self;
+    }
+
+    impl WidgetRender for Probe {}
+
+    impl WidgetInput for Probe {
+        fn input_policy(&self) -> InputPolicy {
+            InputPolicy {
+                focus: FocusPolicy::Focusable,
+                ..InputPolicy::default()
+            }
+        }
+
+        fn notify(&mut self, event: WidgetEvent, ctx: &mut Context) -> Dirty {
+            match event {
+                WidgetEvent::AppLifecycle(AppLifecycle::Resumed) => ctx.request_focus(),
+                WidgetEvent::AppLifecycle(AppLifecycle::Suspended) => {
+                    assert_eq!(ctx.focused_id(), ctx.node_id());
+                    ctx.release_focus();
+                }
+                WidgetEvent::FocusChanged { presence, reason } => {
+                    assert_eq!(reason, FocusReason::Programmatic);
+                    self.0.lock().unwrap().push(presence);
+                }
+                _ => {}
+            }
+            Dirty::empty()
+        }
+    }
+
+    let env = FrameEnv::default();
+    let probe = Probe::default();
+    let mut standalone = StandaloneUi::new();
+    standalone.update(&probe, env);
+    let _ = standalone.poll(env);
+    standalone.layout(bounds(), env);
+    standalone.lifecycle(AppLifecycle::Resumed, env);
+    assert!(probe.0.lock().unwrap().is_empty());
+    let _ = standalone.sync_input_state(env);
+    assert_eq!(*probe.0.lock().unwrap(), [Presence::Direct]);
+    standalone.lifecycle(AppLifecycle::Suspended, env);
+    let _ = standalone.sync_input_state(env);
+    assert_eq!(*probe.0.lock().unwrap(), [Presence::Direct, Presence::None]);
+
+    let events = HeadlessEventLoop::new();
+    let mut ui = WindowedUi::new();
+    let now = env.frame_time;
+    let a = Probe::default();
+    let b = Probe::default();
+    let list = WindowList(vec![
+        Window::new(a.clone()).with_key(1),
+        Window::new(b.clone()).with_key(2),
+    ]);
+    ui.try_update(&list, now, &mut headless_factory(&events))
+        .unwrap();
+    let root = ui.tree().root().unwrap();
+    let first = windows::native_id(&ui, child_at(ui.tree(), root, 0));
+    let second = windows::native_id(&ui, child_at(ui.tree(), root, 1));
+    windows::present(&mut ui, first, now);
+    windows::present(&mut ui, second, now);
+    ui.lifecycle(AppLifecycle::Resumed, now);
+    let _ = ui.sync_input_state_window(first, now);
+    assert_eq!(*a.0.lock().unwrap(), [Presence::Direct]);
+    assert!(b.0.lock().unwrap().is_empty());
+    let _ = ui.sync_input_state_window(second, now);
+    assert_eq!(*b.0.lock().unwrap(), [Presence::Direct]);
 }
 
 #[test]

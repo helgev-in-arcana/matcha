@@ -15,9 +15,9 @@ use super::{Component, ComponentView, EmitError, EventSender, TryEmitError};
 use crate::app::App;
 use crate::context::Context;
 use crate::env::FrameEnv;
-use crate::metrics::{Bounds, Constraints};
+use crate::metrics::Constraints;
 use crate::widget::{
-    AppLifecycle, Children, Dirty, Draw, LayoutEffect, MeasureChildren, TreeContext, View, Widget,
+    AppLifecycle, Dirty, MeasureChildren, TreeContext, View, Widget, WidgetInput, WidgetRender,
 };
 use crate::window::Window;
 
@@ -34,6 +34,7 @@ impl View for Empty {
 
 impl Widget for Empty {
     type V = Self;
+
     fn measure(
         &self,
         _: Constraints,
@@ -42,13 +43,11 @@ impl Widget for Empty {
     ) -> crate::metrics::Measured {
         crate::metrics::Measured::default()
     }
-    fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutEffect {
-        LayoutEffect::Unchanged
-    }
-    fn render(&self, _: Bounds, _: &mut Context) -> Draw {
-        Draw::default()
-    }
 }
+
+impl WidgetInput for Empty {}
+
+impl WidgetRender for Empty {}
 
 struct Host<V: View> {
     adapter: Adapter<App<V>>,

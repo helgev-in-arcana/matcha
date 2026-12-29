@@ -8,8 +8,8 @@ use std::marker::PhantomData;
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
-    Children, Dirty, Draw, HitPolicy, LayoutEffect, MeasureChildren, MouseRay, TreeContext, View,
-    Widget,
+    Children, Dirty, Draw, LayoutEffect, MeasureChildren, MouseRay, TreeContext, View, Widget,
+    WidgetInput, WidgetRender,
 };
 use nalgebra::{Matrix4, Vector3};
 
@@ -254,30 +254,15 @@ impl<V: View> CardWidget<V> {
 impl<V: View> Widget for CardWidget<V> {
     type V = Card<V>;
 
-    fn hit_policy(&self) -> HitPolicy {
-        HitPolicy::PASSTHROUGH
-    }
-
-    fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context<'_>) -> bool {
-        ShapeStyle::rounded_corners(self.appearance.radius()).hit_test(bounds, ray, ctx)
-    }
-
     fn measure(
         &self,
         constraints: Constraints,
-        mut children: MeasureChildren<'_, ()>,
+        children: MeasureChildren<'_, ()>,
         ctx: &mut Context<'_>,
     ) -> Measured {
         let padding = self.appearance.padding();
         let inner = padding.deflate_constraints(constraints);
-        let mut child_m = None;
-        children.for_each(|_, mut child| {
-            let m = child.measure(inner, ctx);
-            if child_m.is_none() {
-                child_m = Some(m);
-            }
-        });
-        padding.inflate_measured(child_m.unwrap_or_default())
+        padding.inflate_measured(children.measure_passthrough(inner, ctx))
     }
 
     fn layout(
@@ -304,7 +289,15 @@ impl<V: View> Widget for CardWidget<V> {
         });
         LayoutEffect::Unchanged
     }
+}
 
+impl<V: View> WidgetInput for CardWidget<V> {
+    fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context<'_>) -> bool {
+        ShapeStyle::rounded_corners(self.appearance.radius()).hit_test(bounds, ray, ctx)
+    }
+}
+
+impl<V: View> WidgetRender for CardWidget<V> {
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         let style = self.appearance.resolve_render(ctx);
         let mut draw = Draw::default();
@@ -362,11 +355,11 @@ mod tests {
             self.laid_out.lock().expect("lock").push(bounds);
             LayoutEffect::Unchanged
         }
-
-        fn render(&self, _: Bounds, _: &mut Context<'_>) -> Draw {
-            Draw::default()
-        }
     }
+
+    impl WidgetInput for FixedLeaf {}
+
+    impl WidgetRender for FixedLeaf {}
 
     #[test]
     fn card_inflates_padding_places_child_and_renders_surface_and_border() {

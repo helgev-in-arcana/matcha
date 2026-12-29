@@ -24,8 +24,9 @@ use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, HitPolicy, ImeConfig, InputEffect,
-    LayoutEffect, MeasureChildren, MouseRay, NextPoll, Paint, PointerCapture, PollEffect, Presence,
-    Propagation, TreeContext, View, Widget, WidgetEvent, WidgetPhase,
+    InputPolicy, LayoutEffect, MeasureChildren, MouseRay, NextPoll, Paint, PointerCapture,
+    PollEffect, Presence, Propagation, TreeContext, View, Widget, WidgetEvent, WidgetInput,
+    WidgetRender, WidgetState,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, ImeEvent, Key, KeyInput, Modifiers, MouseInput,
@@ -1782,7 +1783,7 @@ impl TextInputWidget {
 impl Widget for TextInputWidget {
     type V = TextInput;
 
-    fn poll(&mut self, phase: WidgetPhase, mut pass: TreeContext<'_>) -> PollEffect {
+    fn poll(&mut self, state: WidgetState, mut pass: TreeContext<'_>) -> PollEffect {
         let ctx = &mut pass.context();
         let mut dirty = Dirty::empty();
         if self.check_font_generation(ctx) {
@@ -1830,152 +1831,7 @@ impl Widget for TextInputWidget {
             NextPoll::Wait
         };
 
-        phase.effect(dirty, next_poll)
-    }
-
-    fn hit_policy(&self) -> HitPolicy {
-        HitPolicy::CLIP_OPAQUE
-    }
-
-    fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> bool {
-        has_positive_xy(bounds)
-            && bounds.z >= 0.0
-            && ray.intersect_xy().is_some_and(|[x, y]| {
-                (0.0..=bounds.x).contains(&x) && (0.0..=bounds.y).contains(&y)
-            })
-    }
-
-    fn focus_policy(&self) -> FocusPolicy {
-        if self.disabled {
-            FocusPolicy::None
-        } else {
-            FocusPolicy::TabStop
-        }
-    }
-
-    fn cursor(
-        &self,
-        _bounds: Bounds,
-        _ray: MouseRay,
-        _ctx: &mut Context<'_>,
-    ) -> Option<CursorIcon> {
-        if self.disabled {
-            None
-        } else {
-            Some(CursorIcon::Text)
-        }
-    }
-
-    fn ime(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Option<ImeConfig> {
-        if !self.focus_presence.is_direct()
-            || self.disabled
-            || self.read_only
-            || !has_positive_xy(bounds)
-        {
-            return None;
-        }
-        let bw = sanitize_non_negative(bounds.x);
-        let bh = sanitize_non_negative(bounds.y);
-        let (layout, _) = self.ensure_text_layout(bounds, ctx);
-        let rect = if let Some(layout) = layout.as_deref() {
-            layout.caret_rect(self.buffer.display_caret_cursor(), self.caret_width)
-        } else {
-            TextRect {
-                x: self.empty_caret_x(bounds),
-                y: 0.0,
-                width: self.caret_width,
-                height: sanitize_non_negative(self.style.size()),
-            }
-        };
-
-        let raw_w = sanitize_non_negative(rect.width);
-        let raw_h = if rect.height > 0.0 {
-            sanitize_non_negative(rect.height)
-        } else {
-            sanitize_non_negative(self.style.size())
-        };
-        let w = if bw > 0.0 { raw_w.min(bw) } else { raw_w };
-        let h = if bh > 0.0 { raw_h.min(bh) } else { raw_h };
-        let x = sanitize_finite(rect.x - self.scroll_offset[0], 0.0).clamp(0.0, (bw - w).max(0.0));
-        let y = sanitize_finite(rect.y - self.scroll_offset[1], 0.0).clamp(0.0, (bh - h).max(0.0));
-        Some(ImeConfig {
-            position: [x, y],
-            size: [w, h],
-        })
-    }
-
-    fn input(
-        &mut self,
-        bounds: Bounds,
-        event: &DeviceEvent,
-        ctx: &mut Context<'_>,
-    ) -> InputEffect {
-        let pre_sync_dirty = self.sync_from_shared(ctx);
-        let effective_bounds = if has_positive_xy(bounds) {
-            bounds
-        } else {
-            self.last_bounds
-        };
-        let mut effect = match event.event() {
-            DeviceEventData::MouseInput {
-                event: mouse_event, ..
-            } => self.handle_mouse(effective_bounds, event, *mouse_event, ctx),
-            DeviceEventData::Keyboard(key) => self.handle_keyboard(effective_bounds, key, ctx),
-            DeviceEventData::ModifiersChanged(mods) => {
-                self.last_modifiers = *mods;
-                InputEffect {
-                    dirty: Dirty::empty(),
-                    propagation: Propagation::Continue,
-                    capture: self.current_capture(),
-                }
-            }
-            DeviceEventData::Ime(ime_event) => self.handle_ime(effective_bounds, ime_event, ctx),
-            _ => InputEffect::default(),
-        };
-        effect.dirty |= pre_sync_dirty;
-        effect
-    }
-
-    fn notify(&mut self, event: WidgetEvent, ctx: &mut Context<'_>) -> Dirty {
-        match event {
-            WidgetEvent::FocusChanged { presence, reason } => {
-                self.focus_presence = presence;
-                let mut dirty = Dirty::RENDER;
-                if !presence.is_direct() {
-                    self.dragging_selection = false;
-                    self.blink_anchor = NextPoll::Wait;
-                    self.caret_visible = false;
-                    if self.buffer.clear_preedit() {
-                        self.invalidate_text_cache();
-                        self.needs_caret_scroll = true;
-                        dirty |= Dirty::LAYOUT;
-                    }
-                } else {
-                    self.reset_blink(ctx);
-                    if has_positive_xy(self.last_bounds) {
-                        let (layout, _) = self.ensure_text_layout(self.last_bounds, ctx);
-                        let _ = self.ensure_caret_visible(self.last_bounds, layout.as_deref());
-                        self.needs_caret_scroll = false;
-                    } else {
-                        self.needs_caret_scroll = true;
-                    }
-                }
-                if let Some(cb) = &self.on_focus_change {
-                    cb(FocusChange::new(presence, reason));
-                    let sync_dirty = self.sync_from_shared(ctx);
-                    if !sync_dirty.is_empty() {
-                        dirty |= sync_dirty;
-                        self.reset_blink(ctx);
-                    }
-                }
-                dirty
-            }
-            WidgetEvent::CaptureLost => {
-                self.dragging_selection = false;
-                Dirty::empty()
-            }
-            WidgetEvent::HoverChanged(_) | WidgetEvent::ActiveChanged(_) => Dirty::empty(),
-        }
+        state.effect(dirty, next_poll)
     }
 
     fn measure(
@@ -2119,7 +1975,157 @@ impl Widget for TextInputWidget {
             LayoutEffect::Unchanged
         }
     }
+}
 
+impl WidgetInput for TextInputWidget {
+    fn input_policy(&self) -> InputPolicy {
+        InputPolicy {
+            hit: HitPolicy::CLIP_OPAQUE,
+            focus: if self.disabled {
+                FocusPolicy::None
+            } else {
+                FocusPolicy::TabStop
+            },
+            ..Default::default()
+        }
+    }
+
+    fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> bool {
+        has_positive_xy(bounds)
+            && bounds.z >= 0.0
+            && ray.intersect_xy().is_some_and(|[x, y]| {
+                (0.0..=bounds.x).contains(&x) && (0.0..=bounds.y).contains(&y)
+            })
+    }
+
+    fn cursor(
+        &self,
+        _bounds: Bounds,
+        _ray: MouseRay,
+        _ctx: &mut Context<'_>,
+    ) -> Option<CursorIcon> {
+        if self.disabled {
+            None
+        } else {
+            Some(CursorIcon::Text)
+        }
+    }
+
+    fn ime(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Option<ImeConfig> {
+        if !self.focus_presence.is_direct()
+            || self.disabled
+            || self.read_only
+            || !has_positive_xy(bounds)
+        {
+            return None;
+        }
+        let bw = sanitize_non_negative(bounds.x);
+        let bh = sanitize_non_negative(bounds.y);
+        let (layout, _) = self.ensure_text_layout(bounds, ctx);
+        let rect = if let Some(layout) = layout.as_deref() {
+            layout.caret_rect(self.buffer.display_caret_cursor(), self.caret_width)
+        } else {
+            TextRect {
+                x: self.empty_caret_x(bounds),
+                y: 0.0,
+                width: self.caret_width,
+                height: sanitize_non_negative(self.style.size()),
+            }
+        };
+
+        let raw_w = sanitize_non_negative(rect.width);
+        let raw_h = if rect.height > 0.0 {
+            sanitize_non_negative(rect.height)
+        } else {
+            sanitize_non_negative(self.style.size())
+        };
+        let w = if bw > 0.0 { raw_w.min(bw) } else { raw_w };
+        let h = if bh > 0.0 { raw_h.min(bh) } else { raw_h };
+        let x = sanitize_finite(rect.x - self.scroll_offset[0], 0.0).clamp(0.0, (bw - w).max(0.0));
+        let y = sanitize_finite(rect.y - self.scroll_offset[1], 0.0).clamp(0.0, (bh - h).max(0.0));
+        Some(ImeConfig {
+            position: [x, y],
+            size: [w, h],
+        })
+    }
+
+    fn input(
+        &mut self,
+        bounds: Bounds,
+        event: &DeviceEvent,
+        ctx: &mut Context<'_>,
+    ) -> InputEffect {
+        let pre_sync_dirty = self.sync_from_shared(ctx);
+        let effective_bounds = if has_positive_xy(bounds) {
+            bounds
+        } else {
+            self.last_bounds
+        };
+        let mut effect = match event.event() {
+            DeviceEventData::MouseInput {
+                event: mouse_event, ..
+            } => self.handle_mouse(effective_bounds, event, *mouse_event, ctx),
+            DeviceEventData::Keyboard(key) => self.handle_keyboard(effective_bounds, key, ctx),
+            DeviceEventData::ModifiersChanged(mods) => {
+                self.last_modifiers = *mods;
+                InputEffect {
+                    dirty: Dirty::empty(),
+                    propagation: Propagation::Continue,
+                    capture: self.current_capture(),
+                }
+            }
+            DeviceEventData::Ime(ime_event) => self.handle_ime(effective_bounds, ime_event, ctx),
+            _ => InputEffect::default(),
+        };
+        effect.dirty |= pre_sync_dirty;
+        effect
+    }
+
+    fn notify(&mut self, event: WidgetEvent, ctx: &mut Context<'_>) -> Dirty {
+        match event {
+            WidgetEvent::AppLifecycle(_) => Dirty::empty(),
+            WidgetEvent::FocusChanged { presence, reason } => {
+                self.focus_presence = presence;
+                let mut dirty = Dirty::RENDER;
+                if !presence.is_direct() {
+                    self.dragging_selection = false;
+                    self.blink_anchor = NextPoll::Wait;
+                    self.caret_visible = false;
+                    if self.buffer.clear_preedit() {
+                        self.invalidate_text_cache();
+                        self.needs_caret_scroll = true;
+                        dirty |= Dirty::LAYOUT;
+                    }
+                } else {
+                    self.reset_blink(ctx);
+                    if has_positive_xy(self.last_bounds) {
+                        let (layout, _) = self.ensure_text_layout(self.last_bounds, ctx);
+                        let _ = self.ensure_caret_visible(self.last_bounds, layout.as_deref());
+                        self.needs_caret_scroll = false;
+                    } else {
+                        self.needs_caret_scroll = true;
+                    }
+                }
+                if let Some(cb) = &self.on_focus_change {
+                    cb(FocusChange::new(presence, reason));
+                    let sync_dirty = self.sync_from_shared(ctx);
+                    if !sync_dirty.is_empty() {
+                        dirty |= sync_dirty;
+                        self.reset_blink(ctx);
+                    }
+                }
+                dirty
+            }
+            WidgetEvent::CaptureLost => {
+                self.dragging_selection = false;
+                Dirty::empty()
+            }
+            WidgetEvent::HoverChanged(_) | WidgetEvent::PressedChanged(_) => Dirty::empty(),
+        }
+    }
+}
+
+impl WidgetRender for TextInputWidget {
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         if !has_positive_xy(bounds) {
             return Draw::default();
@@ -2394,9 +2400,7 @@ mod tests {
     use matcha_better_tree::metrics::Position;
     use matcha_better_tree::widget::FocusReason;
     use matcha_window::event::device_event::mouse_input::{PhysicalMouseButton, ScrollDelta};
-    use matcha_window::event::device_event::{
-        Code, DeviceEventState, KeyboardState, Location,
-    };
+    use matcha_window::event::device_event::{Code, DeviceEventState, KeyboardState, Location};
 
     use crate::model::GenericFamily;
 
@@ -2536,11 +2540,11 @@ mod tests {
             });
             LayoutEffect::Unchanged
         }
-
-        fn render(&self, _bounds: Bounds, _ctx: &mut Context<'_>) -> Draw {
-            Draw::default()
-        }
     }
+
+    impl<V: View> WidgetInput for MeasureProbeWidget<V> {}
+
+    impl<V: View> WidgetRender for MeasureProbeWidget<V> {}
 
     struct Pair<A: View, B: View> {
         first: A,
@@ -2602,11 +2606,11 @@ mod tests {
             });
             LayoutEffect::Unchanged
         }
-
-        fn render(&self, _bounds: Bounds, _ctx: &mut Context<'_>) -> Draw {
-            Draw::default()
-        }
     }
+
+    impl<A: View, B: View> WidgetInput for PairWidget<A, B> {}
+
+    impl<A: View, B: View> WidgetRender for PairWidget<A, B> {}
 
     fn mount(ui: &mut StandaloneUi, view: &impl View, bounds: Bounds, env: FrameEnv) {
         ui.clear();
@@ -3308,33 +3312,6 @@ mod tests {
     impl<V: View> Widget for PreviewMutatorWidget<V> {
         type V = PreviewMutator<V>;
 
-        fn preview_input(
-            &mut self,
-            _bounds: Bounds,
-            event: &DeviceEvent,
-            _ctx: &mut Context<'_>,
-        ) -> InputEffect {
-            if matches!(event.event(), DeviceEventData::Keyboard(_)) {
-                self.state.set_text(self.prefix.clone());
-                self.state
-                    .set_selection(TextSelection::collapsed(self.prefix.len()));
-            }
-            InputEffect::default()
-        }
-
-        fn measure(
-            &self,
-            constraints: Constraints,
-            mut children: MeasureChildren<'_, ()>,
-            ctx: &mut Context<'_>,
-        ) -> Measured {
-            let mut out = Measured::default();
-            children.for_each(|_, mut child| {
-                out = child.measure(constraints, ctx);
-            });
-            out
-        }
-
         fn layout(
             &mut self,
             bounds: Bounds,
@@ -3352,11 +3329,25 @@ mod tests {
             });
             LayoutEffect::Unchanged
         }
+    }
 
-        fn render(&self, _bounds: Bounds, _ctx: &mut Context<'_>) -> Draw {
-            Draw::default()
+    impl<V: View> WidgetInput for PreviewMutatorWidget<V> {
+        fn preview_input(
+            &mut self,
+            _bounds: Bounds,
+            event: &DeviceEvent,
+            _ctx: &mut Context<'_>,
+        ) -> InputEffect {
+            if matches!(event.event(), DeviceEventData::Keyboard(_)) {
+                self.state.set_text(self.prefix.clone());
+                self.state
+                    .set_selection(TextSelection::collapsed(self.prefix.len()));
+            }
+            InputEffect::default()
         }
     }
+
+    impl<V: View> WidgetRender for PreviewMutatorWidget<V> {}
 
     #[test]
     fn preview_input_mutation_is_observed_before_text_input_handles_key() {

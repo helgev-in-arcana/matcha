@@ -38,7 +38,8 @@ pub(crate) enum PendingFocusRequest {
 /// Widgets outside all windows read [`CursorIcon::Default`], disabled IME, and no IME cursor
 /// area. A [standalone UI](crate::StandaloneUi) keeps its own cursor and IME state.
 /// Cursor icons and IME settings are chosen declaratively via
-/// [`Widget::cursor`](crate::widget::Widget::cursor) and [`Widget::ime`](crate::widget::Widget::ime).
+/// [`WidgetInput::cursor`](crate::widget::WidgetInput::cursor)
+/// and [`WidgetInput::ime`](crate::widget::WidgetInput::ime).
 pub struct Context<'a> {
     env: FrameEnv,
     anchor: Option<Position>,
@@ -295,9 +296,11 @@ impl Context<'_> {
     ///
     /// If this widget has [`FocusPolicy::Delegate`](crate::widget::FocusPolicy::Delegate),
     /// focus is delegated to its first focusable descendant.
-    /// Takes effect when called during `apply`, `poll`, `input`, `preview_input`,
-    /// or `notify` inside a window (or standalone tree). Calling this during `measure`,
-    /// `layout`, `render`, or outside any window is a no-op. Last request wins within a pass.
+    /// Requests from `apply`, `poll`, `input`, `preview_input` and `notify` are queued
+    /// for the owning window or standalone tree. This includes
+    /// [`WidgetEvent::AppLifecycle`](crate::widget::WidgetEvent::AppLifecycle).
+    /// The last pending request wins when focus is synchronized.
+    /// Calls during `measure`, `layout`, `render` or outside a live input scope are ignored.
     pub fn request_focus(&mut self) {
         self.queue_focus(PendingFocusRequest::Request);
     }
@@ -332,9 +335,7 @@ impl Context<'_> {
     /// Release keyboard focus if the currently executing widget holds direct or descendant focus.
     ///
     /// Silent no-op if focus is held outside this widget's subtree.
-    /// Takes effect when called during `apply`, `poll`, `input`, `preview_input`,
-    /// or `notify` inside a window (or standalone tree). Calling this during `measure`,
-    /// `layout`, `render`, or outside any window is a no-op. Last request wins within a pass.
+    /// Uses the same queue and callback scopes as [`Self::request_focus`].
     pub fn release_focus(&mut self) {
         self.queue_focus(|caller| PendingFocusRequest::Release { caller });
     }

@@ -8,7 +8,8 @@
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
-    Children, Dirty, LayoutEffect, MeasureChildren, TreeContext, View, Widget,
+    Children, Dirty, LayoutEffect, MeasureChildren, TreeContext, View, Widget, WidgetInput,
+    WidgetRender,
 };
 use nalgebra::{Matrix4, Vector3};
 
@@ -146,17 +147,10 @@ impl<V: View> Widget for TransformWidget<V> {
     fn measure(
         &self,
         constraints: Constraints,
-        mut children: MeasureChildren<'_, ()>,
+        children: MeasureChildren<'_, ()>,
         ctx: &mut Context<'_>,
     ) -> Measured {
-        let mut active_m = None;
-        children.for_each(|_, mut child| {
-            let m = child.measure(constraints, ctx);
-            if active_m.is_none() {
-                active_m = Some(m);
-            }
-        });
-        let raw = active_m.unwrap_or_default();
+        let raw = children.measure_passthrough(constraints, ctx);
         sanitize_measured(raw.min, raw.preferred, raw.max)
     }
 
@@ -189,6 +183,10 @@ impl<V: View> Widget for TransformWidget<V> {
         LayoutEffect::Unchanged
     }
 }
+
+impl<V: View> WidgetInput for TransformWidget<V> {}
+
+impl<V: View> WidgetRender for TransformWidget<V> {}
 
 #[cfg(test)]
 mod tests {
@@ -260,7 +258,11 @@ mod tests {
                 .push(bounds);
             LayoutEffect::Unchanged
         }
+    }
 
+    impl WidgetInput for ProbeLeaf {}
+
+    impl WidgetRender for ProbeLeaf {
         fn render(&self, _: Bounds, _: &mut Context<'_>) -> Draw {
             let mut draw = Draw::default();
             draw.color.push(Paint {
@@ -356,11 +358,11 @@ mod tests {
             });
             LayoutEffect::Unchanged
         }
-
-        fn render(&self, _: Bounds, _: &mut Context<'_>) -> Draw {
-            Draw::default()
-        }
     }
+
+    impl<V: View> WidgetInput for MeasureDriverWidget<V> {}
+
+    impl<V: View> WidgetRender for MeasureDriverWidget<V> {}
 
     fn assert_point_close(actual: Point3<f32>, expected: Point3<f32>) {
         assert!(

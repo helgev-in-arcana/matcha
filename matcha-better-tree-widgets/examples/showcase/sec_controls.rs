@@ -7,13 +7,8 @@ use std::time::Duration;
 
 use super::Section;
 use matcha_better_tree::component::EventSender;
-use matcha_better_tree::context::Context;
-use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
-use matcha_better_tree::widget::{
-    Children, Dirty, Draw, HitPolicy, LayoutEffect, MeasureChildren, TreeContext, View, Widget,
-};
+use matcha_better_tree::widget::{Dirty, TreeContext, View, Widget, WidgetInput, WidgetRender};
 use matcha_better_tree_widgets::prelude::*;
-use nalgebra::Matrix4;
 
 use crate::theme;
 
@@ -74,7 +69,7 @@ fn map2<A, B, M: utils::MaybeSend + 'static>(
     }
 }
 
-/// Showcase-local headless wrapper that calls [`Context::request_focus_for`] whenever `seq`
+/// Showcase-local headless wrapper that calls `Context::request_focus_for` whenever `seq`
 /// advances, letting a regular `Button` jump focus into a [`FocusTarget`] without stealing
 /// focus on initial mount.
 struct FocusJumpTrigger<V: View> {
@@ -126,49 +121,11 @@ struct FocusJumpTriggerWidget<V: View> {
 
 impl<V: View> Widget for FocusJumpTriggerWidget<V> {
     type V = FocusJumpTrigger<V>;
-
-    fn hit_policy(&self) -> HitPolicy {
-        HitPolicy::PASSTHROUGH
-    }
-
-    fn measure(
-        &self,
-        constraints: Constraints,
-        mut children: MeasureChildren<'_, ()>,
-        ctx: &mut Context<'_>,
-    ) -> Measured {
-        let mut active_m = None;
-        children.for_each(|_, mut child| {
-            let m = child.measure(constraints, ctx);
-            if active_m.is_none() {
-                active_m = Some(m);
-            }
-        });
-        active_m.unwrap_or_default()
-    }
-
-    fn layout(
-        &mut self,
-        bounds: Bounds,
-        mut children: Children<'_, ()>,
-        ctx: &mut Context<'_>,
-    ) -> LayoutEffect {
-        children.for_each(|_, mut child| {
-            child.layout(
-                Position {
-                    bounds,
-                    affine: Matrix4::identity(),
-                },
-                ctx,
-            );
-        });
-        LayoutEffect::Unchanged
-    }
-
-    fn render(&self, _bounds: Bounds, _ctx: &mut Context<'_>) -> Draw {
-        Draw::default()
-    }
 }
+
+impl<V: View> WidgetInput for FocusJumpTriggerWidget<V> {}
+
+impl<V: View> WidgetRender for FocusJumpTriggerWidget<V> {}
 
 #[derive(Debug, Clone)]
 pub enum ControlsMsg {

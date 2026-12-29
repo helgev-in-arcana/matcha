@@ -1,6 +1,6 @@
 use super::*;
 use crate::metrics::Position;
-use crate::widget::{NextPoll, PollEffect, WidgetPhase};
+use crate::widget::{NextPoll, PollEffect, WidgetState};
 use matcha_window::adapter::ControlFlow;
 use matcha_window::application::Application;
 use std::{marker::PhantomData, time::Duration};
@@ -24,12 +24,8 @@ impl<V: View> View for Branch<V> {
         self.key
     }
 
-    fn starts_inactive(&self) -> bool {
-        self.enter_at.is_some()
-    }
-
     fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
-        let widget = widget.unwrap_or_else(|| {
+        let mut widget = widget.unwrap_or_else(|| {
             Box::new(BranchWidget::<V> {
                 enter_at: self.enter_at,
                 exit_at: self.exit_at,
@@ -37,6 +33,7 @@ impl<V: View> View for Branch<V> {
                 child_type: PhantomData,
             })
         });
+        widget.enter_at = self.enter_at;
         ctx.children(|ctx| {
             if let Some(child) = &self.child {
                 ctx.child(child);
@@ -56,27 +53,26 @@ struct BranchWidget<V> {
 impl<V: View> Widget for BranchWidget<V> {
     type V = Branch<V>;
 
-    fn poll(&mut self, phase: WidgetPhase, mut pass: TreeContext<'_>) -> PollEffect {
+    fn poll(&mut self, state: WidgetState, mut pass: TreeContext<'_>) -> PollEffect {
         let ctx = &mut pass.context();
-        let next_poll = match phase {
-            WidgetPhase::PendingEnter => {
-                let t = self.enter_at.unwrap();
-                if ctx.frame_time() >= t {
-                    return phase.default_effect();
-                }
-                NextPoll::WaitUntil(t)
-            }
-            WidgetPhase::Exiting if ctx.frame_time() >= self.exit_at => {
-                return phase.default_effect();
-            }
-            WidgetPhase::Exiting => NextPoll::WaitUntil(self.exit_at),
-            WidgetPhase::Active => return phase.default_effect(),
-        };
-        PollEffect::Keep {
-            next_poll,
-            dirty: Dirty::empty(),
+        let now = ctx.frame_time();
+        if !state.declared && now < self.exit_at {
+            return PollEffect {
+                active: true,
+                next_poll: NextPoll::WaitUntil(self.exit_at),
+                dirty: Dirty::empty(),
+            };
         }
+        if let Some(enter) = self.enter_at
+            && now < enter
+        {
+            return state
+                .effect(Dirty::empty(), NextPoll::WaitUntil(enter))
+                .active_if(false);
+        }
+        state.default_effect()
     }
+
     fn measure(
         &self,
         _: Constraints,
@@ -85,6 +81,7 @@ impl<V: View> Widget for BranchWidget<V> {
     ) -> crate::metrics::Measured {
         crate::metrics::Measured::default()
     }
+
     fn layout(
         &mut self,
         bounds: Bounds,
@@ -105,10 +102,11 @@ impl<V: View> Widget for BranchWidget<V> {
         });
         LayoutEffect::Unchanged
     }
-    fn render(&self, _: Bounds, _: &mut Context) -> Draw {
-        Draw::default()
-    }
 }
+
+impl<V: View> WidgetInput for BranchWidget<V> {}
+
+impl<V: View> WidgetRender for BranchWidget<V> {}
 
 enum DemoMsg {
     HideItem,
@@ -321,6 +319,63 @@ fn a_default_exit_keeps_the_presented_widget_alive_until_redraw() {
         mounted.upgrade().is_none(),
         "the update's poll finished the exit"
     );
+}
+
+#[test]
+fn hiding_window_content_leaves_its_nested_window_running() {
+    use crate::app::window_ui::WindowedUi;
+
+    let events = HeadlessEventLoop::new();
+    let mut open = crate::tests::headless_factory(&events);
+    let mut ui = WindowedUi::new();
+    let now = Instant::now();
+    let wake = now + Duration::from_secs(1);
+    let view = |enter_at| {
+        Window::new(Branch {
+            key: None,
+            child: Some(Window::new(Branch::<Button> {
+                key: None,
+                child: None,
+                enter_at: Some(wake),
+                exit_at: now,
+                layout_counts: None,
+            })),
+            enter_at,
+            exit_at: now,
+            layout_counts: None,
+        })
+    };
+    ui.try_update(&view(None), now, &mut open).unwrap();
+    let outer = ui
+        .windows()
+        .window_for_node(ui.tree().root().unwrap())
+        .unwrap()
+        .id();
+    let inner = ui.window_ids().into_iter().find(|id| *id != outer).unwrap();
+    assert_eq!(
+        ui.poll_window(outer, now).unwrap().next_poll,
+        NextPoll::Wait
+    );
+    assert_eq!(
+        ui.poll_window(inner, now).unwrap().next_poll,
+        NextPoll::WaitUntil(wake)
+    );
+
+    ui.try_update(&view(Some(wake + Duration::from_secs(1))), now, &mut open)
+        .unwrap();
+    assert!(
+        ui.poll_window(outer, now)
+            .unwrap()
+            .dirty
+            .contains(Dirty::LAYOUT)
+    );
+    assert!(
+        ui.poll_window(inner, wake)
+            .unwrap()
+            .dirty
+            .contains(Dirty::LAYOUT)
+    );
+    assert!(ui.layout_window(inner, wake));
 }
 
 #[test]

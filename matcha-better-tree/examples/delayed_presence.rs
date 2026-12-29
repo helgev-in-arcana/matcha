@@ -9,7 +9,7 @@ use matcha_better_tree::env::FrameEnv;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
     Children, Dirty, Draw, LayoutEffect, MeasureChildren, NextPoll, PollEffect, TreeContext, View,
-    Widget, WidgetPhase,
+    Widget, WidgetInput, WidgetRender, WidgetState,
 };
 use web_time::Instant;
 
@@ -31,10 +31,6 @@ impl View for Notice {
 
     fn key(&self) -> Option<u64> {
         Some(1)
-    }
-
-    fn starts_inactive(&self) -> bool {
-        true
     }
 
     fn apply(
@@ -59,30 +55,34 @@ impl View for Notice {
 impl Widget for NoticeWidget {
     type V = Notice;
 
-    fn poll(&mut self, phase: WidgetPhase, mut pass: TreeContext<'_>) -> PollEffect {
+    fn poll(&mut self, state: WidgetState, mut pass: TreeContext<'_>) -> PollEffect {
         let ctx = &mut pass.context();
         let now = ctx.frame_time();
-        let deadline = match phase {
-            WidgetPhase::PendingEnter => self.enter_at,
-            WidgetPhase::Active => return phase.default_effect(),
-            WidgetPhase::Exiting => *self.exit_at.get_or_insert_with(|| now + DELAY),
-        };
-        if now < deadline {
-            PollEffect::Keep {
-                next_poll: NextPoll::WaitUntil(deadline),
-                dirty: Dirty::empty(),
+        if !state.declared {
+            let deadline = *self.exit_at.get_or_insert(now + DELAY);
+            if now < deadline {
+                return PollEffect {
+                    active: true,
+                    dirty: Dirty::empty(),
+                    next_poll: NextPoll::WaitUntil(deadline),
+                };
             }
-        } else {
-            phase.default_effect()
+        } else if now < self.enter_at {
+            return state
+                .effect(Dirty::empty(), NextPoll::WaitUntil(self.enter_at))
+                .active_if(false);
         }
+        state.default_effect()
     }
 
     fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
         Measured::default()
     }
-    fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutEffect {
-        LayoutEffect::Unchanged
-    }
+}
+
+impl WidgetInput for NoticeWidget {}
+
+impl WidgetRender for NoticeWidget {
     fn render(&self, _: Bounds, _: &mut Context) -> Draw {
         println!("  paint notice");
         Draw::default()
@@ -117,6 +117,7 @@ impl Widget for PageWidget {
     fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
         Measured::default()
     }
+
     fn layout(
         &mut self,
         bounds: Bounds,
@@ -135,10 +136,11 @@ impl Widget for PageWidget {
         });
         LayoutEffect::Unchanged
     }
-    fn render(&self, _: Bounds, _: &mut Context) -> Draw {
-        Draw::default()
-    }
 }
+
+impl WidgetInput for PageWidget {}
+
+impl WidgetRender for PageWidget {}
 
 fn main() {
     let start = Instant::now();

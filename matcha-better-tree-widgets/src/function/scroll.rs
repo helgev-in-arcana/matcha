@@ -21,9 +21,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
-    Children, DeviceEvent, Dirty, Draw, HitPolicy, InputEffect, LayoutEffect, MeasureChildren,
-    MouseRay, NextPoll, PointerCapture, PollEffect, Propagation, TreeContext, View, Widget,
-    WidgetPhase,
+    Children, DeviceEvent, Dirty, Draw, HitPolicy, InputEffect, InputPolicy, LayoutEffect,
+    MeasureChildren, MouseRay, NextPoll, PointerCapture, PollEffect, Propagation, TreeContext,
+    View, Widget, WidgetInput, WidgetRender, WidgetState,
 };
 use matcha_window::event::device_event::mouse_input::ScrollDelta;
 use matcha_window::event::device_event::{DeviceEventData, MouseInput};
@@ -563,16 +563,123 @@ impl<V: View> ScrollViewWidget<V> {
 impl<V: View> Widget for ScrollViewWidget<V> {
     type V = ScrollView<V>;
 
-    fn poll(&mut self, phase: WidgetPhase, _: TreeContext<'_>) -> PollEffect {
+    fn poll(&mut self, state: WidgetState, _: TreeContext<'_>) -> PollEffect {
         if self.check_shared_revision() {
-            phase.effect(Dirty::LAYOUT, NextPoll::Wait)
+            state.effect(Dirty::LAYOUT, NextPoll::Wait)
         } else {
-            phase.default_effect()
+            state.default_effect()
         }
     }
 
-    fn hit_policy(&self) -> HitPolicy {
-        HitPolicy::CLIP_OPAQUE
+    fn measure(
+        &self,
+        constraints: Constraints,
+        children: MeasureChildren<'_, ()>,
+        ctx: &mut Context<'_>,
+    ) -> Measured {
+        let child_constraints = Constraints::new(
+            if self.axis.allows_x() {
+                [0.0, Constraints::UNBOUNDED]
+            } else {
+                constraints.x
+            },
+            if self.axis.allows_y() {
+                [0.0, Constraints::UNBOUNDED]
+            } else {
+                constraints.y
+            },
+            constraints.z,
+        );
+
+        if children.is_empty() {
+            return Measured::default();
+        }
+        let child_m = children.measure_passthrough(child_constraints, ctx);
+
+        let (min_x, pref_x, max_x) = if self.axis.allows_x() {
+            (
+                0.0,
+                clamp_scroll_preferred(child_m.preferred.x, constraints.x),
+                Constraints::UNBOUNDED,
+            )
+        } else {
+            (child_m.min.x, child_m.preferred.x, child_m.max.x)
+        };
+        let (min_y, pref_y, max_y) = if self.axis.allows_y() {
+            (
+                0.0,
+                clamp_scroll_preferred(child_m.preferred.y, constraints.y),
+                Constraints::UNBOUNDED,
+            )
+        } else {
+            (child_m.min.y, child_m.preferred.y, child_m.max.y)
+        };
+
+        sanitize_measured(
+            Bounds::new(min_x, min_y, child_m.min.z),
+            Bounds::new(pref_x, pref_y, child_m.preferred.z),
+            Bounds::new(max_x, max_y, child_m.max.z),
+        )
+    }
+
+    fn layout(
+        &mut self,
+        bounds: Bounds,
+        mut children: Children<'_, ()>,
+        ctx: &mut Context<'_>,
+    ) -> LayoutEffect {
+        let viewport_w = sanitize_non_negative(bounds.x);
+        let viewport_h = sanitize_non_negative(bounds.y);
+        let viewport_z = sanitize_non_negative(bounds.z);
+        let viewport_size = [viewport_w, viewport_h];
+
+        let child_constraints = Constraints::new(
+            if self.axis.allows_x() {
+                [0.0, Constraints::UNBOUNDED]
+            } else {
+                [viewport_w, viewport_w]
+            },
+            if self.axis.allows_y() {
+                [0.0, Constraints::UNBOUNDED]
+            } else {
+                [viewport_h, viewport_h]
+            },
+            [0.0, viewport_z],
+        );
+
+        let mut content_size = [0.0_f32; 2];
+        children.for_each(|_, mut child| {
+            let m = child.measure(child_constraints, ctx);
+            let [w, h] = self.resolve_child_xy(m, viewport_size);
+            content_size[0] = content_size[0].max(w);
+            content_size[1] = content_size[1].max(h);
+        });
+
+        let offset = self.sync_layout_metrics(content_size, viewport_size);
+        let affine = Matrix4::new_translation(&Vector3::new(-offset.x, -offset.y, 0.0));
+
+        children.for_each(|_, mut child| {
+            let m = child.measure(child_constraints, ctx);
+            let [child_w, child_h] = self.resolve_child_xy(m, viewport_size);
+            child.layout(
+                Position {
+                    bounds: Bounds::new(child_w, child_h, viewport_z),
+                    affine,
+                },
+                ctx,
+            );
+        });
+
+        LayoutEffect::Unchanged
+    }
+}
+
+impl<V: View> WidgetInput for ScrollViewWidget<V> {
+    fn input_policy(&self) -> InputPolicy {
+        InputPolicy {
+            hit: HitPolicy::CLIP_OPAQUE,
+            ..Default::default()
+        }
     }
 
     fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> bool {
@@ -674,118 +781,9 @@ impl<V: View> Widget for ScrollViewWidget<V> {
             InputEffect::default()
         }
     }
+}
 
-    fn measure(
-        &self,
-        constraints: Constraints,
-        mut children: MeasureChildren<'_, ()>,
-        ctx: &mut Context<'_>,
-    ) -> Measured {
-        let child_constraints = Constraints::new(
-            if self.axis.allows_x() {
-                [0.0, Constraints::UNBOUNDED]
-            } else {
-                constraints.x
-            },
-            if self.axis.allows_y() {
-                [0.0, Constraints::UNBOUNDED]
-            } else {
-                constraints.y
-            },
-            constraints.z,
-        );
-
-        let mut active_m = None;
-        children.for_each(|_, mut child| {
-            let m = child.measure(child_constraints, ctx);
-            if active_m.is_none() {
-                active_m = Some(m);
-            }
-        });
-
-        let Some(child_m) = active_m else {
-            return Measured::default();
-        };
-
-        let (min_x, pref_x, max_x) = if self.axis.allows_x() {
-            (
-                0.0,
-                clamp_scroll_preferred(child_m.preferred.x, constraints.x),
-                Constraints::UNBOUNDED,
-            )
-        } else {
-            (child_m.min.x, child_m.preferred.x, child_m.max.x)
-        };
-        let (min_y, pref_y, max_y) = if self.axis.allows_y() {
-            (
-                0.0,
-                clamp_scroll_preferred(child_m.preferred.y, constraints.y),
-                Constraints::UNBOUNDED,
-            )
-        } else {
-            (child_m.min.y, child_m.preferred.y, child_m.max.y)
-        };
-
-        sanitize_measured(
-            Bounds::new(min_x, min_y, child_m.min.z),
-            Bounds::new(pref_x, pref_y, child_m.preferred.z),
-            Bounds::new(max_x, max_y, child_m.max.z),
-        )
-    }
-
-    fn layout(
-        &mut self,
-        bounds: Bounds,
-        mut children: Children<'_, ()>,
-        ctx: &mut Context<'_>,
-    ) -> LayoutEffect {
-        let viewport_w = sanitize_non_negative(bounds.x);
-        let viewport_h = sanitize_non_negative(bounds.y);
-        let viewport_z = sanitize_non_negative(bounds.z);
-        let viewport_size = [viewport_w, viewport_h];
-
-        let child_constraints = Constraints::new(
-            if self.axis.allows_x() {
-                [0.0, Constraints::UNBOUNDED]
-            } else {
-                [viewport_w, viewport_w]
-            },
-            if self.axis.allows_y() {
-                [0.0, Constraints::UNBOUNDED]
-            } else {
-                [viewport_h, viewport_h]
-            },
-            [0.0, viewport_z],
-        );
-
-        let mut content_size = [0.0_f32; 2];
-        let mut first_seen = false;
-        children.for_each(|_, mut child| {
-            let m = child.measure(child_constraints, ctx);
-            if !first_seen {
-                first_seen = true;
-                content_size = self.resolve_child_xy(m, viewport_size);
-            }
-        });
-
-        let offset = self.sync_layout_metrics(content_size, viewport_size);
-        let affine = Matrix4::new_translation(&Vector3::new(-offset.x, -offset.y, 0.0));
-
-        children.for_each(|_, mut child| {
-            let m = child.measure(child_constraints, ctx);
-            let [child_w, child_h] = self.resolve_child_xy(m, viewport_size);
-            child.layout(
-                Position {
-                    bounds: Bounds::new(child_w, child_h, viewport_z),
-                    affine,
-                },
-                ctx,
-            );
-        });
-
-        LayoutEffect::Unchanged
-    }
-
+impl<V: View> WidgetRender for ScrollViewWidget<V> {
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         Draw {
             color: Default::default(),
@@ -927,22 +925,6 @@ mod tests {
     impl Widget for ProbeLeaf {
         type V = Self;
 
-        fn hit_policy(&self) -> HitPolicy {
-            HitPolicy::OPAQUE
-        }
-
-        fn input(
-            &mut self,
-            _bounds: Bounds,
-            event: &DeviceEvent,
-            _ctx: &mut Context<'_>,
-        ) -> InputEffect {
-            if let Some(pos) = event.mouse_position() {
-                self.data.lock().expect("probe lock").last_pointer = Some(pos);
-            }
-            InputEffect::default()
-        }
-
         fn measure(
             &self,
             constraints: Constraints,
@@ -970,11 +952,30 @@ mod tests {
                 .push(bounds);
             LayoutEffect::Unchanged
         }
+    }
 
-        fn render(&self, _bounds: Bounds, _ctx: &mut Context<'_>) -> Draw {
-            Draw::default()
+    impl WidgetInput for ProbeLeaf {
+        fn input_policy(&self) -> InputPolicy {
+            InputPolicy {
+                hit: HitPolicy::OPAQUE,
+                ..Default::default()
+            }
+        }
+
+        fn input(
+            &mut self,
+            _bounds: Bounds,
+            event: &DeviceEvent,
+            _ctx: &mut Context<'_>,
+        ) -> InputEffect {
+            if let Some(pos) = event.mouse_position() {
+                self.data.lock().expect("probe lock").last_pointer = Some(pos);
+            }
+            InputEffect::default()
         }
     }
+
+    impl WidgetRender for ProbeLeaf {}
 
     struct MeasureDriver<V: View> {
         constraints: Constraints,
@@ -1050,11 +1051,11 @@ mod tests {
             });
             LayoutEffect::Unchanged
         }
-
-        fn render(&self, _: Bounds, _: &mut Context<'_>) -> Draw {
-            Draw::default()
-        }
     }
+
+    impl<V: View> WidgetInput for MeasureDriverWidget<V> {}
+
+    impl<V: View> WidgetRender for MeasureDriverWidget<V> {}
 
     struct FixedBox<V: View> {
         size: Bounds,
@@ -1126,11 +1127,11 @@ mod tests {
             });
             LayoutEffect::Unchanged
         }
-
-        fn render(&self, _: Bounds, _: &mut Context<'_>) -> Draw {
-            Draw::default()
-        }
     }
+
+    impl<V: View> WidgetInput for FixedBoxWidget<V> {}
+
+    impl<V: View> WidgetRender for FixedBoxWidget<V> {}
 
     fn dispatch_wheel(
         ui: &mut StandaloneUi,

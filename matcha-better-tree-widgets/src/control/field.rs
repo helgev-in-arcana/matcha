@@ -14,8 +14,8 @@ use std::sync::Arc;
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
-    Children, Dirty, Draw, FocusPolicy, HitPolicy, LayoutEffect, MeasureChildren, MouseRay,
-    PollEffect, TreeContext, View, Widget, WidgetPhase,
+    Children, Dirty, Draw, FocusPolicy, HitPolicy, InputPolicy, LayoutEffect, MeasureChildren,
+    MouseRay, PollEffect, TreeContext, View, Widget, WidgetInput, WidgetRender, WidgetState,
 };
 use nalgebra::{Matrix4, Vector3};
 
@@ -323,21 +323,6 @@ impl<V: View> FieldWidget<V> {
 impl<V: View> Widget for FieldWidget<V> {
     type V = Field<V>;
 
-    fn hit_policy(&self) -> HitPolicy {
-        HitPolicy::OPAQUE
-    }
-
-    fn focus_policy(&self) -> FocusPolicy {
-        FocusPolicy::Delegate
-    }
-
-    fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> bool {
-        bounds.z >= 0.0
-            && self
-                .label_rect
-                .is_some_and(|rect| ray.intersect_xy().is_some_and(|pos| rect.contains(pos)))
-    }
-
     fn measure(
         &self,
         constraints: Constraints,
@@ -514,6 +499,25 @@ impl<V: View> Widget for FieldWidget<V> {
     }
 }
 
+impl<V: View> WidgetInput for FieldWidget<V> {
+    fn input_policy(&self) -> InputPolicy {
+        InputPolicy {
+            hit: HitPolicy::OPAQUE,
+            focus: FocusPolicy::Delegate,
+            ..Default::default()
+        }
+    }
+
+    fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> bool {
+        bounds.z >= 0.0
+            && self
+                .label_rect
+                .is_some_and(|rect| ray.intersect_xy().is_some_and(|pos| rect.contains(pos)))
+    }
+}
+
+impl<V: View> WidgetRender for FieldWidget<V> {}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum FieldTextKind {
     Label { text: String, required: bool },
@@ -629,12 +633,8 @@ struct FieldTextSlotWidget {
 impl Widget for FieldTextSlotWidget {
     type V = FieldTextSlot;
 
-    fn poll(&mut self, phase: WidgetPhase, mut pass: TreeContext<'_>) -> PollEffect {
-        self.font_version.poll(phase, &pass.context())
-    }
-
-    fn hit_policy(&self) -> HitPolicy {
-        HitPolicy::PASSTHROUGH
+    fn poll(&mut self, state: WidgetState, mut pass: TreeContext<'_>) -> PollEffect {
+        self.font_version.poll(state, &pass.context())
     }
 
     fn measure(
@@ -665,16 +665,11 @@ impl Widget for FieldTextSlotWidget {
             Bounds::xy(max_w, pref_h),
         )
     }
+}
 
-    fn layout(
-        &mut self,
-        _bounds: Bounds,
-        _children: Children<'_, ()>,
-        _ctx: &mut Context<'_>,
-    ) -> LayoutEffect {
-        LayoutEffect::Unchanged
-    }
+impl WidgetInput for FieldTextSlotWidget {}
 
+impl WidgetRender for FieldTextSlotWidget {
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         let style = self.appearance.resolve(ctx);
         let visual = self.kind.build_visual(&style);
@@ -709,32 +704,11 @@ struct FieldControlSlotWidget<V: View>(PhantomData<fn() -> V>);
 
 impl<V: View> Widget for FieldControlSlotWidget<V> {
     type V = FieldControlSlot<V>;
-
-    fn measure(
-        &self,
-        constraints: Constraints,
-        mut children: MeasureChildren<'_, ()>,
-        ctx: &mut Context<'_>,
-    ) -> Measured {
-        let mut measured = None;
-        children.for_each(|_, mut child| {
-            let m = child.measure(constraints, ctx);
-            if measured.is_none() {
-                measured = Some(m);
-            }
-        });
-        measured.unwrap_or_default()
-    }
-
-    fn layout(
-        &mut self,
-        bounds: Bounds,
-        children: Children<'_, ()>,
-        ctx: &mut Context<'_>,
-    ) -> LayoutEffect {
-        children.layout_passthrough(bounds, ctx)
-    }
 }
+
+impl<V: View> WidgetInput for FieldControlSlotWidget<V> {}
+
+impl<V: View> WidgetRender for FieldControlSlotWidget<V> {}
 
 fn sub_limit(limit: f32, sub: f32) -> f32 {
     let limit = sanitize_limit(limit);

@@ -2,21 +2,19 @@
 //!
 //! `FocusRegion` attaches a [`FocusScope`] (Tab trapping and/or automatic focus restoration on
 //! close) to any child [`View`] with zero layout, visual, or hit-testing overhead
-//! ([`HitPolicy::PASSTHROUGH`]).
+//! ([`HitPolicy::PASSTHROUGH`](matcha_better_tree::widget::HitPolicy::PASSTHROUGH)).
 
 use std::marker::PhantomData;
 
-use matcha_better_tree::context::Context;
-use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
-    Children, Dirty, FocusPolicy, FocusScope, HitPolicy, LayoutEffect, MeasureChildren,
-    TreeContext, View, Widget,
+    Dirty, FocusPolicy, FocusScope, InputPolicy, TreeContext, View, Widget, WidgetInput,
+    WidgetRender,
 };
 
 /// Headless single-child [`View`] declaring a [`FocusScope`] for its subtree.
 ///
 /// Passes measurement constraints and layout bounds straight through to its child with
-/// [`HitPolicy::PASSTHROUGH`] and zero visual chrome.
+/// [`HitPolicy::PASSTHROUGH`](matcha_better_tree::widget::HitPolicy::PASSTHROUGH) and no drawing.
 #[derive(Debug, Clone)]
 pub struct FocusRegion<V: View> {
     child: V,
@@ -29,7 +27,8 @@ pub struct FocusRegion<V: View> {
 impl<V: View> FocusRegion<V> {
     /// Creates a `FocusRegion` wrapping `child` with the given [`FocusScope`].
     ///
-    /// Defaults to [`FocusPolicy::None`] and [`HitPolicy::PASSTHROUGH`].
+    /// Defaults to [`FocusPolicy::None`] and
+    /// [`HitPolicy::PASSTHROUGH`](matcha_better_tree::widget::HitPolicy::PASSTHROUGH).
     #[must_use]
     pub fn new(child: V, scope: FocusScope) -> Self {
         Self {
@@ -123,49 +122,25 @@ pub struct FocusRegionWidget<V: View> {
 
 impl<V: View> Widget for FocusRegionWidget<V> {
     type V = FocusRegion<V>;
+}
 
-    fn hit_policy(&self) -> HitPolicy {
-        HitPolicy::PASSTHROUGH
-    }
-
-    fn focus_policy(&self) -> FocusPolicy {
-        self.focus_policy
-    }
-
-    fn focus_scope(&self) -> FocusScope {
-        self.scope
-    }
-
-    fn measure(
-        &self,
-        constraints: Constraints,
-        mut children: MeasureChildren<'_, ()>,
-        ctx: &mut Context<'_>,
-    ) -> Measured {
-        let mut active_m = None;
-        children.for_each(|_, mut child| {
-            let m = child.measure(constraints, ctx);
-            if active_m.is_none() {
-                active_m = Some(m);
-            }
-        });
-        active_m.unwrap_or_default()
-    }
-
-    fn layout(
-        &mut self,
-        bounds: Bounds,
-        children: Children<'_, ()>,
-        ctx: &mut Context<'_>,
-    ) -> LayoutEffect {
-        children.layout_passthrough(bounds, ctx)
+impl<V: View> WidgetInput for FocusRegionWidget<V> {
+    fn input_policy(&self) -> InputPolicy {
+        InputPolicy {
+            focus: self.focus_policy,
+            scope: self.scope,
+            ..Default::default()
+        }
     }
 }
 
+impl<V: View> WidgetRender for FocusRegionWidget<V> {}
+
 #[cfg(test)]
 mod tests {
-    use matcha_better_tree::metrics::Position;
-    use matcha_better_tree::widget::Draw;
+    use matcha_better_tree::context::Context;
+    use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
+    use matcha_better_tree::widget::{Children, HitPolicy, LayoutEffect, MeasureChildren};
     use nalgebra::Matrix4;
     use std::sync::{Arc, Mutex};
 
@@ -244,21 +219,6 @@ mod tests {
     impl Widget for FocusProbeWidget {
         type V = FocusProbe;
 
-        fn hit_policy(&self) -> HitPolicy {
-            HitPolicy::OPAQUE
-        }
-
-        fn focus_policy(&self) -> FocusPolicy {
-            FocusPolicy::TabStop
-        }
-
-        fn notify(&mut self, event: WidgetEvent, _ctx: &mut Context<'_>) -> Dirty {
-            if let WidgetEvent::FocusChanged { presence, .. } = event {
-                self.log.lock().expect("log").push((self.id, presence));
-            }
-            Dirty::empty()
-        }
-
         fn measure(
             &self,
             _constraints: Constraints,
@@ -281,11 +241,26 @@ mod tests {
         ) -> LayoutEffect {
             LayoutEffect::Unchanged
         }
+    }
 
-        fn render(&self, _bounds: Bounds, _ctx: &mut Context<'_>) -> Draw {
-            Draw::default()
+    impl WidgetInput for FocusProbeWidget {
+        fn input_policy(&self) -> InputPolicy {
+            InputPolicy {
+                hit: HitPolicy::OPAQUE,
+                focus: FocusPolicy::TabStop,
+                ..Default::default()
+            }
+        }
+
+        fn notify(&mut self, event: WidgetEvent, _ctx: &mut Context<'_>) -> Dirty {
+            if let WidgetEvent::FocusChanged { presence, .. } = event {
+                self.log.lock().expect("log").push((self.id, presence));
+            }
+            Dirty::empty()
         }
     }
+
+    impl WidgetRender for FocusProbeWidget {}
 
     struct Group {
         children: Vec<Box<dyn AnyView>>,
@@ -354,11 +329,11 @@ mod tests {
             });
             LayoutEffect::Unchanged
         }
-
-        fn render(&self, _bounds: Bounds, _ctx: &mut Context<'_>) -> Draw {
-            Draw::default()
-        }
     }
+
+    impl WidgetInput for GroupWidget {}
+
+    impl WidgetRender for GroupWidget {}
 
     fn sync_ui<V: View>(ui: &mut StandaloneUi, view: &V, env: FrameEnv) {
         ui.update(view, env);

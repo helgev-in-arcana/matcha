@@ -1,6 +1,6 @@
 use super::*;
 use crate::app::window_ui::WindowedUi;
-use crate::widget::{NextPoll, PollEffect, WidgetPhase};
+use crate::widget::{NextPoll, PollEffect, WidgetState};
 use crate::window::Window;
 use crate::window::config::{Apply, WindowConfig};
 use matcha_window::headless_interface::HeadlessEventLoop;
@@ -79,10 +79,10 @@ impl View for PollView {
 impl Widget for PollWidget {
     type V = PollView;
 
-    fn poll(&mut self, phase: WidgetPhase, mut pass: TreeContext<'_>) -> PollEffect {
+    fn poll(&mut self, widget: WidgetState, mut pass: TreeContext<'_>) -> PollEffect {
         let ctx = &mut pass.context();
-        if phase != WidgetPhase::Active {
-            return phase.default_effect();
+        if !widget.declared {
+            return widget.default_effect();
         }
         self.order.lock().unwrap().push(self.name);
         let mut state = self.state.lock().unwrap();
@@ -98,10 +98,7 @@ impl Widget for PollWidget {
                 }
             });
         }
-        PollEffect::Keep {
-            dirty: response.dirty,
-            next_poll: response.next_poll,
-        }
+        widget.effect(response.dirty, response.next_poll)
     }
 
     fn measure(
@@ -135,7 +132,11 @@ impl Widget for PollWidget {
         });
         LayoutEffect::Unchanged
     }
+}
 
+impl WidgetInput for PollWidget {}
+
+impl WidgetRender for PollWidget {
     fn render(&self, _: Bounds, _: &mut Context) -> Draw {
         self.state.lock().unwrap().renders += 1;
         Draw::default()
@@ -160,6 +161,7 @@ fn poll_reports_descendant_apply_and_stacking_changes_without_invalidating_paren
     let mut ui = StandaloneUi::new();
     let env = FrameEnv::default();
     ui.update(&root, env);
+    let _ = ui.poll(env);
     ui.layout(bounds(), env);
     ui.render(env).unwrap();
 
@@ -196,11 +198,13 @@ fn full_poll_visits_cached_widgets_in_preorder_without_invalidating_them() {
     let time = Instant::now();
     let env = FrameEnv::default().with_frame_time(time);
     ui.update(&view, env);
+    let _ = ui.poll(env);
     let root = ui.tree.root().unwrap();
     measure_test(&mut ui, root, Constraints::default(), env);
     ui.layout(bounds(), env);
     ui.render(env).unwrap();
 
+    order.lock().unwrap().clear();
     let result = ui.poll(env);
     assert_eq!(result, PollSummary::default());
     assert_eq!(*order.lock().unwrap(), ["parent", "leaf", "sibling"]);
@@ -213,8 +217,8 @@ fn full_poll_visits_cached_widgets_in_preorder_without_invalidating_them() {
     for view in [&view, &view.children[0], &view.children[1]] {
         let state = view.state.lock().unwrap();
         assert_eq!((state.measures, state.layouts, state.renders), (1, 1, 1));
-        assert_eq!(state.scopes.len(), 1);
-        assert_eq!(state.scopes[0].0, time);
+        assert_eq!(state.scopes.len(), 2);
+        assert_eq!(state.scopes[1].0, time);
     }
 }
 
@@ -225,6 +229,7 @@ fn poll_invalidates_only_local_drawing_and_applies_layout_before_the_same_frame(
     let mut ui = StandaloneUi::new();
     let env = FrameEnv::default();
     ui.update(&view, env);
+    let _ = ui.poll(env);
     let root = ui.tree.root().unwrap();
     let leaf = child_at(&ui.tree, root, 0);
     measure_test(&mut ui, root, Constraints::default(), env);
@@ -327,6 +332,12 @@ fn native_poll_uses_window_scope_and_skips_nested_windows() {
     let inner = child_at(ui.tree(), outer_content, 0);
     let outer_id = windows::native_id(&ui, outer);
     let inner_id = windows::native_id(&ui, inner);
+    let _ = ui.poll_window(outer_id, now).unwrap();
+    assert!(order.lock().unwrap().is_empty());
+    let _ = ui.poll_window(inner_id, now).unwrap();
+    assert_eq!(*order.lock().unwrap(), ["inner"]);
+    order.lock().unwrap().clear();
+    state.lock().unwrap().scopes.clear();
 
     with_outer_ui(ui.tree_mut(), |outer| {
         measure_test(outer, outside, Constraints::default(), env);
@@ -421,7 +432,11 @@ fn parent_draw_follows_the_child_width_resolved_during_layout() {
                 LayoutEffect::Unchanged
             }
         }
+    }
 
+    impl WidgetInput for ParentWidget {}
+
+    impl WidgetRender for ParentWidget {
         fn render(&self, _: Bounds, _: &mut Context) -> Draw {
             self.drawn_widths.lock().unwrap().push(self.child_width);
             Draw::default()
@@ -442,7 +457,7 @@ fn parent_draw_follows_the_child_width_resolved_during_layout() {
         summary.dirty
     };
 
-    assert_eq!(frame(), Dirty::empty());
+    assert_eq!(frame(), Dirty::LAYOUT);
     {
         let mut child = parent.child.state.lock().unwrap();
         child.width = 25.0;
@@ -464,6 +479,7 @@ fn poll_reconciles_before_descent_and_collects_the_new_subtree_deadline() {
     let env = FrameEnv::default();
     let root = PollView::new("root", vec![PollView::new("old", vec![], &order)], &order);
     ui.update(&root, env);
+    let _ = ui.poll(env);
     ui.layout(bounds(), env);
     let id = ui.tree.root().unwrap();
     let old = child_at(&ui.tree, id, 0);

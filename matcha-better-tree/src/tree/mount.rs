@@ -2,9 +2,6 @@
 
 use std::any::{Any, TypeId};
 
-use matcha_window::event::device_event::DeviceEvent;
-use matcha_window::window::CursorIcon;
-
 use super::Tree;
 use super::node::{NodeKind, UiKey, UiNode};
 use super::reconcile::host::ReconcileCtx;
@@ -15,11 +12,9 @@ use crate::layer::DetachedLayer;
 use crate::metrics::{Bounds, Constraints, Measured};
 use crate::pass::layout::ChildGeometry;
 use crate::provide::ProvidedValue;
-use crate::widget::MouseRay;
 use crate::widget::{
-    AppLifecycle, Children, Dirty, Draw, FocusHandle, FocusPolicy, FocusScope, HitPolicy,
-    ImeConfig, InputEffect, LayoutEffect, MeasureChildren, PollEffect, View, Widget, WidgetEvent,
-    WidgetPhase,
+    Children, Dirty, LayoutEffect, MeasureChildren, PollEffect, View, Widget, WidgetInput,
+    WidgetRender, WidgetState,
 };
 
 pub struct ChildLink<P> {
@@ -208,12 +203,12 @@ impl NodeBody {
 
     pub fn poll(
         &mut self,
-        phase: WidgetPhase,
+        state: WidgetState,
         tree: &mut Tree,
         id: NodeId,
         rec: &mut ReconcileCtx<'_>,
     ) -> (PollEffect, BodyUpdate) {
-        self.widget.poll(phase, &mut self.branch, tree, id, rec)
+        self.widget.poll(state, &mut self.branch, tree, id, rec)
     }
 
     pub fn measure(
@@ -248,7 +243,6 @@ pub struct Mount<'a, 'host> {
 
 pub struct BuiltBody {
     pub(super) kind: NodeKind,
-    pub(super) phase: WidgetPhase,
     pub(super) body: NodeBody,
 }
 
@@ -307,11 +301,6 @@ impl<V: View> AnyView for V {
 
     fn build_body(&self, mut mount: Mount<'_, '_>) -> BuiltBody {
         let mut kind = NodeKind::Widget;
-        let phase = if self.starts_inactive() && mount.rec.allow_transitions() {
-            WidgetPhase::PendingEnter
-        } else {
-            WidgetPhase::Active
-        };
         let mut branch = Branch::<V::ChildData>::default();
         // A new mount starts with empty caches.
         let (widget, _) = self.apply(
@@ -335,7 +324,6 @@ impl<V: View> AnyView for V {
         }
         BuiltBody {
             kind,
-            phase,
             body: NodeBody::new(widget, BranchStorage::from_branch(branch)),
         }
     }
@@ -433,7 +421,7 @@ impl<P: PartialEq> TreeContext<'_, P> {
     }
 }
 
-pub(crate) trait AnyWidget: utils::MaybeSendSync {
+pub(crate) trait AnyWidget: utils::MaybeSendSync + WidgetInput + WidgetRender {
     fn try_update(
         self: Box<Self>,
         view: &dyn AnyView,
@@ -442,30 +430,14 @@ pub(crate) trait AnyWidget: utils::MaybeSendSync {
         id: NodeId,
         rec: &mut ReconcileCtx<'_>,
     ) -> (Box<dyn AnyWidget>, Option<BodyUpdate>);
-    fn preview_input(
-        &mut self,
-        bounds: Bounds,
-        event: &DeviceEvent,
-        ctx: &mut Context,
-    ) -> InputEffect;
-    fn input(&mut self, bounds: Bounds, event: &DeviceEvent, ctx: &mut Context) -> InputEffect;
-    fn notify(&mut self, event: WidgetEvent, ctx: &mut Context) -> Dirty;
-    fn lifecycle(&mut self, event: AppLifecycle, ctx: &mut Context);
     fn poll(
         &mut self,
-        phase: WidgetPhase,
+        state: WidgetState,
         branch: &mut BranchStorage,
         tree: &mut Tree,
         id: NodeId,
         rec: &mut ReconcileCtx<'_>,
     ) -> (PollEffect, BodyUpdate);
-    fn hit_policy(&self) -> HitPolicy;
-    fn focus_policy(&self) -> FocusPolicy;
-    fn focus_scope(&self) -> FocusScope;
-    fn focus_handle(&self) -> Option<FocusHandle>;
-    fn cursor(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context) -> Option<CursorIcon>;
-    fn ime(&self, bounds: Bounds, ctx: &mut Context) -> Option<ImeConfig>;
-    fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context) -> bool;
     fn measure(
         &self,
         constraints: Constraints,
@@ -482,7 +454,6 @@ pub(crate) trait AnyWidget: utils::MaybeSendSync {
         layout: &mut ChildGeometry,
         ctx: &mut Context,
     ) -> LayoutEffect;
-    fn render(&self, bounds: Bounds, ctx: &mut Context) -> Draw;
 }
 
 impl<W: Widget> AnyWidget for W {
@@ -512,30 +483,9 @@ impl<W: Widget> AnyWidget for W {
         (widget, Some(update))
     }
 
-    fn preview_input(
-        &mut self,
-        bounds: Bounds,
-        event: &DeviceEvent,
-        ctx: &mut Context,
-    ) -> InputEffect {
-        Widget::preview_input(self, bounds, event, ctx)
-    }
-
-    fn input(&mut self, bounds: Bounds, event: &DeviceEvent, ctx: &mut Context) -> InputEffect {
-        Widget::input(self, bounds, event, ctx)
-    }
-
-    fn notify(&mut self, event: WidgetEvent, ctx: &mut Context) -> Dirty {
-        Widget::notify(self, event, ctx)
-    }
-
-    fn lifecycle(&mut self, event: AppLifecycle, ctx: &mut Context) {
-        Widget::lifecycle(self, event, ctx);
-    }
-
     fn poll(
         &mut self,
-        phase: WidgetPhase,
+        state: WidgetState,
         branch: &mut BranchStorage,
         tree: &mut Tree,
         id: NodeId,
@@ -544,7 +494,7 @@ impl<W: Widget> AnyWidget for W {
         let mut update = BodyUpdate::default();
         let response = Widget::poll(
             self,
-            phase,
+            state,
             TreeContext {
                 tree,
                 id,
@@ -554,34 +504,6 @@ impl<W: Widget> AnyWidget for W {
             },
         );
         (response, update)
-    }
-
-    fn hit_policy(&self) -> HitPolicy {
-        Widget::hit_policy(self)
-    }
-
-    fn focus_policy(&self) -> FocusPolicy {
-        Widget::focus_policy(self)
-    }
-
-    fn focus_scope(&self) -> FocusScope {
-        Widget::focus_scope(self)
-    }
-
-    fn focus_handle(&self) -> Option<FocusHandle> {
-        Widget::focus_handle(self)
-    }
-
-    fn cursor(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context) -> Option<CursorIcon> {
-        Widget::cursor(self, bounds, ray, ctx)
-    }
-
-    fn ime(&self, bounds: Bounds, ctx: &mut Context) -> Option<ImeConfig> {
-        Widget::ime(self, bounds, ctx)
-    }
-
-    fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context) -> bool {
-        Widget::hit_test(self, bounds, ray, ctx)
     }
 
     fn measure(
@@ -611,9 +533,5 @@ impl<W: Widget> AnyWidget for W {
     ) -> LayoutEffect {
         let links = &branch.downcast_ref::<<W::V as View>::ChildData>().children;
         Widget::layout(self, bounds, Children::new(links, tree, layout), ctx)
-    }
-
-    fn render(&self, bounds: Bounds, ctx: &mut Context) -> Draw {
-        Widget::render(self, bounds, ctx)
     }
 }

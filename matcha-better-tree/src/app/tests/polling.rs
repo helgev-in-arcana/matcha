@@ -5,7 +5,7 @@ use matcha_window::application::Application;
 use web_time::Instant;
 
 use super::*;
-use crate::widget::{NextPoll, PollEffect, WidgetPhase};
+use crate::widget::{NextPoll, PollEffect, WidgetState};
 
 struct State {
     next_poll: NextPoll,
@@ -73,10 +73,10 @@ impl View for Probe {
 impl Widget for Probe {
     type V = Self;
 
-    fn poll(&mut self, phase: WidgetPhase, mut pass: TreeContext<'_>) -> PollEffect {
+    fn poll(&mut self, widget: WidgetState, mut pass: TreeContext<'_>) -> PollEffect {
         let ctx = &mut pass.context();
-        if phase != WidgetPhase::Active {
-            return phase.default_effect();
+        if !widget.declared {
+            return widget.default_effect();
         }
         let now = ctx.frame_time();
         let mut state = self.0.lock().unwrap();
@@ -86,14 +86,30 @@ impl Widget for Probe {
             state.next_poll = NextPoll::Wait;
             update |= state.deadline_update;
         }
-        PollEffect::Keep {
-            dirty: update,
-            next_poll: state.next_poll,
-        }
+        widget.effect(update, state.next_poll)
     }
 
-    fn hit_policy(&self) -> HitPolicy {
-        HitPolicy::OPAQUE
+    fn measure(
+        &self,
+        _: Constraints,
+        _: MeasureChildren<'_>,
+        _: &mut Context,
+    ) -> crate::metrics::Measured {
+        crate::metrics::Measured::default()
+    }
+
+    fn layout(&mut self, _: Bounds, _: Children<'_>, ctx: &mut Context) -> LayoutEffect {
+        self.0.lock().unwrap().layouts.push(ctx.frame_time());
+        LayoutEffect::Unchanged
+    }
+}
+
+impl WidgetInput for Probe {
+    fn input_policy(&self) -> InputPolicy {
+        InputPolicy {
+            hit: HitPolicy::OPAQUE,
+            ..Default::default()
+        }
     }
 
     fn hit_test(&self, bounds: Bounds, ray: crate::widget::MouseRay, _: &mut Context) -> bool {
@@ -125,21 +141,9 @@ impl Widget for Probe {
         }
         InputEffect::default()
     }
+}
 
-    fn measure(
-        &self,
-        _: Constraints,
-        _: MeasureChildren<'_>,
-        _: &mut Context,
-    ) -> crate::metrics::Measured {
-        crate::metrics::Measured::default()
-    }
-
-    fn layout(&mut self, _: Bounds, _: Children<'_>, ctx: &mut Context) -> LayoutEffect {
-        self.0.lock().unwrap().layouts.push(ctx.frame_time());
-        LayoutEffect::Unchanged
-    }
-
+impl WidgetRender for Probe {
     fn render(&self, _: Bounds, ctx: &mut Context) -> Draw {
         self.0.lock().unwrap().renders.push(ctx.frame_time());
         Draw::default()

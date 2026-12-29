@@ -6,8 +6,9 @@ use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy,
-    InputEffect, LayoutEffect, MeasureChildren, MouseRay, NextPoll, PointerCapture, PollEffect,
-    Presence, Propagation, TreeContext, UiId, View, Widget, WidgetEvent, WidgetPhase,
+    InputEffect, InputPolicy, LayoutEffect, MeasureChildren, MouseRay, NextPoll, PointerCapture,
+    PollEffect, Presence, Propagation, TreeContext, UiId, View, Widget, WidgetEvent, WidgetInput,
+    WidgetRender, WidgetState,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -309,7 +310,7 @@ impl SelectWidget {
 impl Widget for SelectWidget {
     type V = Select;
 
-    fn poll(&mut self, phase: WidgetPhase, mut pass: TreeContext<'_>) -> PollEffect {
+    fn poll(&mut self, state: WidgetState, mut pass: TreeContext<'_>) -> PollEffect {
         let open = self.popup.is_open();
 
         let mut extra_dirty = Dirty::empty();
@@ -326,65 +327,7 @@ impl Widget for SelectWidget {
             }
         }
 
-        phase.effect(extra_dirty, NextPoll::Wait)
-    }
-
-    fn input(
-        &mut self,
-        bounds: Bounds,
-        event: &DeviceEvent,
-        _ctx: &mut Context<'_>,
-    ) -> InputEffect {
-        match event.event() {
-            DeviceEventData::MouseInput {
-                event: mouse_event, ..
-            } => self.handle_mouse(bounds, event, *mouse_event),
-            DeviceEventData::Keyboard(key) => self.handle_keyboard(key),
-            _ => InputEffect::default(),
-        }
-    }
-
-    fn notify(&mut self, event: WidgetEvent, _ctx: &mut Context<'_>) -> Dirty {
-        let prev_hovered = self.is_hovered();
-        let prev_focus = self.is_focus_visible();
-        match event {
-            WidgetEvent::HoverChanged(presence) => {
-                self.hover_presence = presence;
-            }
-            WidgetEvent::FocusChanged { presence, reason } => {
-                self.focus_presence = presence;
-                self.focus_reason = presence.is_within().then_some(reason);
-            }
-            WidgetEvent::CaptureLost => {
-                self.pressed = false;
-            }
-            WidgetEvent::ActiveChanged(_) => {}
-        }
-        if self.is_hovered() != prev_hovered || self.is_focus_visible() != prev_focus {
-            Dirty::RENDER
-        } else {
-            Dirty::empty()
-        }
-    }
-
-    fn hit_policy(&self) -> HitPolicy {
-        HitPolicy::OPAQUE
-    }
-
-    fn focus_policy(&self) -> FocusPolicy {
-        if self.disabled {
-            FocusPolicy::None
-        } else {
-            FocusPolicy::TabStop
-        }
-    }
-
-    fn cursor(&self, _bounds: Bounds, _ray: MouseRay, _ctx: &mut Context<'_>) -> Option<CursorIcon> {
-        (!self.disabled).then_some(CursorIcon::Pointer)
-    }
-
-    fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> bool {
-        rect_hit_test(bounds, ray)
+        state.effect(extra_dirty, NextPoll::Wait)
     }
 
     fn measure(
@@ -437,7 +380,75 @@ impl Widget for SelectWidget {
         self.font_version = Some(engine.version());
         LayoutEffect::Unchanged
     }
+}
 
+impl WidgetInput for SelectWidget {
+    fn input(
+        &mut self,
+        bounds: Bounds,
+        event: &DeviceEvent,
+        _ctx: &mut Context<'_>,
+    ) -> InputEffect {
+        match event.event() {
+            DeviceEventData::MouseInput {
+                event: mouse_event, ..
+            } => self.handle_mouse(bounds, event, *mouse_event),
+            DeviceEventData::Keyboard(key) => self.handle_keyboard(key),
+            _ => InputEffect::default(),
+        }
+    }
+
+    fn notify(&mut self, event: WidgetEvent, _ctx: &mut Context<'_>) -> Dirty {
+        let prev_hovered = self.is_hovered();
+        let prev_focus = self.is_focus_visible();
+        match event {
+            WidgetEvent::AppLifecycle(_) => return Dirty::empty(),
+            WidgetEvent::HoverChanged(presence) => {
+                self.hover_presence = presence;
+            }
+            WidgetEvent::FocusChanged { presence, reason } => {
+                self.focus_presence = presence;
+                self.focus_reason = presence.is_within().then_some(reason);
+            }
+            WidgetEvent::CaptureLost => {
+                self.pressed = false;
+            }
+            WidgetEvent::PressedChanged(_) => {}
+        }
+        if self.is_hovered() != prev_hovered || self.is_focus_visible() != prev_focus {
+            Dirty::RENDER
+        } else {
+            Dirty::empty()
+        }
+    }
+
+    fn input_policy(&self) -> InputPolicy {
+        InputPolicy {
+            hit: HitPolicy::OPAQUE,
+            focus: if self.disabled {
+                FocusPolicy::None
+            } else {
+                FocusPolicy::TabStop
+            },
+            ..Default::default()
+        }
+    }
+
+    fn cursor(
+        &self,
+        _bounds: Bounds,
+        _ray: MouseRay,
+        _ctx: &mut Context<'_>,
+    ) -> Option<CursorIcon> {
+        (!self.disabled).then_some(CursorIcon::Pointer)
+    }
+
+    fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> bool {
+        rect_hit_test(bounds, ray)
+    }
+}
+
+impl WidgetRender for SelectWidget {
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         let mut draw = Draw::default();
         if !has_positive_xy(bounds) {

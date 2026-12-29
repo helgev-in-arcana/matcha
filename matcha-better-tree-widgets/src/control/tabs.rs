@@ -13,8 +13,9 @@ use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
     AnyView, Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy,
-    InputEffect, LayoutEffect, MeasureChildren, MouseRay, NextPoll, Paint, PointerCapture,
-    PollEffect, Presence, Propagation, TreeContext, View, Widget, WidgetEvent, WidgetPhase,
+    InputEffect, InputPolicy, LayoutEffect, MeasureChildren, MouseRay, NextPoll, Paint,
+    PointerCapture, PollEffect, Presence, Propagation, TreeContext, View, Widget, WidgetEvent,
+    WidgetInput, WidgetRender, WidgetState,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -291,10 +292,6 @@ pub struct TabsWidget {
 impl Widget for TabsWidget {
     type V = Tabs;
 
-    fn hit_policy(&self) -> HitPolicy {
-        HitPolicy::PASSTHROUGH
-    }
-
     fn measure(
         &self,
         constraints: Constraints,
@@ -402,6 +399,10 @@ impl Widget for TabsWidget {
     }
 }
 
+impl WidgetInput for TabsWidget {}
+
+impl WidgetRender for TabsWidget {}
+
 struct TabPanelSlot {
     index: usize,
     content: Box<dyn AnyView>,
@@ -426,33 +427,11 @@ struct TabPanelSlotWidget;
 
 impl Widget for TabPanelSlotWidget {
     type V = TabPanelSlot;
-
-    fn hit_policy(&self) -> HitPolicy {
-        HitPolicy::PASSTHROUGH
-    }
-
-    fn measure(
-        &self,
-        constraints: Constraints,
-        mut children: MeasureChildren<'_, ()>,
-        ctx: &mut Context<'_>,
-    ) -> Measured {
-        let mut out = Measured::default();
-        children.for_each(|_, mut child| {
-            out = child.measure(constraints, ctx);
-        });
-        out
-    }
-
-    fn layout(
-        &mut self,
-        bounds: Bounds,
-        children: Children<'_, ()>,
-        ctx: &mut Context<'_>,
-    ) -> LayoutEffect {
-        children.layout_passthrough(bounds, ctx)
-    }
 }
+
+impl WidgetInput for TabPanelSlotWidget {}
+
+impl WidgetRender for TabPanelSlotWidget {}
 
 #[derive(Clone, PartialEq, Eq)]
 struct TabHeader {
@@ -855,90 +834,17 @@ impl TabBarWidget {
 impl Widget for TabBarWidget {
     type V = TabBar;
 
-    fn poll(&mut self, phase: WidgetPhase, mut pass: TreeContext<'_>) -> PollEffect {
+    fn poll(&mut self, state: WidgetState, mut pass: TreeContext<'_>) -> PollEffect {
         if !self.tabs.is_empty()
             && let Some(engine) = pass.context().resource::<TextEngine>()
         {
             let version = engine.version();
             if self.font_version.is_some() && self.font_version != Some(version) {
                 self.font_version = Some(version);
-                return phase.effect(Dirty::LAYOUT | Dirty::RENDER, NextPoll::Wait);
+                return state.effect(Dirty::LAYOUT | Dirty::RENDER, NextPoll::Wait);
             }
         }
-        phase.default_effect()
-    }
-
-    fn input(
-        &mut self,
-        _bounds: Bounds,
-        event: &DeviceEvent,
-        _ctx: &mut Context<'_>,
-    ) -> InputEffect {
-        match event.event() {
-            DeviceEventData::MouseInput {
-                event: mouse_event, ..
-            } => self.handle_mouse(event, *mouse_event),
-            DeviceEventData::Keyboard(key) => self.handle_keyboard(key),
-            _ => InputEffect::default(),
-        }
-    }
-
-    fn notify(&mut self, event: WidgetEvent, _ctx: &mut Context<'_>) -> Dirty {
-        let prev_hover = self.hovered_tab;
-        let prev_pressed = self.pressed_tab;
-        let prev_inside = self.pointer_inside_pressed;
-        let prev_focus = self.focus_visible();
-
-        match event {
-            WidgetEvent::HoverChanged(presence) => {
-                if !presence.is_direct() {
-                    self.hovered_tab = None;
-                }
-            }
-            WidgetEvent::ActiveChanged(_) => {}
-            WidgetEvent::FocusChanged { presence, reason } => {
-                self.focus_presence = presence;
-                self.focus_reason = if presence.is_within() {
-                    Some(reason)
-                } else {
-                    None
-                };
-            }
-            WidgetEvent::CaptureLost => {
-                self.pressed_tab = None;
-                self.pointer_inside_pressed = false;
-            }
-        }
-
-        let mut dirty = self.visual_dirty(prev_hover, prev_pressed, prev_inside);
-        if self.focus_visible() != prev_focus {
-            dirty |= Dirty::RENDER;
-        }
-        dirty
-    }
-
-    fn hit_policy(&self) -> HitPolicy {
-        HitPolicy::OPAQUE
-    }
-
-    fn focus_policy(&self) -> FocusPolicy {
-        if self.has_enabled_tab() {
-            FocusPolicy::TabStop
-        } else {
-            FocusPolicy::None
-        }
-    }
-
-    fn cursor(&self, _bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> Option<CursorIcon> {
-        self.enabled_tab_at(ray).map(|_| CursorIcon::Pointer)
-    }
-
-    fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> bool {
-        has_positive_xy(bounds)
-            && bounds.z >= 0.0
-            && ray.intersect_xy().is_some_and(|[x, y]| {
-                (0.0..=bounds.x).contains(&x) && (0.0..=bounds.y).contains(&y)
-            })
+        state.default_effect()
     }
 
     fn measure(
@@ -1051,7 +957,85 @@ impl Widget for TabBarWidget {
             LayoutEffect::Unchanged
         }
     }
+}
 
+impl WidgetInput for TabBarWidget {
+    fn input(
+        &mut self,
+        _bounds: Bounds,
+        event: &DeviceEvent,
+        _ctx: &mut Context<'_>,
+    ) -> InputEffect {
+        match event.event() {
+            DeviceEventData::MouseInput {
+                event: mouse_event, ..
+            } => self.handle_mouse(event, *mouse_event),
+            DeviceEventData::Keyboard(key) => self.handle_keyboard(key),
+            _ => InputEffect::default(),
+        }
+    }
+
+    fn notify(&mut self, event: WidgetEvent, _ctx: &mut Context<'_>) -> Dirty {
+        let prev_hover = self.hovered_tab;
+        let prev_pressed = self.pressed_tab;
+        let prev_inside = self.pointer_inside_pressed;
+        let prev_focus = self.focus_visible();
+
+        match event {
+            WidgetEvent::AppLifecycle(_) => return Dirty::empty(),
+            WidgetEvent::HoverChanged(presence) => {
+                if !presence.is_direct() {
+                    self.hovered_tab = None;
+                }
+            }
+            WidgetEvent::PressedChanged(_) => {}
+            WidgetEvent::FocusChanged { presence, reason } => {
+                self.focus_presence = presence;
+                self.focus_reason = if presence.is_within() {
+                    Some(reason)
+                } else {
+                    None
+                };
+            }
+            WidgetEvent::CaptureLost => {
+                self.pressed_tab = None;
+                self.pointer_inside_pressed = false;
+            }
+        }
+
+        let mut dirty = self.visual_dirty(prev_hover, prev_pressed, prev_inside);
+        if self.focus_visible() != prev_focus {
+            dirty |= Dirty::RENDER;
+        }
+        dirty
+    }
+
+    fn input_policy(&self) -> InputPolicy {
+        InputPolicy {
+            hit: HitPolicy::OPAQUE,
+            focus: if self.has_enabled_tab() {
+                FocusPolicy::TabStop
+            } else {
+                FocusPolicy::None
+            },
+            ..Default::default()
+        }
+    }
+
+    fn cursor(&self, _bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> Option<CursorIcon> {
+        self.enabled_tab_at(ray).map(|_| CursorIcon::Pointer)
+    }
+
+    fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> bool {
+        has_positive_xy(bounds)
+            && bounds.z >= 0.0
+            && ray.intersect_xy().is_some_and(|[x, y]| {
+                (0.0..=bounds.x).contains(&x) && (0.0..=bounds.y).contains(&y)
+            })
+    }
+}
+
+impl WidgetRender for TabBarWidget {
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         let mut draw = Draw::default();
         if !has_positive_xy(bounds) {
@@ -1247,19 +1231,14 @@ mod tests {
             Measured::exact(self.size)
         }
 
-        fn layout(
-            &mut self,
-            _: Bounds,
-            _: Children<'_, ()>,
-            _: &mut Context<'_>,
-        ) -> LayoutEffect {
+        fn layout(&mut self, _: Bounds, _: Children<'_, ()>, _: &mut Context<'_>) -> LayoutEffect {
             LayoutEffect::Unchanged
         }
-
-        fn render(&self, _: Bounds, _: &mut Context<'_>) -> Draw {
-            Draw::default()
-        }
     }
+
+    impl WidgetInput for FixedPanel {}
+
+    impl WidgetRender for FixedPanel {}
 
     struct MeasureProbe<V: View> {
         constraints: Constraints,
@@ -1335,11 +1314,11 @@ mod tests {
             });
             LayoutEffect::Unchanged
         }
-
-        fn render(&self, _: Bounds, _: &mut Context<'_>) -> Draw {
-            Draw::default()
-        }
     }
+
+    impl<V: View> WidgetInput for MeasureProbeWidget<V> {}
+
+    impl<V: View> WidgetRender for MeasureProbeWidget<V> {}
 
     fn setup_ui<V: View>(view: &V, bounds: Bounds) -> (StandaloneUi, FrameEnv) {
         let env = FrameEnv::default();

@@ -95,7 +95,7 @@ struct LayeredHostView {
     seen_child_counts: Arc<Mutex<Vec<(usize, usize)>>>,
     layout_calls: Arc<AtomicUsize>,
     render_calls: Arc<AtomicUsize>,
-    poll_events: Arc<Mutex<Vec<WidgetPhase>>>,
+    poll_events: Arc<Mutex<Vec<WidgetState>>>,
     notifications: Arc<Mutex<Vec<(u64, WidgetEvent)>>>,
 }
 
@@ -244,7 +244,7 @@ struct LayeredHostWidget {
     seen_child_counts: Arc<Mutex<Vec<(usize, usize)>>>,
     layout_calls: Arc<AtomicUsize>,
     render_calls: Arc<AtomicUsize>,
-    poll_events: Arc<Mutex<Vec<WidgetPhase>>>,
+    poll_events: Arc<Mutex<Vec<WidgetState>>>,
     notifications: Arc<Mutex<Vec<(u64, WidgetEvent)>>>,
 }
 
@@ -329,62 +329,22 @@ impl View for LayeredHostView {
 impl Widget for LayeredHostWidget {
     type V = LayeredHostView;
 
-    fn preview_input(&mut self, _: Bounds, event: &DeviceEvent, _: &mut Context) -> InputEffect {
-        self.log
-            .lock()
-            .unwrap()
-            .push((self.key, "preview", event.mouse_position()));
-        InputEffect::default()
-    }
-
-    fn input(&mut self, _: Bounds, event: &DeviceEvent, ctx: &mut Context) -> InputEffect {
-        self.log
-            .lock()
-            .unwrap()
-            .push((self.key, "input", event.mouse_position()));
-        if let Some(handler) = &self.on_input {
-            handler(event, ctx)
-        } else {
-            InputEffect::default()
-        }
-    }
-
-    fn notify(&mut self, event: WidgetEvent, _: &mut Context) -> Dirty {
-        self.notifications.lock().unwrap().push((self.key, event));
-        Dirty::empty()
-    }
-
-    fn hit_policy(&self) -> HitPolicy {
-        self.hit_policy
-    }
-
-    fn focus_policy(&self) -> FocusPolicy {
-        self.focus_policy
-    }
-
-    fn cursor(&self, _: Bounds, _: MouseRay, _: &mut Context) -> Option<CursorIcon> {
-        self.cursor
-    }
-
-    fn ime(&self, _: Bounds, _: &mut Context) -> Option<ImeConfig> {
-        self.ime
-    }
-
-    fn poll(&mut self, phase: WidgetPhase, mut pass: TreeContext<'_, Position>) -> PollEffect {
+    fn poll(&mut self, state: WidgetState, mut pass: TreeContext<'_, Position>) -> PollEffect {
         let ctx = &mut pass.context();
-        self.poll_events.lock().unwrap().push(phase);
-        if phase == WidgetPhase::Exiting && self.retain_on_exit {
+        self.poll_events.lock().unwrap().push(state);
+        if !state.declared && self.retain_on_exit {
             let now = ctx.frame_time();
             let deadline = *self.exit_deadline.get_or_insert(now + self.exit_duration);
             if deadline <= now {
-                return PollEffect::FinishExit;
+                return state.default_effect();
             }
-            return PollEffect::Keep {
+            return PollEffect {
+                active: true,
                 dirty: Dirty::empty(),
                 next_poll: NextPoll::WaitUntil(deadline),
             };
         }
-        phase.default_effect()
+        state.default_effect()
     }
 
     fn measure(
@@ -439,7 +399,52 @@ impl Widget for LayeredHostWidget {
         self.seen_child_counts.lock().unwrap().push((len, visited));
         LayoutEffect::Unchanged
     }
+}
 
+impl WidgetInput for LayeredHostWidget {
+    fn preview_input(&mut self, _: Bounds, event: &DeviceEvent, _: &mut Context) -> InputEffect {
+        self.log
+            .lock()
+            .unwrap()
+            .push((self.key, "preview", event.mouse_position()));
+        InputEffect::default()
+    }
+
+    fn input(&mut self, _: Bounds, event: &DeviceEvent, ctx: &mut Context) -> InputEffect {
+        self.log
+            .lock()
+            .unwrap()
+            .push((self.key, "input", event.mouse_position()));
+        if let Some(handler) = &self.on_input {
+            handler(event, ctx)
+        } else {
+            InputEffect::default()
+        }
+    }
+
+    fn notify(&mut self, event: WidgetEvent, _: &mut Context) -> Dirty {
+        self.notifications.lock().unwrap().push((self.key, event));
+        Dirty::empty()
+    }
+
+    fn input_policy(&self) -> InputPolicy {
+        InputPolicy {
+            hit: self.hit_policy,
+            focus: self.focus_policy,
+            ..Default::default()
+        }
+    }
+
+    fn cursor(&self, _: Bounds, _: MouseRay, _: &mut Context) -> Option<CursorIcon> {
+        self.cursor
+    }
+
+    fn ime(&self, _: Bounds, _: &mut Context) -> Option<ImeConfig> {
+        self.ime
+    }
+}
+
+impl WidgetRender for LayeredHostWidget {
     fn render(&self, _: Bounds, ctx: &mut Context) -> Draw {
         self.render_calls.fetch_add(1, Ordering::Relaxed);
         if self.read_anchor_in_render {
@@ -488,6 +493,7 @@ fn three_layer_paint_order_declaration_order_and_sibling_local_z_index() {
     let mut ui = StandaloneUi::new();
     let env = FrameEnv::default().with_viewport_size([400.0, 300.0]);
     ui.update(&root, env);
+    let _ = ui.poll(env);
     ui.layout(Bounds::xy(400.0, 300.0), env);
 
     let scene = ui.render(env).unwrap();
@@ -531,6 +537,7 @@ fn overlay_escapes_ancestor_draw_mask_transform_and_hit_policy_clip() {
     let mut ui = StandaloneUi::new();
     let env = FrameEnv::default().with_viewport_size([400.0, 300.0]);
     ui.update(&root, env);
+    let _ = ui.poll(env);
     ui.layout(Bounds::xy(400.0, 300.0), env);
 
     let scene = ui.render(env).unwrap();
@@ -579,6 +586,7 @@ fn detached_portals_are_excluded_from_parent_layout_children_and_cache_invalidat
     let mut ui = StandaloneUi::new();
     let env = FrameEnv::default().with_viewport_size([200.0, 200.0]);
     ui.update(&root, env);
+    let _ = ui.poll(env);
 
     // Before layout, render must fail with LayoutRequired (validating portal content too).
     assert!(matches!(ui.render(env), Err(RenderError::LayoutRequired)));
@@ -606,12 +614,19 @@ fn detached_portals_are_excluded_from_parent_layout_children_and_cache_invalidat
             .with_child(LayeredHostView::new(2).with_bounds(20.0, 20.0))
     };
     ui.update(&root_with_extra, env);
+    let _ = ui.poll(env);
     // An unplaced overlay must prevent even an uncached root from drawing.
     ui.clear_caches(Dirty::RENDER);
     assert!(matches!(ui.render(env), Err(RenderError::LayoutRequired)));
     assert_eq!(root.render_calls.load(Ordering::Relaxed), 1);
     let _ = ui.poll(env);
-    assert_eq!(root_polls.lock().unwrap().last(), Some(&WidgetPhase::Active));
+    assert_eq!(
+        root_polls.lock().unwrap().last(),
+        Some(&WidgetState {
+            declared: true,
+            active: true
+        })
+    );
 
     ui.layout(Bounds::xy(200.0, 200.0), env);
     ui.render(env).unwrap();
@@ -672,6 +687,7 @@ fn zero_frame_lag_anchor_tracks_scroll_affine_while_caching_anchor_and_static_ov
 
     // Frame 1: scroll_y = 0
     ui.update(&build_tree(0.0), env);
+    let _ = ui.poll(env);
     ui.layout(Bounds::xy(400.0, 300.0), env);
     ui.render(env).unwrap();
 
@@ -774,6 +790,7 @@ fn nested_overlays_resolve_anchors_with_zero_frame_lag_and_stack_in_declaration_
     let mut ui = StandaloneUi::new();
     let env = FrameEnv::default().with_viewport_size([400.0, 300.0]);
     ui.update(&root, env);
+    let _ = ui.poll(env);
     ui.layout(Bounds::xy(400.0, 300.0), env);
 
     // Dropdown received SelectBtn's exact window-space Position (100, 50) (not shifted by trigger's (10, 10)).
@@ -844,6 +861,7 @@ fn hit_test_reverse_order_opaque_blocking_and_passthrough_fallthrough() {
     let mut ui = StandaloneUi::new();
     let env = FrameEnv::default().with_viewport_size([200.0, 200.0]);
     ui.update(&root, env);
+    let _ = ui.poll(env);
     ui.layout(Bounds::xy(200.0, 200.0), env);
 
     // (10, 10): hits Overlay 2 (topmost) and stops at overlay_2(22).
@@ -976,6 +994,7 @@ fn focus_keyboard_tab_ime_cursor_and_programmatic_focus_in_overlay_without_doubl
     let mut ui = StandaloneUi::new();
     let env = FrameEnv::default().with_viewport_size([600.0, 600.0]);
     ui.update(&root, env);
+    let _ = ui.poll(env);
     ui.layout(Bounds::xy(600.0, 600.0), env);
 
     // 1. Click overlay_input at (25, 35) -> focuses it, resolves cursor & IME without (300, 400) shift!
@@ -1095,6 +1114,7 @@ fn pointer_capture_exclusive_and_shared_respect_visual_transforms_and_three_laye
     let mut ui = StandaloneUi::new();
     let env = FrameEnv::default().with_viewport_size([800.0, 800.0]);
     ui.update(&root, env);
+    let _ = ui.poll(env);
     ui.layout(Bounds::xy(800.0, 800.0), env);
 
     let press = mouse_click_event(25.0, 35.0, PhysicalMouseButton::Left, ElementState::Pressed(0));
@@ -1140,6 +1160,7 @@ fn pointer_capture_exclusive_and_shared_respect_visual_transforms_and_three_laye
 
     let mut ui2 = StandaloneUi::new();
     ui2.update(&root_shared, env);
+    let _ = ui2.poll(env);
     ui2.layout(Bounds::xy(400.0, 200.0), env);
 
     // Acquire shared capture on all 4 in arbitrary order (Background, Default, Overlay1, Overlay2).

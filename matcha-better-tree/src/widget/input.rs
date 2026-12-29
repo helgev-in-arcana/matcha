@@ -3,14 +3,24 @@
 use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::arena::Id as NodeId;
 use super::lifecycle::Dirty;
+use crate::arena::Id as NodeId;
+
+/// Participation in pointer targeting, keyboard navigation and focus requests.
+/// A handle may identify a non-focusable wrapper around a focusable descendant.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct InputPolicy {
+    pub hit: HitPolicy,
+    pub focus: FocusPolicy,
+    pub scope: FocusScope,
+    pub handle: Option<FocusHandle>,
+}
 
 /// Controls how pointer hit-testing evaluates a widget and its descendants.
 ///
-/// Target resolution uses `HitPolicy` together with [`super::Widget::hit_test`] to select one
-/// target node before event dispatch. Once a target is chosen, [`super::Widget::preview_input`]
-/// and [`super::Widget::input`] still traverse every ancestor along the root-to-target path,
+/// Target resolution uses `HitPolicy` together with [`super::WidgetInput::hit_test`] to select one
+/// target node before event dispatch. Once a target is chosen, [`super::WidgetInput::preview_input`]
+/// and [`super::WidgetInput::input`] still traverse every ancestor along the root-to-target path,
 /// regardless of an ancestor's `HitPolicy`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HitPolicy {
@@ -26,14 +36,14 @@ impl HitPolicy {
     pub const PASSTHROUGH: Self = Self::new(false, false);
 
     /// Do not clip descendants; hit this widget itself when no descendant is hit and
-    /// [`super::Widget::hit_test`] returns `true`.
+    /// [`super::WidgetInput::hit_test`] returns `true`.
     pub const OPAQUE: Self = Self::new(false, true);
 
-    /// Clip descendants to [`super::Widget::hit_test`], and do not hit this widget itself.
+    /// Clip descendants to [`super::WidgetInput::hit_test`], and do not hit this widget itself.
     pub const CLIP_PASSTHROUGH: Self = Self::new(true, false);
 
-    /// Clip descendants to [`super::Widget::hit_test`], and hit this widget itself when no
-    /// descendant is hit and [`super::Widget::hit_test`] returns `true`.
+    /// Clip descendants to [`super::WidgetInput::hit_test`], and hit this widget itself when no
+    /// descendant is hit and [`super::WidgetInput::hit_test`] returns `true`.
     pub const CLIP_OPAQUE: Self = Self::new(true, true);
 
     /// Construct a policy from its child-clipping and self-hit flags.
@@ -45,7 +55,7 @@ impl HitPolicy {
         }
     }
 
-    /// Whether descendants are skipped when [`super::Widget::hit_test`] returns `false`.
+    /// Whether descendants are skipped when [`super::WidgetInput::hit_test`] returns `false`.
     #[must_use]
     pub const fn clips_children(self) -> bool {
         self.clip_children
@@ -134,7 +144,7 @@ impl FocusScope {
 /// focus acquisition or transfer via [`Context::request_focus_for`](crate::context::Context::request_focus_for)
 /// and [`Context::transfer_focus_for`](crate::context::Context::transfer_focus_for).
 ///
-/// Bind a handle to a widget by returning `Some(handle)` from [`super::Widget::focus_handle`].
+/// Bind a handle to a widget through [`InputPolicy::handle`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FocusHandle(NonZeroU64);
 
@@ -175,7 +185,7 @@ impl UiId {
     }
 }
 
-/// Relationship of a pointer, active press, or keyboard focus target to a widget.
+/// Relationship of the hover, pointer press, or keyboard focus target to a widget.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Presence {
     /// Neither this widget nor any descendant is targeted.
@@ -209,7 +219,7 @@ pub enum FocusReason {
     Programmatic,
 }
 
-/// Declarative IME configuration returned by [`super::Widget::ime`] for a focused widget.
+/// Declarative IME configuration returned by [`super::WidgetInput::ime`] for a focused widget.
 /// `position` and `size` specify the widget-local caret/preedit rectangle for OS candidate placement.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ImeConfig {
@@ -217,19 +227,34 @@ pub struct ImeConfig {
     pub size: [f32; 2],
 }
 
-/// Framework-synthesized state transition delivered to [`super::Widget::notify`].
+/// Framework state transitions delivered to [`super::WidgetInput::notify`].
+///
+/// Pointer notifications describe changes to targeting or capture. They are
+/// independent of [`Propagation`]. A widget may receive one even if a parent
+/// intercepts the corresponding [`super::DeviceEvent`] during preview.
+/// Use [`super::WidgetInput::input`] for coordinates, individual buttons and gestures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WidgetEvent {
-    /// This widget's hover presence changed.
+    /// Sent to all live widgets in parent-first order, including inactive subtrees,
+    /// nested windows and detached layers.
+    AppLifecycle(super::AppLifecycle),
+    /// This widget's relationship to the hover target changed. Layout changes
+    /// can trigger this under a stationary pointer. Moving between two descendants
+    /// leaves [`Presence::Descendant`] unchanged.
     HoverChanged(Presence),
-    /// This widget's active (pointer-pressed) presence changed.
-    ActiveChanged(Presence),
+    /// The pointer press started on this widget or a descendant, or ended.
+    /// The target stays fixed across movement and additional button presses.
+    /// The last button release, loss of window focus or an invalidated press
+    /// path clears it. This neither confirms a click nor grants pointer capture.
+    PressedChanged(Presence),
     /// This widget's keyboard focus presence changed.
     FocusChanged {
         presence: Presence,
         reason: FocusReason,
     },
-    /// A previously held [`PointerCapture`] was forcibly revoked.
+    /// A previously held [`PointerCapture`] was forcibly revoked. Cancel any
+    /// gesture that depends on it, since a release event may never arrive.
+    /// Voluntarily returning [`PointerCapture::None`] does not send this event.
     CaptureLost,
 }
 

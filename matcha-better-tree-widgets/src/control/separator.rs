@@ -8,8 +8,7 @@
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
-    Children, Dirty, Draw, HitPolicy, LayoutEffect, MeasureChildren, Paint, TreeContext, View,
-    Widget,
+    Dirty, Draw, MeasureChildren, Paint, TreeContext, View, Widget, WidgetInput, WidgetRender,
 };
 use nalgebra::{Matrix4, Vector3};
 use render_interface::unit_quad;
@@ -256,10 +255,6 @@ pub struct SeparatorWidget {
 impl Widget for SeparatorWidget {
     type V = Separator;
 
-    fn hit_policy(&self) -> HitPolicy {
-        HitPolicy::PASSTHROUGH
-    }
-
     fn measure(
         &self,
         _constraints: Constraints,
@@ -270,16 +265,11 @@ impl Widget for SeparatorWidget {
         let cross = AxisMeasured::exact(self.thickness + 2.0 * self.margin);
         self.axis.measured(main, cross, AxisMeasured::exact(0.0))
     }
+}
 
-    fn layout(
-        &mut self,
-        _bounds: Bounds,
-        _children: Children<'_, ()>,
-        _ctx: &mut Context<'_>,
-    ) -> LayoutEffect {
-        LayoutEffect::Unchanged
-    }
+impl WidgetInput for SeparatorWidget {}
 
+impl WidgetRender for SeparatorWidget {
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         let mut draw = Draw::default();
         if !has_positive_xy(bounds) || self.thickness <= 0.0 {
@@ -329,6 +319,7 @@ impl Widget for SeparatorWidget {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use matcha_better_tree::widget::{Children, LayoutEffect};
     use std::marker::PhantomData;
     use std::sync::{Arc, Mutex};
 
@@ -410,11 +401,11 @@ mod tests {
             });
             LayoutEffect::Unchanged
         }
-
-        fn render(&self, _: Bounds, _: &mut Context<'_>) -> Draw {
-            Draw::default()
-        }
     }
+
+    impl<V: View> WidgetInput for MeasureProbeWidget<V> {}
+
+    impl<V: View> WidgetRender for MeasureProbeWidget<V> {}
 
     #[test]
     fn horizontal_and_vertical_separators_measure_and_render() {

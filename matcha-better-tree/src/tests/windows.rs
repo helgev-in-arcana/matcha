@@ -125,6 +125,7 @@ fn window_content_is_reconciled_in_the_same_arena() {
     assert_eq!(child_at(ui.tree(), root, 0), child);
     assert_eq!(ui.windows().node(id), Some(root));
     let now = Instant::now();
+    let _ = ui.poll_window(id, now).unwrap();
     assert!(ui.layout_window(id, now));
     let _ = ui.input_window(id, &mouse_event(5.0, 5.0), now);
     assert_eq!(updated.lock().unwrap().events.len(), 1);
@@ -400,25 +401,30 @@ fn platform_getters_default_outside_window_scope_and_reflect_declarative_ime() {
     impl Widget for ImeProbeWidget {
         type V = ImeProbe;
 
-        fn hit_policy(&self) -> HitPolicy {
-            HitPolicy::OPAQUE
-        }
-        fn focus_policy(&self) -> FocusPolicy {
-            FocusPolicy::TabStop
-        }
-        fn ime(&self, _: Bounds, _: &mut Context) -> Option<ImeConfig> {
-            self.ime
-        }
         fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
             Measured::exact(bounds())
         }
+
         fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutEffect {
             LayoutEffect::Unchanged
         }
-        fn render(&self, _: Bounds, _: &mut Context) -> Draw {
-            Draw::default()
+    }
+
+    impl WidgetInput for ImeProbeWidget {
+        fn input_policy(&self) -> InputPolicy {
+            InputPolicy {
+                hit: HitPolicy::OPAQUE,
+                focus: FocusPolicy::TabStop,
+                ..Default::default()
+            }
+        }
+
+        fn ime(&self, _: Bounds, _: &mut Context) -> Option<ImeConfig> {
+            self.ime
         }
     }
+
+    impl WidgetRender for ImeProbeWidget {}
 
     fn assert_defaults(ctx: &mut Context) {
         assert_eq!(ctx.cursor_icon(), CursorIcon::Default);
@@ -447,6 +453,7 @@ fn platform_getters_default_outside_window_scope_and_reflect_declarative_ime() {
     let now = Instant::now();
     update(&mut ui, &event_loop, &root);
     let win = ui.window_ids()[0];
+    let _ = ui.poll_window(win, now).unwrap();
     ui.layout_window(win, now);
 
     // Clicking the focusable IME widget inside the window enables IME and resolves its cursor area.
@@ -498,16 +505,19 @@ fn nested_windows_share_application_resources() {
     struct ServiceWidget;
     impl Widget for ServiceWidget {
         type V = ServiceProbe;
+
         fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
             Measured::default()
         }
+
         fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutEffect {
             LayoutEffect::Unchanged
         }
-        fn render(&self, _: Bounds, _: &mut Context) -> Draw {
-            Draw::default()
-        }
     }
+
+    impl WidgetInput for ServiceWidget {}
+
+    impl WidgetRender for ServiceWidget {}
 
     let mut ui = WindowedUi::new();
     let event_loop = HeadlessEventLoop::new();
@@ -634,6 +644,7 @@ fn native_events_refresh_only_the_target_window_and_selected_caches() {
     let native_a = native_id(&ui, nodes[0]);
     let native_b = native_id(&ui, nodes[1]);
     for native in [native_a, native_b] {
+        let _ = ui.poll_window(native, now).unwrap();
         assert!(ui.layout_window(native, now));
         assert!(ui.render_window(native, now).unwrap().is_some());
     }
@@ -750,6 +761,7 @@ fn environment_changes_reach_descendants_behind_unchanged_bounds() {
     ui.try_update(&view, now, &mut open).unwrap();
     let root = ui.tree().root().unwrap();
     let native = native_id(&ui, root);
+    let _ = ui.poll_window(native, now).unwrap();
     assert_eq!(measure_content(&mut ui, root, now).x, 10.0);
     ui.layout_window(native, now);
     ui.render_window(native, now).unwrap();
@@ -829,6 +841,8 @@ fn destroying_the_outer_window_preserves_nested_window_caches() {
     let leaf = child_at(ui.tree(), inner, 0);
     let native_outer = native_id(&ui, outer);
     let native_inner = native_id(&ui, inner);
+    let _ = ui.poll_window(native_outer, now).unwrap();
+    let _ = ui.poll_window(native_inner, now).unwrap();
     for native in [native_outer, native_inner] {
         ui.layout_window(native, now);
         ui.render_window(native, now).unwrap();
@@ -881,6 +895,7 @@ fn entering_and_leaving_a_window_invalidates_reused_descendants() {
     let child = child_at(ui.tree(), root, 0);
     let leaf = child_at(ui.tree(), child, 0);
     let old_native = native_id(&ui, root);
+    let _ = ui.poll_window(old_native, now).unwrap();
     assert_eq!(measure_content(&mut ui, root, now).x, 10.0);
     ui.layout_window(old_native, now);
     ui.render_window(old_native, now).unwrap();
@@ -972,22 +987,30 @@ fn declarative_cursor_resolution_is_isolated_per_window() {
     }
     impl Widget for CursorWidget {
         type V = CursorView;
-        fn hit_policy(&self) -> HitPolicy {
-            HitPolicy::OPAQUE
-        }
-        fn cursor(&self, _: Bounds, _: MouseRay, _: &mut Context) -> Option<CursorIcon> {
-            self.icon
-        }
+
         fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
             Measured::exact(bounds())
         }
+
         fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutEffect {
             LayoutEffect::Unchanged
         }
-        fn render(&self, _: Bounds, _: &mut Context) -> Draw {
-            Draw::default()
+    }
+
+    impl WidgetInput for CursorWidget {
+        fn input_policy(&self) -> InputPolicy {
+            InputPolicy {
+                hit: HitPolicy::OPAQUE,
+                ..Default::default()
+            }
+        }
+
+        fn cursor(&self, _: Bounds, _: MouseRay, _: &mut Context) -> Option<CursorIcon> {
+            self.icon
         }
     }
+
+    impl WidgetRender for CursorWidget {}
 
     let event_loop = HeadlessEventLoop::new();
     let mut ui = WindowedUi::new();
@@ -1008,7 +1031,9 @@ fn declarative_cursor_resolution_is_isolated_per_window() {
     let root = ui.tree().root().unwrap();
     let win_a = native_id(&ui, child_at(ui.tree(), root, 0));
     let win_b = native_id(&ui, child_at(ui.tree(), root, 1));
+    let _ = ui.poll_window(win_a, now).unwrap();
     ui.layout_window(win_a, now);
+    let _ = ui.poll_window(win_b, now).unwrap();
     ui.layout_window(win_b, now);
 
     let _ = ui.input_window(win_a, &mouse_event(5.0, 5.0), now);
@@ -1075,32 +1100,42 @@ fn window_focus_loss_releases_capture_and_resets_cursor_for_that_window_only() {
     }
     impl Widget for CaptureWidget {
         type V = CaptureView;
-        fn hit_policy(&self) -> HitPolicy {
-            HitPolicy::OPAQUE
+
+        fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
+            Measured::exact(bounds())
         }
+
+        fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutEffect {
+            LayoutEffect::Unchanged
+        }
+    }
+
+    impl WidgetInput for CaptureWidget {
+        fn input_policy(&self) -> InputPolicy {
+            InputPolicy {
+                hit: HitPolicy::OPAQUE,
+                ..Default::default()
+            }
+        }
+
         fn cursor(&self, _: Bounds, _: MouseRay, _: &mut Context) -> Option<CursorIcon> {
             Some(self.icon)
         }
+
         fn input(&mut self, _: Bounds, _: &DeviceEvent, _: &mut Context) -> InputEffect {
             InputEffect {
                 capture: PointerCapture::Exclusive,
                 ..InputEffect::default()
             }
         }
+
         fn notify(&mut self, event: WidgetEvent, _: &mut Context) -> Dirty {
             self.events.lock().unwrap().push(event);
             Dirty::RENDER
         }
-        fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
-            Measured::exact(bounds())
-        }
-        fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutEffect {
-            LayoutEffect::Unchanged
-        }
-        fn render(&self, _: Bounds, _: &mut Context) -> Draw {
-            Draw::default()
-        }
     }
+
+    impl WidgetRender for CaptureWidget {}
 
     let event_loop = HeadlessEventLoop::new();
     let mut ui = WindowedUi::new();
@@ -1113,6 +1148,7 @@ fn window_focus_loss_releases_capture_and_resets_cursor_for_that_window_only() {
     .with_config(config("focus-test", Some(Apply::Init([100, 80].into()))));
     update(&mut ui, &event_loop, &view);
     let win = ui.window_ids()[0];
+    let _ = ui.poll_window(win, now).unwrap();
     ui.layout_window(win, now);
 
     let _ = ui.input_window(win, &mouse_event(5.0, 5.0), now);
@@ -1167,26 +1203,32 @@ fn window_focus_events_retain_and_restore_widget_focus() {
     }
     impl Widget for FocusWidget {
         type V = FocusView;
-        fn hit_policy(&self) -> HitPolicy {
-            HitPolicy::OPAQUE
+
+        fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
+            Measured::exact(bounds())
         }
-        fn focus_policy(&self) -> FocusPolicy {
-            FocusPolicy::TabStop
+
+        fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutEffect {
+            LayoutEffect::Unchanged
         }
+    }
+
+    impl WidgetInput for FocusWidget {
+        fn input_policy(&self) -> InputPolicy {
+            InputPolicy {
+                hit: HitPolicy::OPAQUE,
+                focus: FocusPolicy::TabStop,
+                ..Default::default()
+            }
+        }
+
         fn notify(&mut self, event: WidgetEvent, _: &mut Context) -> Dirty {
             self.events.lock().unwrap().push(event);
             Dirty::RENDER
         }
-        fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
-            Measured::exact(bounds())
-        }
-        fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutEffect {
-            LayoutEffect::Unchanged
-        }
-        fn render(&self, _: Bounds, _: &mut Context) -> Draw {
-            Draw::default()
-        }
     }
+
+    impl WidgetRender for FocusWidget {}
 
     let event_loop = HeadlessEventLoop::new();
     let mut ui = WindowedUi::new();
@@ -1198,6 +1240,7 @@ fn window_focus_events_retain_and_restore_widget_focus() {
     .with_config(config("focus-restore", Some(Apply::Init([100, 80].into()))));
     update(&mut ui, &event_loop, &view);
     let win = ui.window_ids()[0];
+    let _ = ui.poll_window(win, now).unwrap();
     ui.layout_window(win, now);
 
     let press = mouse_click_event(

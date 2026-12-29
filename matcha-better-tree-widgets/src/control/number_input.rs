@@ -15,9 +15,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
-    Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, HitPolicy, InputEffect,
+    Children, CursorIcon, DeviceEvent, Dirty, Draw, HitPolicy, InputEffect, InputPolicy,
     LayoutEffect, MeasureChildren, MouseRay, PointerCapture, Propagation, TreeContext, View,
-    Widget, WidgetEvent,
+    Widget, WidgetEvent, WidgetInput, WidgetRender,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -1102,12 +1102,101 @@ impl NumberInputWidget {
 impl Widget for NumberInputWidget {
     type V = NumberInput;
 
-    fn hit_policy(&self) -> HitPolicy {
-        HitPolicy::OPAQUE
+    fn measure(
+        &self,
+        constraints: Constraints,
+        children: MeasureChildren<'_, ()>,
+        ctx: &mut Context<'_>,
+    ) -> Measured {
+        let style = self.appearance.layout_style();
+        let scrub_w = if self.scrubbable {
+            sanitize_non_negative(style.scrub_width)
+        } else {
+            0.0
+        };
+        let stepper_total_w = 2.0 * sanitize_non_negative(style.stepper_width);
+        let pad_h = style.padding.horizontal();
+        let pad_v = style.padding.vertical();
+        let extra_w = scrub_w + stepper_total_w + pad_h;
+
+        let [_, max_x] = sanitize_range(constraints.x);
+        let inner_max_x = if sanitize_limit(max_x).is_finite() {
+            (max_x - extra_w).max(0.0)
+        } else {
+            Constraints::UNBOUNDED
+        };
+        let child_constraints = Constraints::new(
+            [0.0, inner_max_x],
+            [0.0, Constraints::UNBOUNDED],
+            constraints.z,
+        );
+
+        let child_m = children.measure_passthrough(child_constraints, ctx);
+
+        let height = (sanitize_non_negative(child_m.preferred.y) + pad_v).max(MIN_CONTROL_HEIGHT);
+        let min_w = extra_w + MIN_TEXT_AREA_WIDTH;
+        let pref_w = (sanitize_non_negative(child_m.preferred.x) + extra_w)
+            .max(DEFAULT_PREFERRED_WIDTH)
+            .max(min_w);
+
+        sanitize_measured(
+            Bounds::new(min_w, height, child_m.min.z),
+            Bounds::new(pref_w, height, child_m.preferred.z),
+            Bounds::new(Constraints::UNBOUNDED, height, child_m.max.z),
+        )
     }
 
-    fn focus_policy(&self) -> FocusPolicy {
-        FocusPolicy::None
+    fn layout(
+        &mut self,
+        bounds: Bounds,
+        mut children: Children<'_, ()>,
+        ctx: &mut Context<'_>,
+    ) -> LayoutEffect {
+        let z = sanitize_non_negative(bounds.z);
+        let style = self.appearance.layout_style();
+        let Some(geom) = NumberGeometry::compute(bounds, &style, self.scrubbable) else {
+            children.for_each(|_, mut child| {
+                child.layout(Position::default(), ctx);
+            });
+            return LayoutEffect::Unchanged;
+        };
+
+        let inner_constraints = Constraints::new(
+            [geom.text_w, geom.text_w],
+            [0.0, Constraints::UNBOUNDED],
+            [0.0, z],
+        );
+
+        let pad_v = style.padding.vertical();
+        children.for_each(|_, mut child| {
+            let m = child.measure(inner_constraints, ctx);
+            let avail_h = (geom.height - pad_v).max(0.0);
+            let line_h = sanitize_non_negative(m.preferred.y);
+            let text_h = if line_h > 0.0 {
+                line_h.min(geom.height)
+            } else {
+                avail_h.min(geom.height)
+            };
+            let text_y = ((geom.height - text_h) * 0.5).max(0.0);
+            child.layout(
+                Position {
+                    bounds: Bounds::new(geom.text_w, text_h, z),
+                    affine: Matrix4::new_translation(&Vector3::new(geom.text_x, text_y, 0.0)),
+                },
+                ctx,
+            );
+        });
+
+        LayoutEffect::Unchanged
+    }
+}
+
+impl WidgetInput for NumberInputWidget {
+    fn input_policy(&self) -> InputPolicy {
+        InputPolicy {
+            hit: HitPolicy::OPAQUE,
+            ..Default::default()
+        }
     }
 
     fn cursor(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> Option<CursorIcon> {
@@ -1168,6 +1257,7 @@ impl Widget for NumberInputWidget {
 
     fn notify(&mut self, event: WidgetEvent, _ctx: &mut Context<'_>) -> Dirty {
         match event {
+            WidgetEvent::AppLifecycle(_) => Dirty::empty(),
             WidgetEvent::HoverChanged(presence) => {
                 let next = presence.is_within();
                 let mut dirty = Dirty::empty();
@@ -1200,113 +1290,21 @@ impl Widget for NumberInputWidget {
                     Dirty::empty()
                 }
             }
-            WidgetEvent::ActiveChanged(_) => Dirty::empty(),
+            WidgetEvent::PressedChanged(_) => Dirty::empty(),
         }
     }
+}
 
-    fn measure(
-        &self,
-        constraints: Constraints,
-        mut children: MeasureChildren<'_, ()>,
-        ctx: &mut Context<'_>,
-    ) -> Measured {
-        let style = self.appearance.layout_style();
-        let scrub_w = if self.scrubbable {
-            sanitize_non_negative(style.scrub_width)
-        } else {
-            0.0
-        };
-        let stepper_total_w = 2.0 * sanitize_non_negative(style.stepper_width);
-        let pad_h = style.padding.horizontal();
-        let pad_v = style.padding.vertical();
-        let extra_w = scrub_w + stepper_total_w + pad_h;
-
-        let [_, max_x] = sanitize_range(constraints.x);
-        let inner_max_x = if sanitize_limit(max_x).is_finite() {
-            (max_x - extra_w).max(0.0)
-        } else {
-            Constraints::UNBOUNDED
-        };
-        let child_constraints = Constraints::new(
-            [0.0, inner_max_x],
-            [0.0, Constraints::UNBOUNDED],
-            constraints.z,
-        );
-
-        let mut child_m = Measured::default();
-        let mut seen = false;
-        children.for_each(|_, mut child| {
-            let m = child.measure(child_constraints, ctx);
-            if !seen {
-                seen = true;
-                child_m = m;
-            }
-        });
-
-        let height = (sanitize_non_negative(child_m.preferred.y) + pad_v).max(MIN_CONTROL_HEIGHT);
-        let min_w = extra_w + MIN_TEXT_AREA_WIDTH;
-        let pref_w = (sanitize_non_negative(child_m.preferred.x) + extra_w)
-            .max(DEFAULT_PREFERRED_WIDTH)
-            .max(min_w);
-
-        sanitize_measured(
-            Bounds::new(min_w, height, child_m.min.z),
-            Bounds::new(pref_w, height, child_m.preferred.z),
-            Bounds::new(Constraints::UNBOUNDED, height, child_m.max.z),
-        )
-    }
-
-    fn layout(
-        &mut self,
-        bounds: Bounds,
-        mut children: Children<'_, ()>,
-        ctx: &mut Context<'_>,
-    ) -> LayoutEffect {
-        let z = sanitize_non_negative(bounds.z);
-        let style = self.appearance.layout_style();
-        let Some(geom) = NumberGeometry::compute(bounds, &style, self.scrubbable) else {
-            children.for_each(|_, mut child| {
-                child.layout(Position::default(), ctx);
-            });
-            return LayoutEffect::Unchanged;
-        };
-
-        let inner_constraints = Constraints::new(
-            [geom.text_w, geom.text_w],
-            [0.0, Constraints::UNBOUNDED],
-            [0.0, z],
-        );
-
-        let pad_v = style.padding.vertical();
-        children.for_each(|_, mut child| {
-            let m = child.measure(inner_constraints, ctx);
-            let avail_h = (geom.height - pad_v).max(0.0);
-            let line_h = sanitize_non_negative(m.preferred.y);
-            let text_h = if line_h > 0.0 {
-                line_h.min(geom.height)
-            } else {
-                avail_h.min(geom.height)
-            };
-            let text_y = ((geom.height - text_h) * 0.5).max(0.0);
-            child.layout(
-                Position {
-                    bounds: Bounds::new(geom.text_w, text_h, z),
-                    affine: Matrix4::new_translation(&Vector3::new(geom.text_x, text_y, 0.0)),
-                },
-                ctx,
-            );
-        });
-
-        LayoutEffect::Unchanged
-    }
-
+impl WidgetRender for NumberInputWidget {
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         let mut draw = Draw::default();
         let style = self.appearance.resolve(ctx);
         let chrome = InputChrome::from_style(&style, self.disabled, self.invalid);
-        chrome
-            .resolve_box_shape(self.hovered, self.focused)
-            .paint(bounds, ctx, &mut PaintSink::new(&mut draw));
+        chrome.resolve_box_shape(self.hovered, self.focused).paint(
+            bounds,
+            ctx,
+            &mut PaintSink::new(&mut draw),
+        );
 
         let Some(geom) = NumberGeometry::compute(bounds, &style, self.scrubbable) else {
             return draw;

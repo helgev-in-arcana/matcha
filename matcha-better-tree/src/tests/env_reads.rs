@@ -79,17 +79,6 @@ impl View for ReadView {
 impl Widget for ReadWidget {
     type V = ReadView;
 
-    fn input(&mut self, _: Bounds, _: &DeviceEvent, ctx: &mut Context) -> InputEffect {
-        read(EnvMask::all(), ctx);
-        InputEffect::default()
-    }
-    fn hit_policy(&self) -> HitPolicy {
-        HitPolicy::OPAQUE
-    }
-    fn hit_test(&self, _: Bounds, _: MouseRay, ctx: &mut Context) -> bool {
-        read(EnvMask::all(), ctx);
-        true
-    }
     fn measure(
         &self,
         constraints: Constraints,
@@ -103,6 +92,7 @@ impl Widget for ReadWidget {
         read(self.reads[0] & EnvMask::FRAME_TIME, ctx);
         Measured::exact(bounds())
     }
+
     fn layout(&mut self, _: Bounds, mut children: Children<'_>, ctx: &mut Context) -> LayoutEffect {
         read(self.reads[1] & !EnvMask::FRAME_TIME, ctx);
         children.for_each(|_, mut child| {
@@ -112,6 +102,28 @@ impl Widget for ReadWidget {
         read(self.reads[1] & EnvMask::FRAME_TIME, ctx);
         LayoutEffect::Unchanged
     }
+}
+
+impl WidgetInput for ReadWidget {
+    fn input(&mut self, _: Bounds, _: &DeviceEvent, ctx: &mut Context) -> InputEffect {
+        read(EnvMask::all(), ctx);
+        InputEffect::default()
+    }
+
+    fn input_policy(&self) -> InputPolicy {
+        InputPolicy {
+            hit: HitPolicy::OPAQUE,
+            ..Default::default()
+        }
+    }
+
+    fn hit_test(&self, _: Bounds, _: MouseRay, ctx: &mut Context) -> bool {
+        read(EnvMask::all(), ctx);
+        true
+    }
+}
+
+impl WidgetRender for ReadWidget {
     fn render(&self, _: Bounds, ctx: &mut Context) -> Draw {
         read(self.reads[2], ctx);
         self.draw.clone()
@@ -224,6 +236,7 @@ fn caches_record_direct_reads_and_propagate_child_geometry_dependencies() {
     let env = FrameEnv::default();
     let mut ui = StandaloneUi::new();
     ui.update(&wrapper, env);
+    let _ = ui.poll(env);
     let id4 = find(&ui.tree, 4);
     assert_eq!(ui.tree.node_ref(id4).unwrap().caches().measure_deps(), None);
     assert_eq!(ui.tree.node_ref(id4).unwrap().caches().layout_deps(), None);
@@ -274,6 +287,7 @@ fn skipped_callbacks_keep_dependencies_and_executed_callbacks_replace_them() {
     let env = FrameEnv::default();
     let mut ui = StandaloneUi::new();
     ui.update(&wrapper, env);
+    let _ = ui.poll(env);
     let root = ui.tree.root().unwrap();
     let child = child_at(&ui.tree, root, 0);
     let id = find(&ui.tree, 1);
@@ -338,6 +352,7 @@ fn reordering_keeps_node_caches_and_replacement_starts_fresh() {
     let env = FrameEnv::default();
     let mut ui = StandaloneUi::new();
     ui.update(&view, env);
+    let _ = ui.poll(env);
     ui.update(&view, env);
     ui.layout(bounds(), env);
     ui.render(env).unwrap();
@@ -394,6 +409,7 @@ fn window_setup_and_tree_bookkeeping_do_not_add_widget_reads() {
     let inner = child_at(ui.tree(), container, 0);
     for node in [outer, inner] {
         let id = super::windows::native_id(&ui, node);
+        let _ = ui.poll_window(id, now).unwrap();
         ui.layout_window(id, now);
         ui.render_window(id, now).unwrap();
     }
@@ -425,6 +441,7 @@ fn window_poll_invalidates_only_the_results_that_used_the_notified_metric() {
     ui.try_update(&window, now, &mut open).unwrap();
     let id = ui.window_ids()[0];
     let parent = find(ui.tree(), 1);
+    let _ = ui.poll_window(id, now).unwrap();
     ui.measure_window_node(id, parent, Constraints::default(), now);
     ui.layout_window(id, now);
     ui.render_window(id, now).unwrap();
@@ -491,6 +508,7 @@ fn direct_window_render_requires_layout_at_the_live_viewport_even_without_reader
     )
     .unwrap();
     let id = ui.window_ids()[0];
+    let _ = ui.poll_window(id, now).unwrap();
     ui.layout_window(id, now);
     ui.render_window(id, now).unwrap();
     // A direct caller can see new OS dimensions before its queued WindowEvent.
@@ -527,6 +545,7 @@ fn failed_resource_preparation_does_not_publish_cache_or_dependencies() {
     let env = FrameEnv::default();
     let mut ui = StandaloneUi::new();
     ui.update(&view, env);
+    let _ = ui.poll(env);
     ui.layout(bounds(), env);
     ui.render(env).unwrap();
     let root = ui.tree.root().unwrap();
@@ -581,6 +600,7 @@ fn clearing_draws_releases_resources_after_the_last_scene_is_dropped() {
     let mut ui = StandaloneUi::new();
     let env = FrameEnv::default();
     ui.update(&view, env);
+    let _ = ui.poll(env);
     ui.layout(bounds(), env);
     drop(ui.render(env).unwrap());
 

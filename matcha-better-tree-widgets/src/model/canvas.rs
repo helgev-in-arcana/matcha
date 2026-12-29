@@ -12,8 +12,7 @@ use std::sync::Arc;
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
-    Children, Dirty, Draw, HitPolicy, LayoutEffect, MeasureChildren, MouseRay, TreeContext, View,
-    Widget,
+    Dirty, Draw, MeasureChildren, MouseRay, TreeContext, View, Widget, WidgetInput, WidgetRender,
 };
 
 use super::resources::{has_positive_xy, next_visual_id};
@@ -99,7 +98,8 @@ impl Visual for CanvasVisual {
 /// Zero-child leaf view that delegates rendering to a [`CanvasVisual`].
 ///
 /// Reports a flexible size range from `0` up to [`Constraints::UNBOUNDED`] on X/Y
-/// (and `0` on Z), and uses [`HitPolicy::PASSTHROUGH`].
+/// (and `0` on Z), and uses
+/// [`HitPolicy::PASSTHROUGH`](matcha_better_tree::widget::HitPolicy::PASSTHROUGH).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Canvas {
     visual: CanvasVisual,
@@ -189,14 +189,6 @@ pub struct CanvasWidget {
 impl Widget for CanvasWidget {
     type V = Canvas;
 
-    fn hit_policy(&self) -> HitPolicy {
-        HitPolicy::PASSTHROUGH
-    }
-
-    fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context<'_>) -> bool {
-        self.visual.hit_test(bounds, ray, ctx)
-    }
-
     fn measure(
         &self,
         _constraints: Constraints,
@@ -209,19 +201,19 @@ impl Widget for CanvasWidget {
             Bounds::new(Constraints::UNBOUNDED, Constraints::UNBOUNDED, 0.0),
         )
     }
+}
 
-    fn layout(
-        &mut self,
-        _bounds: Bounds,
-        _children: Children<'_, ()>,
-        _ctx: &mut Context<'_>,
-    ) -> LayoutEffect {
-        LayoutEffect::Unchanged
+impl WidgetInput for CanvasWidget {
+    fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context<'_>) -> bool {
+        self.visual.hit_test(bounds, ray, ctx)
     }
+}
 
+impl WidgetRender for CanvasWidget {
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         let mut draw = Draw::default();
-        self.visual.paint(bounds, ctx, &mut PaintSink::new(&mut draw));
+        self.visual
+            .paint(bounds, ctx, &mut PaintSink::new(&mut draw));
         draw
     }
 }
@@ -235,6 +227,7 @@ mod tests {
     use matcha_better_tree::env::FrameEnv;
     use matcha_better_tree::metrics::Position;
     use matcha_better_tree::widget::Paint;
+    use matcha_better_tree::widget::{Children, LayoutEffect};
     use nalgebra::{Matrix4, Vector3};
     use std::sync::{
         Mutex,
@@ -317,7 +310,11 @@ mod tests {
             ) -> LayoutEffect {
                 LayoutEffect::Unchanged
             }
+        }
 
+        impl WidgetInput for DirectPaintProbeWidget {}
+
+        impl WidgetRender for DirectPaintProbeWidget {
             fn render(&self, _bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
                 let mut draw = Draw::default();
                 for &bounds in &self.bounds_list {
@@ -447,19 +444,6 @@ mod tests {
         impl Widget for ProbeParentWidget {
             type V = ProbeParent;
 
-            fn measure(
-                &self,
-                constraints: Constraints,
-                mut children: MeasureChildren<'_, ()>,
-                ctx: &mut Context<'_>,
-            ) -> Measured {
-                let mut out = Measured::default();
-                children.for_each(|_, mut child| {
-                    out = child.measure(constraints, ctx);
-                });
-                out
-            }
-
             fn layout(
                 &mut self,
                 bounds: Bounds,
@@ -479,11 +463,11 @@ mod tests {
                 });
                 LayoutEffect::Unchanged
             }
-
-            fn render(&self, _: Bounds, _: &mut Context<'_>) -> Draw {
-                Draw::default()
-            }
         }
+
+        impl WidgetInput for ProbeParentWidget {}
+
+        impl WidgetRender for ProbeParentWidget {}
 
         let canvas = Canvas::new(|_, _, _| {}).key(99).label("custom-canvas");
         assert_eq!(View::key(&canvas), Some(99));

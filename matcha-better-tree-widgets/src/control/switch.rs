@@ -11,16 +11,14 @@ use std::sync::Arc;
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
-    Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, HitPolicy, InputEffect,
+    Children, CursorIcon, DeviceEvent, Dirty, Draw, HitPolicy, InputEffect, InputPolicy,
     LayoutEffect, MeasureChildren, MouseRay, PollEffect, TreeContext, View, Widget, WidgetEvent,
-    WidgetPhase,
+    WidgetInput, WidgetRender, WidgetState,
 };
 use nalgebra::{Matrix4, Vector3};
 
 use crate::function::SharedCallback;
-use crate::metrics::{
-    sanitize_limit, sanitize_measured, sanitize_non_negative, sanitize_range,
-};
+use crate::metrics::{sanitize_limit, sanitize_measured, sanitize_non_negative, sanitize_range};
 use crate::model::resources::has_positive_xy;
 use crate::model::text::TextContent;
 use crate::model::{
@@ -334,12 +332,8 @@ struct SwitchLabelWidget {
 impl Widget for SwitchLabelWidget {
     type V = SwitchLabel;
 
-    fn poll(&mut self, phase: WidgetPhase, mut pass: TreeContext<'_>) -> PollEffect {
-        self.font_version.poll(phase, &pass.context())
-    }
-
-    fn hit_policy(&self) -> HitPolicy {
-        HitPolicy::PASSTHROUGH
+    fn poll(&mut self, state: WidgetState, mut pass: TreeContext<'_>) -> PollEffect {
+        self.font_version.poll(state, &pass.context())
     }
 
     fn measure(
@@ -370,16 +364,11 @@ impl Widget for SwitchLabelWidget {
             Bounds::xy(max_w, pref_h),
         )
     }
+}
 
-    fn layout(
-        &mut self,
-        _bounds: Bounds,
-        _children: Children<'_, ()>,
-        _ctx: &mut Context<'_>,
-    ) -> LayoutEffect {
-        LayoutEffect::Unchanged
-    }
+impl WidgetInput for SwitchLabelWidget {}
 
+impl WidgetRender for SwitchLabelWidget {
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         let style = self.appearance.resolve(ctx);
         let text_style = if self.disabled {
@@ -445,49 +434,10 @@ impl SwitchWidget {
 impl Widget for SwitchWidget {
     type V = Switch;
 
-    fn input(
-        &mut self,
-        bounds: Bounds,
-        event: &DeviceEvent,
-        _ctx: &mut Context<'_>,
-    ) -> InputEffect {
-        let next_value = !self.checked;
-        let on_change = &self.on_change;
-        self.pressable.handle_input(
-            event,
-            |ray| rect_hit_test(bounds, ray),
-            || {
-                if let Some(cb) = on_change {
-                    cb(next_value);
-                }
-            },
-        )
-    }
-
-    fn notify(&mut self, event: WidgetEvent, _ctx: &mut Context<'_>) -> Dirty {
-        self.pressable.handle_notify(event)
-    }
-
-    fn hit_policy(&self) -> HitPolicy {
-        HitPolicy::OPAQUE
-    }
-
-    fn focus_policy(&self) -> FocusPolicy {
-        self.pressable.focus_policy()
-    }
-
-    fn cursor(&self, _bounds: Bounds, _ray: MouseRay, _ctx: &mut Context<'_>) -> Option<CursorIcon> {
-        self.pressable.cursor()
-    }
-
-    fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> bool {
-        rect_hit_test(bounds, ray)
-    }
-
     fn measure(
         &self,
         constraints: Constraints,
-        mut children: MeasureChildren<'_, ()>,
+        children: MeasureChildren<'_, ()>,
         ctx: &mut Context<'_>,
     ) -> Measured {
         let track_w = self.track_width();
@@ -507,17 +457,10 @@ impl Widget for SwitchWidget {
             constraints.z,
         );
 
-        let mut text_m = None;
-        children.for_each(|_, mut child| {
-            let m = child.measure(child_constraints, ctx);
-            if text_m.is_none() {
-                text_m = Some(m);
-            }
-        });
-
-        let Some(tm) = text_m else {
+        if children.is_empty() {
             return Measured::exact(Bounds::xy(track_w, track_h));
-        };
+        }
+        let tm = children.measure_passthrough(child_constraints, ctx);
 
         let max_x = if tm.max.x.is_finite() {
             prefix + tm.max.x
@@ -566,7 +509,55 @@ impl Widget for SwitchWidget {
         });
         LayoutEffect::Unchanged
     }
+}
 
+impl WidgetInput for SwitchWidget {
+    fn input(
+        &mut self,
+        bounds: Bounds,
+        event: &DeviceEvent,
+        _ctx: &mut Context<'_>,
+    ) -> InputEffect {
+        let next_value = !self.checked;
+        let on_change = &self.on_change;
+        self.pressable.handle_input(
+            event,
+            |ray| rect_hit_test(bounds, ray),
+            || {
+                if let Some(cb) = on_change {
+                    cb(next_value);
+                }
+            },
+        )
+    }
+
+    fn notify(&mut self, event: WidgetEvent, _ctx: &mut Context<'_>) -> Dirty {
+        self.pressable.handle_notify(event)
+    }
+
+    fn input_policy(&self) -> InputPolicy {
+        InputPolicy {
+            hit: HitPolicy::OPAQUE,
+            focus: self.pressable.focus_policy(),
+            ..Default::default()
+        }
+    }
+
+    fn cursor(
+        &self,
+        _bounds: Bounds,
+        _ray: MouseRay,
+        _ctx: &mut Context<'_>,
+    ) -> Option<CursorIcon> {
+        self.pressable.cursor()
+    }
+
+    fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> bool {
+        rect_hit_test(bounds, ray)
+    }
+}
+
+impl WidgetRender for SwitchWidget {
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         let mut draw = Draw::default();
         let style = self.appearance.resolve(ctx);

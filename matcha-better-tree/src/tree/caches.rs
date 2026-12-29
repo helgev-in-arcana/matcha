@@ -93,6 +93,9 @@ pub struct NodeCaches {
     measure: Option<(GeometryInputs<Constraints>, Measured)>,
     layout: Option<GeometryInputs<Bounds>>,
     render: Option<CachedRender>,
+    // An ancestor may still use a measurement after a later pass replaces our
+    // local cache entry. Keep the dependency until layout is invalidated.
+    pub reads_child_state: bool,
 }
 
 impl NodeCaches {
@@ -114,7 +117,9 @@ impl NodeCaches {
         env: GeometryEnvironment,
         measured: Measured,
         dependencies: ReadDeps,
+        reads_child_state: bool,
     ) {
+        self.reads_child_state |= reads_child_state;
         let inputs = GeometryInputs {
             input: constraints,
             env,
@@ -139,7 +144,9 @@ impl NodeCaches {
         env: GeometryEnvironment,
         dependencies: ReadDeps,
         result: LayoutEffect,
+        reads_child_state: bool,
     ) {
+        self.reads_child_state |= reads_child_state;
         self.layout = Some(GeometryInputs {
             input: bounds,
             env,
@@ -185,6 +192,7 @@ impl NodeCaches {
         if flags.contains(Dirty::LAYOUT) {
             self.measure = None;
             self.layout = None;
+            self.reads_child_state = false;
         }
         if flags.contains(Dirty::RENDER) {
             self.render = None;

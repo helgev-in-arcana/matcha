@@ -3,9 +3,9 @@ use std::sync::Mutex;
 use matcha_better_tree::StandaloneUi;
 use matcha_better_tree::context::Context;
 use matcha_better_tree::env::FrameEnv;
-use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
+use matcha_better_tree::metrics::{Constraints, Measured};
 use matcha_better_tree::widget::{
-    Children, Dirty, LayoutEffect, MeasureChildren, TreeContext, View, Widget,
+    Dirty, MeasureChildren, TreeContext, View, Widget, WidgetInput, WidgetRender,
 };
 
 pub(crate) fn run_with_context(f: impl FnOnce(&mut Context<'_>) + utils::MaybeSendSync + 'static) {
@@ -50,8 +50,8 @@ impl<F: FnOnce(TreeContext<'_>) + utils::MaybeSendSync + 'static> Widget for Pro
     fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
         Measured::default()
     }
-
-    fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutEffect {
-        LayoutEffect::Unchanged
-    }
 }
+
+impl<F: FnOnce(TreeContext<'_>) + utils::MaybeSendSync + 'static> WidgetInput for Probe<F> {}
+
+impl<F: FnOnce(TreeContext<'_>) + utils::MaybeSendSync + 'static> WidgetRender for Probe<F> {}

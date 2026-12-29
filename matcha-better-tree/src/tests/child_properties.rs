@@ -86,7 +86,11 @@ impl Widget for LeafWidget {
         self.log.lock().unwrap().layouts.push(assigned.x);
         LayoutEffect::Unchanged
     }
+}
 
+impl WidgetInput for LeafWidget {}
+
+impl WidgetRender for LeafWidget {
     fn render(&self, _: Bounds, _: &mut Context) -> Draw {
         self.log.lock().unwrap().renders += 1;
         Draw::default()
@@ -199,7 +203,11 @@ impl<V: View, P: Allocation> Widget for RowWidget<V, P> {
         self.log.lock().unwrap().layouts.push(assigned);
         LayoutEffect::Unchanged
     }
+}
 
+impl<V: View, P: Allocation> WidgetInput for RowWidget<V, P> {}
+
+impl<V: View, P: Allocation> WidgetRender for RowWidget<V, P> {
     fn render(&self, _: Bounds, _: &mut Context) -> Draw {
         self.log.lock().unwrap().renders += 1;
         Draw::default()
@@ -235,6 +243,7 @@ fn property_comparison_controls_parent_layout_and_keeps_keyed_settings_with_thei
     let env = FrameEnv::default();
 
     ui.update(&root, env);
+    let _ = ui.poll(env);
     ui.layout(bounds(), env);
     ui.render(env).unwrap();
     ui.update(&root, env);
@@ -350,11 +359,11 @@ fn owned_and_borrowed_children_share_identity_and_follow_retained_parent_state()
             });
             LayoutEffect::Unchanged
         }
-
-        fn render(&self, _: Bounds, _: &mut Context) -> Draw {
-            Draw::default()
-        }
     }
+
+    impl WidgetInput for PairWidget {}
+
+    impl WidgetRender for PairWidget {}
 
     let leaf = |key, natural_width| Leaf {
         key,
@@ -365,6 +374,7 @@ fn owned_and_borrowed_children_share_identity_and_follow_retained_parent_state()
     let mut ui = StandaloneUi::new();
     let env = FrameEnv::default();
     ui.update(&pair, env);
+    let _ = ui.poll(env);
     let root = ui.tree.root().expect("pair mounted");
     let first = ui
         .tree
@@ -406,8 +416,10 @@ fn replacing_parent_type_redeclares_the_properties_of_a_retained_child() {
     let env = FrameEnv::default();
 
     ui.update(&old, env);
+    let _ = ui.poll(env);
     ui.layout(bounds(), env);
     ui.update(&new, env);
+    let _ = ui.poll(env);
     ui.layout(bounds(), env);
     let log = log.lock().unwrap();
     assert_eq!(log.builds, 1);

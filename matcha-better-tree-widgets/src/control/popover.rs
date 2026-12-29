@@ -15,8 +15,8 @@ use matcha_better_tree::layer::Overlay;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
     Children, DeviceEvent, Dirty, Draw, FocusPolicy, FocusScope, HitPolicy, InputEffect,
-    LayoutEffect, MeasureChildren, MouseRay, PointerCapture, Propagation, TreeContext, View,
-    Widget,
+    InputPolicy, LayoutEffect, MeasureChildren, MouseRay, PointerCapture, Propagation, TreeContext,
+    View, Widget, WidgetInput, WidgetRender,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -264,24 +264,13 @@ pub struct PopoverWidget<T: View, C: View>(PhantomData<fn() -> (T, C)>);
 impl<T: View, C: View> Widget for PopoverWidget<T, C> {
     type V = Popover<T, C>;
 
-    fn hit_policy(&self) -> HitPolicy {
-        HitPolicy::PASSTHROUGH
-    }
-
     fn measure(
         &self,
         constraints: Constraints,
-        mut children: MeasureChildren<'_, ()>,
+        children: MeasureChildren<'_, ()>,
         ctx: &mut Context<'_>,
     ) -> Measured {
-        let mut measured = None;
-        children.for_each(|_, mut child| {
-            let m = child.measure(constraints, ctx);
-            if measured.is_none() {
-                measured = Some(m);
-            }
-        });
-        let raw = measured.unwrap_or_default();
+        let raw = children.measure_passthrough(constraints, ctx);
         sanitize_measured(raw.min, raw.preferred, raw.max)
     }
 
@@ -294,6 +283,10 @@ impl<T: View, C: View> Widget for PopoverWidget<T, C> {
         children.layout_passthrough(sanitize_bounds(bounds), ctx)
     }
 }
+
+impl<T: View, C: View> WidgetInput for PopoverWidget<T, C> {}
+
+impl<T: View, C: View> WidgetRender for PopoverWidget<T, C> {}
 
 struct PopoverBackdrop<C: View> {
     dismiss_on_outside_click: bool,
@@ -375,20 +368,51 @@ impl<C: View> PopoverBackdropWidget<C> {
 impl<C: View> Widget for PopoverBackdropWidget<C> {
     type V = PopoverBackdrop<C>;
 
-    fn hit_policy(&self) -> HitPolicy {
-        if self.dismiss_on_outside_click {
-            HitPolicy::OPAQUE
-        } else {
-            HitPolicy::PASSTHROUGH
+    fn measure(
+        &self,
+        constraints: Constraints,
+        _children: MeasureChildren<'_, ()>,
+        _ctx: &mut Context<'_>,
+    ) -> Measured {
+        let [min_x, max_x] = sanitize_range(constraints.x);
+        let [min_y, max_y] = sanitize_range(constraints.y);
+        let [min_z, max_z] = sanitize_range(constraints.z);
+        let pref_x = if max_x.is_finite() { max_x } else { min_x };
+        let pref_y = if max_y.is_finite() { max_y } else { min_y };
+        let pref_z = if max_z.is_finite() { max_z } else { min_z };
+        sanitize_measured(
+            Bounds::default(),
+            Bounds::new(pref_x, pref_y, pref_z),
+            Bounds::new(
+                Constraints::UNBOUNDED,
+                Constraints::UNBOUNDED,
+                Constraints::UNBOUNDED,
+            ),
+        )
+    }
+
+    fn layout(
+        &mut self,
+        bounds: Bounds,
+        children: Children<'_, ()>,
+        ctx: &mut Context<'_>,
+    ) -> LayoutEffect {
+        children.layout_passthrough(sanitize_bounds(bounds), ctx)
+    }
+}
+
+impl<C: View> WidgetInput for PopoverBackdropWidget<C> {
+    fn input_policy(&self) -> InputPolicy {
+        InputPolicy {
+            hit: if self.dismiss_on_outside_click {
+                HitPolicy::OPAQUE
+            } else {
+                HitPolicy::PASSTHROUGH
+            },
+            focus: FocusPolicy::Focusable,
+            scope: FocusScope::new(self.trap_focus, true),
+            ..Default::default()
         }
-    }
-
-    fn focus_policy(&self) -> FocusPolicy {
-        FocusPolicy::Focusable
-    }
-
-    fn focus_scope(&self) -> FocusScope {
-        FocusScope::new(self.trap_focus, true)
     }
 
     fn input(
@@ -430,39 +454,9 @@ impl<C: View> Widget for PopoverBackdropWidget<C> {
             _ => InputEffect::default(),
         }
     }
-
-    fn measure(
-        &self,
-        constraints: Constraints,
-        _children: MeasureChildren<'_, ()>,
-        _ctx: &mut Context<'_>,
-    ) -> Measured {
-        let [min_x, max_x] = sanitize_range(constraints.x);
-        let [min_y, max_y] = sanitize_range(constraints.y);
-        let [min_z, max_z] = sanitize_range(constraints.z);
-        let pref_x = if max_x.is_finite() { max_x } else { min_x };
-        let pref_y = if max_y.is_finite() { max_y } else { min_y };
-        let pref_z = if max_z.is_finite() { max_z } else { min_z };
-        sanitize_measured(
-            Bounds::default(),
-            Bounds::new(pref_x, pref_y, pref_z),
-            Bounds::new(
-                Constraints::UNBOUNDED,
-                Constraints::UNBOUNDED,
-                Constraints::UNBOUNDED,
-            ),
-        )
-    }
-
-    fn layout(
-        &mut self,
-        bounds: Bounds,
-        children: Children<'_, ()>,
-        ctx: &mut Context<'_>,
-    ) -> LayoutEffect {
-        children.layout_passthrough(sanitize_bounds(bounds), ctx)
-    }
 }
+
+impl<C: View> WidgetRender for PopoverBackdropWidget<C> {}
 
 struct PopoverPanel<C: View> {
     content: C,
@@ -535,46 +529,10 @@ impl<C: View> PopoverPanelWidget<C> {
 impl<C: View> Widget for PopoverPanelWidget<C> {
     type V = PopoverPanel<C>;
 
-    fn hit_policy(&self) -> HitPolicy {
-        HitPolicy::OPAQUE
-    }
-
-    fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context<'_>) -> bool {
-        ShapeStyle::rounded(sanitize_non_negative(self.style.radius)).hit_test(bounds, ray, ctx)
-    }
-
-    fn input(
-        &mut self,
-        _bounds: Bounds,
-        event: &DeviceEvent,
-        _ctx: &mut Context<'_>,
-    ) -> InputEffect {
-        // Stop primary pointer clicks after children so clicks inside the panel never dismiss it.
-        if matches!(
-            event.event(),
-            DeviceEventData::MouseInput {
-                event: Some(MouseInput::Click {
-                    click_state: ElementState::Pressed(_)
-                        | ElementState::LongPressed(_)
-                        | ElementState::Released(_),
-                    button: MouseLogicalButton::Primary,
-                }),
-                ..
-            }
-        ) {
-            return InputEffect {
-                dirty: Dirty::empty(),
-                propagation: Propagation::Stop,
-                capture: PointerCapture::None,
-            };
-        }
-        InputEffect::default()
-    }
-
     fn measure(
         &self,
         constraints: Constraints,
-        mut children: MeasureChildren<'_, ()>,
+        children: MeasureChildren<'_, ()>,
         ctx: &mut Context<'_>,
     ) -> Measured {
         let pad = sanitize_non_negative(self.style.padding);
@@ -600,14 +558,7 @@ impl<C: View> Widget for PopoverPanelWidget<C> {
             [0.0, inner_max_y],
             constraints.z,
         );
-        let mut child_m = None;
-        children.for_each(|_, mut child| {
-            let m = child.measure(child_constraints, ctx);
-            if child_m.is_none() {
-                child_m = Some(m);
-            }
-        });
-        let raw = child_m.unwrap_or_default();
+        let raw = children.measure_passthrough(child_constraints, ctx);
         let m = sanitize_measured(raw.min, raw.preferred, raw.max);
 
         let pad2 = 2.0 * pad;
@@ -658,7 +609,50 @@ impl<C: View> Widget for PopoverPanelWidget<C> {
         });
         LayoutEffect::Unchanged
     }
+}
 
+impl<C: View> WidgetInput for PopoverPanelWidget<C> {
+    fn input_policy(&self) -> InputPolicy {
+        InputPolicy {
+            hit: HitPolicy::OPAQUE,
+            ..Default::default()
+        }
+    }
+
+    fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context<'_>) -> bool {
+        ShapeStyle::rounded(sanitize_non_negative(self.style.radius)).hit_test(bounds, ray, ctx)
+    }
+
+    fn input(
+        &mut self,
+        _bounds: Bounds,
+        event: &DeviceEvent,
+        _ctx: &mut Context<'_>,
+    ) -> InputEffect {
+        // Stop primary pointer clicks after children so clicks inside the panel never dismiss it.
+        if matches!(
+            event.event(),
+            DeviceEventData::MouseInput {
+                event: Some(MouseInput::Click {
+                    click_state: ElementState::Pressed(_)
+                        | ElementState::LongPressed(_)
+                        | ElementState::Released(_),
+                    button: MouseLogicalButton::Primary,
+                }),
+                ..
+            }
+        ) {
+            return InputEffect {
+                dirty: Dirty::empty(),
+                propagation: Propagation::Stop,
+                capture: PointerCapture::None,
+            };
+        }
+        InputEffect::default()
+    }
+}
+
+impl<C: View> WidgetRender for PopoverPanelWidget<C> {
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         let mut draw = Draw::default();
         if !has_positive_xy(bounds) {

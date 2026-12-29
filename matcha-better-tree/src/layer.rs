@@ -6,6 +6,7 @@ use crate::context::Context;
 use crate::metrics::{Bounds, Constraints, Measured};
 use crate::widget::{
     Children, Dirty, LayoutEffect, MeasureChildren, MouseRay, TreeContext, View, Widget,
+    WidgetInput, WidgetRender,
 };
 
 /// Window-global stacking layer.
@@ -148,10 +149,6 @@ pub struct LayerPortalWidget<V: View>(PhantomData<fn() -> V>);
 impl<V: View<W = Self, ChildData = ()>> Widget for LayerPortalWidget<V> {
     type V = V;
 
-    fn hit_test(&self, _: Bounds, _: MouseRay, _: &mut Context) -> bool {
-        false
-    }
-
     fn measure(&self, _: Constraints, _: MeasureChildren<'_>, _: &mut Context) -> Measured {
         Measured::default()
     }
@@ -161,3 +158,11 @@ impl<V: View<W = Self, ChildData = ()>> Widget for LayerPortalWidget<V> {
         LayoutEffect::Unchanged
     }
 }
+
+impl<V: View<W = Self, ChildData = ()>> WidgetInput for LayerPortalWidget<V> {
+    fn hit_test(&self, _: Bounds, _: MouseRay, _: &mut Context) -> bool {
+        false
+    }
+}
+
+impl<V: View<W = Self, ChildData = ()>> WidgetRender for LayerPortalWidget<V> {}

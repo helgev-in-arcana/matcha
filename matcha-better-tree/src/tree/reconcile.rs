@@ -109,9 +109,10 @@ impl<'a, P: PartialEq> DeclContext<'a, P> {
     ) {
         // Retirees need their old parent properties. A newly built or replaced parent
         // has no links of its own, even when it inherits matching candidates.
-        let can_exit = !links.is_empty()
-            && rec.allow_transitions()
-            && !tree.node_ref(self.current).is_some_and(UiNode::is_window);
+        let parent = tree.node_ref(self.current);
+        let can_exit =
+            !links.is_empty() && rec.allow_transitions() && !parent.is_some_and(UiNode::is_window);
+        let reads_child_state = parent.is_some_and(|node| node.caches().reads_child_state);
         let mut retained_exits = false;
         for old in self.old_children {
             let node = tree.node_ref_mut(old.node).expect("live omitted child");
@@ -120,6 +121,10 @@ impl<'a, P: PartialEq> DeclContext<'a, P> {
                 continue;
             }
             retained_exits = true;
+            // Parents can read child.state().declared even when the layout IDs stay the same.
+            if reads_child_state && !old.exiting && node.participates_in_parent_layout() {
+                update.dirty |= Dirty::LAYOUT;
+            }
             node.mark_exiting();
         }
 
@@ -135,7 +140,9 @@ impl<'a, P: PartialEq> DeclContext<'a, P> {
                         link.node = change.node;
                         let node = tree.node_ref(change.node).expect("updated child");
                         update.include_child(change.changes);
-                        if node.participates_in_parent_layout() && link.data != child.data {
+                        if node.participates_in_parent_layout()
+                            && ((reads_child_state && old.exiting) || link.data != child.data)
+                        {
                             update.dirty |= Dirty::LAYOUT;
                         }
                         if node.is_participating()
@@ -304,7 +311,7 @@ impl Tree {
             view.ui_key(),
             parent,
             built.kind,
-            built.phase,
+            rec.allow_transitions(),
             built.body,
         );
         node.set_window(rec.host().window_id());
@@ -348,7 +355,7 @@ impl Tree {
         let (body, update) = node.take_body().try_update(view, self, id, rec);
         if let Some(mut result) = update {
             let node = self.node_ref_mut(id).expect("live update node");
-            node.revive_if_needed(rec.allow_transitions());
+            node.redeclare(rec.allow_transitions());
             let owner = rec.host().window_id();
             let moved = node.set_window(owner);
             node.set_identity(view.label(), view.ui_key());

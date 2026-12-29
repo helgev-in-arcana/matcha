@@ -85,16 +85,6 @@ impl View for ProbeView {
 impl Widget for ProbeView {
     type V = Self;
 
-    fn input(&mut self, _: Bounds, event: &DeviceEvent, ctx: &mut Context) -> InputEffect {
-        record_scope(&self.0, "input", ctx);
-        self.0.lock().unwrap().events.push(event.clone());
-        InputEffect::default()
-    }
-
-    fn hit_policy(&self) -> HitPolicy {
-        HitPolicy::OPAQUE
-    }
-
     fn measure(&self, _: Constraints, _: MeasureChildren<'_>, ctx: &mut Context) -> Measured {
         record_scope(&self.0, "measure", ctx);
         self.0.lock().unwrap().measure_calls += 1;
@@ -108,7 +98,24 @@ impl Widget for ProbeView {
         observations.layout_bounds.push(bounds);
         LayoutEffect::Unchanged
     }
+}
 
+impl WidgetInput for ProbeView {
+    fn input(&mut self, _: Bounds, event: &DeviceEvent, ctx: &mut Context) -> InputEffect {
+        record_scope(&self.0, "input", ctx);
+        self.0.lock().unwrap().events.push(event.clone());
+        InputEffect::default()
+    }
+
+    fn input_policy(&self) -> InputPolicy {
+        InputPolicy {
+            hit: HitPolicy::OPAQUE,
+            ..Default::default()
+        }
+    }
+}
+
+impl WidgetRender for ProbeView {
     fn render(&self, _: Bounds, ctx: &mut Context) -> Draw {
         record_scope(&self.0, "render", ctx);
         self.0.lock().unwrap().render_calls += 1;
@@ -153,7 +160,18 @@ impl Widget for ViewportWidthView {
         observations.layout_bounds.push(bounds);
         LayoutEffect::Unchanged
     }
+}
 
+impl WidgetInput for ViewportWidthView {
+    fn notify(&mut self, event: WidgetEvent, _: &mut Context) -> Dirty {
+        match event {
+            WidgetEvent::AppLifecycle(AppLifecycle::Resumed) => Dirty::LAYOUT | Dirty::RENDER,
+            _ => Dirty::empty(),
+        }
+    }
+}
+
+impl WidgetRender for ViewportWidthView {
     fn render(&self, _: Bounds, ctx: &mut Context) -> Draw {
         record_scope(&self.0, "render", ctx);
         self.0.lock().unwrap().render_calls += 1;
@@ -214,11 +232,11 @@ impl<V: View> Widget for ContainerWidget<V> {
         children.for_each(|position, mut child| child.layout(*position, ctx));
         LayoutEffect::Unchanged
     }
-
-    fn render(&self, _: Bounds, _: &mut Context) -> Draw {
-        Draw::default()
-    }
 }
+
+impl<V: View> WidgetInput for ContainerWidget<V> {}
+
+impl<V: View> WidgetRender for ContainerWidget<V> {}
 
 fn bounds() -> Bounds {
     Bounds {
@@ -311,6 +329,7 @@ fn setup<V: View>(child: V) -> (StandaloneUi, NodeId, NodeId) {
         },
         FrameEnv::default(),
     );
+    let _ = ui.poll(FrameEnv::default());
     let root = ui.tree.root().unwrap();
     // This fixture places the host only; each test controls when/how its child is laid out.
     ui.tree
@@ -674,11 +693,11 @@ impl<V: View> Widget for WindowListWidget<V> {
     fn layout(&mut self, _: Bounds, _: Children<'_>, _: &mut Context) -> LayoutEffect {
         LayoutEffect::Unchanged
     }
-
-    fn render(&self, _: Bounds, _: &mut Context) -> Draw {
-        Draw::default()
-    }
 }
+
+impl<V: View> WidgetInput for WindowListWidget<V> {}
+
+impl<V: View> WidgetRender for WindowListWidget<V> {}
 
 #[test]
 fn empty_tree_passes_succeed_cleanly() {

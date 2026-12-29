@@ -5,6 +5,7 @@ use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
     AnyView, Children, Dirty, LayoutEffect, MeasureChildren, TreeContext, View, Widget,
+    WidgetInput, WidgetRender,
 };
 use nalgebra::{Matrix4, Vector3};
 
@@ -416,6 +417,10 @@ impl Widget for WrapWidget {
     }
 }
 
+impl WidgetInput for WrapWidget {}
+
+impl WidgetRender for WrapWidget {}
+
 #[cfg(test)]
 mod tests {
     use std::sync::{Arc, Mutex};
@@ -514,7 +519,11 @@ mod tests {
             self.view.log.lock().expect("lock").layouts.push(bounds);
             LayoutEffect::Unchanged
         }
+    }
 
+    impl WidgetInput for BoxLeafWidget {}
+
+    impl WidgetRender for BoxLeafWidget {
         fn render(&self, _bounds: Bounds, _ctx: &mut Context<'_>) -> Draw {
             let tag = u32::try_from(self.view.key).expect("small test key").max(1);
             Draw {
@@ -613,11 +622,11 @@ mod tests {
             });
             LayoutEffect::Unchanged
         }
-
-        fn render(&self, _bounds: Bounds, _ctx: &mut Context<'_>) -> Draw {
-            Draw::default()
-        }
     }
+
+    impl<V: View> WidgetInput for MeasureProbeWidget<V> {}
+
+    impl<V: View> WidgetRender for MeasureProbeWidget<V> {}
 
     fn run_layout_and_render(view: &impl View, bounds: Bounds) -> render_interface::Scene {
         let mut ui = StandaloneUi::new();

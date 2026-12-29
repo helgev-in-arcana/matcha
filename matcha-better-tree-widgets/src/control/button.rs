@@ -12,9 +12,9 @@ use std::sync::Arc;
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
-    Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, HitPolicy, InputEffect,
+    Children, CursorIcon, DeviceEvent, Dirty, Draw, HitPolicy, InputEffect, InputPolicy,
     LayoutEffect, MeasureChildren, MouseRay, PollEffect, TreeContext, View, Widget, WidgetEvent,
-    WidgetPhase,
+    WidgetInput, WidgetRender, WidgetState,
 };
 use nalgebra::{Matrix4, Vector3};
 
@@ -501,12 +501,8 @@ struct ThemedButtonLabelWidget {
 impl Widget for ThemedButtonLabelWidget {
     type V = ThemedButtonLabel;
 
-    fn poll(&mut self, phase: WidgetPhase, mut pass: TreeContext<'_>) -> PollEffect {
-        self.font_version.poll(phase, &pass.context())
-    }
-
-    fn hit_policy(&self) -> HitPolicy {
-        HitPolicy::PASSTHROUGH
+    fn poll(&mut self, state: WidgetState, mut pass: TreeContext<'_>) -> PollEffect {
+        self.font_version.poll(state, &pass.context())
     }
 
     fn measure(
@@ -526,16 +522,11 @@ impl Widget for ThemedButtonLabelWidget {
         let [w, h] = shaped.size();
         Measured::exact(sanitize_bounds(Bounds::xy(w, h)))
     }
+}
 
-    fn layout(
-        &mut self,
-        _bounds: Bounds,
-        _children: Children<'_, ()>,
-        _ctx: &mut Context<'_>,
-    ) -> LayoutEffect {
-        LayoutEffect::Unchanged
-    }
+impl WidgetInput for ThemedButtonLabelWidget {}
 
+impl WidgetRender for ThemedButtonLabelWidget {
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         let (style, _) = self.props.appearance.resolve_with_ctx(ctx);
         let fg = self.props.foreground(&style);
@@ -593,56 +584,15 @@ impl<V: View> ButtonWidget<V> {
 impl<V: View> Widget for ButtonWidget<V> {
     type V = Button<V>;
 
-    fn input(&mut self, bounds: Bounds, event: &DeviceEvent, ctx: &mut Context<'_>) -> InputEffect {
-        let shape = ShapeStyle::rounded_corners(self.appearance.resolve().radius);
-        let on_click = &self.on_click;
-        self.pressable.handle_input(
-            event,
-            |ray| shape.hit_test(bounds, ray, ctx),
-            || {
-                if let Some(cb) = on_click {
-                    cb(());
-                }
-            },
-        )
-    }
-
-    fn notify(&mut self, event: WidgetEvent, _ctx: &mut Context<'_>) -> Dirty {
-        self.pressable.handle_notify(event)
-    }
-
-    fn hit_policy(&self) -> HitPolicy {
-        HitPolicy::OPAQUE
-    }
-
-    fn focus_policy(&self) -> FocusPolicy {
-        self.pressable.focus_policy()
-    }
-
-    fn cursor(&self, _bounds: Bounds, _ray: MouseRay, _ctx: &mut Context<'_>) -> Option<CursorIcon> {
-        self.pressable.cursor()
-    }
-
-    fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context<'_>) -> bool {
-        ShapeStyle::rounded_corners(self.appearance.resolve().radius).hit_test(bounds, ray, ctx)
-    }
-
     fn measure(
         &self,
         constraints: Constraints,
-        mut children: MeasureChildren<'_, ()>,
+        children: MeasureChildren<'_, ()>,
         ctx: &mut Context<'_>,
     ) -> Measured {
         let padding = self.appearance.resolve().padding;
         let inner = padding.deflate_constraints(constraints);
-        let mut child_m = None;
-        children.for_each(|_, mut child| {
-            let m = child.measure(inner, ctx);
-            if child_m.is_none() {
-                child_m = Some(m);
-            }
-        });
-        padding.inflate_measured(child_m.unwrap_or_default())
+        padding.inflate_measured(children.measure_passthrough(inner, ctx))
     }
 
     fn layout(
@@ -674,7 +624,50 @@ impl<V: View> Widget for ButtonWidget<V> {
         });
         LayoutEffect::Unchanged
     }
+}
 
+impl<V: View> WidgetInput for ButtonWidget<V> {
+    fn input(&mut self, bounds: Bounds, event: &DeviceEvent, ctx: &mut Context<'_>) -> InputEffect {
+        let shape = ShapeStyle::rounded_corners(self.appearance.resolve().radius);
+        let on_click = &self.on_click;
+        self.pressable.handle_input(
+            event,
+            |ray| shape.hit_test(bounds, ray, ctx),
+            || {
+                if let Some(cb) = on_click {
+                    cb(());
+                }
+            },
+        )
+    }
+
+    fn notify(&mut self, event: WidgetEvent, _ctx: &mut Context<'_>) -> Dirty {
+        self.pressable.handle_notify(event)
+    }
+
+    fn input_policy(&self) -> InputPolicy {
+        InputPolicy {
+            hit: HitPolicy::OPAQUE,
+            focus: self.pressable.focus_policy(),
+            ..Default::default()
+        }
+    }
+
+    fn cursor(
+        &self,
+        _bounds: Bounds,
+        _ray: MouseRay,
+        _ctx: &mut Context<'_>,
+    ) -> Option<CursorIcon> {
+        self.pressable.cursor()
+    }
+
+    fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context<'_>) -> bool {
+        ShapeStyle::rounded_corners(self.appearance.resolve().radius).hit_test(bounds, ray, ctx)
+    }
+}
+
+impl<V: View> WidgetRender for ButtonWidget<V> {
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         let mut draw = Draw::default();
         let (style, link_underline) = self.appearance.resolve_with_ctx(ctx);

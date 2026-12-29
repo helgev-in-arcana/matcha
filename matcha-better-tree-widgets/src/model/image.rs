@@ -13,8 +13,8 @@ use std::sync::{Arc, LazyLock};
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
-    Children, Dirty, Draw, HitPolicy, LayoutEffect, MeasureChildren, MouseRay, Paint, TreeContext,
-    View, Widget,
+    Dirty, Draw, MeasureChildren, MouseRay, Paint, TreeContext, View, Widget, WidgetInput,
+    WidgetRender,
 };
 use nalgebra::{Matrix4, Vector3};
 use render_interface::{PrepareOutputLayout, TextureDescriptor, TextureSource};
@@ -519,14 +519,6 @@ impl ImageWidget {
 impl Widget for ImageWidget {
     type V = Image;
 
-    fn hit_policy(&self) -> HitPolicy {
-        HitPolicy::PASSTHROUGH
-    }
-
-    fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context<'_>) -> bool {
-        self.visual.hit_test(bounds, ray, ctx)
-    }
-
     fn measure(
         &self,
         constraints: Constraints,
@@ -559,19 +551,19 @@ impl Widget for ImageWidget {
             Bounds::new(Constraints::UNBOUNDED, Constraints::UNBOUNDED, 0.0),
         )
     }
+}
 
-    fn layout(
-        &mut self,
-        _bounds: Bounds,
-        _children: Children<'_, ()>,
-        _ctx: &mut Context<'_>,
-    ) -> LayoutEffect {
-        LayoutEffect::Unchanged
+impl WidgetInput for ImageWidget {
+    fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context<'_>) -> bool {
+        self.visual.hit_test(bounds, ray, ctx)
     }
+}
 
+impl WidgetRender for ImageWidget {
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         let mut draw = Draw::default();
-        self.visual.paint(bounds, ctx, &mut PaintSink::new(&mut draw));
+        self.visual
+            .paint(bounds, ctx, &mut PaintSink::new(&mut draw));
         draw
     }
 }
@@ -582,6 +574,7 @@ mod tests {
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
     use matcha_better_tree::metrics::Position;
+    use matcha_better_tree::widget::{Children, LayoutEffect};
     use std::error::Error as _;
     use std::io::Cursor;
     use std::sync::Mutex;
@@ -816,11 +809,11 @@ mod tests {
                 });
                 LayoutEffect::Unchanged
             }
-
-            fn render(&self, _: Bounds, _: &mut Context<'_>) -> Draw {
-                Draw::default()
-            }
         }
+
+        impl WidgetInput for MeasureHostWidget {}
+
+        impl WidgetRender for MeasureHostWidget {}
 
         let data =
             ImageData::from_premultiplied_rgba8(200, 100, vec![255; 200 * 100 * 4]).expect("img");
@@ -914,19 +907,6 @@ mod tests {
         impl Widget for LayoutSpyWidget {
             type V = LayoutSpy;
 
-            fn measure(
-                &self,
-                constraints: Constraints,
-                mut children: MeasureChildren<'_, ()>,
-                ctx: &mut Context<'_>,
-            ) -> Measured {
-                let mut out = Measured::default();
-                children.for_each(|_, mut child| {
-                    out = child.measure(constraints, ctx);
-                });
-                out
-            }
-
             fn layout(
                 &mut self,
                 bounds: Bounds,
@@ -945,11 +925,11 @@ mod tests {
                 });
                 LayoutEffect::Unchanged
             }
-
-            fn render(&self, _: Bounds, _: &mut Context<'_>) -> Draw {
-                Draw::default()
-            }
         }
+
+        impl WidgetInput for LayoutSpyWidget {}
+
+        impl WidgetRender for LayoutSpyWidget {}
 
         let d1 = ImageData::from_premultiplied_rgba8(10, 10, vec![255; 10 * 10 * 4]).expect("d1");
         let d1_same_size =
