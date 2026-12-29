@@ -14,8 +14,8 @@ use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
     CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy, InputEffect,
-    InputPolicy, MeasureChildren, MouseRay, Paint, PointerCapture, Presence, Propagation,
-    TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender,
+    InputPolicy, MeasureChildren, MouseRay, Paint, PointerCapture, Propagation, TreeContext, View,
+    Widget, WidgetEvent, WidgetInput, WidgetRender,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -414,8 +414,7 @@ impl View for Table {
                     on_column_resize: self.on_column_resize.clone(),
                     hover: TableHover::None,
                     interaction: TableInteraction::Idle,
-                    focus_presence: Presence::None,
-                    focus_reason: None,
+                    focus: None,
                 }),
                 Dirty::empty(),
             )
@@ -455,8 +454,7 @@ pub struct TableWidget {
     on_column_resize: Option<SharedCallback<(usize, f32)>>,
     hover: TableHover,
     interaction: TableInteraction,
-    focus_presence: Presence,
-    focus_reason: Option<FocusReason>,
+    focus: Option<FocusReason>,
 }
 
 const DEFAULT_BORDER_WIDTH: f32 = 1.0;
@@ -520,7 +518,7 @@ impl TableWidget {
     #[inline]
     #[must_use]
     fn focus_visible(&self) -> bool {
-        self.focus_presence.is_direct() && matches!(self.focus_reason, Some(FocusReason::Keyboard))
+        self.focus == Some(FocusReason::Keyboard)
     }
 
     #[inline]
@@ -827,7 +825,7 @@ impl TableWidget {
     }
 
     fn handle_keyboard(&self, key: &KeyInput) -> InputEffect {
-        if !self.focus_presence.is_direct() || !matches!(key.state(), ElementState::Pressed(_)) {
+        if self.focus.is_none() || !matches!(key.state(), ElementState::Pressed(_)) {
             return InputEffect::default();
         }
         if key.ctrl_held() || key.alt_held() || key.super_held() {
@@ -1052,12 +1050,7 @@ impl WidgetInput for TableWidget {
             }
             WidgetEvent::FocusChanged { presence, reason } => {
                 let prev = self.focus_visible();
-                self.focus_presence = presence;
-                self.focus_reason = if presence.is_within() {
-                    Some(reason)
-                } else {
-                    None
-                };
+                self.focus = presence.is_direct().then_some(reason);
                 if self.focus_visible() != prev {
                     Dirty::RENDER
                 } else {

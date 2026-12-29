@@ -14,8 +14,8 @@ use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy,
-    InputEffect, InputPolicy, LayoutEffect, MeasureChildren, MouseRay, PointerCapture, Presence,
-    Propagation, TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender,
+    InputEffect, InputPolicy, LayoutEffect, MeasureChildren, MouseRay, PointerCapture, Propagation,
+    TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -237,8 +237,7 @@ impl<A: View, B: View> View for SplitPane<A, B> {
                     style: self.style,
                     on_ratio_change: self.on_ratio_change.clone(),
                     divider_hovered: false,
-                    focus_presence: Presence::None,
-                    focus_reason: None,
+                    focus: None,
                     drag: None,
                     _views: PhantomData,
                 }),
@@ -354,8 +353,7 @@ pub struct SplitPaneWidget<A: View, B: View> {
     style: Option<SplitPaneStyle>,
     on_ratio_change: Option<SharedCallback<f32>>,
     divider_hovered: bool,
-    focus_presence: Presence,
-    focus_reason: Option<FocusReason>,
+    focus: Option<FocusReason>,
     drag: Option<DividerDrag>,
     _views: PhantomData<fn() -> (A, B)>,
 }
@@ -384,8 +382,7 @@ impl<A: View, B: View> SplitPaneWidget<A, B> {
 
     #[must_use]
     fn focus_visible(&self) -> bool {
-        self.focus_presence.is_direct()
-            && matches!(self.focus_reason, Some(FocusReason::Keyboard))
+        self.focus == Some(FocusReason::Keyboard)
     }
 
     #[must_use]
@@ -534,7 +531,7 @@ impl<A: View, B: View> SplitPaneWidget<A, B> {
     }
 
     fn handle_keyboard(&mut self, bounds: Bounds, key: &KeyInput) -> InputEffect {
-        if !self.focus_presence.is_direct() || !matches!(key.state(), ElementState::Pressed(_)) {
+        if self.focus.is_none() || !matches!(key.state(), ElementState::Pressed(_)) {
             return InputEffect::default();
         }
         if key.ctrl_held() || key.alt_held() || key.super_held() {
@@ -789,8 +786,7 @@ impl<A: View, B: View> WidgetInput for SplitPaneWidget<A, B> {
             }
             WidgetEvent::FocusChanged { presence, reason } => {
                 let prev_ring = self.focus_visible();
-                self.focus_presence = presence;
-                self.focus_reason = Some(reason);
+                self.focus = presence.is_direct().then_some(reason);
                 if self.focus_visible() != prev_ring {
                     Dirty::RENDER
                 } else {

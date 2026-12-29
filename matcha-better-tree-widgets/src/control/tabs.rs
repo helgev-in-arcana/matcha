@@ -14,8 +14,8 @@ use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
     AnyView, Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy,
     InputEffect, InputPolicy, LayoutEffect, MeasureChildren, MouseRay, NextPoll, Paint,
-    PointerCapture, PollEffect, Presence, Propagation, TreeContext, View, Widget, WidgetEvent,
-    WidgetInput, WidgetRender, WidgetState,
+    PointerCapture, PollEffect, Propagation, TreeContext, View, Widget, WidgetEvent, WidgetInput,
+    WidgetRender, WidgetState,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -464,8 +464,7 @@ impl View for TabBar {
                     hovered_tab: None,
                     pressed_tab: None,
                     pointer_inside_pressed: false,
-                    focus_presence: Presence::None,
-                    focus_reason: None,
+                    focus: None,
                 }),
                 Dirty::empty(),
             )
@@ -508,8 +507,7 @@ struct TabBarWidget {
     hovered_tab: Option<usize>,
     pressed_tab: Option<usize>,
     pointer_inside_pressed: bool,
-    focus_presence: Presence,
-    focus_reason: Option<FocusReason>,
+    focus: Option<FocusReason>,
 }
 
 impl TabBarWidget {
@@ -547,9 +545,7 @@ impl TabBarWidget {
     #[inline]
     #[must_use]
     fn focus_visible(&self) -> bool {
-        self.has_enabled_tab()
-            && self.focus_presence.is_direct()
-            && matches!(self.focus_reason, Some(FocusReason::Keyboard))
+        self.has_enabled_tab() && self.focus == Some(FocusReason::Keyboard)
     }
 
     #[inline]
@@ -695,7 +691,7 @@ impl TabBarWidget {
     }
 
     fn handle_keyboard(&mut self, key: &KeyInput) -> InputEffect {
-        if !self.has_enabled_tab() || !self.focus_presence.is_direct() {
+        if !self.has_enabled_tab() || self.focus.is_none() {
             return InputEffect::default();
         }
         if !matches!(key.state(), ElementState::Pressed(_)) {
@@ -960,12 +956,7 @@ impl WidgetInput for TabBarWidget {
             }
             WidgetEvent::PressedChanged(_) => {}
             WidgetEvent::FocusChanged { presence, reason } => {
-                self.focus_presence = presence;
-                self.focus_reason = if presence.is_within() {
-                    Some(reason)
-                } else {
-                    None
-                };
+                self.focus = presence.is_direct().then_some(reason);
             }
             WidgetEvent::CaptureLost => {
                 self.pressed_tab = None;

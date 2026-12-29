@@ -25,8 +25,8 @@ use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, HitPolicy, ImeConfig, InputEffect,
     InputPolicy, LayoutEffect, MeasureChildren, MouseRay, NextPoll, Paint, PointerCapture,
-    PollEffect, Presence, Propagation, TreeContext, View, Widget, WidgetEvent, WidgetInput,
-    WidgetRender, WidgetState,
+    PollEffect, Propagation, TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender,
+    WidgetState,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, ImeEvent, Key, KeyInput, Modifiers, MouseInput,
@@ -430,7 +430,7 @@ impl View for TextInput {
                     on_focus_change: self.on_focus_change.clone(),
                     buffer,
                     shared,
-                    focus_presence: Presence::None,
+                    focused: false,
                     dragging_selection: false,
                     last_modifiers: Modifiers::empty(),
                     scroll_offset: [0.0, 0.0],
@@ -636,7 +636,7 @@ pub struct TextInputWidget {
 
     buffer: TextEditBuffer,
     shared: Option<SharedTextBinding>,
-    focus_presence: Presence,
+    focused: bool,
     dragging_selection: bool,
     last_modifiers: Modifiers,
     scroll_offset: [f32; 2],
@@ -771,7 +771,7 @@ impl TextInputWidget {
 
     fn reset_blink(&mut self, ctx: &mut Context<'_>) -> bool {
         let prev = self.caret_visible;
-        if self.focus_presence.is_direct() && !self.disabled && !self.read_only {
+        if self.focused && !self.disabled && !self.read_only {
             self.blink_anchor = Some(ctx.frame_time());
             self.caret_visible =
                 self.buffer.selection().is_collapsed() && !self.buffer.is_composing();
@@ -1145,7 +1145,7 @@ impl TextInputWidget {
         ctx: &mut Context<'_>,
     ) -> InputEffect {
         self.last_modifiers = key.modifiers();
-        if !self.focus_presence.is_direct() || self.disabled {
+        if !self.focused || self.disabled {
             return InputEffect::default();
         }
         if !matches!(key.state(), ElementState::Pressed(_)) {
@@ -1367,7 +1367,7 @@ impl TextInputWidget {
         ime_event: &ImeEvent,
         ctx: &mut Context<'_>,
     ) -> InputEffect {
-        if !self.focus_presence.is_direct() || self.disabled || self.read_only {
+        if !self.focused || self.disabled || self.read_only {
             return InputEffect::default();
         }
         let capture = self.current_capture();
@@ -1465,7 +1465,7 @@ impl TextInputWidget {
                     self.invalidate_text_cache();
                     dirty |= Dirty::LAYOUT;
                 }
-            } else if self.focus_presence.is_direct() && !self.disabled {
+            } else if self.focused && !self.disabled {
                 self.reset_blink(ctx);
             }
             dirty |= Dirty::RENDER;
@@ -1589,7 +1589,7 @@ impl Widget for TextInputWidget {
 
         dirty |= self.sync_from_shared(ctx);
 
-        let should_blink = self.focus_presence.is_direct()
+        let should_blink = self.focused
             && !self.disabled
             && !self.read_only
             && has_positive_xy(self.last_bounds)
@@ -1766,11 +1766,7 @@ impl WidgetInput for TextInputWidget {
     }
 
     fn ime(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Option<ImeConfig> {
-        if !self.focus_presence.is_direct()
-            || self.disabled
-            || self.read_only
-            || !has_positive_xy(bounds)
-        {
+        if !self.focused || self.disabled || self.read_only || !has_positive_xy(bounds) {
             return None;
         }
         let bw = sanitize_non_negative(bounds.x);
@@ -1839,7 +1835,7 @@ impl WidgetInput for TextInputWidget {
         match event {
             WidgetEvent::AppLifecycle(_) => Dirty::empty(),
             WidgetEvent::FocusChanged { presence, reason } => {
-                self.focus_presence = presence;
+                self.focused = presence.is_direct();
                 let mut dirty = Dirty::RENDER;
                 if !presence.is_direct() {
                     self.dragging_selection = false;
@@ -1936,7 +1932,7 @@ impl WidgetRender for TextInputWidget {
         let text_layout = if empty { None } else { displayed.as_deref() };
 
         // 1. Selection highlight rectangles (when directly focused, non-collapsed, not composing).
-        if self.focus_presence.is_direct()
+        if self.focused
             && !self.buffer.is_composing()
             && !self.buffer.selection().is_collapsed()
             && let Some(layout) = text_layout
@@ -1978,7 +1974,7 @@ impl WidgetRender for TextInputWidget {
             .preedit()
             .is_some_and(|p| matches!(p.cursor, Some((a, b)) if a == b));
 
-        if self.focus_presence.is_direct()
+        if self.focused
             && !self.disabled
             && !self.read_only
             && (show_normal_caret || show_ime_caret)
@@ -2094,7 +2090,7 @@ mod tests {
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
     use matcha_better_tree::metrics::Position;
-    use matcha_better_tree::widget::FocusReason;
+    use matcha_better_tree::widget::{FocusReason, Presence};
     use matcha_window::event::device_event::mouse_input::{PhysicalMouseButton, ScrollDelta};
     use matcha_window::event::device_event::{Code, DeviceEventState, KeyboardState, Location};
 

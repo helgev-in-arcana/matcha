@@ -15,8 +15,8 @@ use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
     AnyView, Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy,
     InputEffect, InputPolicy, LayoutEffect, MeasureChildren, MouseRay, NextPoll, Paint,
-    PointerCapture, PollEffect, Presence, Propagation, TreeContext, View, Widget, WidgetEvent,
-    WidgetInput, WidgetRender, WidgetState,
+    PointerCapture, PollEffect, Propagation, TreeContext, View, Widget, WidgetEvent, WidgetInput,
+    WidgetRender, WidgetState,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -404,8 +404,7 @@ impl View for Accordion {
                     pressed_header: None,
                     pointer_inside_pressed: false,
                     space_pressed: false,
-                    focus_presence: Presence::None,
-                    focus_reason: None,
+                    focus: None,
                 }),
                 Dirty::empty(),
             )
@@ -480,8 +479,7 @@ pub struct AccordionWidget {
     pressed_header: Option<usize>,
     pointer_inside_pressed: bool,
     space_pressed: bool,
-    focus_presence: Presence,
-    focus_reason: Option<FocusReason>,
+    focus: Option<FocusReason>,
 }
 
 impl AccordionWidget {
@@ -521,9 +519,7 @@ impl AccordionWidget {
     #[inline]
     #[must_use]
     fn focus_visible(&self) -> bool {
-        self.has_enabled_section()
-            && self.focus_presence.is_direct()
-            && matches!(self.focus_reason, Some(FocusReason::Keyboard))
+        self.has_enabled_section() && self.focus == Some(FocusReason::Keyboard)
     }
 
     #[inline]
@@ -728,7 +724,7 @@ impl AccordionWidget {
     }
 
     fn handle_keyboard(&mut self, key: &KeyInput) -> InputEffect {
-        if !self.has_enabled_section() || !self.focus_presence.is_direct() {
+        if !self.has_enabled_section() || self.focus.is_none() {
             return InputEffect::default();
         }
         if key.ctrl_held() || key.alt_held() || key.super_held() {
@@ -1184,12 +1180,7 @@ impl WidgetInput for AccordionWidget {
             }
             WidgetEvent::PressedChanged(_) => {}
             WidgetEvent::FocusChanged { presence, reason } => {
-                self.focus_presence = presence;
-                self.focus_reason = if presence.is_within() {
-                    Some(reason)
-                } else {
-                    None
-                };
+                self.focus = presence.is_direct().then_some(reason);
                 if presence.is_direct() {
                     self.clamp_focus_to_enabled();
                 } else {
