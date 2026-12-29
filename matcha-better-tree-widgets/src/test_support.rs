@@ -1,6 +1,6 @@
 mod measure;
 
-pub(crate) use measure::MeasureProbe;
+pub(crate) use measure::{MeasureLog, MeasureProbe, ProbeState};
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};

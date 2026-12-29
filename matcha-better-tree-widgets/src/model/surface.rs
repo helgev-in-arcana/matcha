@@ -395,10 +395,10 @@ impl<V: View + Sized> ModelExt for V {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{MeasureLog, MeasureProbe};
     use crate::model::color::Color;
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
-    use matcha_better_tree::metrics::Position;
     use matcha_better_tree::widget::{Children, LayoutEffect};
     use matcha_better_tree::widget::{DeviceEvent, InputEffect, Paint, Propagation};
     use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
@@ -418,6 +418,12 @@ mod tests {
         layout_bounds: Vec<Bounds>,
         parent_measured: Vec<Measured>,
         clicks: usize,
+    }
+
+    impl MeasureLog for ProbeState {
+        fn record(&mut self, measured: Measured) {
+            self.parent_measured.push(measured);
+        }
     }
 
     #[derive(Clone)]
@@ -527,90 +533,6 @@ mod tests {
         }
     }
 
-    struct MeasureDriver<V: View> {
-        constraints: Constraints,
-        state: Arc<Mutex<ProbeState>>,
-        child: V,
-    }
-
-    impl<V: View> View for MeasureDriver<V> {
-        type W = MeasureDriverWidget<V>;
-        type ChildData = ();
-
-        fn apply(
-            &self,
-            widget: Option<Box<Self::W>>,
-            ctx: TreeContext<'_>,
-        ) -> (Box<Self::W>, Dirty) {
-            let (widget, dirty) = if let Some(mut widget) = widget {
-                widget.constraints = self.constraints;
-                (widget, Dirty::LAYOUT)
-            } else {
-                (
-                    Box::new(MeasureDriverWidget::<V> {
-                        constraints: self.constraints,
-                        state: Arc::clone(&self.state),
-                        _marker: PhantomData,
-                    }),
-                    Dirty::empty(),
-                )
-            };
-            ctx.children(|children| children.child(&self.child));
-            (widget, dirty)
-        }
-    }
-
-    struct MeasureDriverWidget<V: View> {
-        constraints: Constraints,
-        state: Arc<Mutex<ProbeState>>,
-        _marker: PhantomData<fn() -> V>,
-    }
-
-    impl<V: View> Widget for MeasureDriverWidget<V> {
-        type V = MeasureDriver<V>;
-
-        fn measure(
-            &self,
-            _: Constraints,
-            mut children: MeasureChildren<'_, ()>,
-            ctx: &mut Context<'_>,
-        ) -> Measured {
-            let mut out = Measured::default();
-            children.for_each(|_, mut child| {
-                out = child.measure(self.constraints, ctx);
-            });
-            out
-        }
-
-        fn layout(
-            &mut self,
-            bounds: Bounds,
-            mut children: Children<'_, ()>,
-            ctx: &mut Context<'_>,
-        ) -> LayoutEffect {
-            children.for_each(|_, mut child| {
-                let m = child.measure(self.constraints, ctx);
-                self.state
-                    .lock()
-                    .expect("probe lock")
-                    .parent_measured
-                    .push(m);
-                child.layout(
-                    Position {
-                        bounds,
-                        affine: Matrix4::identity(),
-                    },
-                    ctx,
-                );
-            });
-            LayoutEffect::Unchanged
-        }
-    }
-
-    impl<V: View> WidgetInput for MeasureDriverWidget<V> {}
-
-    impl<V: View> WidgetRender for MeasureDriverWidget<V> {}
-
     #[derive(Clone)]
     struct CountingVisual {
         tag: u32,
@@ -690,9 +612,9 @@ mod tests {
         assert_eq!(View::label(&surf), Some("bg-surface"));
 
         let constraints = Constraints::new([5.0, 100.0], [10.0, Constraints::UNBOUNDED], [1.0, 9.0]);
-        let driver = MeasureDriver {
+        let driver = MeasureProbe {
             constraints,
-            state: Arc::clone(&state),
+            observed: Arc::clone(&state),
             child: surf,
         };
 
@@ -849,9 +771,9 @@ mod tests {
         assert_eq!(View::key(&graphic), Some(11));
         assert_eq!(View::label(&graphic), Some("swatch"));
 
-        let driver = MeasureDriver {
+        let driver = MeasureProbe {
             constraints: Constraints::from_max_size([200.0, 120.0]),
-            state: Arc::clone(&state),
+            observed: Arc::clone(&state),
             child: graphic,
         };
 

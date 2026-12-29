@@ -132,19 +132,13 @@ impl<V: View> WidgetRender for AlignWidget<V> {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{MeasureProbe, ProbeState};
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
     use matcha_better_tree::widget::Draw;
     use matcha_better_tree::widget::Paint;
     use render_interface::{MeshDescriptor, MeshSource, TextureDescriptor, TextureSource};
     use std::sync::{Arc, Mutex};
-
-    #[derive(Default)]
-    struct ProbeState {
-        measured_constraints: Vec<Constraints>,
-        layout_bounds: Vec<Bounds>,
-        parent_measured: Vec<Measured>,
-    }
 
     #[derive(Clone)]
     struct ProbeLeaf {
@@ -219,90 +213,6 @@ mod tests {
         }
     }
 
-    struct MeasureDriver<V: View> {
-        constraints: Constraints,
-        state: Arc<Mutex<ProbeState>>,
-        child: V,
-    }
-
-    impl<V: View> View for MeasureDriver<V> {
-        type W = MeasureDriverWidget<V>;
-        type ChildData = ();
-
-        fn apply(
-            &self,
-            widget: Option<Box<Self::W>>,
-            ctx: TreeContext<'_>,
-        ) -> (Box<Self::W>, Dirty) {
-            let (widget, dirty) = if let Some(mut widget) = widget {
-                widget.constraints = self.constraints;
-                (widget, Dirty::LAYOUT)
-            } else {
-                (
-                    Box::new(MeasureDriverWidget::<V> {
-                        constraints: self.constraints,
-                        state: Arc::clone(&self.state),
-                        _marker: std::marker::PhantomData,
-                    }),
-                    Dirty::empty(),
-                )
-            };
-            ctx.children(|children| children.child(&self.child));
-            (widget, dirty)
-        }
-    }
-
-    struct MeasureDriverWidget<V: View> {
-        constraints: Constraints,
-        state: Arc<Mutex<ProbeState>>,
-        _marker: std::marker::PhantomData<fn() -> V>,
-    }
-
-    impl<V: View> Widget for MeasureDriverWidget<V> {
-        type V = MeasureDriver<V>;
-
-        fn measure(
-            &self,
-            _: Constraints,
-            mut children: MeasureChildren<'_, ()>,
-            ctx: &mut Context<'_>,
-        ) -> Measured {
-            let mut out = Measured::default();
-            children.for_each(|_, mut child| {
-                out = child.measure(self.constraints, ctx);
-            });
-            out
-        }
-
-        fn layout(
-            &mut self,
-            bounds: Bounds,
-            mut children: Children<'_, ()>,
-            ctx: &mut Context<'_>,
-        ) -> LayoutEffect {
-            children.for_each(|_, mut child| {
-                let m = child.measure(self.constraints, ctx);
-                self.state
-                    .lock()
-                    .expect("probe lock")
-                    .parent_measured
-                    .push(m);
-                child.layout(
-                    Position {
-                        bounds,
-                        affine: Matrix4::identity(),
-                    },
-                    ctx,
-                );
-            });
-            LayoutEffect::Unchanged
-        }
-    }
-
-    impl<V: View> WidgetInput for MeasureDriverWidget<V> {}
-
-    impl<V: View> WidgetRender for MeasureDriverWidget<V> {}
-
     #[test]
     fn align_loosens_measure_prefers_finite_max_and_centers_child() {
         let state = Arc::new(Mutex::new(ProbeState::default()));
@@ -320,9 +230,9 @@ mod tests {
         assert_eq!(View::key(&align), Some(3));
         assert_eq!(View::label(&align), Some("center"));
 
-        let driver = MeasureDriver {
+        let driver = MeasureProbe {
             constraints: Constraints::new([50.0, 100.0], [30.0, 80.0], [2.0, 9.0]),
-            state: Arc::clone(&state),
+            observed: Arc::clone(&state),
             child: align,
         };
 
@@ -334,7 +244,7 @@ mod tests {
         let scene = ui.render(env).expect("render succeeds");
 
         let guard = state.lock().expect("probe lock");
-        // First measure comes from MeasureDriver with loosened incoming constraints;
+        // First measure comes from MeasureProbe with loosened incoming constraints;
         // second measure comes from Align::layout with from_max_bounds(100, 80, 7).
         assert_eq!(
             guard.measured_constraints,
@@ -369,13 +279,13 @@ mod tests {
             reported: child_m,
             state: Arc::clone(&state),
         };
-        let driver = MeasureDriver {
+        let driver = MeasureProbe {
             constraints: Constraints::new(
                 [0.0, Constraints::UNBOUNDED],
                 [0.0, Constraints::UNBOUNDED],
                 [0.0, 4.0],
             ),
-            state: Arc::clone(&state),
+            observed: Arc::clone(&state),
             child: Align::new(Alignment::BOTTOM_RIGHT, leaf.clone()),
         };
 
@@ -397,9 +307,9 @@ mod tests {
         }
 
         // Switching alignment triggers relayout to TOP_LEFT.
-        let driver_tl = MeasureDriver {
+        let driver_tl = MeasureProbe {
             constraints: Constraints::unbounded(),
-            state: Arc::clone(&state),
+            observed: Arc::clone(&state),
             child: Align::new(Alignment::TOP_LEFT, leaf),
         };
         ui.update(&driver_tl, env);
@@ -420,9 +330,9 @@ mod tests {
             reported: malformed,
             state: Arc::clone(&state),
         });
-        let driver = MeasureDriver {
+        let driver = MeasureProbe {
             constraints: Constraints::new([0.0, 120.0], [0.0, 80.0], [0.0, 10.0]),
-            state: Arc::clone(&state),
+            observed: Arc::clone(&state),
             child: align,
         };
 

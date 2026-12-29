@@ -685,100 +685,17 @@ fn content_same_layout(a: &TextContent, b: &TextContent) -> bool {
 mod tests {
     use super::*;
     use matcha_better_tree::widget::HitPolicy;
-    use std::marker::PhantomData;
     use std::sync::Arc;
 
     use matcha_better_tree::env::FrameEnv;
-    use matcha_better_tree::metrics::Position;
-    use nalgebra::Matrix4;
 
-    use crate::test_support::test_ui;
-
-    struct MeasureDriver<V: View> {
-        constraints: Constraints,
-        recorded: Arc<Mutex<Vec<Measured>>>,
-        child: V,
-    }
-
-    impl<V: View> View for MeasureDriver<V> {
-        type W = MeasureDriverWidget<V>;
-        type ChildData = ();
-
-        fn apply(
-            &self,
-            widget: Option<Box<Self::W>>,
-            ctx: TreeContext<'_>,
-        ) -> (Box<Self::W>, Dirty) {
-            let (widget, dirty) = if let Some(mut widget) = widget {
-                widget.constraints = self.constraints;
-                (widget, Dirty::LAYOUT)
-            } else {
-                (
-                    Box::new(MeasureDriverWidget::<V> {
-                        constraints: self.constraints,
-                        recorded: Arc::clone(&self.recorded),
-                        _marker: PhantomData,
-                    }),
-                    Dirty::empty(),
-                )
-            };
-            ctx.children(|children| children.child(&self.child));
-            (widget, dirty)
-        }
-    }
-
-    struct MeasureDriverWidget<V: View> {
-        constraints: Constraints,
-        recorded: Arc<Mutex<Vec<Measured>>>,
-        _marker: PhantomData<fn() -> V>,
-    }
-
-    impl<V: View> Widget for MeasureDriverWidget<V> {
-        type V = MeasureDriver<V>;
-
-        fn measure(
-            &self,
-            _: Constraints,
-            mut children: MeasureChildren<'_, ()>,
-            ctx: &mut Context<'_>,
-        ) -> Measured {
-            let mut out = Measured::default();
-            children.for_each(|_, mut child| {
-                out = child.measure(self.constraints, ctx);
-            });
-            out
-        }
-
-        fn layout(
-            &mut self,
-            bounds: Bounds,
-            mut children: Children<'_, ()>,
-            ctx: &mut Context<'_>,
-        ) -> LayoutEffect {
-            children.for_each(|_, mut child| {
-                let m = child.measure(self.constraints, ctx);
-                self.recorded.lock().expect("recorded lock").push(m);
-                child.layout(
-                    Position {
-                        bounds,
-                        affine: Matrix4::identity(),
-                    },
-                    ctx,
-                );
-            });
-            LayoutEffect::Unchanged
-        }
-    }
-
-    impl<V: View> WidgetInput for MeasureDriverWidget<V> {}
-
-    impl<V: View> WidgetRender for MeasureDriverWidget<V> {}
+    use crate::test_support::{MeasureProbe, test_ui};
 
     fn measure_text(view: Text, constraints: Constraints) -> Measured {
         let recorded = Arc::new(Mutex::new(Vec::new()));
-        let driver = MeasureDriver {
+        let driver = MeasureProbe {
             constraints,
-            recorded: Arc::clone(&recorded),
+            observed: Arc::clone(&recorded),
             child: view,
         };
         let env = FrameEnv::default();

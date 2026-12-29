@@ -861,6 +861,7 @@ pub(crate) fn extract_scroll_delta(event: &DeviceEvent) -> Option<[f32; 2]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{MeasureLog, MeasureProbe};
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
     use matcha_window::event::device_event::DeviceEventState;
@@ -872,6 +873,12 @@ mod tests {
         layout_bounds: Vec<Bounds>,
         parent_measured: Vec<Measured>,
         last_pointer: Option<[f32; 2]>,
+    }
+
+    impl MeasureLog for ProbeData {
+        fn record(&mut self, measured: Measured) {
+            self.parent_measured.push(measured);
+        }
     }
 
     #[derive(Clone)]
@@ -955,86 +962,6 @@ mod tests {
     }
 
     impl WidgetRender for ProbeLeaf {}
-
-    struct MeasureDriver<V: View> {
-        constraints: Constraints,
-        data: Arc<Mutex<ProbeData>>,
-        child: V,
-    }
-
-    impl<V: View> View for MeasureDriver<V> {
-        type W = MeasureDriverWidget<V>;
-        type ChildData = ();
-
-        fn apply(
-            &self,
-            widget: Option<Box<Self::W>>,
-            ctx: TreeContext<'_>,
-        ) -> (Box<Self::W>, Dirty) {
-            let (widget, dirty) = if let Some(mut widget) = widget {
-                widget.constraints = self.constraints;
-                (widget, Dirty::LAYOUT)
-            } else {
-                (
-                    Box::new(MeasureDriverWidget::<V> {
-                        constraints: self.constraints,
-                        data: Arc::clone(&self.data),
-                        _marker: PhantomData,
-                    }),
-                    Dirty::empty(),
-                )
-            };
-            ctx.children(|children| children.child(&self.child));
-            (widget, dirty)
-        }
-    }
-
-    struct MeasureDriverWidget<V: View> {
-        constraints: Constraints,
-        data: Arc<Mutex<ProbeData>>,
-        _marker: PhantomData<fn() -> V>,
-    }
-
-    impl<V: View> Widget for MeasureDriverWidget<V> {
-        type V = MeasureDriver<V>;
-
-        fn measure(
-            &self,
-            _: Constraints,
-            mut children: MeasureChildren<'_, ()>,
-            ctx: &mut Context<'_>,
-        ) -> Measured {
-            let mut out = Measured::default();
-            children.for_each(|_, mut child| {
-                out = child.measure(self.constraints, ctx);
-            });
-            out
-        }
-
-        fn layout(
-            &mut self,
-            bounds: Bounds,
-            mut children: Children<'_, ()>,
-            ctx: &mut Context<'_>,
-        ) -> LayoutEffect {
-            children.for_each(|_, mut child| {
-                let m = child.measure(self.constraints, ctx);
-                self.data.lock().expect("probe lock").parent_measured.push(m);
-                child.layout(
-                    Position {
-                        bounds,
-                        affine: Matrix4::identity(),
-                    },
-                    ctx,
-                );
-            });
-            LayoutEffect::Unchanged
-        }
-    }
-
-    impl<V: View> WidgetInput for MeasureDriverWidget<V> {}
-
-    impl<V: View> WidgetRender for MeasureDriverWidget<V> {}
 
     struct FixedBox<V: View> {
         size: Bounds,
@@ -1228,9 +1155,9 @@ mod tests {
         assert_eq!(View::label(&view), Some("main-scroll"));
 
         let incoming = Constraints::new([10.0, 200.0], [20.0, 150.0], [1.0, 9.0]);
-        let driver = MeasureDriver {
+        let driver = MeasureProbe {
             constraints: incoming,
-            data: Arc::clone(&data),
+            observed: Arc::clone(&data),
             child: view,
         };
 
@@ -1626,9 +1553,9 @@ mod tests {
     fn measure_clamps_preferred_to_finite_constraints_and_leaves_unbounded_unclamped() {
         let data = Arc::new(Mutex::new(ProbeData::default()));
         let child_m = Measured::exact(Bounds::xy(80.0, 500.0));
-        let make_driver = |constraints: Constraints, axis: ScrollAxis| MeasureDriver {
+        let make_driver = |constraints: Constraints, axis: ScrollAxis| MeasureProbe {
             constraints,
-            data: Arc::clone(&data),
+            observed: Arc::clone(&data),
             child: ScrollView::new(ProbeLeaf {
                 reported: child_m,
                 data: Arc::clone(&data),

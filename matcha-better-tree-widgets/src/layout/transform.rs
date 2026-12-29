@@ -155,6 +155,7 @@ impl<V: View> WidgetRender for TransformWidget<V> {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{MeasureProbe, ProbeState};
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
     use matcha_better_tree::widget::Draw;
@@ -163,13 +164,6 @@ mod tests {
     use render_interface::{MeshDescriptor, MeshSource, TextureDescriptor, TextureSource};
     use std::f32::consts::FRAC_PI_2;
     use std::sync::{Arc, Mutex};
-
-    #[derive(Default)]
-    struct ProbeState {
-        measured_constraints: Vec<Constraints>,
-        layout_bounds: Vec<Bounds>,
-        parent_measured: Vec<Measured>,
-    }
 
     #[derive(Clone)]
     struct ProbeLeaf {
@@ -244,90 +238,6 @@ mod tests {
         }
     }
 
-    struct MeasureDriver<V: View> {
-        constraints: Constraints,
-        state: Arc<Mutex<ProbeState>>,
-        child: V,
-    }
-
-    impl<V: View> View for MeasureDriver<V> {
-        type W = MeasureDriverWidget<V>;
-        type ChildData = ();
-
-        fn apply(
-            &self,
-            widget: Option<Box<Self::W>>,
-            ctx: TreeContext<'_>,
-        ) -> (Box<Self::W>, Dirty) {
-            let (widget, dirty) = if let Some(mut widget) = widget {
-                widget.constraints = self.constraints;
-                (widget, Dirty::LAYOUT)
-            } else {
-                (
-                    Box::new(MeasureDriverWidget::<V> {
-                        constraints: self.constraints,
-                        state: Arc::clone(&self.state),
-                        _marker: std::marker::PhantomData,
-                    }),
-                    Dirty::empty(),
-                )
-            };
-            ctx.children(|children| children.child(&self.child));
-            (widget, dirty)
-        }
-    }
-
-    struct MeasureDriverWidget<V: View> {
-        constraints: Constraints,
-        state: Arc<Mutex<ProbeState>>,
-        _marker: std::marker::PhantomData<fn() -> V>,
-    }
-
-    impl<V: View> Widget for MeasureDriverWidget<V> {
-        type V = MeasureDriver<V>;
-
-        fn measure(
-            &self,
-            _: Constraints,
-            mut children: MeasureChildren<'_, ()>,
-            ctx: &mut Context<'_>,
-        ) -> Measured {
-            let mut out = Measured::default();
-            children.for_each(|_, mut child| {
-                out = child.measure(self.constraints, ctx);
-            });
-            out
-        }
-
-        fn layout(
-            &mut self,
-            bounds: Bounds,
-            mut children: Children<'_, ()>,
-            ctx: &mut Context<'_>,
-        ) -> LayoutEffect {
-            children.for_each(|_, mut child| {
-                let m = child.measure(self.constraints, ctx);
-                self.state
-                    .lock()
-                    .expect("probe lock")
-                    .parent_measured
-                    .push(m);
-                child.layout(
-                    Position {
-                        bounds,
-                        affine: Matrix4::identity(),
-                    },
-                    ctx,
-                );
-            });
-            LayoutEffect::Unchanged
-        }
-    }
-
-    impl<V: View> WidgetInput for MeasureDriverWidget<V> {}
-
-    impl<V: View> WidgetRender for MeasureDriverWidget<V> {}
-
     fn assert_point_close(actual: Point3<f32>, expected: Point3<f32>) {
         assert!(
             (actual.x - expected.x).abs() < 1e-4
@@ -358,9 +268,9 @@ mod tests {
         assert_eq!(View::label(&t), Some("spin"));
 
         let incoming = Constraints::new([12.0, 120.0], [8.0, 90.0], [1.0, 10.0]);
-        let driver = MeasureDriver {
+        let driver = MeasureProbe {
             constraints: incoming,
-            state: Arc::clone(&state),
+            observed: Arc::clone(&state),
             child: t,
         };
 
@@ -448,9 +358,9 @@ mod tests {
             preferred: Bounds::new(20.0, f32::INFINITY, 3.0),
             max: Bounds::new(10.0, Constraints::UNBOUNDED, -1.0),
         };
-        let driver = MeasureDriver {
+        let driver = MeasureProbe {
             constraints: Constraints::new([0.0, 100.0], [0.0, 100.0], [0.0, 10.0]),
-            state: Arc::clone(&state),
+            observed: Arc::clone(&state),
             child: Transform::new(ProbeLeaf {
                 reported: malformed,
                 state: Arc::clone(&state),
