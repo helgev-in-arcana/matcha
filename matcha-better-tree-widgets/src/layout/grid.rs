@@ -316,12 +316,53 @@ struct SpanReq {
     size: f32,
 }
 
-#[derive(Clone, Copy)]
-struct MeasuredItem {
+struct GridCell {
     placement: Placement,
-    measured: Measured,
-    last_x_constraint: [f32; 2],
-    last_y_constraint: [f32; 2],
+    constraints: Constraints,
+    measured: Option<Measured>,
+}
+
+impl GridCell {
+    fn measure(&mut self, measure: impl FnOnce(Constraints) -> Measured) {
+        self.measured.get_or_insert_with(|| {
+            let raw = measure(self.constraints);
+            sanitize_measured(raw.min, raw.preferred, raw.max)
+        });
+    }
+
+    fn size(&self) -> Measured {
+        self.measured.expect("all grid cells measured")
+    }
+}
+
+struct ResolvedGrid {
+    cells: Vec<GridCell>,
+    col_tracks: Vec<TrackSize>,
+    row_tracks: Vec<TrackSize>,
+    col_widths: Vec<f32>,
+    row_heights: Vec<f32>,
+}
+
+fn column_requests(cells: &[GridCell], size: impl Fn(Measured) -> f32) -> Vec<SpanReq> {
+    cells
+        .iter()
+        .map(|cell| SpanReq {
+            start: cell.placement.col,
+            span: cell.placement.col_span,
+            size: size(cell.size()),
+        })
+        .collect()
+}
+
+fn row_requests(cells: &[GridCell], size: impl Fn(Measured) -> f32) -> Vec<SpanReq> {
+    cells
+        .iter()
+        .map(|cell| SpanReq {
+            start: cell.placement.row,
+            span: cell.placement.row_span,
+            size: size(cell.size()),
+        })
+        .collect()
 }
 
 fn effective_col_tracks(columns: &[TrackSize]) -> Vec<TrackSize> {
@@ -638,6 +679,91 @@ fn align_offset(align: CrossAlign, cell: f32, child: f32) -> f32 {
     }
 }
 
+impl GridWidget {
+    // Both phases visit participating children in placement order. Only the final
+    // fractional-row adjustment depends on having actual layout bounds.
+    fn resolve(
+        &self,
+        items: &[GridItem],
+        x_limit: f32,
+        y_limit: f32,
+        z: [f32; 2],
+        mut measure: impl FnMut(&mut [GridCell]),
+    ) -> ResolvedGrid {
+        let col_tracks = effective_col_tracks(&self.columns);
+        let (placements, row_count) = place_items(
+            items,
+            col_tracks.len(),
+            self.rows.len(),
+            self.align_x,
+            self.align_y,
+        );
+        let row_tracks = effective_row_tracks(&self.rows, row_count);
+        let total_col_gap = self.col_gap * col_tracks.len().saturating_sub(1) as f32;
+        let total_row_gap = self.row_gap * row_count.saturating_sub(1) as f32;
+
+        // Fixed columns and bounded fractional columns need no intrinsic pass.
+        let known_widths = (!needs_pass1_for_columns(&col_tracks, x_limit))
+            .then(|| resolve_tracks(&col_tracks, self.col_gap, x_limit, &[]));
+        let intrinsic_limit = if x_limit.is_finite() {
+            (x_limit - total_col_gap).max(0.0)
+        } else {
+            Constraints::UNBOUNDED
+        };
+        let mut cells: Vec<_> = placements
+            .into_iter()
+            .map(|p| {
+                let width = match &known_widths {
+                    Some(widths) => Some(span_size(widths, p.col, p.col_span, self.col_gap)),
+                    None => span_fixed_size(&col_tracks, p.col, p.col_span, self.col_gap),
+                };
+                let x = width.map_or([0.0, intrinsic_limit], |w| {
+                    cell_axis_constraint(w, p.eff_align_x)
+                });
+                let y =
+                    initial_row_constraint(&row_tracks, p, self.row_gap, y_limit, total_row_gap);
+                GridCell {
+                    placement: p,
+                    constraints: Constraints::new(x, y, z),
+                    measured: None,
+                }
+            })
+            .collect();
+        measure(&mut cells);
+
+        let col_widths = known_widths.unwrap_or_else(|| {
+            let requests = column_requests(&cells, |m| m.preferred.x);
+            let widths = resolve_tracks(&col_tracks, self.col_gap, x_limit, &requests);
+            // Wrapping and aspect ratios can change the row height. Remeasure
+            // only the cells whose resolved width changed.
+            for cell in &mut cells {
+                let p = cell.placement;
+                let width = span_size(&widths, p.col, p.col_span, self.col_gap);
+                let x = cell_axis_constraint(width, p.eff_align_x);
+                if !ranges_approx_eq(x, cell.constraints.x) {
+                    cell.constraints.x = x;
+                    cell.measured = None;
+                }
+            }
+            measure(&mut cells);
+            widths
+        });
+        let row_heights = resolve_tracks(
+            &row_tracks,
+            self.row_gap,
+            y_limit,
+            &row_requests(&cells, |m| m.preferred.y),
+        );
+        ResolvedGrid {
+            cells,
+            col_tracks,
+            row_tracks,
+            col_widths,
+            row_heights,
+        }
+    }
+}
+
 impl Widget for GridWidget {
     type V = Grid;
 
@@ -654,163 +780,57 @@ impl Widget for GridWidget {
 
         let x_limit = sanitize_limit(constraints.x[1]);
         let y_limit = sanitize_limit(constraints.y[1]);
-        let col_tracks = effective_col_tracks(&self.columns);
-        let col_count = col_tracks.len();
+        let mut items = Vec::with_capacity(count);
+        children.for_each(|&item, _| items.push(item));
+        let ResolvedGrid {
+            cells,
+            col_tracks,
+            row_tracks,
+            col_widths,
+            row_heights,
+        } = self.resolve(&items, x_limit, y_limit, constraints.z, |cells| {
+            let mut cells = cells.iter_mut();
+            children.for_each(|_, mut child| {
+                cells
+                    .next()
+                    .expect("one cell per child")
+                    .measure(|c| child.measure(c, ctx));
+            });
+        });
 
-        let mut raw_items = Vec::with_capacity(count);
-        children.for_each(|&item, _| raw_items.push(item));
-        let (placements, row_count) = place_items(
-            &raw_items,
-            col_count,
-            self.rows.len(),
-            self.align_x,
-            self.align_y,
+        let x_min = resolve_axis_min(
+            &col_tracks,
+            self.col_gap,
+            &column_requests(&cells, |m| m.min.x),
         );
-        let row_tracks = effective_row_tracks(&self.rows, row_count);
-        let total_col_gap = self.col_gap * col_count.saturating_sub(1) as f32;
-        let total_row_gap = self.row_gap * row_count.saturating_sub(1) as f32;
-
-        let mut measured_items: Vec<MeasuredItem> = Vec::with_capacity(count);
-        let col_widths: Vec<f32>;
-
-        if needs_pass1_for_columns(&col_tracks, x_limit) {
-            let pass1_x_max = if x_limit.is_finite() {
-                (x_limit - total_col_gap).max(0.0)
-            } else {
-                Constraints::UNBOUNDED
-            };
-            let mut idx = 0usize;
-            children.for_each(|_, mut child| {
-                let p = placements[idx];
-                idx += 1;
-                let x_range = match span_fixed_size(&col_tracks, p.col, p.col_span, self.col_gap) {
-                    Some(w) => cell_axis_constraint(w, p.eff_align_x),
-                    None => [0.0, pass1_x_max],
-                };
-                let y_range =
-                    initial_row_constraint(&row_tracks, p, self.row_gap, y_limit, total_row_gap);
-                let raw = child.measure(Constraints::new(x_range, y_range, constraints.z), ctx);
-                let m = sanitize_measured(raw.min, raw.preferred, raw.max);
-                measured_items.push(MeasuredItem {
-                    placement: p,
-                    measured: m,
-                    last_x_constraint: x_range,
-                    last_y_constraint: y_range,
-                });
-            });
-
-            let col_pref_reqs: Vec<SpanReq> = measured_items
-                .iter()
-                .map(|it| SpanReq {
-                    start: it.placement.col,
-                    span: it.placement.col_span,
-                    size: it.measured.preferred.x,
-                })
-                .collect();
-            col_widths = resolve_tracks(&col_tracks, self.col_gap, x_limit, &col_pref_reqs);
-
-            // Refine children whose resolved column width differs from pass 1 so wrapped
-            // text and aspect-ratio children report accurate row heights.
-            let mut idx = 0usize;
-            children.for_each(|_, mut child| {
-                let it = &mut measured_items[idx];
-                idx += 1;
-                let cell_w = span_size(
-                    &col_widths,
-                    it.placement.col,
-                    it.placement.col_span,
-                    self.col_gap,
-                );
-                let next_x = cell_axis_constraint(cell_w, it.placement.eff_align_x);
-                if !ranges_approx_eq(next_x, it.last_x_constraint) {
-                    let raw = child.measure(
-                        Constraints::new(next_x, it.last_y_constraint, constraints.z),
-                        ctx,
-                    );
-                    it.measured = sanitize_measured(raw.min, raw.preferred, raw.max);
-                    it.last_x_constraint = next_x;
-                }
-            });
-        } else {
-            col_widths = resolve_tracks(&col_tracks, self.col_gap, x_limit, &[]);
-            let mut idx = 0usize;
-            children.for_each(|_, mut child| {
-                let p = placements[idx];
-                idx += 1;
-                let cell_w = span_size(&col_widths, p.col, p.col_span, self.col_gap);
-                let x_range = cell_axis_constraint(cell_w, p.eff_align_x);
-                let y_range =
-                    initial_row_constraint(&row_tracks, p, self.row_gap, y_limit, total_row_gap);
-                let raw = child.measure(Constraints::new(x_range, y_range, constraints.z), ctx);
-                let m = sanitize_measured(raw.min, raw.preferred, raw.max);
-                measured_items.push(MeasuredItem {
-                    placement: p,
-                    measured: m,
-                    last_x_constraint: x_range,
-                    last_y_constraint: y_range,
-                });
-            });
-        }
-
-        let col_min_reqs: Vec<SpanReq> = measured_items
-            .iter()
-            .map(|it| SpanReq {
-                start: it.placement.col,
-                span: it.placement.col_span,
-                size: it.measured.min.x,
-            })
-            .collect();
-        let col_max_reqs: Vec<SpanReq> = measured_items
-            .iter()
-            .map(|it| SpanReq {
-                start: it.placement.col,
-                span: it.placement.col_span,
-                size: it.measured.max.x,
-            })
-            .collect();
-
-        let row_min_reqs: Vec<SpanReq> = measured_items
-            .iter()
-            .map(|it| SpanReq {
-                start: it.placement.row,
-                span: it.placement.row_span,
-                size: it.measured.min.y,
-            })
-            .collect();
-        let row_pref_reqs: Vec<SpanReq> = measured_items
-            .iter()
-            .map(|it| SpanReq {
-                start: it.placement.row,
-                span: it.placement.row_span,
-                size: it.measured.preferred.y,
-            })
-            .collect();
-        let row_max_reqs: Vec<SpanReq> = measured_items
-            .iter()
-            .map(|it| SpanReq {
-                start: it.placement.row,
-                span: it.placement.row_span,
-                size: it.measured.max.y,
-            })
-            .collect();
-
-        let row_heights = resolve_tracks(&row_tracks, self.row_gap, y_limit, &row_pref_reqs);
-
-        let x_min = resolve_axis_min(&col_tracks, self.col_gap, &col_min_reqs);
-        let x_pref = col_widths.iter().sum::<f32>() + total_col_gap;
-        let x_max = resolve_axis_max(&col_tracks, self.col_gap, &col_max_reqs);
-
-        let y_min = resolve_axis_min(&row_tracks, self.row_gap, &row_min_reqs);
-        let y_pref = row_heights.iter().sum::<f32>() + total_row_gap;
-        let y_max = resolve_axis_max(&row_tracks, self.row_gap, &row_max_reqs);
+        let x_pref = col_widths.iter().sum::<f32>()
+            + self.col_gap * col_tracks.len().saturating_sub(1) as f32;
+        let x_max = resolve_axis_max(
+            &col_tracks,
+            self.col_gap,
+            &column_requests(&cells, |m| m.max.x),
+        );
+        let y_min = resolve_axis_min(
+            &row_tracks,
+            self.row_gap,
+            &row_requests(&cells, |m| m.min.y),
+        );
+        let y_pref = row_heights.iter().sum::<f32>()
+            + self.row_gap * row_tracks.len().saturating_sub(1) as f32;
+        let y_max = resolve_axis_max(
+            &row_tracks,
+            self.row_gap,
+            &row_requests(&cells, |m| m.max.y),
+        );
 
         let mut z_min = 0.0_f32;
         let mut z_pref = 0.0_f32;
         let mut z_max = 0.0_f32;
-        for it in &measured_items {
-            z_min = z_min.max(it.measured.min.z);
-            z_pref = z_pref.max(it.measured.preferred.z);
-            z_max = z_max.max(it.measured.max.z);
+        for cell in &cells {
+            let size = cell.size();
+            z_min = z_min.max(size.min.z);
+            z_pref = z_pref.max(size.preferred.z);
+            z_max = z_max.max(size.max.z);
         }
 
         let x = AxisMeasured::sanitized(x_min, x_pref, x_max);
@@ -839,134 +859,47 @@ impl Widget for GridWidget {
         let bound_z = sanitize_non_negative(bounds.z);
         let z_range = [0.0, bound_z];
 
-        let col_tracks = effective_col_tracks(&self.columns);
-        let col_count = col_tracks.len();
-
-        let mut raw_items = Vec::with_capacity(count);
-        children.for_each(|&item, _| raw_items.push(item));
-        let (placements, row_count) = place_items(
-            &raw_items,
-            col_count,
-            self.rows.len(),
-            self.align_x,
-            self.align_y,
-        );
-        let row_tracks = effective_row_tracks(&self.rows, row_count);
-        let total_col_gap = self.col_gap * col_count.saturating_sub(1) as f32;
-        let total_row_gap = self.row_gap * row_count.saturating_sub(1) as f32;
-
-        let mut measured_items: Vec<MeasuredItem> = Vec::with_capacity(count);
-        let col_widths: Vec<f32>;
-
-        if needs_pass1_for_columns(&col_tracks, bound_w) {
-            let pass1_x_max = (bound_w - total_col_gap).max(0.0);
-            let mut idx = 0usize;
+        let mut items = Vec::with_capacity(count);
+        children.for_each(|&item, _| items.push(item));
+        let ResolvedGrid {
+            cells,
+            row_tracks,
+            col_widths,
+            row_heights,
+            ..
+        } = self.resolve(&items, bound_w, bound_h, z_range, |cells| {
+            let mut cells = cells.iter_mut();
             children.for_each(|_, mut child| {
-                let p = placements[idx];
-                idx += 1;
-                let x_range = match span_fixed_size(&col_tracks, p.col, p.col_span, self.col_gap) {
-                    Some(w) => cell_axis_constraint(w, p.eff_align_x),
-                    None => [0.0, pass1_x_max],
-                };
-                let y_range =
-                    initial_row_constraint(&row_tracks, p, self.row_gap, bound_h, total_row_gap);
-                let raw = child.measure(Constraints::new(x_range, y_range, z_range), ctx);
-                let m = sanitize_measured(raw.min, raw.preferred, raw.max);
-                measured_items.push(MeasuredItem {
-                    placement: p,
-                    measured: m,
-                    last_x_constraint: x_range,
-                    last_y_constraint: y_range,
-                });
+                cells
+                    .next()
+                    .expect("one cell per child")
+                    .measure(|c| child.measure(c, ctx));
             });
-
-            let col_pref_reqs: Vec<SpanReq> = measured_items
-                .iter()
-                .map(|it| SpanReq {
-                    start: it.placement.col,
-                    span: it.placement.col_span,
-                    size: it.measured.preferred.x,
-                })
-                .collect();
-            col_widths = resolve_tracks(&col_tracks, self.col_gap, bound_w, &col_pref_reqs);
-
-            let mut idx = 0usize;
-            children.for_each(|_, mut child| {
-                let it = &mut measured_items[idx];
-                idx += 1;
-                let cell_w = span_size(
-                    &col_widths,
-                    it.placement.col,
-                    it.placement.col_span,
-                    self.col_gap,
-                );
-                let next_x = cell_axis_constraint(cell_w, it.placement.eff_align_x);
-                if !ranges_approx_eq(next_x, it.last_x_constraint) {
-                    let raw = child.measure(
-                        Constraints::new(next_x, it.last_y_constraint, z_range),
-                        ctx,
-                    );
-                    it.measured = sanitize_measured(raw.min, raw.preferred, raw.max);
-                    it.last_x_constraint = next_x;
-                }
-            });
-        } else {
-            col_widths = resolve_tracks(&col_tracks, self.col_gap, bound_w, &[]);
-            let mut idx = 0usize;
-            children.for_each(|_, mut child| {
-                let p = placements[idx];
-                idx += 1;
-                let cell_w = span_size(&col_widths, p.col, p.col_span, self.col_gap);
-                let x_range = cell_axis_constraint(cell_w, p.eff_align_x);
-                let y_range =
-                    initial_row_constraint(&row_tracks, p, self.row_gap, bound_h, total_row_gap);
-                let raw = child.measure(Constraints::new(x_range, y_range, z_range), ctx);
-                let m = sanitize_measured(raw.min, raw.preferred, raw.max);
-                measured_items.push(MeasuredItem {
-                    placement: p,
-                    measured: m,
-                    last_x_constraint: x_range,
-                    last_y_constraint: y_range,
-                });
-            });
-        }
-
-        let row_pref_reqs: Vec<SpanReq> = measured_items
-            .iter()
-            .map(|it| SpanReq {
-                start: it.placement.row,
-                span: it.placement.row_span,
-                size: it.measured.preferred.y,
-            })
-            .collect();
-        let row_heights = resolve_tracks(&row_tracks, self.row_gap, bound_h, &row_pref_reqs);
+        });
 
         let col_offsets = track_offsets(&col_widths, self.col_gap);
         let row_offsets = track_offsets(&row_heights, self.row_gap);
 
         let mut idx = 0usize;
         children.for_each(|_, mut child| {
-            let it = &measured_items[idx];
+            let cell = &cells[idx];
             idx += 1;
-            let p = it.placement;
+            let p = cell.placement;
             let cell_w = span_size(&col_widths, p.col, p.col_span, self.col_gap);
             let cell_h = span_size(&row_heights, p.row, p.row_span, self.row_gap);
 
             // If a non-stretched child sits inside a fractional row whose resolved height
             // differs from its measurement pass, refine once so it can fit within the cell.
+            let next_y = [0.0, cell_h];
             let final_m = if p.eff_align_y != CrossAlign::Stretch
                 && span_has_positive_fraction(&row_tracks, p.row, p.row_span)
+                && !ranges_approx_eq(next_y, cell.constraints.y)
             {
                 let next_x = cell_axis_constraint(cell_w, p.eff_align_x);
-                let next_y = [0.0, cell_h];
-                if !ranges_approx_eq(next_y, it.last_y_constraint) {
-                    let raw = child.measure(Constraints::new(next_x, next_y, z_range), ctx);
-                    sanitize_measured(raw.min, raw.preferred, raw.max)
-                } else {
-                    it.measured
-                }
+                let raw = child.measure(Constraints::new(next_x, next_y, z_range), ctx);
+                sanitize_measured(raw.min, raw.preferred, raw.max)
             } else {
-                it.measured
+                cell.size()
             };
 
             let child_w = if p.eff_align_x == CrossAlign::Stretch {
