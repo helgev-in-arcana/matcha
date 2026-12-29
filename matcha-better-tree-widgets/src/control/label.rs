@@ -12,6 +12,21 @@ use crate::model::resources::solid_mask_source;
 use crate::model::text::{TextContent, build_text_paint};
 use crate::model::{TextAlign, TextEngine, TextLayout, TextStyle, TextWrap};
 
+/// Controls that draw their own labels establish the baseline during layout.
+/// Until that first layout there's no geometry to invalidate.
+pub(super) fn layout_font_changes(previous: &mut Option<(u64, u64)>, ctx: &Context<'_>) -> Dirty {
+    if let Some(version) = previous
+        && let Some(engine) = ctx.resource::<TextEngine>()
+    {
+        let current = engine.version();
+        if *version != current {
+            *version = current;
+            return Dirty::LAYOUT | Dirty::RENDER;
+        }
+    }
+    Dirty::empty()
+}
+
 /// A label may mount before the text engine exists. Its first measurement
 /// establishes the baseline without scheduling an extra layout.
 pub(super) struct LabelFontVersion(Mutex<Option<(u64, u64)>>);

@@ -22,6 +22,7 @@ use crate::metrics::{
 };
 use crate::model::{Color, PaintSink, ShapeStyle, TextEngine, Visual};
 
+use super::super::label::layout_font_changes;
 use super::super::style::{ControlPalette, FOCUS_RING_WIDTH};
 use super::paint::{
     build_checkmark_paint, measure_single_line_text, paint_single_line_label,
@@ -579,12 +580,8 @@ impl Widget for SelectMenuWidget {
             ctx.request_focus();
         }
 
-        if open && let Some(engine) = ctx.resource::<TextEngine>() {
-            let version = engine.version();
-            if self.font_version.is_some() && self.font_version != Some(version) {
-                self.font_version = Some(version);
-                extra_dirty |= Dirty::LAYOUT | Dirty::RENDER;
-            }
+        if open {
+            extra_dirty |= layout_font_changes(&mut self.font_version, ctx);
         }
 
         state.effect(extra_dirty, NextPoll::Wait)

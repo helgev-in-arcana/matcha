@@ -36,7 +36,7 @@ use crate::model::{
 };
 
 use super::icon::build_chevron_paint;
-use super::label::{measure_wrapped_text, text_style_same_layout};
+use super::label::{layout_font_changes, measure_wrapped_text, text_style_same_layout};
 use super::style::{
     ControlPalette, FOCUS_RING_WIDTH, control_text_style, paint_visual_at, resolve_axis_fit,
 };
@@ -914,16 +914,11 @@ impl Widget for AccordionWidget {
     type V = Accordion;
 
     fn poll(&mut self, state: WidgetState, mut pass: TreeContext<'_, usize>) -> PollEffect {
-        if self.titles.iter().any(|t| !t.is_empty())
-            && let Some(engine) = pass.context().resource::<TextEngine>()
-        {
-            let version = engine.version();
-            if self.font_version.is_some() && self.font_version != Some(version) {
-                self.font_version = Some(version);
-                return state.effect(Dirty::LAYOUT | Dirty::RENDER, NextPoll::Wait);
-            }
+        if self.titles.iter().all(|t| t.is_empty()) {
+            return state.default_effect();
         }
-        state.default_effect()
+        let dirty = layout_font_changes(&mut self.font_version, &pass.context());
+        state.effect(dirty, NextPoll::Wait)
     }
 
     fn measure(

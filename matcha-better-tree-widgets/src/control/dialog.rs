@@ -32,6 +32,7 @@ use crate::model::{
 };
 
 use super::icon::build_cross_paint;
+use super::label::layout_font_changes;
 use super::style::{ControlPalette, paint_visual_at};
 
 const CLOSE_BUTTON_SIZE: f32 = 26.0;
@@ -664,16 +665,11 @@ impl<C: View> Widget for DialogSurfaceWidget<C> {
     type V = DialogSurface<C>;
 
     fn poll(&mut self, state: WidgetState, mut pass: TreeContext<'_>) -> PollEffect {
-        if self.has_header_text()
-            && let Some(engine) = pass.context().resource::<TextEngine>()
-        {
-            let version = engine.version();
-            if self.font_version.is_some() && self.font_version != Some(version) {
-                self.font_version = Some(version);
-                return state.effect(Dirty::LAYOUT | Dirty::RENDER, NextPoll::Wait);
-            }
+        if !self.has_header_text() {
+            return state.default_effect();
         }
-        state.default_effect()
+        let dirty = layout_font_changes(&mut self.font_version, &pass.context());
+        state.effect(dirty, NextPoll::Wait)
     }
 
     fn measure(
