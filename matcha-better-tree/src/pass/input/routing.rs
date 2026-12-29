@@ -4,7 +4,7 @@ use matcha_window::event::device_event::DeviceEvent;
 
 use crate::arena::Id as NodeId;
 use crate::context::Context;
-use crate::layer::DetachedLayer;
+use crate::layer::{DetachedLayer, Layer};
 use crate::metrics::Bounds;
 use crate::tree::Tree;
 use crate::tree::node::UiNode;
@@ -15,8 +15,19 @@ use crate::widget::lifecycle::Dirty;
 /// Active detached layer portals under a window root, in strict pre-order DFS declaration order.
 #[derive(Default)]
 pub(super) struct ActivePortals {
-    pub background: Vec<NodeId>,
-    pub overlay: Vec<NodeId>,
+    background: Vec<NodeId>,
+    overlay: Vec<NodeId>,
+}
+
+impl ActivePortals {
+    pub(super) fn paint_order(&self, layer: DetachedLayer, portal: NodeId) -> (Layer, usize) {
+        let (layer, siblings) = match layer {
+            DetachedLayer::Background => (Layer::Background, &self.background),
+            DetachedLayer::Overlay => (Layer::Overlay, &self.overlay),
+        };
+        let order = siblings.iter().position(|&id| id == portal).unwrap_or(0);
+        (layer, order)
+    }
 }
 
 /// Retiring nodes can still paint. Input stops at them and at nested windows.
