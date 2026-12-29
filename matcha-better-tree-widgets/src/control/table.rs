@@ -523,7 +523,6 @@ impl TableWidget {
     }
 
     #[inline]
-    #[must_use]
     fn input_effect(&self, dirty: Dirty, propagation: Propagation) -> InputEffect {
         let capture = match self.interaction {
             TableInteraction::Idle => PointerCapture::None,
@@ -762,30 +761,15 @@ impl TableWidget {
             return self.input_effect(Dirty::empty(), Propagation::Continue);
         }
 
-        let row_count = self.rows.len();
+        let last = self.rows.len().checked_sub(1);
+        let current = self.selected_row.filter(|&i| i < self.rows.len());
         let next_row = match key.logical_key() {
             Key::Named(NamedKey::ArrowDown) => {
-                if row_count == 0 {
-                    None
-                } else {
-                    Some(match self.selected_row {
-                        Some(idx) if idx < row_count => (idx + 1).min(row_count - 1),
-                        _ => 0,
-                    })
-                }
+                last.map(|end| current.map_or(0, |i| (i + 1).min(end)))
             }
-            Key::Named(NamedKey::ArrowUp) => {
-                if row_count == 0 {
-                    None
-                } else {
-                    Some(match self.selected_row {
-                        Some(idx) if idx < row_count => idx.saturating_sub(1),
-                        _ => row_count - 1,
-                    })
-                }
-            }
-            Key::Named(NamedKey::Home) => (row_count > 0).then_some(0),
-            Key::Named(NamedKey::End) => row_count.checked_sub(1),
+            Key::Named(NamedKey::ArrowUp) => current.map(|i| i.saturating_sub(1)).or(last),
+            Key::Named(NamedKey::Home) => last.map(|_| 0),
+            Key::Named(NamedKey::End) => last,
             _ => {
                 return self.input_effect(Dirty::empty(), Propagation::Continue);
             }
