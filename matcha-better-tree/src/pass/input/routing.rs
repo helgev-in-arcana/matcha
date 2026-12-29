@@ -19,27 +19,33 @@ pub(super) struct ActivePortals {
     pub overlay: Vec<NodeId>,
 }
 
+/// Retiring nodes can still paint. Input stops at them and at nested windows.
+pub(super) fn active_node(tree: &Tree, id: NodeId) -> Option<&UiNode> {
+    tree.node_ref(id)
+        .filter(|node| node.accepts_input() && !node.is_window())
+}
+
+/// Visit the logical subtree in declaration order, including detached portals.
+pub(super) fn visit_active(tree: &Tree, id: NodeId, visit: &mut impl FnMut(NodeId, &UiNode)) {
+    let Some(node) = active_node(tree, id) else {
+        return;
+    };
+    visit(id, node);
+    for child in node.body().branch().child_ids() {
+        visit_active(tree, child, visit);
+    }
+}
+
 pub(super) fn collect_active_portals(tree: &Tree, root: NodeId) -> ActivePortals {
-    fn visit(tree: &Tree, id: NodeId, out: &mut ActivePortals) {
-        let Some(node) = tree.node_ref(id) else {
-            return;
-        };
-        if !node.accepts_input() || node.is_window() {
-            return;
-        }
+    let mut portals = ActivePortals::default();
+    visit_active(tree, root, &mut |id, node| {
         if let Some(layer) = node.detached_layer() {
             match layer {
-                DetachedLayer::Background => out.background.push(id),
-                DetachedLayer::Overlay => out.overlay.push(id),
+                DetachedLayer::Background => portals.background.push(id),
+                DetachedLayer::Overlay => portals.overlay.push(id),
             }
         }
-        for child in node.body().branch().child_ids() {
-            visit(tree, child, out);
-        }
-    }
-
-    let mut portals = ActivePortals::default();
-    visit(tree, root, &mut portals);
+    });
     portals
 }
 
@@ -52,10 +58,7 @@ pub(super) fn active_ancestors(
     let mut next = Some(target);
     std::iter::from_fn(move || {
         let id = next.take()?;
-        let node = tree.node_ref(id)?;
-        if !node.accepts_input() || node.is_window() {
-            return None;
-        }
+        let node = active_node(tree, id)?;
         if id != root {
             next = node.parent();
         }
@@ -122,9 +125,8 @@ fn hit_path_from_leaf(
     ray: MouseRay,
     ctx: &mut Context,
 ) -> Option<Vec<NodeId>> {
-    let node = tree.node_ref(id)?;
-    // Retiring widgets still paint, but the entire subtree stops receiving new input.
-    if !node.accepts_input() || node.is_window() || node.is_detached_layer() {
+    let node = active_node(tree, id)?;
+    if node.is_detached_layer() {
         return None;
     }
     let mut scoped = ctx.unobserved();
@@ -208,9 +210,6 @@ pub(super) fn notify_if_present(
     event: WidgetEvent,
     ctx: &mut Context,
 ) -> Dirty {
-    if tree.node_ref(id).is_none() {
-        return Dirty::empty();
-    }
     let inherited = ctx.inherited_scope().resolve_in_window(tree, id);
     let Some(node) = tree.node_ref_mut(id) else {
         return Dirty::empty();
