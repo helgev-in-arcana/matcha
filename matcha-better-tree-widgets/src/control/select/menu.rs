@@ -33,7 +33,7 @@ use super::state::{
     PopupState, first_enabled_option, is_confirm_key, is_option_enabled, last_enabled_option,
     next_enabled_option, prev_enabled_option, sanitize_active_index,
 };
-use super::{SelectOption, SelectStyle, apply_select_palette};
+use super::{ChoiceOption, SelectStyle, apply_select_palette};
 
 const CHECK_BOX_SIZE: f32 = 14.0;
 const CHECK_GAP: f32 = 8.0;
@@ -41,7 +41,7 @@ const SCROLL_EPSILON: f32 = 1e-4;
 
 pub struct SelectMenu {
     popup: PopupState,
-    options: Arc<[SelectOption]>,
+    options: Arc<[ChoiceOption]>,
     selected: Option<usize>,
     style: SelectStyle,
     explicit_palette: bool,
@@ -52,7 +52,7 @@ impl SelectMenu {
     #[must_use]
     pub fn new(
         popup: PopupState,
-        options: Arc<[SelectOption]>,
+        options: Arc<[ChoiceOption]>,
         selected: Option<usize>,
         style: SelectStyle,
         explicit_palette: bool,
@@ -100,7 +100,7 @@ impl View for SelectMenu {
 
 pub struct SelectMenuWidget {
     popup: PopupState,
-    options: Arc<[SelectOption]>,
+    options: Arc<[ChoiceOption]>,
     selected: Option<usize>,
     style: SelectStyle,
     explicit_palette: bool,
@@ -367,7 +367,7 @@ impl SelectMenuWidget {
         &self,
         style: &SelectStyle,
         idx: usize,
-        opt: &SelectOption,
+        opt: &ChoiceOption,
         pad: f32,
         inner_w: f32,
         item_h: f32,

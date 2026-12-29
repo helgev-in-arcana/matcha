@@ -1139,17 +1139,17 @@ impl ControlsSection {
     ) -> impl View {
         let profile_names = ["Debug", "Release", "Profiling", "Legacy (disabled)"];
         let profile_opts = vec![
-            RadioOption::new("Debug"),
-            RadioOption::new("Release"),
-            RadioOption::new("Profiling"),
-            RadioOption::new("Legacy (disabled)").disabled(true),
+            ChoiceOption::new("Debug"),
+            ChoiceOption::new("Release"),
+            ChoiceOption::new("Profiling"),
+            ChoiceOption::new("Legacy (disabled)").disabled(true),
         ];
 
         let density_names = ["Compact", "Standard", "Relaxed"];
         let density_opts = vec![
-            RadioOption::new("Compact"),
-            RadioOption::new("Standard"),
-            RadioOption::new("Relaxed"),
+            ChoiceOption::new("Compact"),
+            ChoiceOption::new("Standard"),
+            ChoiceOption::new("Relaxed"),
         ];
 
         let radio_col = column()
@@ -1183,11 +1183,11 @@ impl ControlsSection {
 
         let segment_names = ["Day", "Week", "Month", "Year", "Archive"];
         let segment_opts = vec![
-            SegmentOption::new("Day"),
-            SegmentOption::new("Week"),
-            SegmentOption::new("Month"),
-            SegmentOption::new("Year"),
-            SegmentOption::new("Archive").disabled(true),
+            ChoiceOption::new("Day"),
+            ChoiceOption::new("Week"),
+            ChoiceOption::new("Month"),
+            ChoiceOption::new("Year"),
+            ChoiceOption::new("Archive").disabled(true),
         ];
 
         let segmented_col = column()
@@ -2214,9 +2214,9 @@ impl ControlsSection {
             );
 
         // 3. Select (dropdown with disabled option, plus invalid and disabled previews).
-        let export_options: Vec<SelectOption> = EXPORT_PRESETS
+        let export_options: Vec<ChoiceOption> = EXPORT_PRESETS
             .iter()
-            .map(|&(name, disabled)| SelectOption::new(name).disabled(disabled))
+            .map(|&(name, disabled)| ChoiceOption::new(name).disabled(disabled))
             .collect();
         let active_preset_label = self
             .export_preset
@@ -2265,9 +2265,9 @@ impl ControlsSection {
             .child(select_row);
 
         // 4. Modal Dialog containing a nested Select and nested Tooltip!
-        let deploy_options: Vec<SelectOption> = DEPLOY_TARGETS
+        let deploy_options: Vec<ChoiceOption> = DEPLOY_TARGETS
             .iter()
-            .map(|&(name, disabled)| SelectOption::new(name).disabled(disabled))
+            .map(|&(name, disabled)| ChoiceOption::new(name).disabled(disabled))
             .collect();
 
         let dialog_body = column()

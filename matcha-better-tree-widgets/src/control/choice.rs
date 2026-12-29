@@ -12,6 +12,47 @@ use matcha_window::event::device_event::{
 
 use crate::function::SharedCallback;
 
+/// A labeled option for [RadioGroup](super::RadioGroup),
+/// [SegmentedControl](super::SegmentedControl), or [Select](super::Select).
+/// Both `&str` and `String` convert to enabled options.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChoiceOption {
+    /// Label displayed by the control.
+    pub label: String,
+    /// Disables pointer and keyboard selection for this individual option.
+    pub disabled: bool,
+}
+
+impl ChoiceOption {
+    /// Creates an enabled [`ChoiceOption`] with `label`.
+    #[must_use]
+    pub fn new(label: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            disabled: false,
+        }
+    }
+
+    /// Sets whether this option is individually disabled.
+    #[must_use]
+    pub const fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+}
+
+impl From<&str> for ChoiceOption {
+    fn from(label: &str) -> Self {
+        Self::new(label)
+    }
+}
+
+impl From<String> for ChoiceOption {
+    fn from(label: String) -> Self {
+        Self::new(label)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct ItemRect {
     pub x: f32,
@@ -434,5 +475,23 @@ impl<T: PartialEq> ChoiceState<T> {
                 self.enabled_indices().next_back()
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ChoiceOption;
+
+    #[test]
+    fn strings_create_enabled_options() {
+        let from_str: ChoiceOption = "Alpha".into();
+        assert_eq!(from_str, ChoiceOption::new("Alpha"));
+        assert!(!from_str.disabled);
+
+        let from_string: ChoiceOption = String::from("Beta").into();
+        assert_eq!(from_string, ChoiceOption::new("Beta"));
+
+        let disabled = ChoiceOption::new("Gamma").disabled(true);
+        assert!(disabled.disabled);
     }
 }

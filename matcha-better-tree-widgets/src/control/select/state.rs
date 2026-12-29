@@ -6,7 +6,7 @@ use matcha_better_tree::context::Context;
 use matcha_better_tree::widget::UiId;
 use matcha_window::event::device_event::{Key, NamedKey};
 
-use super::SelectOption;
+use super::ChoiceOption;
 
 /// Internal uncontrolled popup state synchronized between trigger, backdrop, and menu widgets.
 #[derive(Debug, Default)]
@@ -121,22 +121,22 @@ impl PopupState {
 
 #[inline]
 #[must_use]
-pub fn is_option_enabled(options: &[SelectOption], idx: usize) -> bool {
+pub fn is_option_enabled(options: &[ChoiceOption], idx: usize) -> bool {
     options.get(idx).is_some_and(|opt| !opt.disabled)
 }
 
 #[must_use]
-pub fn first_enabled_option(options: &[SelectOption]) -> Option<usize> {
+pub fn first_enabled_option(options: &[ChoiceOption]) -> Option<usize> {
     options.iter().position(|opt| !opt.disabled)
 }
 
 #[must_use]
-pub fn last_enabled_option(options: &[SelectOption]) -> Option<usize> {
+pub fn last_enabled_option(options: &[ChoiceOption]) -> Option<usize> {
     options.iter().rposition(|opt| !opt.disabled)
 }
 
 #[must_use]
-pub fn initial_active_index(options: &[SelectOption], selected: Option<usize>) -> Option<usize> {
+pub fn initial_active_index(options: &[ChoiceOption], selected: Option<usize>) -> Option<usize> {
     selected
         .filter(|&i| is_option_enabled(options, i))
         .or_else(|| first_enabled_option(options))
@@ -144,7 +144,7 @@ pub fn initial_active_index(options: &[SelectOption], selected: Option<usize>) -
 
 #[must_use]
 pub fn sanitize_active_index(
-    options: &[SelectOption],
+    options: &[ChoiceOption],
     active: Option<usize>,
     selected: Option<usize>,
 ) -> Option<usize> {
@@ -154,7 +154,7 @@ pub fn sanitize_active_index(
 }
 
 #[must_use]
-pub fn next_enabled_option(options: &[SelectOption], from: Option<usize>) -> Option<usize> {
+pub fn next_enabled_option(options: &[ChoiceOption], from: Option<usize>) -> Option<usize> {
     let len = options.len();
     if len == 0 {
         return None;
@@ -173,7 +173,7 @@ pub fn next_enabled_option(options: &[SelectOption], from: Option<usize>) -> Opt
 }
 
 #[must_use]
-pub fn prev_enabled_option(options: &[SelectOption], from: Option<usize>) -> Option<usize> {
+pub fn prev_enabled_option(options: &[ChoiceOption], from: Option<usize>) -> Option<usize> {
     let len = options.len();
     if len == 0 {
         return None;

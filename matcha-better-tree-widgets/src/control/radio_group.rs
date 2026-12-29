@@ -1,4 +1,4 @@
-//! Radio button group selection control ([`RadioGroup`], [`RadioOption`], and [`RadioGroupStyle`]).
+//! Radio button group selection control ([`RadioGroup`], [`ChoiceOption`], and [`RadioGroupStyle`]).
 //!
 //! `RadioGroup` renders a vertical or horizontal list of mutually exclusive radio indicators
 //! paired with text labels. It implements the Active Descendant keyboard model: the group
@@ -24,7 +24,7 @@ use crate::metrics::{
 };
 use crate::model::{Color, ShapeStyle, TextStyle, TextVisual};
 
-use super::choice::{ChoiceItem, ChoiceKind, ChoiceState, ItemRect, Selection};
+use super::choice::{ChoiceItem, ChoiceKind, ChoiceOption, ChoiceState, ItemRect, Selection};
 use super::label::{
     ControlLabel, LabelFontVersion, LabelWidget, label_dirty, measure_wrapped_text,
 };
@@ -35,33 +35,6 @@ use super::style::{
 
 const FOCUS_RING_OUTSET: f32 = 3.0;
 const FOCUS_RING_RADIUS: f32 = 6.0;
-
-/// Single selectable option inside a [`RadioGroup`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RadioOption {
-    /// Visible label displayed beside the radio indicator.
-    pub label: String,
-    /// Disables pointer and keyboard selection for this individual option.
-    pub disabled: bool,
-}
-
-impl RadioOption {
-    /// Creates an enabled [`RadioOption`] with `label`.
-    #[must_use]
-    pub fn new(label: impl Into<String>) -> Self {
-        Self {
-            label: label.into(),
-            disabled: false,
-        }
-    }
-
-    /// Sets whether this option is individually disabled.
-    #[must_use]
-    pub const fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = disabled;
-        self
-    }
-}
 
 /// Complete visual and spacing styling descriptor for [`RadioGroup`].
 #[derive(Debug, Clone, PartialEq)]
@@ -147,7 +120,7 @@ pub struct RadioGroup {
 impl RadioGroup {
     /// Creates a `RadioGroup` with `options` and the currently `selected` option index.
     #[must_use]
-    pub fn new(options: impl Into<Vec<RadioOption>>, selected: Option<usize>) -> Self {
+    pub fn new(options: impl Into<Vec<ChoiceOption>>, selected: Option<usize>) -> Self {
         Self {
             labels: options
                 .into()
@@ -294,7 +267,7 @@ impl View for RadioGroup {
 
 #[derive(Debug, Clone, PartialEq)]
 struct RadioLabel {
-    option: RadioOption,
+    option: ChoiceOption,
     group_disabled: bool,
     appearance: Appearance<RadioGroupStyle>,
 }
@@ -744,7 +717,7 @@ mod tests {
     fn radio_group_navigation_before_the_parent_updates_selection() {
         let changes = Arc::new(Mutex::new(Vec::new()));
         let log = changes.clone();
-        let view = RadioGroup::new(vec![RadioOption::new("A"), RadioOption::new("B")], Some(0))
+        let view = RadioGroup::new(vec![ChoiceOption::new("A"), ChoiceOption::new("B")], Some(0))
             .on_change(move |i| log.lock().expect("lock").push(i));
         let (mut ui, env) = setup_ui(&view, Bounds::xy(240.0, 120.0));
 
@@ -766,9 +739,9 @@ mod tests {
 
         let group = RadioGroup::new(
             vec![
-                RadioOption::new("Small"),
-                RadioOption::new("Medium").disabled(true),
-                RadioOption::new("Large"),
+                ChoiceOption::new("Small"),
+                ChoiceOption::new("Medium").disabled(true),
+                ChoiceOption::new("Large"),
             ],
             Some(0),
         )
@@ -819,10 +792,10 @@ mod tests {
             KeyArea::new(
                 RadioGroup::new(
                     vec![
-                        RadioOption::new("Alpha"),
-                        RadioOption::new("Beta").disabled(true),
-                        RadioOption::new("Gamma"),
-                        RadioOption::new("Delta"),
+                        ChoiceOption::new("Alpha"),
+                        ChoiceOption::new("Beta").disabled(true),
+                        ChoiceOption::new("Gamma"),
+                        ChoiceOption::new("Delta"),
                     ],
                     selected,
                 )
@@ -896,7 +869,7 @@ mod tests {
         assert_ne!(dark.bg, light.bg);
 
         let group = RadioGroup::new(
-            vec![RadioOption::new("One"), RadioOption::new("Two")],
+            vec![ChoiceOption::new("One"), ChoiceOption::new("Two")],
             Some(1),
         )
         .axis(Axis::Horizontal)
@@ -910,7 +883,7 @@ mod tests {
         // Disabled group ignores clicks and produces valid render.
         let emitted = Arc::new(Mutex::new(Vec::new()));
         let emitted_c = Arc::clone(&emitted);
-        let disabled = RadioGroup::new(vec![RadioOption::new("A"), RadioOption::new("B")], None)
+        let disabled = RadioGroup::new(vec![ChoiceOption::new("A"), ChoiceOption::new("B")], None)
             .disabled(true)
             .on_change(move |i| emitted_c.lock().expect("lock").push(i));
         ui.update(&disabled, env);
@@ -932,7 +905,7 @@ mod tests {
 
         let make_inherited = || {
             RadioGroup::new(
-                vec![RadioOption::new("Small"), RadioOption::new("Large")],
+                vec![ChoiceOption::new("Small"), ChoiceOption::new("Large")],
                 Some(0),
             )
         };
@@ -951,7 +924,7 @@ mod tests {
 
         let make_explicit = || {
             RadioGroup::new(
-                vec![RadioOption::new("Small"), RadioOption::new("Large")],
+                vec![ChoiceOption::new("Small"), ChoiceOption::new("Large")],
                 Some(0),
             )
             .palette(&dark)

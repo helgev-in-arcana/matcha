@@ -29,7 +29,7 @@ use super::paint::{
     rounded_box_shape, select_text_style,
 };
 use super::state::{PopupState, initial_active_index, is_confirm_key};
-use super::{Select, SelectOption, SelectStyle, apply_select_palette};
+use super::{ChoiceOption, Select, SelectStyle, apply_select_palette};
 
 const CHEVRON_BOX_SIZE: f32 = 12.0;
 const CHEVRON_GAP: f32 = 8.0;
@@ -57,7 +57,7 @@ impl View for Select {
 }
 
 pub struct SelectWidget {
-    options: Arc<[SelectOption]>,
+    options: Arc<[ChoiceOption]>,
     selected: Option<usize>,
     placeholder: String,
     disabled: bool,

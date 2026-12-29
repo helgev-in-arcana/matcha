@@ -230,17 +230,7 @@ fn press_key(
 }
 
 #[test]
-fn select_option_and_style_defaults_match_contract() {
-    let from_str: SelectOption = "Alpha".into();
-    assert_eq!(from_str, SelectOption::new("Alpha"));
-    assert!(!from_str.disabled);
-
-    let from_string: SelectOption = String::from("Beta").into();
-    assert_eq!(from_string, SelectOption::new("Beta"));
-
-    let disabled = SelectOption::new("Gamma").disabled(true);
-    assert!(disabled.disabled);
-
+fn select_style_defaults_match_contract() {
     let dark = SelectStyle::from_palette(&ControlPalette::dark());
     let light = SelectStyle::from_palette(&ControlPalette::light());
     assert_eq!(SelectStyle::default(), dark);
@@ -315,9 +305,9 @@ fn click_opens_anchors_width_survives_rebuild_and_selects_enabled_option() {
         SelectTestScene::new(
             [100.0, 80.0],
             Select::new([
-                SelectOption::new("One"),
-                SelectOption::new("Two (disabled)").disabled(true),
-                SelectOption::new("Three"),
+                ChoiceOption::new("One"),
+                ChoiceOption::new("Two (disabled)").disabled(true),
+                ChoiceOption::new("Three"),
             ])
             .selected(selected)
             .on_change(move |idx| chosen_c.lock().expect("lock").push(idx)),
@@ -429,10 +419,10 @@ fn keyboard_navigation_escape_and_command_modifier_passthrough() {
     let view = KeyArea::new(SelectTestScene::new(
         [100.0, 80.0],
         Select::new([
-            SelectOption::new("First"),
-            SelectOption::new("Skipped").disabled(true),
-            SelectOption::new("Third"),
-            SelectOption::new("Fourth"),
+            ChoiceOption::new("First"),
+            ChoiceOption::new("Skipped").disabled(true),
+            ChoiceOption::new("Third"),
+            ChoiceOption::new("Fourth"),
         ])
         .on_change(move |idx| chosen_c.lock().expect("lock").push(idx)),
     ))

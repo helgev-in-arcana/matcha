@@ -1,4 +1,4 @@
-//! Segmented pill selection control ([`SegmentedControl`], [`SegmentOption`], and
+//! Segmented pill selection control ([`SegmentedControl`], [`ChoiceOption`], and
 //! [`SegmentedControlStyle`]).
 //!
 //! `SegmentedControl` arranges equal-width mutually exclusive segments inside a single
@@ -25,39 +25,12 @@ use crate::model::{
     Color, CornerRadius, FontWeight, ShapeStyle, TextAlign, TextStyle, TextVisual, TextWrap,
 };
 
-use super::choice::{ChoiceItem, ChoiceKind, ChoiceState, ItemRect, Selection};
+use super::choice::{ChoiceItem, ChoiceKind, ChoiceOption, ChoiceState, ItemRect, Selection};
 use super::label::{ControlLabel, LabelFontVersion, LabelWidget, label_dirty, measure_single_line};
 use super::style::{
     Appearance, ControlPalette, FOCUS_RING_WIDTH, control_text_style, paint_visual_at,
     resolve_axis_fit,
 };
-
-/// Single segment option inside a [`SegmentedControl`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SegmentOption {
-    /// Visible label centered inside this segment.
-    pub label: String,
-    /// Disables pointer and keyboard selection for this individual segment.
-    pub disabled: bool,
-}
-
-impl SegmentOption {
-    /// Creates an enabled [`SegmentOption`] with `label`.
-    #[must_use]
-    pub fn new(label: impl Into<String>) -> Self {
-        Self {
-            label: label.into(),
-            disabled: false,
-        }
-    }
-
-    /// Sets whether this segment is individually disabled.
-    #[must_use]
-    pub const fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = disabled;
-        self
-    }
-}
 
 /// Complete visual and spacing styling descriptor for [`SegmentedControl`].
 #[derive(Debug, Clone, PartialEq)]
@@ -138,7 +111,7 @@ pub struct SegmentedControl {
 impl SegmentedControl {
     /// Creates a `SegmentedControl` with `options` and the currently `selected` index.
     #[must_use]
-    pub fn new(options: impl Into<Vec<SegmentOption>>, selected: usize) -> Self {
+    pub fn new(options: impl Into<Vec<ChoiceOption>>, selected: usize) -> Self {
         Self {
             labels: options
                 .into()
@@ -280,7 +253,7 @@ impl View for SegmentedControl {
 
 #[derive(Debug, Clone, PartialEq)]
 struct SegmentLabel {
-    option: SegmentOption,
+    option: ChoiceOption,
     group_disabled: bool,
     active: bool,
     appearance: Appearance<SegmentedControlStyle>,
@@ -596,7 +569,7 @@ mod tests {
     fn segmented_control_navigation_before_the_parent_updates_selection() {
         let changes = Arc::new(Mutex::new(Vec::new()));
         let log = changes.clone();
-        let view = SegmentedControl::new(vec![SegmentOption::new("A"), SegmentOption::new("B")], 0)
+        let view = SegmentedControl::new(vec![ChoiceOption::new("A"), ChoiceOption::new("B")], 0)
             .on_change(move |i| log.lock().expect("lock").push(i));
         let (mut ui, env) = setup_ui(&view, Bounds::xy(240.0, 120.0));
 
@@ -623,9 +596,9 @@ mod tests {
 
         let control = SegmentedControl::new(
             vec![
-                SegmentOption::new("Day"),
-                SegmentOption::new("Week").disabled(true),
-                SegmentOption::new("Month"),
+                ChoiceOption::new("Day"),
+                ChoiceOption::new("Week").disabled(true),
+                ChoiceOption::new("Month"),
             ],
             0,
         )
@@ -676,10 +649,10 @@ mod tests {
             KeyArea::new(
                 SegmentedControl::new(
                     vec![
-                        SegmentOption::new("List"),
-                        SegmentOption::new("Grid").disabled(true),
-                        SegmentOption::new("Board"),
-                        SegmentOption::new("Table"),
+                        ChoiceOption::new("List"),
+                        ChoiceOption::new("Grid").disabled(true),
+                        ChoiceOption::new("Board"),
+                        ChoiceOption::new("Table"),
                     ],
                     selected,
                 )
@@ -742,7 +715,7 @@ mod tests {
         assert_ne!(dark.track_bg, light.track_bg);
 
         let control = SegmentedControl::new(
-            vec![SegmentOption::new("A"), SegmentOption::new("B")],
+            vec![ChoiceOption::new("A"), ChoiceOption::new("B")],
             1,
         )
         .palette(&ControlPalette::light());
@@ -755,7 +728,7 @@ mod tests {
         let emitted = Arc::new(Mutex::new(Vec::new()));
         let emitted_c = Arc::clone(&emitted);
         let disabled = SegmentedControl::new(
-            vec![SegmentOption::new("A"), SegmentOption::new("B")],
+            vec![ChoiceOption::new("A"), ChoiceOption::new("B")],
             0,
         )
         .disabled(true)
@@ -779,7 +752,7 @@ mod tests {
 
         let make_inherited = || {
             SegmentedControl::new(
-                vec![SegmentOption::new("Day"), SegmentOption::new("Month")],
+                vec![ChoiceOption::new("Day"), ChoiceOption::new("Month")],
                 0,
             )
         };
@@ -801,7 +774,7 @@ mod tests {
 
         let make_explicit = || {
             SegmentedControl::new(
-                vec![SegmentOption::new("Day"), SegmentOption::new("Month")],
+                vec![ChoiceOption::new("Day"), ChoiceOption::new("Month")],
                 0,
             )
             .palette(&dark)
