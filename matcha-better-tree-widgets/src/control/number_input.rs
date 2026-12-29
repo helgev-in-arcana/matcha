@@ -1499,22 +1499,10 @@ mod tests {
     use super::*;
     use crate::test_support::{
         click_at, first_phase_textures, move_mouse, press_key_with_text, press_mouse,
-        release_mouse, test_ui,
+        release_mouse, setup_text_input,
     };
 
-    use matcha_better_tree::StandaloneUi;
-    use matcha_better_tree::env::FrameEnv;
     use matcha_window::event::device_event::{Code, DeviceEventState, Modifiers};
-
-    fn setup_ui<V: View>(view: &V, bounds: Bounds) -> (StandaloneUi, FrameEnv) {
-        let env = FrameEnv::default();
-        let mut ui = test_ui();
-        ui.update(view, env);
-        let _ = ui.poll(env);
-        ui.layout(bounds, env);
-        let _ = ui.sync_input_state(env);
-        (ui, env)
-    }
 
     #[test]
     fn formatting_clamping_sanitization_and_palette() {
@@ -1556,8 +1544,8 @@ mod tests {
         };
         let view = make("initial");
         let bounds = Bounds::xy(200.0, 32.0);
-        let (mut a, env) = setup_ui(&view, bounds);
-        let (mut b, _) = setup_ui(&view, bounds);
+        let (mut a, env) = setup_text_input(&view, bounds);
+        let (mut b, _) = setup_text_input(&view, bounds);
         a.update(&make("a"), env);
         let _ = a.poll(env);
         a.layout(bounds, env);
@@ -1600,7 +1588,7 @@ mod tests {
             .on_change(move |v| changes_c.lock().expect("changes").push(v))
             .on_commit(move |v| commits_c.lock().expect("commits").push(v));
 
-        let (mut ui, env) = setup_ui(&view, Bounds::xy(200.0, 32.0));
+        let (mut ui, env) = setup_text_input(&view, Bounds::xy(200.0, 32.0));
         let mut device = DeviceEventState::default();
 
         // Hover over increment (+) sets Pointer cursor; clicking increments 10 -> 12.
@@ -1640,7 +1628,7 @@ mod tests {
             .on_change(move |v| changes_c.lock().expect("changes").push(v))
             .on_commit(move |v| commits_c.lock().expect("commits").push(v));
 
-        let (mut ui, env) = setup_ui(&view, Bounds::xy(200.0, 32.0));
+        let (mut ui, env) = setup_text_input(&view, Bounds::xy(200.0, 32.0));
         let mut device = DeviceEventState::default();
 
         // Tab focuses the embedded TextInput.
@@ -1798,7 +1786,7 @@ mod tests {
             .on_change(move |v| changes_c.lock().expect("changes").push(v))
             .on_commit(move |v| commits_c.lock().expect("commits").push(v));
 
-        let (mut ui, env) = setup_ui(&view, Bounds::xy(200.0, 32.0));
+        let (mut ui, env) = setup_text_input(&view, Bounds::xy(200.0, 32.0));
         let mut device = DeviceEventState::default();
 
         // Focus via Tab, select all, type "250" (exceeds max=100), then click outside to blur.
@@ -1852,7 +1840,7 @@ mod tests {
         let valid = NumberInput::new(10.0);
         let invalid = NumberInput::new(10.0).invalid(true);
 
-        let (mut ui, env) = setup_ui(&valid, Bounds::xy(200.0, 32.0));
+        let (mut ui, env) = setup_text_input(&valid, Bounds::xy(200.0, 32.0));
         let valid_scene = ui.render(env).expect("render");
         let valid_border = valid_scene.phases[0].objects[1].texture;
 
@@ -1871,14 +1859,14 @@ mod tests {
         let ro = NumberInput::new(10.0)
             .read_only(true)
             .on_change(move |v| changes_c.lock().expect("changes").push(v));
-        let (mut ui_ro, env_ro) = setup_ui(&ro, Bounds::xy(200.0, 32.0));
+        let (mut ui_ro, env_ro) = setup_text_input(&ro, Bounds::xy(200.0, 32.0));
         let mut device = DeviceEventState::default();
         click_at(&mut device, &mut ui_ro, [186.0, 16.0], env_ro);
         assert!(changes.lock().expect("changes").is_empty());
 
         // Disabled suppresses cursor override and ignores clicks.
         let dis = NumberInput::new(10.0).disabled(true);
-        let (mut ui_d, env_d) = setup_ui(&dis, Bounds::xy(200.0, 32.0));
+        let (mut ui_d, env_d) = setup_text_input(&dis, Bounds::xy(200.0, 32.0));
         move_mouse(&mut device, &mut ui_d, [186.0, 16.0], env_d);
         assert_eq!(ui_d.cursor_icon(), CursorIcon::Default);
     }
@@ -1891,7 +1879,7 @@ mod tests {
         let light = ControlPalette::light();
 
         let make_inherited = || NumberInput::new(42.0).range(0.0..=100.0);
-        let (mut ui, env) = setup_ui(
+        let (mut ui, env) = setup_text_input(
             &Provide::new(dark, make_inherited()),
             Bounds::xy(200.0, 32.0),
         );
@@ -1915,7 +1903,7 @@ mod tests {
         // Explicit `.style(...)` overrides ancestor `Provide<ControlPalette>`.
         let explicit_style = NumberInputStyle::from_palette(&dark);
         let make_explicit = || NumberInput::new(42.0).style(explicit_style.clone());
-        let (mut ov_ui, ov_env) = setup_ui(
+        let (mut ov_ui, ov_env) = setup_text_input(
             &Provide::new(light, make_explicit()),
             Bounds::xy(200.0, 32.0),
         );

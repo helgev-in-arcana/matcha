@@ -629,24 +629,12 @@ fn add_limits(a: f32, b: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{click_at, first_phase_textures, press_key_with_text, test_ui};
+    use crate::test_support::{click_at, first_phase_textures, press_key_with_text, setup_text_input};
     use std::sync::{Arc, Mutex};
 
-    use matcha_better_tree::StandaloneUi;
-    use matcha_better_tree::env::FrameEnv;
     use matcha_window::event::device_event::{Code, DeviceEventState, Key, NamedKey};
 
     use super::super::text_field::TextField;
-
-    fn setup_ui<V: View>(view: &V, bounds: Bounds) -> (StandaloneUi, FrameEnv) {
-        let env = FrameEnv::default();
-        let mut ui = test_ui();
-        ui.update(view, env);
-        let _ = ui.poll(env);
-        ui.layout(bounds, env);
-        let _ = ui.sync_input_state(env);
-        (ui, env)
-    }
 
     #[test]
     fn field_style_and_required_label_and_error_priority() {
@@ -706,7 +694,7 @@ mod tests {
         let initial = Field::labeled("Email", TextField::new().initial_value("abc"))
             .helper_text("We will never share your email.");
 
-        let (mut ui, env) = setup_ui(&initial, Bounds::xy(260.0, 120.0));
+        let (mut ui, env) = setup_text_input(&initial, Bounds::xy(260.0, 120.0));
         let mut device = DeviceEventState::default();
 
         // Tab focuses the inner TextInput.
@@ -784,7 +772,7 @@ mod tests {
     #[test]
     fn builder_updates_text_slots_and_layout_keeps_natural_height() {
         let base = Field::labeled("Name", TextField::new().value("Ada")).required(false);
-        let (mut ui, env) = setup_ui(&base, Bounds::xy(300.0, 400.0));
+        let (mut ui, env) = setup_text_input(&base, Bounds::xy(300.0, 400.0));
         let initial_scene = ui.render(env).expect("initial render");
         let initial_count = initial_scene.phases[0].objects.len();
 
@@ -817,7 +805,7 @@ mod tests {
         use crate::model::Text;
         let field = Field::labeled("Summary", Text::new("Read-only value").key(1))
             .helper_text("Cannot be edited");
-        let (mut ui, env) = setup_ui(&field, Bounds::xy(240.0, 100.0));
+        let (mut ui, env) = setup_text_input(&field, Bounds::xy(240.0, 100.0));
         let scene = ui.render(env).expect("render text control");
         assert!(scene.phases[0].objects.len() >= 3);
     }
@@ -839,7 +827,7 @@ mod tests {
         .focus_policy(FocusPolicy::None)
         .on_focus_change(move |fc| events_c.lock().expect("events").push(fc));
 
-        let (mut ui, env) = setup_ui(&view, Bounds::xy(260.0, 160.0));
+        let (mut ui, env) = setup_text_input(&view, Bounds::xy(260.0, 160.0));
         let mut device = DeviceEventState::default();
 
         // Clicking the top label rect focuses the inner TextInput.
@@ -927,7 +915,7 @@ mod tests {
         };
 
         let view_helper = build_scene(None);
-        let (mut ui, env) = setup_ui(&view_helper, Bounds::xy(260.0, 160.0));
+        let (mut ui, env) = setup_text_input(&view_helper, Bounds::xy(260.0, 160.0));
         let scene = ui.render(env).expect("render helper");
         let caption_y = scene.phases[0]
             .objects
@@ -1022,7 +1010,7 @@ mod tests {
                 }),
             )
             .child(Field::new(TextField::new()).helper_text("No label here"));
-        let (mut ui_u, env_u) = setup_ui(&unlabeled, Bounds::xy(260.0, 160.0));
+        let (mut ui_u, env_u) = setup_text_input(&unlabeled, Bounds::xy(260.0, 160.0));
         click_at(&mut device, &mut ui_u, [12.0, 145.0], env_u);
         assert_eq!(unlabeled_clicks.load(Ordering::SeqCst), 1);
     }
@@ -1043,7 +1031,7 @@ mod tests {
         .focus_policy(FocusPolicy::None)
         .on_focus_change(move |fc| events_c.lock().expect("events").push(fc));
 
-        let (mut ui, env) = setup_ui(&view, Bounds::xy(260.0, 120.0));
+        let (mut ui, env) = setup_text_input(&view, Bounds::xy(260.0, 120.0));
         let mut device = DeviceEventState::default();
 
         click_at(&mut device, &mut ui, [12.0, 6.0], env);
@@ -1074,7 +1062,7 @@ mod tests {
                 .required(true)
                 .helper_text("We never spam")
         };
-        let (mut ui, env) = setup_ui(
+        let (mut ui, env) = setup_text_input(
             &Provide::new(dark, make_inherited()),
             Bounds::xy(280.0, 120.0),
         );
@@ -1103,7 +1091,7 @@ mod tests {
                 .helper_text("We never spam")
                 .palette(&dark)
         };
-        let (mut ov_ui, ov_env) = setup_ui(
+        let (mut ov_ui, ov_env) = setup_text_input(
             &Provide::new(light, make_explicit()),
             Bounds::xy(280.0, 120.0),
         );

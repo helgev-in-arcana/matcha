@@ -521,24 +521,12 @@ impl WidgetRender for TextFieldWidget {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{click_at, first_phase_textures, press_key_with_text, test_ui};
+    use crate::test_support::{click_at, first_phase_textures, press_key_with_text, setup_text_input};
     use std::sync::{Arc, Mutex};
 
-    use matcha_better_tree::StandaloneUi;
-    use matcha_better_tree::env::FrameEnv;
     use matcha_window::event::device_event::{
         Code, DeviceEvent, DeviceEventData, DeviceEventState, Key, MouseInput, NamedKey,
     };
-
-    fn setup_ui<V: View>(view: &V, bounds: Bounds) -> (StandaloneUi, FrameEnv) {
-        let env = FrameEnv::default();
-        let mut ui = test_ui();
-        ui.update(view, env);
-        let _ = ui.poll(env);
-        ui.layout(bounds, env);
-        let _ = ui.sync_input_state(env);
-        (ui, env)
-    }
 
     #[test]
     fn shared_state_editing_submit_and_reactive_border_without_parent_rebuild() {
@@ -559,7 +547,7 @@ mod tests {
         assert_eq!(View::label(&field), Some("username-field"));
         assert!(format!("{field:?}").contains("TextField"));
 
-        let (mut ui, env) = setup_ui(&field, Bounds::xy(240.0, 44.0));
+        let (mut ui, env) = setup_text_input(&field, Bounds::xy(240.0, 44.0));
         let resting_scene = ui.render(env).expect("render");
         assert!(
             resting_scene.phases[0].objects.len() >= 2,
@@ -624,7 +612,7 @@ mod tests {
     #[test]
     fn invalid_flag_paints_error_border_and_preserves_uncontrolled_text_and_focus() {
         let initial_field = TextField::new().initial_value("abc");
-        let (mut ui, env) = setup_ui(&initial_field, Bounds::xy(260.0, 44.0));
+        let (mut ui, env) = setup_text_input(&initial_field, Bounds::xy(260.0, 44.0));
         let mut device = DeviceEventState::default();
 
         // Tab focuses the inner TextInput.
@@ -688,7 +676,7 @@ mod tests {
             .value("hello")
             .on_change(move |s| sc.lock().expect("sc").push(s));
 
-        let (mut ui, env) = setup_ui(&controlled, Bounds::xy(240.0, 44.0));
+        let (mut ui, env) = setup_text_input(&controlled, Bounds::xy(240.0, 44.0));
         let mut device = DeviceEventState::default();
 
         let _ = press_key_with_text(
@@ -736,7 +724,7 @@ mod tests {
 
         // Disabled suppresses cursor override and focus/editing.
         let disabled = TextField::new().value("off").disabled(true);
-        let (mut ui_d, env_d) = setup_ui(&disabled, Bounds::xy(240.0, 44.0));
+        let (mut ui_d, env_d) = setup_text_input(&disabled, Bounds::xy(240.0, 44.0));
         let mv = device
             .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
                 dragging_from_primary: None,
@@ -762,7 +750,7 @@ mod tests {
         );
         assert_eq!(expected_style.disabled_text_color, light.disabled_fg);
 
-        let (mut ui, env) = setup_ui(&themed, Bounds::xy(240.0, 44.0));
+        let (mut ui, env) = setup_text_input(&themed, Bounds::xy(240.0, 44.0));
         let initial_scene = ui.render(env).expect("initial render");
         let initial_border_tex = initial_scene.phases[0].objects[1].texture;
 
@@ -812,7 +800,7 @@ mod tests {
             .focus_policy(FocusPolicy::None)
             .on_focus_change(move |fc| events_c.lock().expect("events").push(fc));
 
-        let (mut ui, env) = setup_ui(&view, Bounds::xy(240.0, 44.0));
+        let (mut ui, env) = setup_text_input(&view, Bounds::xy(240.0, 44.0));
         let mut device = DeviceEventState::default();
 
         // Default padding is EdgeInsets::symmetric(10.0, 8.0), so [3.0, 3.0] hits the
@@ -867,7 +855,7 @@ mod tests {
                     disabled_events_c.lock().expect("disabled_events").push(fc)
                 });
 
-        let (mut ui_d, env_d) = setup_ui(&disabled_view, Bounds::xy(240.0, 44.0));
+        let (mut ui_d, env_d) = setup_text_input(&disabled_view, Bounds::xy(240.0, 44.0));
         click_at(&mut device, &mut ui_d, [3.0, 3.0], env_d);
         click_at(&mut device, &mut ui_d, [40.0, 18.0], env_d);
         let _ = press_key_with_text(
@@ -894,7 +882,7 @@ mod tests {
 
         // Inherited TextField (with non-color builder `.placeholder`) follows Provide Dark <-> Light.
         let make_inherited = || TextField::new().value("Hello").placeholder("Enter text");
-        let (mut ui, env) = setup_ui(
+        let (mut ui, env) = setup_text_input(
             &Provide::new(dark, make_inherited()),
             Bounds::xy(240.0, 44.0),
         );
@@ -923,7 +911,7 @@ mod tests {
 
         // Explicit `.palette(&dark)` overrides ancestor `Provide(light)` and ignores toggles.
         let make_explicit = || TextField::new().value("Hello").palette(&dark);
-        let (mut ov_ui, ov_env) = setup_ui(
+        let (mut ov_ui, ov_env) = setup_text_input(
             &Provide::new(light, make_explicit()),
             Bounds::xy(240.0, 44.0),
         );

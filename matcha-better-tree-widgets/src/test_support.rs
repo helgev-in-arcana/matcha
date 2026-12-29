@@ -79,6 +79,12 @@ pub(crate) fn setup_with_font(view: &impl View, bounds: Bounds) -> (StandaloneUi
     (ui, env)
 }
 
+pub(crate) fn setup_text_input(view: &impl View, bounds: Bounds) -> (StandaloneUi, FrameEnv) {
+    let (mut ui, env) = setup_with_font(view, bounds);
+    let _ = ui.sync_input_state(env);
+    (ui, env)
+}
+
 pub(crate) fn run_layout_and_render(view: &impl View, bounds: Bounds) -> render_interface::Scene {
     let mut ui = StandaloneUi::new();
     let env = FrameEnv::default().with_viewport_size([bounds.x, bounds.y]);
