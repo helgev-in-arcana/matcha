@@ -163,9 +163,7 @@ impl BadgeAppearance {
     fn resolve_render(&self, ctx: &mut Context<'_>) -> BadgeStyle {
         match self {
             Self::Inherited(variant) => {
-                let palette = ctx
-                    .inherited::<ControlPalette>()
-                    .map_or_else(ControlPalette::default, |p| *p);
+                let palette = ControlPalette::inherited(ctx);
                 BadgeStyle::from_palette(&palette, *variant)
             }
             Self::Palette { palette, variant } => BadgeStyle::from_palette(palette, *variant),
@@ -224,9 +222,7 @@ impl BadgeTextStyle {
     fn resolve_render(&self, ctx: &mut Context<'_>) -> TextStyle {
         match self {
             Self::Inherited(variant) => {
-                let palette = ctx
-                    .inherited::<ControlPalette>()
-                    .map_or_else(ControlPalette::default, |p| *p);
+                let palette = ControlPalette::inherited(ctx);
                 BadgeStyle::from_palette(&palette, *variant).text_style
             }
             Self::Explicit(style) => style.clone(),

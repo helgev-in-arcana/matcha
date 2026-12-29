@@ -158,9 +158,7 @@ impl AlertAppearance {
     fn resolve_render(&self, ctx: &mut Context<'_>) -> AlertStyle {
         match self {
             Self::Inherited(variant) => {
-                let palette = ctx
-                    .inherited::<ControlPalette>()
-                    .map_or_else(ControlPalette::default, |p| *p);
+                let palette = ControlPalette::inherited(ctx);
                 AlertStyle::from_palette(&palette, *variant)
             }
             Self::Palette { palette, variant } => AlertStyle::from_palette(palette, *variant),
@@ -240,9 +238,7 @@ impl AlertTextStyle {
     fn resolve_render(&self, ctx: &mut Context<'_>) -> TextStyle {
         match self {
             Self::Inherited(role) => {
-                let palette = ctx
-                    .inherited::<ControlPalette>()
-                    .map_or_else(ControlPalette::default, |p| *p);
+                let palette = ControlPalette::inherited(ctx);
                 match role {
                     AlertTextRole::Title => label_text_style(palette.text),
                     AlertTextRole::Message => control_text_style(palette.text),

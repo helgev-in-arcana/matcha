@@ -75,10 +75,7 @@ impl Default for SliderStyle {
 
 impl SliderStyle {
     pub(super) fn resolve(explicit: Option<Self>, ctx: &mut Context<'_>) -> Self {
-        explicit.unwrap_or_else(|| {
-            ctx.inherited::<ControlPalette>()
-                .map_or_else(Self::default, Self::from_palette)
-        })
+        explicit.unwrap_or_else(|| Self::from_palette(&ControlPalette::inherited(ctx)))
     }
 
     pub(super) fn measure(&self) -> Measured {

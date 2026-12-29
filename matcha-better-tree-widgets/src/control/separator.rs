@@ -259,9 +259,7 @@ impl WidgetRender for SeparatorWidget {
         }
         let color = match self.explicit_color {
             Some(color) => color,
-            None => ctx
-                .inherited::<ControlPalette>()
-                .map_or_else(|| ControlPalette::default().border, |p| p.border),
+            None => ControlPalette::inherited(ctx).border,
         };
         if color.is_transparent() {
             return draw;

@@ -86,9 +86,7 @@ impl FieldAppearance {
     fn resolve(&self, ctx: &mut Context<'_>) -> Cow<'_, FieldStyle> {
         match self {
             Self::Inherited => {
-                let palette = ctx
-                    .inherited::<ControlPalette>()
-                    .map_or_else(ControlPalette::default, |p| *p);
+                let palette = ControlPalette::inherited(ctx);
                 Cow::Owned(FieldStyle::from_palette(&palette))
             }
             Self::Explicit(style) => Cow::Borrowed(style.as_ref()),

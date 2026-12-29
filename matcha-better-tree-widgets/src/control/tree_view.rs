@@ -941,9 +941,7 @@ impl WidgetRender for TreeViewWidget {
         let style = match &self.style {
             Some(style) => style,
             None => {
-                let palette = ctx
-                    .inherited::<ControlPalette>()
-                    .map_or_else(ControlPalette::default, |p| *p);
+                let palette = ControlPalette::inherited(ctx);
                 inherited_style = TreeViewStyle::from_palette(&palette);
                 &inherited_style
             }

@@ -108,9 +108,7 @@ impl SpinnerAppearance {
         match self {
             Self::Explicit(style) => (style.track_color, style.color),
             Self::Inherited { color, .. } => {
-                let palette = ctx
-                    .inherited::<ControlPalette>()
-                    .map_or_else(ControlPalette::default, |p| *p);
+                let palette = ControlPalette::inherited(ctx);
                 (palette.border, color.unwrap_or(palette.accent))
             }
         }

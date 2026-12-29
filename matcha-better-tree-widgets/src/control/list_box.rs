@@ -174,9 +174,7 @@ impl ListBoxTextStyle {
     fn resolve_render(&self, ctx: &mut Context<'_>) -> TextStyle {
         match self {
             Self::Inherited(role) => {
-                let palette = ctx
-                    .inherited::<ControlPalette>()
-                    .map_or_else(ControlPalette::default, |p| *p);
+                let palette = ControlPalette::inherited(ctx);
                 let style = ListBoxStyle::from_palette(&palette);
                 if role.secondary {
                     resolve_secondary_style(&style, role.disabled, role.selected)
@@ -853,9 +851,7 @@ impl WidgetRender for ListBoxWidget {
         let style = match &self.style {
             Some(style) => style,
             None => {
-                let palette = ctx
-                    .inherited::<ControlPalette>()
-                    .map_or_else(ControlPalette::default, |p| *p);
+                let palette = ControlPalette::inherited(ctx);
                 inherited_style = ListBoxStyle::from_palette(&palette);
                 &inherited_style
             }

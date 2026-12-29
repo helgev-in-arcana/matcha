@@ -411,9 +411,7 @@ impl<T: View> TooltipBubbleWidget<T> {
         if self.explicit_palette {
             return self.style;
         }
-        let palette = ctx
-            .inherited::<ControlPalette>()
-            .map_or_else(ControlPalette::default, |p| *p);
+        let palette = ControlPalette::inherited(ctx);
         apply_tooltip_palette(self.style, &palette)
     }
 }

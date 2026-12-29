@@ -91,9 +91,7 @@ impl CardAppearance {
                 radius,
                 padding,
             } => {
-                let palette = ctx
-                    .inherited::<ControlPalette>()
-                    .map_or_else(ControlPalette::default, |p| *p);
+                let palette = ControlPalette::inherited(ctx);
                 let mut style = CardStyle::from_palette(&palette);
                 if let Some(bg) = background {
                     style.background = *bg;

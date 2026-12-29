@@ -1096,9 +1096,7 @@ impl WidgetRender for TableWidget {
         let style = match &self.style {
             Some(style) => style,
             None => {
-                let palette = ctx
-                    .inherited::<ControlPalette>()
-                    .map_or_else(ControlPalette::default, |p| *p);
+                let palette = ControlPalette::inherited(ctx);
                 inherited_style = TableStyle::from_palette(&palette);
                 &inherited_style
             }

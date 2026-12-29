@@ -149,9 +149,7 @@ impl RadioGroupAppearance {
     fn resolve(&self, ctx: &mut Context<'_>) -> Cow<'_, RadioGroupStyle> {
         match self {
             Self::Inherited => {
-                let palette = ctx
-                    .inherited::<ControlPalette>()
-                    .map_or_else(ControlPalette::default, |p| *p);
+                let palette = ControlPalette::inherited(ctx);
                 Cow::Owned(RadioGroupStyle::from_palette(&palette))
             }
             Self::Explicit(style) => Cow::Borrowed(style.as_ref()),

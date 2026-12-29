@@ -240,9 +240,7 @@ impl<C: View> CollapsibleWidget<C> {
         match &self.explicit_style {
             Some(style) => Cow::Borrowed(style),
             None => {
-                let palette = ctx
-                    .inherited::<ControlPalette>()
-                    .map_or_else(ControlPalette::default, |p| *p);
+                let palette = ControlPalette::inherited(ctx);
                 Cow::Owned(CollapsibleStyle::from_palette(&palette))
             }
         }
@@ -442,9 +440,7 @@ impl CollapsibleHeaderWidget {
         match &self.explicit_style {
             Some(style) => Cow::Borrowed(style),
             None => {
-                let palette = ctx
-                    .inherited::<ControlPalette>()
-                    .map_or_else(ControlPalette::default, |p| *p);
+                let palette = ControlPalette::inherited(ctx);
                 Cow::Owned(CollapsibleStyle::from_palette(&palette))
             }
         }

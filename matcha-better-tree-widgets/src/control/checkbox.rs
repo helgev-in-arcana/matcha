@@ -156,9 +156,7 @@ impl CheckboxAppearance {
     fn resolve(&self, ctx: &mut Context<'_>) -> Cow<'_, CheckboxStyle> {
         match self {
             Self::Inherited => {
-                let palette = ctx
-                    .inherited::<ControlPalette>()
-                    .map_or_else(ControlPalette::default, |p| *p);
+                let palette = ControlPalette::inherited(ctx);
                 Cow::Owned(CheckboxStyle::from_palette(&palette))
             }
             Self::Explicit(style) => Cow::Borrowed(style.as_ref()),

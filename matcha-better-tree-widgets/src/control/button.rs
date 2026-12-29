@@ -198,9 +198,7 @@ impl ButtonAppearance {
     fn resolve_with_ctx(self, ctx: &mut Context<'_>) -> (ButtonStyle, Option<LinkUnderline>) {
         match self {
             Self::Inherited(variant) => {
-                let palette = ctx
-                    .inherited::<ControlPalette>()
-                    .map_or_else(ControlPalette::default, |p| *p);
+                let palette = ControlPalette::inherited(ctx);
                 (
                     ButtonStyle::from_palette(&palette, variant),
                     link_underline_for(palette, variant),

@@ -372,9 +372,7 @@ impl<A: View, B: View> SplitPaneWidget<A, B> {
         match self.style {
             Some(style) => style,
             None => {
-                let palette = ctx
-                    .inherited::<ControlPalette>()
-                    .map_or_else(ControlPalette::default, |p| *p);
+                let palette = ControlPalette::inherited(ctx);
                 SplitPaneStyle::from_palette(&palette)
             }
         }

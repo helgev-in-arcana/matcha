@@ -141,9 +141,7 @@ impl NumberInputAppearance {
     fn resolve(&self, ctx: &mut Context<'_>) -> Cow<'_, NumberInputStyle> {
         match self {
             Self::Inherited => {
-                let palette = ctx
-                    .inherited::<ControlPalette>()
-                    .map_or_else(ControlPalette::default, |p| *p);
+                let palette = ControlPalette::inherited(ctx);
                 Cow::Owned(NumberInputStyle::from_palette(&palette))
             }
             Self::Explicit(style) => Cow::Borrowed(style.as_ref()),
@@ -330,7 +328,7 @@ impl NumberInput {
                     .selection_color(base.selection_color)
                     .caret_color(base.caret_color)
                     .color_resolver(Some(|ctx, disabled, colors| {
-                        let palette = ctx.inherited::<ControlPalette>().copied().unwrap_or_default();
+                        let palette = ControlPalette::inherited(ctx);
                         let style = NumberInputStyle::from_palette(&palette);
                         colors.text = if disabled {
                             style.disabled_text_color

@@ -117,9 +117,7 @@ impl SwitchAppearance {
     fn resolve(&self, ctx: &mut Context<'_>) -> Cow<'_, SwitchStyle> {
         match self {
             Self::Inherited => {
-                let palette = ctx
-                    .inherited::<ControlPalette>()
-                    .map_or_else(ControlPalette::default, |p| *p);
+                let palette = ControlPalette::inherited(ctx);
                 Cow::Owned(SwitchStyle::from_palette(&palette))
             }
             Self::Explicit(style) => Cow::Borrowed(style.as_ref()),

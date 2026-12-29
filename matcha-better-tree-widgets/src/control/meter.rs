@@ -179,9 +179,7 @@ impl MeterWidgetAppearance {
                 variant,
                 height_override,
             } => {
-                let palette = ctx
-                    .inherited::<ControlPalette>()
-                    .map_or_else(ControlPalette::default, |p| *p);
+                let palette = ControlPalette::inherited(ctx);
                 let mut style = MeterStyle::from_palette(&palette, *variant);
                 if let Some(height) = height_override {
                     style.height = *height;

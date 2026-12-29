@@ -113,7 +113,7 @@ impl TextFieldAppearance {
             .color_resolver(match self {
                 Self::Explicit(_) => None,
                 Self::Inherited => Some(|ctx, disabled, colors| {
-                    let palette = ctx.inherited::<ControlPalette>().copied().unwrap_or_default();
+                    let palette = ControlPalette::inherited(ctx);
                     let style = TextFieldStyle::from_palette(&palette);
                     colors.text = if disabled {
                         style.disabled_text_color
@@ -146,9 +146,7 @@ impl TextFieldAppearance {
     fn resolve_chrome(&self, disabled: bool, invalid: bool, ctx: &mut Context<'_>) -> BoxChrome {
         match self {
             Self::Inherited => {
-                let palette = ctx
-                    .inherited::<ControlPalette>()
-                    .map_or_else(ControlPalette::default, |p| *p);
+                let palette = ControlPalette::inherited(ctx);
                 BoxChrome::from_style(&TextFieldStyle::from_palette(&palette), disabled, invalid)
             }
             Self::Explicit(style) => BoxChrome::from_style(style, disabled, invalid),

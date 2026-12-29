@@ -141,9 +141,7 @@ impl SegmentedControlAppearance {
     fn resolve(&self, ctx: &mut Context<'_>) -> Cow<'_, SegmentedControlStyle> {
         match self {
             Self::Inherited => {
-                let palette = ctx
-                    .inherited::<ControlPalette>()
-                    .map_or_else(ControlPalette::default, |p| *p);
+                let palette = ControlPalette::inherited(ctx);
                 Cow::Owned(SegmentedControlStyle::from_palette(&palette))
             }
             Self::Explicit(style) => Cow::Borrowed(style.as_ref()),

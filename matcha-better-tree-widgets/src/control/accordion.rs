@@ -490,9 +490,7 @@ impl AccordionWidget {
         match &self.explicit_style {
             Some(style) => Cow::Borrowed(style),
             None => {
-                let palette = ctx
-                    .inherited::<ControlPalette>()
-                    .map_or_else(ControlPalette::default, |p| *p);
+                let palette = ControlPalette::inherited(ctx);
                 Cow::Owned(AccordionStyle::from_palette(&palette))
             }
         }

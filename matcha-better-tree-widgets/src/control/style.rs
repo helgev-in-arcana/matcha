@@ -111,6 +111,11 @@ pub struct ControlPalette {
 }
 
 impl ControlPalette {
+    // Read lazily: an explicit style must not depend on inherited palette changes.
+    pub(super) fn inherited(ctx: &mut Context<'_>) -> Self {
+        ctx.inherited::<Self>().copied().unwrap_or_default()
+    }
+
     /// High-contrast dark studio palette matching Matcha's default aesthetic.
     #[must_use]
     pub const fn dark() -> Self {

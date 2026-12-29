@@ -124,9 +124,7 @@ impl ToggleButtonAppearance {
     fn resolve(&self, ctx: &mut Context<'_>) -> ToggleButtonStyle {
         match self {
             Self::Inherited => {
-                let palette = ctx
-                    .inherited::<ControlPalette>()
-                    .map_or_else(ControlPalette::default, |p| *p);
+                let palette = ControlPalette::inherited(ctx);
                 ToggleButtonStyle::from_palette(&palette)
             }
             Self::Explicit(style) => **style,
