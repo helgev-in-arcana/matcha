@@ -249,7 +249,7 @@ impl EdgeInsets {
 }
 
 #[must_use]
-fn deflate_range(range: [f32; 2], inset: f32) -> [f32; 2] {
+pub(crate) fn deflate_range(range: [f32; 2], inset: f32) -> [f32; 2] {
     let lo = (sanitize_non_negative(range[0]) - inset).max(0.0);
     let hi_raw = sanitize_limit(range[1]);
     let hi = if hi_raw.is_finite() {

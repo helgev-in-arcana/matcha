@@ -14,6 +14,7 @@ pub use geometry::{
 };
 pub(crate) use geometry::{has_positive_xy, rect_hit_test};
 pub use length::Length;
+pub(crate) use space::deflate_range;
 pub use space::{Alignment, Axis, AxisAlign, CrossAlign, EdgeInsets, MainAlign, MainDistribution};
 
 #[cfg(test)]

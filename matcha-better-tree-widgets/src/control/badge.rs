@@ -20,8 +20,8 @@ use nalgebra::{Matrix4, Vector3};
 
 use crate::function::SharedCallback;
 use crate::metrics::{
-    EdgeInsets, has_positive_xy, sanitize_limit, sanitize_measured, sanitize_non_negative,
-    sanitize_range,
+    EdgeInsets, deflate_range, has_positive_xy, sanitize_limit, sanitize_measured,
+    sanitize_non_negative,
 };
 use crate::model::{
     Color, CornerRadius, FontWeight, PaintSink, ShapeStyle, TextStyle, TextWrap, Visual,
@@ -447,20 +447,13 @@ impl Widget for BadgeWidget {
             0.0
         };
         let extra_w = pad.horizontal() + suffix;
-        let [cx_min, cx_max] = sanitize_range(constraints.x);
-        let child_x_min = (cx_min - extra_w).max(0.0);
-        let child_x_max = if cx_max.is_finite() {
-            (cx_max - extra_w).max(0.0)
-        } else {
-            Constraints::UNBOUNDED
-        };
         let inner_y_max = if constraints.y[1].is_finite() {
             (sanitize_limit(constraints.y[1]) - pad.vertical()).max(0.0)
         } else {
             Constraints::UNBOUNDED
         };
         let child_constraints = Constraints::new(
-            [child_x_min.min(child_x_max), child_x_max],
+            deflate_range(constraints.x, extra_w),
             [0.0, inner_y_max],
             constraints.z,
         );

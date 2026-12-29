@@ -19,8 +19,8 @@ use nalgebra::{Matrix4, Vector3};
 
 use crate::function::SharedCallback;
 use crate::metrics::{
-    Axis, has_positive_xy, rect_hit_test, sanitize_limit, sanitize_measured, sanitize_non_negative,
-    sanitize_range,
+    Axis, deflate_range, has_positive_xy, rect_hit_test, sanitize_limit, sanitize_measured,
+    sanitize_non_negative,
 };
 use crate::model::{Color, ShapeStyle, TextStyle, TextVisual};
 
@@ -403,18 +403,11 @@ impl Widget for RadioGroupWidget {
         let indicator = self.indicator_size();
         let prefix = indicator + self.label_gap();
         let gap = self.item_gap();
-        let [cx_min, cx_max] = sanitize_range(constraints.x);
 
         match self.axis {
             Axis::Vertical => {
-                let child_x_min = (cx_min - prefix).max(0.0);
-                let child_x_max = if cx_max.is_finite() {
-                    (cx_max - prefix).max(0.0)
-                } else {
-                    Constraints::UNBOUNDED
-                };
                 let child_constraints = Constraints::new(
-                    [child_x_min.min(child_x_max), child_x_max],
+                    deflate_range(constraints.x, prefix),
                     [0.0, Constraints::UNBOUNDED],
                     constraints.z,
                 );

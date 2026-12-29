@@ -20,7 +20,7 @@ use nalgebra::{Matrix4, Vector3};
 
 use crate::function::SharedCallback;
 use crate::metrics::{
-    EdgeInsets, has_positive_xy, sanitize_measured, sanitize_non_negative, sanitize_range,
+    EdgeInsets, deflate_range, has_positive_xy, sanitize_measured, sanitize_non_negative,
 };
 use crate::model::{Color, CornerRadius, PaintSink, ShapeStyle, TextStyle, Visual};
 
@@ -499,17 +499,10 @@ impl Widget for AlertWidget {
     ) -> Measured {
         let pad = self.appearance.padding();
         let horizontal_chrome = self.content_left() + self.content_right();
-        let [cx_min, cx_max] = sanitize_range(constraints.x);
-        let text_x_min = (cx_min - horizontal_chrome).max(0.0);
-        let text_x_max = if cx_max.is_finite() {
-            (cx_max - horizontal_chrome).max(0.0)
-        } else {
-            Constraints::UNBOUNDED
-        };
         // Proposal-based layout safety: measure text under UNBOUNDED height so wrapped text
         // always reports its true intrinsic height regardless of parent finite Y constraints.
         let text_constraints = Constraints::new(
-            [text_x_min.min(text_x_max), text_x_max],
+            deflate_range(constraints.x, horizontal_chrome),
             [0.0, Constraints::UNBOUNDED],
             constraints.z,
         );
