@@ -379,6 +379,13 @@ impl Table {
         self
     }
 
+    fn initial_widths(&self) -> Vec<f32> {
+        self.columns
+            .iter()
+            .map(TableColumn::resolved_initial_width)
+            .collect()
+    }
+
     view_builders!(key, label);
 }
 
@@ -393,15 +400,10 @@ impl View for Table {
             let dirty = widget.update(self);
             (widget, dirty)
         } else {
-            let column_widths = self
-                .columns
-                .iter()
-                .map(TableColumn::resolved_initial_width)
-                .collect();
             (
                 Box::new(TableWidget {
                     columns: self.columns.clone(),
-                    column_widths,
+                    column_widths: self.initial_widths(),
                     rows: self.rows.clone(),
                     selected_row: self.selected_row,
                     sort: self.sort,
@@ -797,71 +799,69 @@ impl TableWidget {
 
         self.input_effect(Dirty::empty(), Propagation::Stop)
     }
-}
 
-impl TableWidget {
+    // Retain user-resized widths while column count and declared widths are stable.
+    fn update_widths(&mut self, view: &Table) -> bool {
+        if self.columns.len() != view.columns.len() {
+            self.column_widths = view.initial_widths();
+            return true;
+        }
+        let mut changed = false;
+        for ((old, new), width) in self
+            .columns
+            .iter()
+            .zip(&view.columns)
+            .zip(&mut self.column_widths)
+        {
+            let min = new.sanitized_min_width();
+            let next = if old.width == new.width {
+                width.max(min)
+            } else {
+                new.resolved_initial_width()
+            };
+            changed |= *width != next || old.sanitized_min_width() != min;
+            *width = next;
+        }
+        changed
+    }
+
     fn update(&mut self, view: &Table) -> Dirty {
         self.on_select_row = view.on_select_row.clone();
         self.on_sort = view.on_sort.clone();
         self.on_column_resize = view.on_column_resize.clone();
 
-        let prev_widths = self.column_widths.clone();
-        let mut next_widths = Vec::with_capacity(view.columns.len());
-        let same_column_count = self.columns.len() == view.columns.len();
-        for (idx, col) in view.columns.iter().enumerate() {
-            let min_w = col.sanitized_min_width();
-            let resolved = if same_column_count
-                && let (Some(prev_col), Some(&prev_w)) = (self.columns.get(idx), prev_widths.get(idx))
-                && prev_col.width == col.width
-            {
-                prev_w.max(min_w)
-            } else {
-                col.resolved_initial_width()
-            };
-            next_widths.push(resolved);
-        }
-
-        let layout_changed = self.columns.len() != view.columns.len()
+        let rows_changed = self.rows != view.rows;
+        let layout_changed = self.update_widths(view)
             || self.rows.len() != view.rows.len()
-            || self.column_widths != next_widths
-            || self
-                .columns
-                .iter()
-                .zip(&view.columns)
-                .any(|(a, b)| a.sanitized_min_width() != b.sanitized_min_width())
             || style_header_height(self.style.as_ref()) != style_header_height(view.style.as_ref())
             || style_row_height(self.style.as_ref()) != style_row_height(view.style.as_ref())
             || style_border_width(self.style.as_ref()) != style_border_width(view.style.as_ref());
 
         let render_changed = layout_changed
             || self.columns != view.columns
-            || self.rows != view.rows
+            || rows_changed
             || self.selected_row != view.selected_row
             || self.sort != view.sort
             || self.striped != view.striped
             || self.style != view.style;
 
-        self.columns = view.columns.clone();
-        self.column_widths = next_widths;
-        self.rows = view.rows.clone();
+        self.columns.clone_from(&view.columns);
+        if rows_changed {
+            self.rows.clone_from(&view.rows);
+        }
         self.selected_row = view.selected_row;
         self.sort = view.sort;
         self.striped = view.striped;
         self.style = view.style.clone();
 
         // Clamp retained interaction/hover targets if schema or row count shrank.
-        match self.interaction {
-            TableInteraction::Idle => {}
-            TableInteraction::HeaderPress { col } if col >= self.columns.len() => {
-                self.interaction = TableInteraction::Idle;
-            }
-            TableInteraction::ResizeDrag { col, .. } if col >= self.columns.len() => {
-                self.interaction = TableInteraction::Idle;
-            }
-            _ => {}
+        if let TableInteraction::HeaderPress { col } | TableInteraction::ResizeDrag { col, .. } =
+            self.interaction
+            && col >= self.columns.len()
+        {
+            self.interaction = TableInteraction::Idle;
         }
         match self.hover {
-            TableHover::None => {}
             TableHover::Header(col) | TableHover::ResizeHandle(col)
                 if col >= self.columns.len() =>
             {
@@ -873,7 +873,7 @@ impl TableWidget {
             _ => {}
         }
 
-        super::dirty_flags(layout_changed, layout_changed || render_changed)
+        super::dirty_flags(layout_changed, render_changed)
     }
 }
 
