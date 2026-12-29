@@ -22,79 +22,13 @@ use matcha_window::event::device_event::{
 };
 
 use crate::function::SharedCallback;
-use crate::metrics::{
-    has_positive_xy, rect_hit_test, sanitize_finite, sanitize_measured, sanitize_non_negative,
-};
-use crate::model::{Color, ShapeStyle};
+use crate::metrics::{rect_hit_test, sanitize_finite};
 
-use super::style::{ControlPalette, FOCUS_RING_WIDTH, paint_visual_at};
+use super::slider_track::{SliderStyle, SliderTrack, Thumb, TrackFill};
+use super::style::ControlPalette;
 
-const THUMB_BORDER_WIDTH: f32 = 2.0;
-const FOCUS_RING_OUTSET: f32 = 3.0;
 const KEYBOARD_PAGE_MULTIPLIER: f32 = 10.0;
 const DEFAULT_KEYBOARD_DIVISIONS: f32 = 100.0;
-
-/// Visual and dimensional styling for [`Slider`] and [`RangeSlider`](super::RangeSlider).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct SliderStyle {
-    /// Fixed control height in logical pixels (also the pointer hit height).
-    pub height: f32,
-    /// Minimum negotiated width in logical pixels.
-    pub min_width: f32,
-    /// Preferred negotiated width in logical pixels.
-    pub preferred_width: f32,
-    /// Thickness of the horizontal track bar in logical pixels.
-    pub track_height: f32,
-    /// Diameter of the circular thumb handle in logical pixels.
-    pub thumb_size: f32,
-    /// Background color of the unfilled track.
-    pub track_color: Color,
-    /// Color of the active filled portion of the track when enabled.
-    pub fill_color: Color,
-    /// Fill color of the thumb at rest.
-    pub thumb_color: Color,
-    /// Fill color of the thumb when hovered.
-    pub thumb_hover_color: Color,
-    /// Fill color of the thumb while actively dragged.
-    pub thumb_active_color: Color,
-    /// Stroke color of the circular thumb border when enabled.
-    pub thumb_border_color: Color,
-    /// Stroke color of the keyboard focus-visible ring drawn around the thumb.
-    pub focus_ring_color: Color,
-    /// Color of the active filled portion of the track when disabled.
-    pub disabled_fill_color: Color,
-    /// Fill color of the thumb when disabled.
-    pub disabled_thumb_color: Color,
-}
-
-impl SliderStyle {
-    /// Constructs a [`SliderStyle`] derived from `palette`.
-    #[must_use]
-    pub const fn from_palette(palette: &ControlPalette) -> Self {
-        Self {
-            height: 28.0,
-            min_width: 80.0,
-            preferred_width: 200.0,
-            track_height: 6.0,
-            thumb_size: 18.0,
-            track_color: palette.well,
-            fill_color: palette.accent,
-            thumb_color: palette.text_on_accent,
-            thumb_hover_color: palette.accent_hover,
-            thumb_active_color: palette.accent_pressed,
-            thumb_border_color: palette.accent,
-            focus_ring_color: palette.focus_ring,
-            disabled_fill_color: palette.disabled_fg,
-            disabled_thumb_color: palette.disabled_bg,
-        }
-    }
-}
-
-impl Default for SliderStyle {
-    fn default() -> Self {
-        Self::from_palette(&ControlPalette::default())
-    }
-}
 
 /// Controlled horizontal slider leaf [`View`].
 ///
@@ -239,44 +173,6 @@ struct SliderDrag {
     changed: bool,
 }
 
-#[derive(Debug, Clone, Copy)]
-struct SliderGeometry {
-    thumb_diameter: f32,
-    thumb_radius: f32,
-    travel: f32,
-    track_x: f32,
-    track_w: f32,
-    track_y: f32,
-    track_h: f32,
-}
-
-impl SliderGeometry {
-    #[must_use]
-    fn compute(bounds: Bounds, style: &SliderStyle) -> Option<Self> {
-        if !has_positive_xy(bounds) {
-            return None;
-        }
-        let thumb_diameter = sanitize_non_negative(style.thumb_size)
-            .min(bounds.y)
-            .min(bounds.x);
-        let thumb_radius = thumb_diameter * 0.5;
-        let travel = (bounds.x - thumb_diameter).max(0.0);
-        let track_h = sanitize_non_negative(style.track_height).min(bounds.y);
-        let track_y = (bounds.y - track_h) * 0.5;
-        let track_x = (thumb_radius - track_h * 0.5).max(0.0);
-        let track_w = (bounds.x - 2.0 * track_x).max(0.0);
-        Some(Self {
-            thumb_diameter,
-            thumb_radius,
-            travel,
-            track_x,
-            track_w,
-            track_y,
-            track_h,
-        })
-    }
-}
-
 pub struct SliderWidget {
     value: f32,
     min: f32,
@@ -299,18 +195,6 @@ impl SliderWidget {
         self.style.unwrap_or_default()
     }
 
-    #[must_use]
-    fn resolve_render_style(&self, ctx: &mut Context<'_>) -> SliderStyle {
-        match self.style {
-            Some(style) => style,
-            None => {
-                let palette = ctx
-                    .inherited::<ControlPalette>()
-                    .map_or_else(ControlPalette::default, |p| *p);
-                SliderStyle::from_palette(&palette)
-            }
-        }
-    }
     #[must_use]
     fn focus_visible(&self) -> bool {
         !self.disabled
@@ -344,17 +228,10 @@ impl SliderWidget {
             return self.min;
         }
         let style = self.layout_style();
-        let Some(geom) = SliderGeometry::compute(bounds, &style) else {
+        let Some(geom) = SliderTrack::new(bounds, &style) else {
             return self.value;
         };
-        let x = sanitize_finite(local_x, geom.thumb_radius);
-        let t = if geom.travel > 0.0 {
-            ((x - geom.thumb_radius) / geom.travel).clamp(0.0, 1.0)
-        } else if x >= bounds.x * 0.5 {
-            1.0
-        } else {
-            0.0
-        };
+        let t = geom.fraction_at(local_x);
         let raw = self.min + t * span;
         snap_and_clamp(raw, self.min, self.max, self.step)
     }
@@ -555,9 +432,7 @@ impl SliderWidget {
 
         let prev_layout = self.layout_style();
         let next_layout = view.style.unwrap_or_default();
-        let layout_changed = prev_layout.height != next_layout.height
-            || prev_layout.min_width != next_layout.min_width
-            || prev_layout.preferred_width != next_layout.preferred_width;
+        let layout_changed = !prev_layout.same_layout(&next_layout);
 
         let render_changed = self.value != view.value
             || self.min != view.min
@@ -594,15 +469,7 @@ impl Widget for SliderWidget {
         _children: MeasureChildren<'_, ()>,
         _ctx: &mut Context<'_>,
     ) -> Measured {
-        let style = self.layout_style();
-        let height = sanitize_non_negative(style.height);
-        let min_w = sanitize_non_negative(style.min_width);
-        let pref_w = sanitize_non_negative(style.preferred_width).max(min_w);
-        sanitize_measured(
-            Bounds::xy(min_w, height),
-            Bounds::xy(pref_w, height),
-            Bounds::xy(Constraints::UNBOUNDED, height),
-        )
+        self.layout_style().measure()
     }
 }
 
@@ -690,83 +557,24 @@ impl WidgetInput for SliderWidget {
 
 impl WidgetRender for SliderWidget {
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
-        let style = self.resolve_render_style(ctx);
-        let Some(geom) = SliderGeometry::compute(bounds, &style) else {
+        let style = SliderStyle::resolve(self.style, ctx);
+        let Some(track) = SliderTrack::new(bounds, &style) else {
             return Draw::default();
         };
-
-        let mut draw = Draw::default();
-        let t = self.normalized_fraction();
-        let thumb_cx = geom.thumb_radius + t * geom.travel;
-        let thumb_cy = bounds.y * 0.5;
-        let track_radius = geom.track_h * 0.5;
-
-        // 1. Unfilled track background.
-        let track_shape = ShapeStyle::rounded(track_radius).fill(style.track_color);
-        paint_visual_at(
-            &track_shape,
-            Bounds::xy(geom.track_w, geom.track_h),
-            [geom.track_x, geom.track_y],
+        let fraction = self.normalized_fraction();
+        let x = track.thumb_x(fraction);
+        let thumb = Thumb {
+            x,
+            dragged: self.drag.is_some(),
+            hovered: self.hovered,
+        };
+        track.paint(
+            TrackFill::Value(fraction),
+            self.disabled,
+            self.focus_visible().then_some(x),
+            &[thumb],
             ctx,
-            &mut draw,
-        );
-
-        // 2. Active filled track bar.
-        if t > 0.0 {
-            let fill_color = if self.disabled {
-                style.disabled_fill_color
-            } else {
-                style.fill_color
-            };
-            let fill_w = (thumb_cx - geom.track_x).clamp(0.0, geom.track_w);
-            let fill_shape = ShapeStyle::rounded(track_radius).fill(fill_color);
-            paint_visual_at(
-                &fill_shape,
-                Bounds::xy(fill_w, geom.track_h),
-                [geom.track_x, geom.track_y],
-                ctx,
-                &mut draw,
-            );
-        }
-
-        // 3. Keyboard focus-visible ring around the thumb.
-        if self.focus_visible() && geom.thumb_diameter > 0.0 {
-            let ring_d = geom.thumb_diameter + 2.0 * FOCUS_RING_OUTSET;
-            let ring_shape =
-                ShapeStyle::circle().stroke(FOCUS_RING_WIDTH, style.focus_ring_color);
-            paint_visual_at(
-                &ring_shape,
-                Bounds::xy(ring_d, ring_d),
-                [thumb_cx - ring_d * 0.5, thumb_cy - ring_d * 0.5],
-                ctx,
-                &mut draw,
-            );
-        }
-
-        // 4. Circular thumb handle with border.
-        if geom.thumb_diameter > 0.0 {
-            let (thumb_fill, thumb_border) = if self.disabled {
-                (style.disabled_thumb_color, style.disabled_fill_color)
-            } else if self.drag.is_some() {
-                (style.thumb_active_color, style.thumb_border_color)
-            } else if self.hovered {
-                (style.thumb_hover_color, style.thumb_border_color)
-            } else {
-                (style.thumb_color, style.thumb_border_color)
-            };
-            let thumb_shape = ShapeStyle::circle()
-                .fill(thumb_fill)
-                .stroke(THUMB_BORDER_WIDTH, thumb_border);
-            paint_visual_at(
-                &thumb_shape,
-                Bounds::xy(geom.thumb_diameter, geom.thumb_diameter),
-                [thumb_cx - geom.thumb_radius, thumb_cy - geom.thumb_radius],
-                ctx,
-                &mut draw,
-            );
-        }
-
-        draw
+        )
     }
 }
 
@@ -799,6 +607,7 @@ fn snap_and_clamp(raw: f32, min: f32, max: f32, step: Option<f32>) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::Color;
     use std::sync::Mutex;
 
     use matcha_better_tree::StandaloneUi;
