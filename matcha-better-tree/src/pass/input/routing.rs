@@ -242,6 +242,16 @@ pub(super) fn diff_and_notify_path(
     if old_path == new_path {
         return Dirty::empty();
     }
+    // Skip ancestors shared by both paths. The last common node can
+    // still change between direct and descendant presence.
+    let common = old_path
+        .iter()
+        .zip(new_path)
+        .take_while(|(a, b)| a == b)
+        .count();
+    let start = common.saturating_sub(1);
+    let old_path = &old_path[start..];
+    let new_path = &new_path[start..];
     let mut update = Dirty::empty();
     // Notify leaving nodes first (leaf -> root).
     for &id in old_path.iter().rev() {

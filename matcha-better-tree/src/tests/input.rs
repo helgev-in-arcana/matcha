@@ -1085,6 +1085,18 @@ fn hover_presence_transitions_and_notify_invalidations() {
             (1, WidgetEvent::HoverChanged(Presence::None)),
         ]
     );
+
+    // Shorten the path to the parent. Only the last shared node changes presence.
+    let _ = ui.input(&mouse_event(2.0, 2.0), env);
+    notes.lock().expect("notifications").clear();
+    let _ = ui.input(&mouse_event(15.0, 5.0), env);
+    assert_eq!(
+        *notes.lock().expect("notifications"),
+        [
+            (3, WidgetEvent::HoverChanged(Presence::None)),
+            (2, WidgetEvent::HoverChanged(Presence::Direct)),
+        ]
+    );
 }
 
 #[test]
