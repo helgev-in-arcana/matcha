@@ -538,7 +538,6 @@ fn build_annular_mesh(
 mod tests {
     use super::*;
     use crate::test_support::MeasureProbe;
-    use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
     use matcha_better_tree::StandaloneUi;
@@ -577,12 +576,10 @@ mod tests {
 
     #[test]
     fn spinner_measures_exact_square_and_is_proposal_safe() {
-        let observed = Arc::new(Mutex::new(None));
-        let probe = MeasureProbe {
-            constraints: Constraints::from_max_bounds(Bounds::xy(500.0, 900.0)),
-            observed: Arc::clone(&observed),
-            child: Spinner::new().size(28.0),
-        };
+        let probe = MeasureProbe::new(
+            Spinner::new().size(28.0),
+            Constraints::from_max_bounds(Bounds::xy(500.0, 900.0)),
+        );
 
         let env = FrameEnv::default();
         let mut ui = StandaloneUi::new();
@@ -590,7 +587,7 @@ mod tests {
         let _ = ui.poll(env);
         ui.layout(Bounds::xy(28.0, 28.0), env);
 
-        let m = observed.lock().expect("probe lock").expect("measured");
+        let m = probe.measured();
         assert_eq!(m, Measured::exact(Bounds::xy(28.0, 28.0)));
     }
 

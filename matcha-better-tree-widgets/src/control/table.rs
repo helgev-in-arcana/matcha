@@ -1257,8 +1257,7 @@ fn build_sort_triangle_paint(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{click_at, key_event, setup_ui};
-    use matcha_better_tree::widget::{Children, LayoutEffect};
+    use crate::test_support::{MeasureProbe, click_at, key_event, setup_ui};
     use std::sync::Mutex;
 
     use matcha_better_tree::StandaloneUi;
@@ -1267,7 +1266,6 @@ mod tests {
     use matcha_window::event::device_event::{
         DeviceEventData, DeviceEventState, ElementState, Key, Modifiers, MouseInput, NamedKey,
     };
-    use nalgebra::Matrix4;
 
     use crate::function::KeyArea;
 
@@ -1556,99 +1554,19 @@ mod tests {
 
     #[test]
     fn table_measures_natural_height_without_clamping_to_viewport() {
-        use matcha_better_tree::metrics::Position;
-
-        struct MeasureProbe<V: View> {
-            child: V,
-            constraints: Constraints,
-            out: Arc<Mutex<Option<Measured>>>,
-        }
-        struct MeasureProbeWidget<V: View> {
-            constraints: Constraints,
-            out: Arc<Mutex<Option<Measured>>>,
-            _marker: std::marker::PhantomData<fn() -> V>,
-        }
-        impl<V: View> View for MeasureProbe<V> {
-            type W = MeasureProbeWidget<V>;
-            type ChildData = ();
-            fn apply(
-                &self,
-                widget: Option<Box<Self::W>>,
-                ctx: TreeContext<'_>,
-            ) -> (Box<Self::W>, Dirty) {
-                let (widget, dirty) = if let Some(mut widget) = widget {
-                    widget.constraints = self.constraints;
-                    (widget, Dirty::LAYOUT)
-                } else {
-                    (
-                        Box::new(MeasureProbeWidget {
-                            constraints: self.constraints,
-                            out: Arc::clone(&self.out),
-                            _marker: std::marker::PhantomData,
-                        }),
-                        Dirty::empty(),
-                    )
-                };
-                ctx.children(|children| children.child(&self.child));
-                (widget, dirty)
-            }
-        }
-        impl<V: View> Widget for MeasureProbeWidget<V> {
-            type V = MeasureProbe<V>;
-
-            fn measure(
-                &self,
-                constraints: Constraints,
-                mut children: MeasureChildren<'_, ()>,
-                ctx: &mut Context<'_>,
-            ) -> Measured {
-                let mut res = Measured::default();
-                children.for_each(|_, mut c| {
-                    res = c.measure(constraints, ctx);
-                });
-                res
-            }
-
-            fn layout(
-                &mut self,
-                bounds: Bounds,
-                mut children: Children<'_, ()>,
-                ctx: &mut Context<'_>,
-            ) -> LayoutEffect {
-                children.for_each(|_, mut c| {
-                    let m = c.measure(self.constraints, ctx);
-                    *self.out.lock().expect("lock") = Some(m);
-                    c.layout(
-                        Position {
-                            bounds,
-                            affine: Matrix4::identity(),
-                        },
-                        ctx,
-                    );
-                });
-                LayoutEffect::Unchanged
-            }
-        }
-
-        impl<V: View> WidgetInput for MeasureProbeWidget<V> {}
-
-        impl<V: View> WidgetRender for MeasureProbeWidget<V> {}
-
         let rows: Vec<TableRow> = (0..20)
             .map(|i| TableRow::with_id(i, vec![format!("Row {i}"), "Value".into(), "42".into()]))
             .collect();
         let style = TableStyle::default();
         let expected_h = style.border_width * 2.0 + style.header_height + 20.0 * style.row_height;
 
-        let out = Arc::new(Mutex::new(None));
-        let probe = MeasureProbe {
-            child: Table::new(sample_columns(), rows).style(style),
-            constraints: Constraints::new([0.0, 400.0], [0.0, 200.0], [0.0, 0.0]),
-            out: Arc::clone(&out),
-        };
-        let (_ui, _env) = setup_ui(&probe, Bounds::xy(400.0, 200.0));
-
-        let measured = out.lock().expect("lock").expect("measured table");
+        let bounds = Bounds::xy(400.0, 200.0);
+        let probe = MeasureProbe::new(
+            Table::new(sample_columns(), rows).style(style),
+            Constraints::from_max_bounds(bounds),
+        );
+        let (_ui, _env) = setup_ui(&probe, bounds);
+        let measured = probe.measured();
         assert!((measured.min.y - expected_h).abs() < 1e-3);
         assert!((measured.preferred.y - expected_h).abs() < 1e-3);
         assert!((measured.max.y - expected_h).abs() < 1e-3);

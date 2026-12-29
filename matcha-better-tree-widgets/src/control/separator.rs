@@ -300,7 +300,6 @@ mod tests {
 
     #[test]
     fn horizontal_and_vertical_separators_measure_and_render() {
-        let observed = Arc::new(Mutex::new(None));
         let sep = Separator::horizontal()
             .thickness(2.0)
             .margin(6.0)
@@ -309,11 +308,7 @@ mod tests {
         assert_eq!(View::key(&sep), Some(11));
         assert_eq!(View::label(&sep), Some("h-sep"));
 
-        let probe = MeasureProbe {
-            constraints: Constraints::from_max_bounds(Bounds::xy(240.0, 100.0)),
-            observed: Arc::clone(&observed),
-            child: sep,
-        };
+        let probe = MeasureProbe::new(sep, Constraints::from_max_bounds(Bounds::xy(240.0, 100.0)));
 
         let env = FrameEnv::default();
         let mut ui = StandaloneUi::new();
@@ -321,7 +316,7 @@ mod tests {
         let _ = ui.poll(env);
         ui.layout(Bounds::xy(240.0, 14.0), env);
 
-        let m = observed.lock().expect("probe lock").expect("measured");
+        let m = probe.measured();
         assert_eq!(m.min, Bounds::xy(0.0, 14.0));
         assert_eq!(m.preferred, Bounds::xy(0.0, 14.0));
         assert_eq!(m.max, Bounds::new(Constraints::UNBOUNDED, 14.0, 0.0));
@@ -330,21 +325,19 @@ mod tests {
         assert_eq!(scene.phases[0].objects.len(), 1);
 
         // Vertical separator passively stretches height and fixes width = thickness + 2*margin.
-        let v_observed = Arc::new(Mutex::new(None));
-        let v_probe = MeasureProbe {
-            constraints: Constraints::from_max_bounds(Bounds::xy(100.0, 180.0)),
-            observed: Arc::clone(&v_observed),
-            child: Separator::vertical()
+        let v_probe = MeasureProbe::new(
+            Separator::vertical()
                 .palette(&ControlPalette::light())
                 .thickness(1.0)
                 .margin(4.0),
-        };
+            Constraints::from_max_bounds(Bounds::xy(100.0, 180.0)),
+        );
         let mut v_ui = StandaloneUi::new();
         v_ui.update(&v_probe, env);
         let _ = v_ui.poll(env);
         v_ui.layout(Bounds::xy(9.0, 180.0), env);
 
-        let vm = v_observed.lock().expect("probe lock").expect("measured");
+        let vm = v_probe.measured();
         assert_eq!(vm.min, Bounds::xy(9.0, 0.0));
         assert_eq!(vm.preferred, Bounds::xy(9.0, 0.0));
         assert_eq!(vm.max, Bounds::new(9.0, Constraints::UNBOUNDED, 0.0));

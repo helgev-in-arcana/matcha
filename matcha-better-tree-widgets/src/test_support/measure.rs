@@ -45,6 +45,23 @@ pub(crate) struct MeasureProbe<V: View, T = Option<Measured>> {
     pub child: V,
 }
 
+impl<V: View> MeasureProbe<V> {
+    pub fn new(child: V, constraints: Constraints) -> Self {
+        Self {
+            constraints,
+            observed: Arc::default(),
+            child,
+        }
+    }
+
+    pub fn measured(&self) -> Measured {
+        self.observed
+            .lock()
+            .expect("probe lock")
+            .expect("child was measured")
+    }
+}
+
 impl<V: View, T: MeasureLog> View for MeasureProbe<V, T> {
     type W = MeasureProbeWidget<V, T>;
     type ChildData = ();

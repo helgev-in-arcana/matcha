@@ -1081,37 +1081,20 @@ mod tests {
         let env = FrameEnv::default();
         let mut ui = StandaloneUi::new();
 
-        let observed_unbounded = Arc::new(Mutex::new(None));
-        let probe_unbounded = MeasureProbe {
-            constraints: Constraints::new(
-                [0.0, Constraints::UNBOUNDED],
-                [0.0, Constraints::UNBOUNDED],
-                [0.0, Constraints::UNBOUNDED],
-            ),
-            observed: Arc::clone(&observed_unbounded),
-            child: make_pane(),
-        };
+        let probe_unbounded = MeasureProbe::new(make_pane(), Constraints::unbounded());
         ui.update(&probe_unbounded, env);
         let _ = ui.poll(env);
         ui.layout(Bounds::xy(400.0, 200.0), env);
-        let m_unbounded = observed_unbounded
-            .lock()
-            .expect("probe")
-            .expect("unbounded measured");
+        let m_unbounded = probe_unbounded.measured();
 
-        let observed_finite = Arc::new(Mutex::new(None));
-        let probe_finite = MeasureProbe {
-            constraints: Constraints::new([0.0, 1000.0], [0.0, 800.0], [0.0, 100.0]),
-            observed: Arc::clone(&observed_finite),
-            child: make_pane(),
-        };
+        let probe_finite = MeasureProbe::new(
+            make_pane(),
+            Constraints::new([0.0, 1000.0], [0.0, 800.0], [0.0, 100.0]),
+        );
         ui.update(&probe_finite, env);
         let _ = ui.poll(env);
         ui.layout(Bounds::xy(1000.0, 800.0), env);
-        let m_finite = observed_finite
-            .lock()
-            .expect("probe")
-            .expect("finite measured");
+        let m_finite = probe_finite.measured();
 
         // Natural size = (100 + 120 + 6 = 226) x max(80, 60) = 80; must NEVER inflate to 1000x800!
         assert_eq!(m_unbounded.preferred.x, 226.0);
