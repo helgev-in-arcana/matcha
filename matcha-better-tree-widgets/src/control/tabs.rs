@@ -13,13 +13,10 @@ use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
     AnyView, Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy,
-    InputEffect, InputPolicy, LayoutEffect, MeasureChildren, MouseRay, NextPoll, Paint,
-    PointerCapture, PollEffect, Propagation, TreeContext, View, Widget, WidgetEvent, WidgetInput,
-    WidgetRender, WidgetState,
+    InputEffect, InputPolicy, LayoutEffect, MeasureChildren, MouseRay, NextPoll, Paint, PollEffect,
+    Propagation, TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender, WidgetState,
 };
-use matcha_window::event::device_event::{
-    DeviceEventData, ElementState, KeyInput, MouseInput, MouseLogicalButton,
-};
+use matcha_window::event::device_event::{DeviceEventData, ElementState, KeyInput, MouseInput};
 use nalgebra::{Matrix4, Vector3};
 use render_interface::unit_quad;
 
@@ -34,7 +31,7 @@ use crate::model::{
     TextWrap,
 };
 
-use super::header::navigation_target;
+use super::header::{HeaderAction, HeaderPointer, navigation_target};
 use super::label::{layout_font_changes, text_style_same_layout};
 use super::style::{
     ControlPalette, FOCUS_RING_WIDTH, control_text_style, paint_visual_at, resolve_axis_fit,
@@ -462,9 +459,7 @@ impl View for TabBar {
                     on_change: self.on_change.clone(),
                     tab_rects: Vec::new(),
                     font_version: None,
-                    hovered_tab: None,
-                    pressed_tab: None,
-                    pointer_inside_pressed: false,
+                    pointer: HeaderPointer::default(),
                     focus: None,
                 }),
                 Dirty::empty(),
@@ -505,9 +500,7 @@ struct TabBarWidget {
     on_change: Option<SharedCallback<usize>>,
     tab_rects: Vec<TabRect>,
     font_version: Option<(u64, u64)>,
-    hovered_tab: Option<usize>,
-    pressed_tab: Option<usize>,
-    pointer_inside_pressed: bool,
+    pointer: HeaderPointer,
     focus: Option<FocusReason>,
 }
 
@@ -549,16 +542,6 @@ impl TabBarWidget {
         self.has_enabled_tab() && self.focus == Some(FocusReason::Keyboard)
     }
 
-    #[inline]
-    #[must_use]
-    fn current_capture(&self) -> PointerCapture {
-        if self.pressed_tab.is_some() {
-            PointerCapture::Shared
-        } else {
-            PointerCapture::None
-        }
-    }
-
     #[must_use]
     fn tab_at(&self, pos: [f32; 2]) -> Option<usize> {
         self.tab_rects.iter().position(|rect| rect.contains(pos))
@@ -571,82 +554,19 @@ impl TabBarWidget {
         self.is_enabled(idx).then_some(idx)
     }
 
-    fn handle_mouse(&mut self, event: &DeviceEvent, mouse_event: Option<MouseInput>) -> InputEffect {
-        let prev_hover = self.hovered_tab;
-        let prev_pressed = self.pressed_tab;
-        let prev_inside = self.pointer_inside_pressed;
-
-        match mouse_event {
-            Some(MouseInput::Click {
-                click_state: ElementState::Pressed(_),
-                button: MouseLogicalButton::Primary,
-            }) => {
-                let Some(idx) = event.mouse_ray().and_then(|ray| self.enabled_tab_at(ray)) else {
-                    return InputEffect::default();
-                };
-                self.hovered_tab = Some(idx);
-                self.pressed_tab = Some(idx);
-                self.pointer_inside_pressed = true;
-                InputEffect {
-                    dirty: self.visual_dirty(prev_hover, prev_pressed, prev_inside),
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::Shared,
-                }
-            }
-            Some(MouseInput::Click {
-                click_state: ElementState::LongPressed(_),
-                button: MouseLogicalButton::Primary,
-            }) => {
-                if self.pressed_tab.is_none() {
-                    return InputEffect::default();
-                }
-                InputEffect {
-                    dirty: Dirty::empty(),
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::Shared,
-                }
-            }
-            Some(MouseInput::Click {
-                click_state: ElementState::Released(_),
-                button: MouseLogicalButton::Primary,
-            }) => {
-                let Some(pressed) = self.pressed_tab.take() else {
-                    return InputEffect::default();
-                };
-                self.pointer_inside_pressed = false;
-                let hit = event.mouse_ray().and_then(|ray| self.enabled_tab_at(ray));
-                self.hovered_tab = hit;
-                let dirty = self.visual_dirty(prev_hover, prev_pressed, prev_inside);
-                if hit == Some(pressed)
-                    && self.selected != Some(pressed)
-                    && let Some(cb) = &self.on_change
-                {
-                    cb(pressed);
-                }
-                InputEffect {
-                    dirty,
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::None,
-                }
-            }
-            None | Some(MouseInput::Moved { .. }) => {
-                let hit = event.mouse_ray().and_then(|ray| self.enabled_tab_at(ray));
-                self.hovered_tab = hit;
-                if let Some(pressed) = self.pressed_tab {
-                    self.pointer_inside_pressed = hit == Some(pressed);
-                }
-                InputEffect {
-                    dirty: self.visual_dirty(prev_hover, prev_pressed, prev_inside),
-                    propagation: Propagation::Continue,
-                    capture: self.current_capture(),
-                }
-            }
-            _ => InputEffect {
-                dirty: Dirty::empty(),
-                propagation: Propagation::Continue,
-                capture: self.current_capture(),
-            },
+    fn handle_mouse(&mut self, event: &DeviceEvent, mouse: Option<MouseInput>) -> InputEffect {
+        let mut pointer = self.pointer;
+        let (effect, action) = pointer.mouse(mouse, || {
+            event.mouse_ray().and_then(|ray| self.enabled_tab_at(ray))
+        });
+        self.pointer = pointer;
+        if let Some(HeaderAction::Activate(index)) = action
+            && self.selected != Some(index)
+            && let Some(cb) = &self.on_change
+        {
+            cb(index);
         }
+        effect
     }
 
     fn handle_keyboard(&self, key: &KeyInput) -> InputEffect {
@@ -657,7 +577,7 @@ impl TabBarWidget {
             return InputEffect::default();
         }
         let mut effect = InputEffect {
-            capture: self.current_capture(),
+            capture: self.pointer.capture(),
             ..InputEffect::default()
         };
         if super::has_command_modifier(key) {
@@ -680,25 +600,6 @@ impl TabBarWidget {
         effect
     }
 
-    #[inline]
-    fn visual_dirty(
-        &self,
-        prev_hover: Option<usize>,
-        prev_pressed: Option<usize>,
-        prev_inside: bool,
-    ) -> Dirty {
-        if self.hovered_tab != prev_hover
-            || self.pressed_tab != prev_pressed
-            || self.pointer_inside_pressed != prev_inside
-        {
-            Dirty::RENDER
-        } else {
-            Dirty::empty()
-        }
-    }
-}
-
-impl TabBarWidget {
     fn update(&mut self, view: &TabBar) -> Dirty {
         let next_selected = view.active_index();
         let prev_layout = self.layout_style();
@@ -732,17 +633,7 @@ impl TabBarWidget {
         self.explicit_style = view.explicit_style.clone();
         self.on_change = view.on_change.clone();
 
-        if let Some(pressed) = self.pressed_tab
-            && !self.is_enabled(pressed)
-        {
-            self.pressed_tab = None;
-            self.pointer_inside_pressed = false;
-        }
-        if let Some(hovered) = self.hovered_tab
-            && !self.is_enabled(hovered)
-        {
-            self.hovered_tab = None;
-        }
+        self.pointer = self.pointer.retain_enabled(|i| self.is_enabled(i));
 
         super::dirty_flags(layout_changed, render_changed)
     }
@@ -888,33 +779,16 @@ impl WidgetInput for TabBarWidget {
     }
 
     fn notify(&mut self, event: WidgetEvent, _ctx: &mut Context<'_>) -> Dirty {
-        let prev_hover = self.hovered_tab;
-        let prev_pressed = self.pressed_tab;
-        let prev_inside = self.pointer_inside_pressed;
+        let WidgetEvent::FocusChanged { presence, reason } = event else {
+            return self.pointer.notify(event);
+        };
         let prev_focus = self.focus_visible();
-
-        match event {
-            WidgetEvent::AppLifecycle(_) => return Dirty::empty(),
-            WidgetEvent::HoverChanged(presence) => {
-                if !presence.is_direct() {
-                    self.hovered_tab = None;
-                }
-            }
-            WidgetEvent::PressedChanged(_) => {}
-            WidgetEvent::FocusChanged { presence, reason } => {
-                self.focus = presence.is_direct().then_some(reason);
-            }
-            WidgetEvent::CaptureLost => {
-                self.pressed_tab = None;
-                self.pointer_inside_pressed = false;
-            }
-        }
-
-        let mut dirty = self.visual_dirty(prev_hover, prev_pressed, prev_inside);
+        self.focus = presence.is_direct().then_some(reason);
         if self.focus_visible() != prev_focus {
-            dirty |= Dirty::RENDER;
+            Dirty::RENDER
+        } else {
+            Dirty::empty()
         }
-        dirty
     }
 
     fn input_policy(&self) -> InputPolicy {
@@ -979,7 +853,7 @@ impl WidgetRender for TabBarWidget {
             }
             let disabled = !self.is_enabled(index);
             let is_active = self.selected == Some(index);
-            let is_hovered = !disabled && self.hovered_tab == Some(index);
+            let is_hovered = !disabled && self.pointer.hovered == Some(index);
 
             if is_hovered && !style.hover_bg.is_transparent() {
                 let hover_h = (rect.height - TAB_BAR_HAIRLINE_HEIGHT).max(0.0);

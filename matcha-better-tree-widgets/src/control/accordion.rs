@@ -14,12 +14,11 @@ use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
     AnyView, Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy,
-    InputEffect, InputPolicy, LayoutEffect, MeasureChildren, MouseRay, NextPoll, Paint,
-    PointerCapture, PollEffect, Propagation, TreeContext, View, Widget, WidgetEvent, WidgetInput,
-    WidgetRender, WidgetState,
+    InputEffect, InputPolicy, LayoutEffect, MeasureChildren, MouseRay, NextPoll, Paint, PollEffect,
+    Propagation, TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender, WidgetState,
 };
 use matcha_window::event::device_event::{
-    DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
+    DeviceEventData, ElementState, Key, KeyInput, MouseInput, NamedKey,
 };
 use nalgebra::{Matrix4, Vector3};
 use render_interface::unit_quad;
@@ -35,7 +34,7 @@ use crate::model::{
     TextWrap, Visual,
 };
 
-use super::header::navigation_target;
+use super::header::{HeaderAction, HeaderPointer, navigation_target};
 use super::icon::build_chevron_paint;
 use super::label::{layout_font_changes, measure_wrapped_text, text_style_same_layout};
 use super::style::{
@@ -401,9 +400,7 @@ impl View for Accordion {
                     divider_ys: Vec::new(),
                     font_version: None,
                     focused_index: initial_focus,
-                    hovered_header: None,
-                    pressed_header: None,
-                    pointer_inside_pressed: false,
+                    pointer: HeaderPointer::default(),
                     space_pressed: false,
                     focus: None,
                 }),
@@ -476,9 +473,7 @@ pub struct AccordionWidget {
     divider_ys: Vec<f32>,
     font_version: Option<(u64, u64)>,
     focused_index: usize,
-    hovered_header: Option<usize>,
-    pressed_header: Option<usize>,
-    pointer_inside_pressed: bool,
+    pointer: HeaderPointer,
     space_pressed: bool,
     focus: Option<FocusReason>,
 }
@@ -521,16 +516,6 @@ impl AccordionWidget {
     #[must_use]
     fn focus_visible(&self) -> bool {
         self.has_enabled_section() && self.focus == Some(FocusReason::Keyboard)
-    }
-
-    #[inline]
-    #[must_use]
-    fn current_capture(&self) -> PointerCapture {
-        if self.pressed_header.is_some() {
-            PointerCapture::Shared
-        } else {
-            PointerCapture::None
-        }
     }
 
     fn clamp_focus_to_enabled(&mut self) {
@@ -600,86 +585,24 @@ impl AccordionWidget {
         &mut self,
         bounds: Bounds,
         event: &DeviceEvent,
-        mouse_event: Option<MouseInput>,
+        mouse: Option<MouseInput>,
     ) -> InputEffect {
-        let prev = self.visual_snapshot();
-
-        match mouse_event {
-            Some(MouseInput::Click {
-                click_state: ElementState::Pressed(_),
-                button: MouseLogicalButton::Primary,
-            }) => {
-                let Some(idx) = event
-                    .mouse_ray()
-                    .and_then(|ray| self.enabled_header_at(bounds, ray))
-                else {
-                    return InputEffect::default();
-                };
-                self.focused_index = idx;
-                self.hovered_header = Some(idx);
-                self.pressed_header = Some(idx);
-                self.pointer_inside_pressed = true;
-                InputEffect {
-                    dirty: self.dirty_since(prev),
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::Shared,
-                }
+        let mut pointer = self.pointer;
+        let (mut effect, action) = pointer.mouse(mouse, || {
+            event
+                .mouse_ray()
+                .and_then(|ray| self.enabled_header_at(bounds, ray))
+        });
+        self.pointer = pointer;
+        match action {
+            Some(HeaderAction::Press(index)) if self.focused_index != index => {
+                self.focused_index = index;
+                effect.dirty |= Dirty::RENDER;
             }
-            Some(MouseInput::Click {
-                click_state: ElementState::LongPressed(_),
-                button: MouseLogicalButton::Primary,
-            }) => {
-                if self.pressed_header.is_none() {
-                    return InputEffect::default();
-                }
-                InputEffect {
-                    dirty: Dirty::empty(),
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::Shared,
-                }
-            }
-            Some(MouseInput::Click {
-                click_state: ElementState::Released(_),
-                button: MouseLogicalButton::Primary,
-            }) => {
-                let Some(pressed) = self.pressed_header.take() else {
-                    return InputEffect::default();
-                };
-                self.pointer_inside_pressed = false;
-                let hit = event
-                    .mouse_ray()
-                    .and_then(|ray| self.enabled_header_at(bounds, ray));
-                self.hovered_header = hit;
-                let dirty = self.dirty_since(prev);
-                if hit == Some(pressed) && self.is_enabled(pressed) {
-                    self.mode.emit_toggle(pressed);
-                }
-                InputEffect {
-                    dirty,
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::None,
-                }
-            }
-            None | Some(MouseInput::Moved { .. }) => {
-                let hit = event
-                    .mouse_ray()
-                    .and_then(|ray| self.enabled_header_at(bounds, ray));
-                self.hovered_header = hit;
-                if let Some(pressed) = self.pressed_header {
-                    self.pointer_inside_pressed = hit == Some(pressed);
-                }
-                InputEffect {
-                    dirty: self.dirty_since(prev),
-                    propagation: Propagation::Continue,
-                    capture: self.current_capture(),
-                }
-            }
-            _ => InputEffect {
-                dirty: Dirty::empty(),
-                propagation: Propagation::Continue,
-                capture: self.current_capture(),
-            },
+            Some(HeaderAction::Activate(index)) => self.mode.emit_toggle(index),
+            _ => {}
         }
+        effect
     }
 
     fn handle_keyboard(&mut self, key: &KeyInput) -> InputEffect {
@@ -687,7 +610,7 @@ impl AccordionWidget {
             return InputEffect::default();
         }
         let mut effect = InputEffect {
-            capture: self.current_capture(),
+            capture: self.pointer.capture(),
             ..InputEffect::default()
         };
         if super::has_command_modifier(key) {
@@ -735,19 +658,12 @@ impl AccordionWidget {
     }
 
     #[inline]
-    fn visual_snapshot(&self) -> (usize, Option<usize>, Option<usize>, bool, bool, bool) {
-        (
-            self.focused_index,
-            self.hovered_header,
-            self.pressed_header,
-            self.pointer_inside_pressed,
-            self.space_pressed,
-            self.focus_visible(),
-        )
+    fn visual_snapshot(&self) -> (usize, bool, bool) {
+        (self.focused_index, self.space_pressed, self.focus_visible())
     }
 
     #[inline]
-    fn dirty_since(&self, prev: (usize, Option<usize>, Option<usize>, bool, bool, bool)) -> Dirty {
+    fn dirty_since(&self, prev: (usize, bool, bool)) -> Dirty {
         if self.visual_snapshot() != prev {
             Dirty::RENDER
         } else {
@@ -787,17 +703,7 @@ impl AccordionWidget {
         self.explicit_style = view.explicit_style.clone();
 
         self.clamp_focus_to_enabled();
-        if let Some(pressed) = self.pressed_header
-            && !self.is_enabled(pressed)
-        {
-            self.pressed_header = None;
-            self.pointer_inside_pressed = false;
-        }
-        if let Some(hovered) = self.hovered_header
-            && !self.is_enabled(hovered)
-        {
-            self.hovered_header = None;
-        }
+        self.pointer = self.pointer.retain_enabled(|i| self.is_enabled(i));
 
         super::dirty_flags(layout_changed, render_changed)
     }
@@ -1074,27 +980,15 @@ impl WidgetInput for AccordionWidget {
     }
 
     fn notify(&mut self, event: WidgetEvent, _ctx: &mut Context<'_>) -> Dirty {
+        let WidgetEvent::FocusChanged { presence, reason } = event else {
+            return self.pointer.notify(event);
+        };
         let prev = self.visual_snapshot();
-        match event {
-            WidgetEvent::AppLifecycle(_) => return Dirty::empty(),
-            WidgetEvent::HoverChanged(presence) => {
-                if !presence.is_direct() {
-                    self.hovered_header = None;
-                }
-            }
-            WidgetEvent::PressedChanged(_) => {}
-            WidgetEvent::FocusChanged { presence, reason } => {
-                self.focus = presence.is_direct().then_some(reason);
-                if presence.is_direct() {
-                    self.clamp_focus_to_enabled();
-                } else {
-                    self.space_pressed = false;
-                }
-            }
-            WidgetEvent::CaptureLost => {
-                self.pressed_header = None;
-                self.pointer_inside_pressed = false;
-            }
+        self.focus = presence.is_direct().then_some(reason);
+        if presence.is_direct() {
+            self.clamp_focus_to_enabled();
+        } else {
+            self.space_pressed = false;
         }
         self.dirty_since(prev)
     }
@@ -1175,9 +1069,9 @@ impl WidgetRender for AccordionWidget {
             let disabled = !self.is_enabled(idx);
             let is_open = self.mode.is_open(idx);
             let is_pressed = !disabled
-                && ((self.pressed_header == Some(idx) && self.pointer_inside_pressed)
+                && (self.pointer.pressed_inside(idx)
                     || (self.space_pressed && self.focused_index == idx));
-            let is_hovered = !disabled && self.hovered_header == Some(idx);
+            let is_hovered = !disabled && self.pointer.hovered == Some(idx);
 
             let fill = if is_pressed {
                 style.header_pressed_bg
