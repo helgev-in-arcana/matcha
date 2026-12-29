@@ -438,8 +438,6 @@ fn reordering_keyed_children_repositions_them_without_relaying_out_children() {
         .tree
         .node_ref(parent)
         .unwrap()
-        .body()
-        .branch()
         .child_ids()
         .collect::<Vec<_>>();
     view.children.swap(0, 1);
@@ -449,8 +447,6 @@ fn reordering_keyed_children_repositions_them_without_relaying_out_children() {
         ui.tree
             .node_ref(parent)
             .unwrap()
-            .body()
-            .branch()
             .child_ids()
             .collect::<Vec<_>>(),
         [previous[1], previous[0]]
@@ -747,14 +743,7 @@ fn retiring_sibling_stays_anchored_before_type_replaced_successor() {
         ]),
         env,
     );
-    let children: Vec<_> = ui
-        .tree
-        .node_ref(root)
-        .unwrap()
-        .body()
-        .branch()
-        .child_ids()
-        .collect();
+    let children: Vec<_> = ui.tree.node_ref(root).unwrap().child_ids().collect();
     assert_eq!(children.len(), 3);
     assert_eq!(children[0], retiring_id);
     assert!(ui.tree.node_ref(retiring_id).unwrap().is_exiting());
@@ -843,14 +832,7 @@ fn unkeyed_siblings_follow_type_order_and_cannot_revive_a_retiring_instance() {
     let second = child_at(&ui.tree, root, 2);
 
     declare(&mut ui, vec![container(), probe(&b), probe(&a)]);
-    let children = |tree: &Tree| {
-        tree.node_ref(root)
-            .unwrap()
-            .body()
-            .branch()
-            .child_ids()
-            .collect::<Vec<_>>()
-    };
+    let children = |tree: &Tree| tree.node_ref(root).unwrap().child_ids().collect::<Vec<_>>();
     assert_eq!(children(&ui.tree), [container_id, first, second]);
 
     declare(&mut ui, vec![container(), probe(&b)]);

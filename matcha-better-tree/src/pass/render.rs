@@ -91,7 +91,7 @@ fn validate_layout_and_collect_portals(
         // Keep all siblings together before collecting any nested portals.
         roots.extend(portal_roots(node, parent_anchor, inherited));
         // Portal content starts at window identity; nested portals compose from there.
-        for child in node.body().branch().child_ids() {
+        for child in node.child_ids() {
             validate_layout_and_collect_portals(tree, child, None, inherited, out)?;
         }
         return Ok(());
@@ -99,7 +99,7 @@ fn validate_layout_and_collect_portals(
     let placement = node
         .current_placement()
         .ok_or(RenderError::LayoutRequired)?;
-    let children = node.body().branch().child_ids();
+    let children = node.child_ids();
     if children.len() == 0 {
         return Ok(());
     }

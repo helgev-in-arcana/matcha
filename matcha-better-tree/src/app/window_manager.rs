@@ -159,7 +159,7 @@ impl WindowEntry {
         let dirty = run(InputPass {
             root: tree
                 .node_ref(self.node)
-                .and_then(|node| node.body().branch().child_ids().next()),
+                .and_then(|node| node.child_ids().next()),
             tree,
             env,
             platform: &mut self.platform,

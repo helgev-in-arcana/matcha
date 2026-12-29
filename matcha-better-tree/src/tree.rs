@@ -129,7 +129,7 @@ impl Tree {
         let Some(node) = self.nodes.remove(id) else {
             return;
         };
-        for child in node.body().branch().child_ids().rev() {
+        for child in node.child_ids().rev() {
             self.remove_subtree(child, on_remove_window);
         }
         if node.is_window() {
@@ -306,7 +306,7 @@ impl Tree {
 
     pub(crate) fn window_content(&self, window_node: NodeId) -> NodeId {
         let node = self.node_ref(window_node).expect("live window");
-        let mut children = node.body().branch().child_ids();
+        let mut children = node.child_ids();
         let (Some(content), None) = (children.next(), children.next()) else {
             unreachable!("a Window declares exactly one content child");
         };
@@ -319,7 +319,7 @@ impl Tree {
             return false;
         }
         if node.is_detached_layer() {
-            return node.body().branch().child_ids().any(|child| {
+            return node.child_ids().any(|child| {
                 let child_node = self.node_ref(child).expect("live portal content");
                 child_node.is_participating()
                     && !child_node.is_window()

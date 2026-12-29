@@ -50,8 +50,6 @@ fn measure_content(ui: &mut WindowedUi, window: NodeId, now: Instant) -> Bounds 
         .tree()
         .node_ref(window)
         .unwrap()
-        .body()
-        .branch()
         .child_ids()
         .next()
         .unwrap();
@@ -350,7 +348,7 @@ fn keyed_windows_reorder_without_recreation_and_removal_invalidates_old_ids() {
     assert_eq!(event_loop.created_window_ids().len(), 2);
     let root = ui.tree().node_ref(ui.tree().root().unwrap()).unwrap();
     assert_eq!(
-        root.body().branch().child_ids().collect::<Vec<_>>(),
+        root.child_ids().collect::<Vec<_>>(),
         [second_location, first_location]
     );
     ui.try_update(&view(&[2, 3]), now, &mut open).unwrap();
@@ -637,8 +635,6 @@ fn native_events_refresh_only_the_target_window_and_selected_caches() {
         .tree()
         .node_ref(ui.tree().root().unwrap())
         .unwrap()
-        .body()
-        .branch()
         .child_ids()
         .collect::<Vec<_>>();
     let native_a = native_id(&ui, nodes[0]);

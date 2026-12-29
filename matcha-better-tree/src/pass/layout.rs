@@ -178,7 +178,7 @@ fn collect_direct_portals(
         out.extend(portal_roots(node, parent_anchor, inherited));
         return;
     }
-    let children = node.body().branch().child_ids();
+    let children = node.child_ids();
     if children.len() == 0 {
         return;
     }

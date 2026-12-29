@@ -534,16 +534,12 @@ fn first_focusable_descendant(tree: &Tree, container: NodeId) -> Option<NodeId> 
             }
             FocusPolicy::None | FocusPolicy::Delegate => {}
         }
-        node.body()
-            .branch()
-            .child_ids()
+        node.child_ids()
             .find_map(|child| visit(tree, child, first_focusable))
     }
 
     let mut first_focusable = None;
     active_node(tree, container)?
-        .body()
-        .branch()
         .child_ids()
         .find_map(|child| visit(tree, child, &mut first_focusable))
         .or(first_focusable)
@@ -573,9 +569,7 @@ fn find_node_by_handle(tree: &Tree, root: NodeId, handle: FocusHandle) -> Option
     if node.body().widget().input_policy().handle == Some(handle) {
         return Some(root);
     }
-    node.body()
-        .branch()
-        .child_ids()
+    node.child_ids()
         .find_map(|child| find_node_by_handle(tree, child, handle))
 }
 
@@ -628,15 +622,10 @@ fn find_frontmost_trap_in_visual_subtree(tree: &Tree, id: NodeId) -> Option<Node
     if node.is_detached_layer() {
         return None;
     }
-    let body = node.body();
-    let branch = body.branch();
-    for index in (0..branch.child_count()).rev() {
-        let child = branch.child_id_at_z_order_index(index);
-        if let Some(found) = find_frontmost_trap_in_visual_subtree(tree, child) {
-            return Some(found);
-        }
-    }
-    body.widget().input_policy().scope.trap.then_some(id)
+    node.child_ids_in_z_order()
+        .rev()
+        .find_map(|child| find_frontmost_trap_in_visual_subtree(tree, child))
+        .or_else(|| node.body().widget().input_policy().scope.trap.then_some(id))
 }
 
 /// Find the frontmost active `FocusScope { trap: true, .. }` in reverse paint order

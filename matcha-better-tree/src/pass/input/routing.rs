@@ -31,7 +31,7 @@ pub(super) fn visit_active(tree: &Tree, id: NodeId, visit: &mut impl FnMut(NodeI
         return;
     };
     visit(id, node);
-    for child in node.body().branch().child_ids() {
+    for child in node.child_ids() {
         visit_active(tree, child, visit);
     }
 }
@@ -132,20 +132,17 @@ fn hit_path_from_leaf(
     let mut scoped = ctx.unobserved();
     let placement = node.placement()?;
     let ray = placement.local_ray(ray)?;
-    let body = node.body();
-    let widget = body.widget();
-    let branch = body.branch();
+    let widget = node.body().widget();
     let policy = widget.input_policy().hit;
 
     if policy.clips_children() && !widget.hit_test(placement.bounds(), ray, &mut scoped) {
         return None;
     }
 
-    let hit = scoped.with_child_scope(branch.provided_value(), |ctx| {
-        (0..branch.child_count()).rev().find_map(|index| {
-            let child = branch.child_id_at_z_order_index(index);
-            hit_path_from_leaf(tree, child, ray, ctx)
-        })
+    let hit = scoped.with_child_scope(node.provided_value(), |ctx| {
+        node.child_ids_in_z_order()
+            .rev()
+            .find_map(|child| hit_path_from_leaf(tree, child, ray, ctx))
     });
     if let Some(mut path) = hit {
         path.push(id);
@@ -164,7 +161,7 @@ pub(super) fn front_to_back_roots(tree: &Tree, root: NodeId) -> impl Iterator<It
     let portals = collect_active_portals(tree, root);
     let contents = move |id| {
         let portal = tree.node_ref(id).expect("collected active portal");
-        portal.body().branch().child_ids().rev()
+        portal.child_ids().rev()
     };
     portals
         .overlay

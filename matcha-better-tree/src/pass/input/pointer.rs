@@ -496,21 +496,13 @@ fn paint_order_key(
             break;
         };
         if let Some(layer) = parent.detached_layer() {
-            if let Some(rank) = parent
-                .body()
-                .branch()
-                .child_ids()
-                .position(|child| child == current)
-            {
+            if let Some(rank) = parent.child_ids().position(|child| child == current) {
                 local_path.push(rank);
             }
             enclosing_portal = Some((layer, parent_id));
             break;
         }
-        let parent_branch = parent.body().branch();
-        if let Some(rank) = (0..parent_branch.child_count())
-            .find(|&idx| parent_branch.child_id_at_z_order_index(idx) == current)
-        {
+        if let Some(rank) = parent.child_ids_in_z_order().position(|id| id == current) {
             local_path.push(rank);
         }
         current = parent_id;
