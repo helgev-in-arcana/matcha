@@ -40,7 +40,7 @@ use crate::metrics::{
     sanitize_measured, sanitize_non_negative,
 };
 use crate::model::resources::{empty_clip_mask, solid_texture};
-use crate::model::text::{CachedLayout, LayoutKey, TextContent};
+use crate::model::text::{CachedLayout, FontVersions, LayoutKey, TextContent};
 use crate::model::{
     Color, FontFamily, FontWeight, LineHeight, ShapeStyle, TextAffinity, TextAlign, TextCursor,
     TextEngine, TextLayout, TextRect, TextStyle, TextWrap, Visual,
@@ -391,10 +391,7 @@ impl View for TextInput {
             if self.auto_focus && !self.disabled {
                 ctx.context().request_focus();
             }
-            let initial_version = ctx
-                .context()
-                .resource::<TextEngine>()
-                .map(|engine| engine.version());
+            let versions = FontVersions::new(&ctx.context());
 
             let (buffer, shared) = match &self.source {
                 TextSource::Init(initial) | TextSource::Always(initial) => {
@@ -438,7 +435,10 @@ impl View for TextInput {
                     last_bounds: Bounds::xy(0.0, 0.0),
                     blink_anchor: None,
                     caret_visible: false,
-                    cache: Mutex::new(TextInputCache::with_version(initial_version)),
+                    cache: Mutex::new(TextInputCache {
+                        versions,
+                        ..Default::default()
+                    }),
                 }),
                 Dirty::empty(),
             )
@@ -500,45 +500,24 @@ impl InputLayout {
 
 #[derive(Default)]
 struct TextInputCache {
-    notified_version: Option<(u64, u64)>,
-    shaped_version: Option<(u64, u64)>,
-    laid_out_version: Option<(u64, u64)>,
+    versions: FontVersions,
     text: InputLayout,
     placeholder: InputLayout,
     fallback_line_height: Option<f32>,
 }
 
 impl TextInputCache {
-    fn with_version(initial_version: Option<(u64, u64)>) -> Self {
-        Self {
-            notified_version: initial_version,
-            shaped_version: initial_version,
-            ..Self::default()
-        }
-    }
-
     fn invalidate_all(&mut self) {
         self.text.invalidate();
         self.placeholder.invalidate();
         self.fallback_line_height = None;
     }
 
-    fn has_stale_version(&self, current: (u64, u64)) -> bool {
-        let has_work = self.text.shaped.is_some()
-            || self.laid_out_version.is_some()
-            || self.placeholder.shaped.is_some()
-            || self.fallback_line_height.is_some();
-        has_work && self.notified_version != Some(current)
-    }
-
     fn sync_shaped_version(&mut self, current: (u64, u64)) {
-        if self.shaped_version != Some(current) {
-            self.shaped_version = Some(current);
+        if self.versions.sync_shaping(current) {
             self.invalidate_all();
         }
-        if self.notified_version.is_none() {
-            self.notified_version = Some(current);
-        }
+        self.versions.record_initial_version(current);
     }
 
     fn ensure_fallback_line_height(&mut self, style: &TextStyle, engine: &TextEngine) -> f32 {
@@ -594,7 +573,7 @@ impl TextInputCache {
         self.sync_shaped_version(current);
         // Only the editable text layout drives the caret and reports font changes.
         let version_changed = matches!(content, InputContent::Text(_))
-            && self.laid_out_version.is_some_and(|prev| prev != current);
+            && self.versions.laid_out.is_some_and(|prev| prev != current);
         let key = LayoutKey::from_bounds(bounds);
         let layer = self.layer(content, style);
         if !version_changed
@@ -612,7 +591,7 @@ impl TextInputCache {
         });
         self.layer(content, style).layout = layout.clone().map(|layout| (key, layout));
         if matches!(content, InputContent::Text(_)) {
-            self.laid_out_version = Some(current);
+            self.versions.laid_out = Some(current);
         }
         (layout, version_changed)
     }
@@ -664,19 +643,16 @@ impl TextInputWidget {
         self.cache.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn check_font_generation(&self, ctx: &Context<'_>) -> bool {
-        let Some(engine) = ctx.resource::<TextEngine>() else {
+    fn check_font_generation(&mut self, ctx: &Context<'_>) -> bool {
+        let cache = self.cache.get_mut().unwrap_or_else(PoisonError::into_inner);
+        let has_shapes = cache.text.shaped.is_some()
+            || cache.placeholder.shaped.is_some()
+            || cache.fallback_line_height.is_some();
+        let Some(current) = cache.versions.poll(ctx, has_shapes) else {
             return false;
         };
-        let current = engine.version();
-        let mut cache = self.cache();
-        if cache.has_stale_version(current) {
-            cache.notified_version = Some(current);
-            cache.sync_shaped_version(current);
-            true
-        } else {
-            false
-        }
+        cache.sync_shaped_version(current);
+        true
     }
 
     fn resolve_colors(&self, ctx: &mut Context<'_>) -> TextInputColors {

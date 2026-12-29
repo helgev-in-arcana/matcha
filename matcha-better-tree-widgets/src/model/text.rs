@@ -15,7 +15,7 @@ mod raster;
 mod style;
 mod widget;
 
-pub(crate) use cache::{CachedLayout, LayoutKey};
+pub(crate) use cache::{CachedLayout, FontVersions, LayoutKey};
 pub(crate) use raster::build_text_paint;
 pub(crate) use style::TextContent;
 pub use engine::{

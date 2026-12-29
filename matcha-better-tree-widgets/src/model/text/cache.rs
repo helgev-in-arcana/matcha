@@ -6,7 +6,48 @@ use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::Bounds;
 use matcha_better_tree::widget::Paint;
 
-use super::{TextLayout, build_text_paint};
+use super::{TextEngine, TextLayout, build_text_paint};
+
+/// An engine is identified by both its instance and its font generation.
+/// Shaping during a redraw must not hide a pending relayout from poll or update.
+#[derive(Default)]
+pub(crate) struct FontVersions {
+    notified: Option<(u64, u64)>,
+    shaped: Option<(u64, u64)>,
+    pub laid_out: Option<(u64, u64)>,
+}
+
+impl FontVersions {
+    pub fn new(ctx: &Context<'_>) -> Self {
+        let initial = ctx.resource::<TextEngine>().map(|engine| engine.version());
+        Self {
+            notified: initial,
+            shaped: initial,
+            laid_out: None,
+        }
+    }
+
+    /// Acknowledge a change once, and only when cached work depends on it.
+    pub fn poll(&mut self, ctx: &Context<'_>, has_shapes: bool) -> Option<(u64, u64)> {
+        let current = ctx.resource::<TextEngine>()?.version();
+        if self.notified == Some(current) || (!has_shapes && self.laid_out.is_none()) {
+            return None;
+        }
+        self.notified = Some(current);
+        Some(current)
+    }
+
+    /// The first measurement may create the engine after mount.
+    pub fn record_initial_version(&mut self, current: (u64, u64)) {
+        self.notified.get_or_insert(current);
+    }
+
+    /// Returns whether previously shaped text must be discarded.
+    #[must_use]
+    pub fn sync_shaping(&mut self, current: (u64, u64)) -> bool {
+        self.shaped.replace(current) != Some(current)
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct LayoutKey {

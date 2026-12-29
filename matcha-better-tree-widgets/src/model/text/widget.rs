@@ -18,7 +18,7 @@ use crate::metrics::has_positive_xy;
 use crate::model::color::{Color, sanitize_unit};
 use crate::model::visual::{PaintSink, Visual};
 
-use super::cache::{CachedLayout, LayoutKey};
+use super::cache::{CachedLayout, FontVersions, LayoutKey};
 use super::engine::{TextEngine, TextLayout};
 use super::raster::build_text_paint;
 use super::style::{
@@ -460,14 +460,14 @@ impl View for Text {
             let dirty = widget.update(self, &mut ctx.context());
             (widget, dirty)
         } else {
-            let initial_version = ctx
-                .context()
-                .resource::<TextEngine>()
-                .map(|engine| engine.version());
+            let versions = FontVersions::new(&ctx.context());
             (
                 Box::new(TextWidget {
                     visual: self.visual.clone(),
-                    cache: Mutex::new(TextLayoutCache::with_version(initial_version)),
+                    cache: Mutex::new(TextLayoutCache {
+                        versions,
+                        ..Default::default()
+                    }),
                 }),
                 Dirty::empty(),
             )
@@ -477,39 +477,20 @@ impl View for Text {
 
 #[derive(Default)]
 struct TextLayoutCache {
-    /// Engine `(id, font_generation)` last acknowledged by tree invalidation (`poll`/`update`
-    /// or initial `measure`). Kept separate from `shaped_version` so an intervening opacity
-    /// redraw cannot hide a late font change from the next `poll`/`update` pass.
-    notified_version: Option<(u64, u64)>,
-    shaped_version: Option<(u64, u64)>,
+    versions: FontVersions,
     shaped: Option<TextLayout>,
     // Keep an empty result for zero bounds and empty text.
     laid_out: Option<(LayoutKey, Option<CachedLayout>)>,
-    laid_out_version: Option<(u64, u64)>,
 }
 
 impl TextLayoutCache {
-    fn with_version(initial_version: Option<(u64, u64)>) -> Self {
-        Self {
-            notified_version: initial_version,
-            shaped_version: initial_version,
-            ..Self::default()
-        }
-    }
-
     fn invalidate(&mut self) {
         self.shaped = None;
         self.laid_out = None;
     }
 
-    fn has_stale_version(&self, current: (u64, u64)) -> bool {
-        let has_work = self.shaped.is_some() || self.laid_out_version.is_some();
-        has_work && self.notified_version != Some(current)
-    }
-
     fn sync_shaped_version(&mut self, current: (u64, u64)) {
-        if self.shaped_version != Some(current) {
-            self.shaped_version = Some(current);
+        if self.versions.sync_shaping(current) {
             self.invalidate();
         }
     }
@@ -517,9 +498,7 @@ impl TextLayoutCache {
     fn ensure_shaped(&mut self, visual: &TextVisual, engine: &TextEngine) -> &mut TextLayout {
         let current = engine.version();
         self.sync_shaped_version(current);
-        if self.notified_version.is_none() {
-            self.notified_version = Some(current);
-        }
+        self.versions.record_initial_version(current);
         self.shaped.get_or_insert_with(|| {
             engine.shape_content(&visual.content, &visual.style, visual.wrap)
         })
@@ -537,9 +516,7 @@ impl TextLayoutCache {
     ) -> (Option<CachedLayout>, bool) {
         let current = engine.version();
         self.sync_shaped_version(current);
-        let version_changed = self
-            .laid_out_version
-            .is_some_and(|prev| prev != current);
+        let version_changed = self.versions.laid_out.is_some_and(|prev| prev != current);
         let key = LayoutKey::from_bounds(bounds);
 
         if !version_changed
@@ -555,7 +532,7 @@ impl TextLayoutCache {
             }))
         });
         self.laid_out = Some((key, layout.clone()));
-        self.laid_out_version = Some(current);
+        self.versions.laid_out = Some(current);
         (layout, version_changed)
     }
 }
@@ -570,19 +547,14 @@ impl TextWidget {
         self.cache.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn check_font_generation(&self, ctx: &Context<'_>) -> bool {
-        let Some(engine) = ctx.resource::<TextEngine>() else {
+    fn check_font_generation(&mut self, ctx: &Context<'_>) -> bool {
+        let cache = self.cache.get_mut().unwrap_or_else(PoisonError::into_inner);
+        let has_shapes = cache.shaped.is_some();
+        let Some(current) = cache.versions.poll(ctx, has_shapes) else {
             return false;
         };
-        let current = engine.version();
-        let mut cache = self.cache();
-        if cache.has_stale_version(current) {
-            cache.notified_version = Some(current);
-            cache.sync_shaped_version(current);
-            true
-        } else {
-            false
-        }
+        cache.sync_shaped_version(current);
+        true
     }
 
     fn update(&mut self, view: &Text, ctx: &mut Context<'_>) -> Dirty {
@@ -878,6 +850,23 @@ mod tests {
         assert!(wrap_plain.min.x <= wrap_plain.preferred.x);
         assert!(wrap_plain.preferred.x <= wrap_plain.max.x);
         assert!(wrap_plain.preferred.y > nowrap_plain.preferred.y);
+    }
+
+    #[test]
+    fn redraw_after_engine_swap_does_not_consume_the_next_layout_notification() {
+        fn check(view: &impl View) {
+            let (mut ui, env) = crate::test_support::setup_with_font(view, Bounds::xy(120.0, 40.0));
+            ui.render(env).expect("initial render");
+            ui.resources_mut().insert_resource(TextEngine::empty());
+            ui.clear_caches(Dirty::RENDER);
+            ui.render(env).expect("redraw before poll");
+
+            assert!(ui.poll(env).dirty.contains(Dirty::LAYOUT | Dirty::RENDER));
+            assert!(ui.poll(env).dirty.is_empty());
+        }
+
+        check(&Text::new("Hello"));
+        check(&crate::function::TextInput::new("Hello"));
     }
 
     #[test]
