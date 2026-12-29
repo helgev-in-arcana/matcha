@@ -735,6 +735,18 @@ impl TextInputWidget {
         self.caret_visible != prev
     }
 
+    /// Losing focus or editability hides the caret. Only an active preedit
+    /// needs its displayed text invalidated.
+    fn stop_editing(&mut self) -> bool {
+        self.blink_anchor = None;
+        self.caret_visible = false;
+        let cleared = self.buffer.clear_preedit();
+        if cleared {
+            self.cache().text.invalidate();
+        }
+        cleared
+    }
+
     /// Return false when a concurrent edit wins. The state lock is released
     /// before processing conflicts or invoking any user callbacks.
     fn commit_shared(&mut self, edit: SharedEdit) -> bool {
@@ -1371,10 +1383,7 @@ impl TextInputWidget {
             self.disabled = view.disabled;
             if self.disabled {
                 self.dragging_selection = false;
-                self.blink_anchor = None;
-                self.caret_visible = false;
-                if self.buffer.clear_preedit() {
-                    self.cache().text.invalidate();
+                if self.stop_editing() {
                     dirty |= Dirty::LAYOUT;
                 }
             }
@@ -1384,10 +1393,7 @@ impl TextInputWidget {
         if self.read_only != view.read_only {
             self.read_only = view.read_only;
             if self.read_only {
-                self.blink_anchor = None;
-                self.caret_visible = false;
-                if self.buffer.clear_preedit() {
-                    self.cache().text.invalidate();
+                if self.stop_editing() {
                     dirty |= Dirty::LAYOUT;
                 }
             } else if self.focused && !self.disabled {
@@ -1739,12 +1745,9 @@ impl WidgetInput for TextInputWidget {
             WidgetEvent::FocusChanged { presence, reason } => {
                 self.focused = presence.is_direct();
                 let mut dirty = Dirty::RENDER;
-                if !presence.is_direct() {
+                if !self.focused {
                     self.dragging_selection = false;
-                    self.blink_anchor = None;
-                    self.caret_visible = false;
-                    if self.buffer.clear_preedit() {
-                        self.cache().text.invalidate();
+                    if self.stop_editing() {
                         self.needs_caret_scroll = true;
                         dirty |= Dirty::LAYOUT;
                     }
