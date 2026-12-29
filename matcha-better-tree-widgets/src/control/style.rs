@@ -6,13 +6,12 @@
 
 use std::borrow::Cow;
 use std::ops::Deref;
-use std::sync::{Arc, Mutex, PoisonError};
 
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::Bounds;
 use matcha_better_tree::widget::{
     CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, InputEffect, MouseRay,
-    NextPoll, PointerCapture, PollEffect, Presence, Propagation, WidgetEvent, WidgetState,
+    PointerCapture, Presence, Propagation, WidgetEvent,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -20,45 +19,7 @@ use matcha_window::event::device_event::{
 use nalgebra::{Matrix4, Vector3};
 
 use crate::function::ClickState;
-use crate::model::{
-    Color, FontFamily, FontWeight, LineHeight, PaintSink, TextEngine, TextStyle, Visual,
-};
-
-/// A label may mount before the text engine exists. Its first measurement
-/// establishes the baseline without scheduling an extra layout.
-pub(super) struct LabelFontVersion(Mutex<Option<(u64, u64)>>);
-
-impl LabelFontVersion {
-    pub fn new(ctx: &Context<'_>) -> Self {
-        let version = ctx.resource::<TextEngine>().map(|engine| engine.version());
-        Self(Mutex::new(version))
-    }
-
-    pub fn for_measure(&self, ctx: &mut Context<'_>) -> Arc<TextEngine> {
-        let engine = ctx.get_or_init_resource(TextEngine::new);
-        let mut version = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        version.get_or_insert_with(|| engine.version());
-        engine
-    }
-
-    pub fn changed(&mut self, ctx: &Context<'_>) -> bool {
-        let Some(engine) = ctx.resource::<TextEngine>() else {
-            return false;
-        };
-        let current = engine.version();
-        let version = self.0.get_mut().unwrap_or_else(PoisonError::into_inner);
-        version.replace(current).is_some_and(|old| old != current)
-    }
-
-    pub fn poll(&mut self, state: WidgetState, ctx: &Context<'_>) -> PollEffect {
-        if self.changed(ctx) {
-            state.effect(Dirty::LAYOUT | Dirty::RENDER, NextPoll::Wait)
-        } else {
-            state.default_effect()
-        }
-    }
-}
-
+use crate::model::{Color, FontFamily, FontWeight, LineHeight, PaintSink, TextStyle, Visual};
 
 /// Default stroke width in logical pixels for keyboard focus-visible rings.
 pub(crate) const FOCUS_RING_WIDTH: f32 = 2.0;

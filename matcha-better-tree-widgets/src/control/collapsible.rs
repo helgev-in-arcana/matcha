@@ -25,11 +25,12 @@ use crate::metrics::{
     sanitize_non_negative, sanitize_range,
 };
 use crate::model::{
-    Color, CornerRadius, FontWeight, PaintSink, ShapeStyle, TextAlign, TextEngine, TextStyle,
-    TextVisual, TextWrap, Visual,
+    Color, CornerRadius, FontWeight, PaintSink, ShapeStyle, TextEngine, TextStyle, TextVisual,
+    TextWrap, Visual,
 };
 
 use super::icon::build_chevron_paint;
+use super::label::{measure_wrapped_text, text_style_same_layout};
 use super::style::{
     ControlPalette, FOCUS_RING_WIDTH, PressableState, control_text_style, paint_visual_at,
     resolve_axis_fit,
@@ -695,44 +696,6 @@ impl WidgetRender for CollapsibleHeaderWidget {
 
         draw
     }
-}
-
-#[must_use]
-pub(super) fn measure_wrapped_text(
-    engine: &TextEngine,
-    text: &str,
-    style: &TextStyle,
-    max_x: f32,
-) -> Measured {
-    if text.is_empty() {
-        return Measured::exact(Bounds::default());
-    }
-    let clean_max_x = sanitize_limit(max_x);
-    let hint_w = clean_max_x.is_finite().then_some(clean_max_x);
-    let mut shaped = engine.shape_plain(text, style);
-    shaped.break_lines(hint_w, TextAlign::Start, None);
-    let [raw_w, raw_h] = shaped.size();
-    let pref_w = sanitize_non_negative(raw_w);
-    let pref_h = sanitize_non_negative(raw_h);
-    let cw = shaped.content_widths();
-    let min_x = sanitize_non_negative(cw.min).min(pref_w);
-    let max_w = sanitize_non_negative(cw.max).max(pref_w);
-    sanitize_measured(
-        Bounds::xy(min_x, pref_h),
-        Bounds::xy(pref_w, pref_h),
-        Bounds::xy(max_w, pref_h),
-    )
-}
-
-#[must_use]
-pub(super) fn text_style_same_layout(a: &TextStyle, b: &TextStyle) -> bool {
-    a.family() == b.family()
-        && a.fallback_families() == b.fallback_families()
-        && a.size().to_bits() == b.size().to_bits()
-        && a.weight() == b.weight()
-        && a.style() == b.style()
-        && a.height() == b.height()
-        && a.spacing().to_bits() == b.spacing().to_bits()
 }
 
 #[cfg(test)]

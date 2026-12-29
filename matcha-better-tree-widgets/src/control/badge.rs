@@ -23,16 +23,16 @@ use nalgebra::{Matrix4, Vector3};
 
 use crate::function::SharedCallback;
 use crate::metrics::{
-    EdgeInsets, has_positive_xy, sanitize_bounds, sanitize_limit, sanitize_measured,
-    sanitize_non_negative, sanitize_range,
+    EdgeInsets, has_positive_xy, sanitize_limit, sanitize_measured, sanitize_non_negative,
+    sanitize_range,
 };
-use crate::model::text::TextContent;
 use crate::model::{
     Color, CornerRadius, FontWeight, PaintSink, ShapeStyle, TextAlign, TextEngine, TextStyle,
     TextVisual, TextWrap, Visual,
 };
 
 use super::icon::build_cross_paint;
+use super::label::measure_single_line;
 use super::style::{
     ControlPalette, FOCUS_RING_WIDTH, caption_text_style, paint_visual_at, resolve_axis_fit,
 };
@@ -288,12 +288,8 @@ impl Widget for BadgeTextWidget {
             return Measured::exact(Bounds::xy(0.0, 0.0));
         }
         let engine = ctx.get_or_init_resource(TextEngine::new);
-        let content = TextContent::Plain(self.content.clone());
         let style = self.style.layout_style();
-        let mut shaped = engine.shape_content(&content, &style, TextWrap::NoWrap);
-        shaped.break_lines(None, TextAlign::Start, None);
-        let [w, h] = shaped.size();
-        Measured::exact(sanitize_bounds(Bounds::xy(w, h)))
+        measure_single_line(&engine, &self.content, &style, TextAlign::Start)
     }
 }
 

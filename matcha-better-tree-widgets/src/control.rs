@@ -31,6 +31,7 @@ mod collapsible;
 mod dialog;
 mod field;
 mod icon;
+mod label;
 mod list_box;
 mod meter;
 mod number_input;

@@ -34,6 +34,7 @@ use crate::model::{
     TextWrap,
 };
 
+use super::label::text_style_same_layout;
 use super::style::{
     ControlPalette, FOCUS_RING_WIDTH, control_text_style, paint_visual_at, resolve_axis_fit,
 };
@@ -1144,17 +1145,6 @@ fn measure_nowrap_text(engine: &TextEngine, text: &str, style: &TextStyle) -> Bo
     layout.break_lines(None, TextAlign::Start, None);
     let [w, h] = layout.size();
     Bounds::xy(sanitize_non_negative(w), sanitize_non_negative(h))
-}
-
-#[must_use]
-fn text_style_same_layout(a: &TextStyle, b: &TextStyle) -> bool {
-    a.family() == b.family()
-        && a.fallback_families() == b.fallback_families()
-        && a.size().to_bits() == b.size().to_bits()
-        && a.weight() == b.weight()
-        && a.style() == b.style()
-        && a.height() == b.height()
-        && a.spacing().to_bits() == b.spacing().to_bits()
 }
 
 #[cfg(test)]

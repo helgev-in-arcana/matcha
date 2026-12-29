@@ -1,0 +1,97 @@
+//! Shared text measurement for control labels.
+use std::sync::{Arc, Mutex, PoisonError};
+
+use matcha_better_tree::context::Context;
+use matcha_better_tree::metrics::{Bounds, Measured};
+use matcha_better_tree::widget::{Dirty, NextPoll, PollEffect, WidgetState};
+
+use crate::metrics::{sanitize_bounds, sanitize_limit, sanitize_measured, sanitize_non_negative};
+use crate::model::{TextAlign, TextEngine, TextLayout, TextStyle, TextWrap};
+
+/// A label may mount before the text engine exists. Its first measurement
+/// establishes the baseline without scheduling an extra layout.
+pub(super) struct LabelFontVersion(Mutex<Option<(u64, u64)>>);
+
+impl LabelFontVersion {
+    pub fn new(ctx: &Context<'_>) -> Self {
+        let version = ctx.resource::<TextEngine>().map(|engine| engine.version());
+        Self(Mutex::new(version))
+    }
+
+    pub fn for_measure(&self, ctx: &mut Context<'_>) -> Arc<TextEngine> {
+        let engine = ctx.get_or_init_resource(TextEngine::new);
+        let mut version = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        version.get_or_insert_with(|| engine.version());
+        engine
+    }
+
+    pub fn changed(&mut self, ctx: &Context<'_>) -> bool {
+        let Some(engine) = ctx.resource::<TextEngine>() else {
+            return false;
+        };
+        let current = engine.version();
+        let version = self.0.get_mut().unwrap_or_else(PoisonError::into_inner);
+        version.replace(current).is_some_and(|old| old != current)
+    }
+
+    pub fn poll(&mut self, state: WidgetState, ctx: &Context<'_>) -> PollEffect {
+        if self.changed(ctx) {
+            state.effect(Dirty::LAYOUT | Dirty::RENDER, NextPoll::Wait)
+        } else {
+            state.default_effect()
+        }
+    }
+}
+
+#[must_use]
+pub(super) fn measure_wrapped_text(
+    engine: &TextEngine,
+    text: &str,
+    style: &TextStyle,
+    max_x: f32,
+) -> Measured {
+    if text.is_empty() {
+        return Measured::exact(Bounds::default());
+    }
+    measure_wrapped(engine.shape_plain(text, style), max_x)
+}
+
+pub(super) fn measure_wrapped(mut shaped: TextLayout, max_x: f32) -> Measured {
+    let clean_max_x = sanitize_limit(max_x);
+    let hint_w = clean_max_x.is_finite().then_some(clean_max_x);
+    shaped.break_lines(hint_w, TextAlign::Start, None);
+    let [raw_w, raw_h] = shaped.size();
+    let pref_w = sanitize_non_negative(raw_w);
+    let pref_h = sanitize_non_negative(raw_h);
+    let cw = shaped.content_widths();
+    let min_x = sanitize_non_negative(cw.min).min(pref_w);
+    let max_w = sanitize_non_negative(cw.max).max(pref_w);
+    sanitize_measured(
+        Bounds::xy(min_x, pref_h),
+        Bounds::xy(pref_w, pref_h),
+        Bounds::xy(max_w, pref_h),
+    )
+}
+
+#[must_use]
+pub(super) fn text_style_same_layout(a: &TextStyle, b: &TextStyle) -> bool {
+    a.family() == b.family()
+        && a.fallback_families() == b.fallback_families()
+        && a.size().to_bits() == b.size().to_bits()
+        && a.weight() == b.weight()
+        && a.style() == b.style()
+        && a.height() == b.height()
+        && a.spacing().to_bits() == b.spacing().to_bits()
+}
+
+pub(super) fn measure_single_line(
+    engine: &TextEngine,
+    text: &str,
+    style: &TextStyle,
+    align: TextAlign,
+) -> Measured {
+    let mut shaped = engine.shape_plain_with_wrap(text, style, TextWrap::NoWrap);
+    shaped.break_lines(None, align, None);
+    let [w, h] = shaped.size();
+    Measured::exact(sanitize_bounds(Bounds::xy(w, h)))
+}

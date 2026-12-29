@@ -20,11 +20,9 @@ use nalgebra::{Matrix4, Vector3};
 
 use crate::metrics::{sanitize_limit, sanitize_measured, sanitize_non_negative, sanitize_range};
 use crate::model::text::TextContent;
-use crate::model::{
-    Color, PaintSink, TextAlign, TextSpan, TextStyle, TextVisual, TextWrap, Visual,
-};
+use crate::model::{Color, PaintSink, TextSpan, TextStyle, TextVisual, TextWrap, Visual};
 
-use super::style::LabelFontVersion;
+use super::label::{LabelFontVersion, measure_wrapped};
 use super::style::{Appearance, ControlPalette, caption_text_style, label_text_style};
 
 const FIELD_LABEL_KEY: u64 = 1;
@@ -601,20 +599,9 @@ impl Widget for FieldTextSlotWidget {
             return Measured::exact(Bounds::xy(0.0, 0.0));
         }
         let engine = self.font_version.for_measure(ctx);
-        let mut shaped = engine.shape_content(&content, text_style, TextWrap::Wrap);
-        let max_x = sanitize_limit(constraints.max_x());
-        let hint_w = max_x.is_finite().then_some(max_x);
-        shaped.break_lines(hint_w, TextAlign::Start, None);
-        let [raw_w, raw_h] = shaped.size();
-        let pref_w = sanitize_non_negative(raw_w);
-        let pref_h = sanitize_non_negative(raw_h);
-        let cw = shaped.content_widths();
-        let min_x = sanitize_non_negative(cw.min).min(pref_w);
-        let max_w = sanitize_non_negative(cw.max).max(pref_w);
-        sanitize_measured(
-            Bounds::xy(min_x, pref_h),
-            Bounds::xy(pref_w, pref_h),
-            Bounds::xy(max_w, pref_h),
+        measure_wrapped(
+            engine.shape_content(&content, text_style, TextWrap::Wrap),
+            constraints.max_x(),
         )
     }
 }

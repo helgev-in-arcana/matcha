@@ -19,14 +19,13 @@ use matcha_better_tree::widget::{
 use nalgebra::{Matrix4, Vector3};
 
 use crate::function::SharedCallback;
-use crate::metrics::{EdgeInsets, sanitize_bounds, sanitize_non_negative};
-use crate::model::text::TextContent;
+use crate::metrics::{EdgeInsets, sanitize_non_negative};
 use crate::model::{
-    Color, CornerRadius, FontWeight, PaintSink, ShapeStyle, Text, TextAlign,
-    TextVisual, TextWrap, Visual,
+    Color, CornerRadius, FontWeight, PaintSink, ShapeStyle, Text, TextAlign, TextVisual, TextWrap,
+    Visual,
 };
 
-use super::style::LabelFontVersion;
+use super::label::{LabelFontVersion, measure_single_line};
 use super::style::{
     ControlPalette, FOCUS_RING_WIDTH, PressableState, control_text_style, paint_visual_at,
     resolve_axis_fit,
@@ -496,11 +495,7 @@ impl Widget for ThemedButtonLabelWidget {
         }
         let engine = self.font_version.for_measure(ctx);
         let style = control_text_style(Color::WHITE).font_weight(FontWeight::MEDIUM);
-        let content = TextContent::Plain(self.text.clone());
-        let mut shaped = engine.shape_content(&content, &style, TextWrap::NoWrap);
-        shaped.break_lines(None, TextAlign::Start, None);
-        let [w, h] = shaped.size();
-        Measured::exact(sanitize_bounds(Bounds::xy(w, h)))
+        measure_single_line(&engine, &self.text, &style, TextAlign::Start)
     }
 }
 

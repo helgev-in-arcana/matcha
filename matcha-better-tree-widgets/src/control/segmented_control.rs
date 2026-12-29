@@ -20,17 +20,15 @@ use nalgebra::{Matrix4, Vector3};
 
 use crate::function::SharedCallback;
 use crate::metrics::{
-    EdgeInsets, has_positive_xy, rect_hit_test, sanitize_bounds, sanitize_measured,
-    sanitize_non_negative,
+    EdgeInsets, has_positive_xy, rect_hit_test, sanitize_measured, sanitize_non_negative,
 };
-use crate::model::text::TextContent;
 use crate::model::{
     Color, CornerRadius, FontWeight, PaintSink, ShapeStyle, TextAlign, TextStyle, TextVisual,
     TextWrap, Visual,
 };
 
 use super::choice::{ChoiceItem, ChoiceKind, ChoiceState, ItemRect, Selection};
-use super::style::LabelFontVersion;
+use super::label::{LabelFontVersion, measure_single_line};
 use super::style::{
     Appearance, ControlPalette, FOCUS_RING_WIDTH, control_text_style, paint_visual_at,
     resolve_axis_fit,
@@ -371,11 +369,7 @@ impl Widget for SegmentLabelWidget {
         }
         let engine = self.font_version.for_measure(ctx);
         let style = self.appearance.layout_style();
-        let content = TextContent::Plain(self.text.clone());
-        let mut shaped = engine.shape_content(&content, &style.text_style, TextWrap::NoWrap);
-        shaped.break_lines(None, TextAlign::Center, None);
-        let [w, h] = shaped.size();
-        Measured::exact(sanitize_bounds(Bounds::xy(w, h)))
+        measure_single_line(&engine, &self.text, &style.text_style, TextAlign::Center)
     }
 }
 

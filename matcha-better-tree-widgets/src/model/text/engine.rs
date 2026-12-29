@@ -328,8 +328,17 @@ impl TextEngine {
     /// sizes, caret rectangles, or selection geometry.
     #[must_use]
     pub fn shape_plain(&self, text: &str, style: &TextStyle) -> TextLayout {
+        self.shape_plain_with_wrap(text, style, TextWrap::Wrap)
+    }
+
+    pub(crate) fn shape_plain_with_wrap(
+        &self,
+        text: &str,
+        style: &TextStyle,
+        wrap: TextWrap,
+    ) -> TextLayout {
         let mut inner = self.lock_inner();
-        let (layout, crlf_map) = shape_text_locked(&mut inner, text, None, style, TextWrap::Wrap);
+        let (layout, crlf_map) = shape_text_locked(&mut inner, text, None, style, wrap);
         TextLayout::from_parley(layout, crlf_map, style_has_decorations(style, None))
     }
 

@@ -19,16 +19,15 @@ use matcha_better_tree::widget::{
 use nalgebra::{Matrix4, Vector3};
 
 use crate::metrics::{
-    EdgeInsets, has_positive_xy, rect_hit_test, sanitize_limit, sanitize_measured,
-    sanitize_non_negative, sanitize_range,
+    EdgeInsets, has_positive_xy, rect_hit_test, sanitize_measured, sanitize_non_negative,
+    sanitize_range,
 };
-use crate::model::text::TextContent;
 use crate::model::{
-    Color, CornerRadius, PaintSink, ShapeStyle, TextAlign, TextEngine, TextStyle, TextVisual,
-    TextWrap, Visual,
+    Color, CornerRadius, PaintSink, ShapeStyle, TextEngine, TextStyle, TextVisual, TextWrap, Visual,
 };
 
 use super::choice::{ChoiceItem, ChoiceKind, ChoiceState, ItemRect, Selection};
+use super::label::measure_wrapped_text;
 use super::style::{
     ControlPalette, FOCUS_RING_WIDTH, caption_text_style, control_text_style, paint_visual_at,
     resolve_axis_fit,
@@ -245,23 +244,8 @@ impl Widget for ListBoxTextWidget {
             return Measured::exact(Bounds::xy(0.0, 0.0));
         }
         let engine = ctx.get_or_init_resource(TextEngine::new);
-        let content = TextContent::Plain(self.content.clone());
         let style = self.style.layout_style();
-        let mut shaped = engine.shape_content(&content, &style, TextWrap::Wrap);
-        let max_x = sanitize_limit(constraints.max_x());
-        let hint_w = max_x.is_finite().then_some(max_x);
-        shaped.break_lines(hint_w, TextAlign::Start, None);
-        let [raw_w, raw_h] = shaped.size();
-        let pref_w = sanitize_non_negative(raw_w);
-        let pref_h = sanitize_non_negative(raw_h);
-        let cw = shaped.content_widths();
-        let min_x = sanitize_non_negative(cw.min).min(pref_w);
-        let max_x = sanitize_non_negative(cw.max).max(pref_w);
-        sanitize_measured(
-            Bounds::xy(min_x, pref_h),
-            Bounds::xy(pref_w, pref_h),
-            Bounds::xy(max_x, pref_h),
-        )
+        measure_wrapped_text(&engine, &self.content, &style, constraints.max_x())
     }
 }
 
