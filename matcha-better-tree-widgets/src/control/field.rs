@@ -20,9 +20,9 @@ use nalgebra::{Matrix4, Vector3};
 
 use crate::metrics::{sanitize_limit, sanitize_measured, sanitize_non_negative, sanitize_range};
 use crate::model::text::TextContent;
-use crate::model::{Color, TextSpan, TextStyle, TextVisual, TextWrap};
+use crate::model::{Color, TextAlign, TextSpan, TextStyle, TextVisual, TextWrap};
 
-use super::label::{ControlLabel, LabelFontVersion, LabelWidget, label_dirty, measure_wrapped};
+use super::label::{ControlLabel, LabelFontVersion, LabelWidget, label_dirty};
 use super::style::{Appearance, ControlPalette, caption_text_style, label_text_style};
 
 const FIELD_LABEL_KEY: u64 = 1;
@@ -565,10 +565,9 @@ impl ControlLabel for FieldTextSlot {
             return Measured::exact(Bounds::xy(0.0, 0.0));
         }
         let engine = font.for_measure(ctx);
-        measure_wrapped(
-            engine.shape_content(&content, text_style, TextWrap::Wrap),
-            constraints.max_x(),
-        )
+        engine
+            .shape_content(&content, text_style, TextWrap::Wrap)
+            .measure_wrapped(constraints.max_x(), TextAlign::Start, None)
     }
 
     fn visual(&self, ctx: &mut Context<'_>) -> TextVisual {

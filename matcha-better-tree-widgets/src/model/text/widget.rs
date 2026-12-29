@@ -14,9 +14,7 @@ use matcha_better_tree::widget::{
     TreeContext, View, Widget, WidgetInput, WidgetRender, WidgetState,
 };
 
-use crate::metrics::{
-    has_positive_xy, sanitize_bounds, sanitize_limit, sanitize_measured, sanitize_non_negative,
-};
+use crate::metrics::has_positive_xy;
 use crate::model::color::{Color, sanitize_unit};
 use crate::model::visual::{PaintSink, Visual};
 
@@ -647,27 +645,12 @@ impl Widget for TextWidget {
         let shaped = cache.ensure_shaped(&self.visual, &engine);
 
         match self.visual.wrap {
-            TextWrap::NoWrap => {
-                shaped.break_lines(None, self.visual.align, self.visual.max_lines);
-                let [w, h] = shaped.size();
-                Measured::exact(sanitize_bounds(Bounds::xy(w, h)))
-            }
-            TextWrap::Wrap => {
-                let max_x = sanitize_limit(constraints.max_x());
-                let hint_w = max_x.is_finite().then_some(max_x);
-                shaped.break_lines(hint_w, self.visual.align, self.visual.max_lines);
-                let [raw_w, raw_h] = shaped.size();
-                let pref_w = sanitize_non_negative(raw_w);
-                let pref_h = sanitize_non_negative(raw_h);
-                let cw = shaped.content_widths();
-                let min_x = sanitize_non_negative(cw.min).min(pref_w);
-                let max_x = sanitize_non_negative(cw.max).max(pref_w);
-                sanitize_measured(
-                    Bounds::xy(min_x, pref_h),
-                    Bounds::xy(pref_w, pref_h),
-                    Bounds::xy(max_x, pref_h),
-                )
-            }
+            TextWrap::NoWrap => shaped.measure_unwrapped(self.visual.align, self.visual.max_lines),
+            TextWrap::Wrap => shaped.measure_wrapped(
+                constraints.max_x(),
+                self.visual.align,
+                self.visual.max_lines,
+            ),
         }
     }
 

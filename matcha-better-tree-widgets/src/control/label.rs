@@ -10,14 +10,10 @@ use matcha_better_tree::widget::{
 };
 use nalgebra::{Matrix4, Vector3};
 
-use crate::metrics::{
-    has_positive_xy, sanitize_bounds, sanitize_limit, sanitize_measured, sanitize_non_negative,
-};
+use crate::metrics::has_positive_xy;
 use crate::model::resources::solid_mask_source;
 use crate::model::text::{TextContent, build_text_paint};
-use crate::model::{
-    PaintSink, TextAlign, TextEngine, TextLayout, TextStyle, TextVisual, TextWrap, Visual,
-};
+use crate::model::{PaintSink, TextAlign, TextEngine, TextStyle, TextVisual, TextWrap, Visual};
 
 /// An internal text leaf whose colors are resolved only during painting.
 pub(super) trait StyledText:
@@ -219,24 +215,9 @@ pub(super) fn measure_wrapped_text(
     if text.is_empty() {
         return Measured::exact(Bounds::default());
     }
-    measure_wrapped(engine.shape_plain(text, style), max_x)
-}
-
-pub(super) fn measure_wrapped(mut shaped: TextLayout, max_x: f32) -> Measured {
-    let clean_max_x = sanitize_limit(max_x);
-    let hint_w = clean_max_x.is_finite().then_some(clean_max_x);
-    shaped.break_lines(hint_w, TextAlign::Start, None);
-    let [raw_w, raw_h] = shaped.size();
-    let pref_w = sanitize_non_negative(raw_w);
-    let pref_h = sanitize_non_negative(raw_h);
-    let cw = shaped.content_widths();
-    let min_x = sanitize_non_negative(cw.min).min(pref_w);
-    let max_w = sanitize_non_negative(cw.max).max(pref_w);
-    sanitize_measured(
-        Bounds::xy(min_x, pref_h),
-        Bounds::xy(pref_w, pref_h),
-        Bounds::xy(max_w, pref_h),
-    )
+    engine
+        .shape_plain(text, style)
+        .measure_wrapped(max_x, TextAlign::Start, None)
 }
 
 #[must_use]
@@ -256,10 +237,9 @@ pub(super) fn measure_single_line(
     style: &TextStyle,
     align: TextAlign,
 ) -> Measured {
-    let mut shaped = engine.shape_plain_with_wrap(text, style, TextWrap::NoWrap);
-    shaped.break_lines(None, align, None);
-    let [w, h] = shaped.size();
-    Measured::exact(sanitize_bounds(Bounds::xy(w, h)))
+    engine
+        .shape_plain_with_wrap(text, style, TextWrap::NoWrap)
+        .measure_unwrapped(align, None)
 }
 
 /// Shapes, ellipsizes, vertically centers, and clips a single line of text to `rect` (`[x, y, w, h]`).
