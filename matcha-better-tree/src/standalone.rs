@@ -152,14 +152,13 @@ impl StandaloneUi {
     }
 
     fn input_pass(&mut self, env: FrameEnv) -> input::InputPass<'_> {
-        let (platform, services, state) = self.services.input_parts_mut();
         input::InputPass {
             root: self.tree.root(),
             tree: &mut self.tree,
             env: env.into(),
-            platform,
-            services,
-            state,
+            platform: &mut self.services.platform,
+            services: &mut self.services.shared,
+            state: &mut self.services.input,
         }
     }
 

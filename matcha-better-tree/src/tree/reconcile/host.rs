@@ -82,8 +82,8 @@ impl<'a> ReconcileCtx<'a> {
 
 impl ReconcileHost for Services {
     fn widget_context(&mut self, env: FrameEnv) -> Context<'_> {
-        let (platform, shared, input) = self.input_parts_mut();
-        input.widget_context(Context::new(env, Some(platform), shared))
+        self.input
+            .widget_context(Context::new(env, Some(&self.platform), &mut self.shared))
     }
 
     fn declare_window(&mut self, _: NodeId, _: &WindowSpec) {
