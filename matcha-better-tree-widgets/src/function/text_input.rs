@@ -928,69 +928,51 @@ impl TextInputWidget {
         }
     }
 
-    fn clamp_scroll_offset(&mut self, bounds: Bounds, layout: Option<&TextLayout>) -> bool {
-        let prev = self.scroll_offset;
-        let bw = sanitize_non_negative(bounds.x);
-        let bh = sanitize_non_negative(bounds.y);
-        let Some(layout) = layout else {
-            self.scroll_offset = [0.0, 0.0];
-            return scroll_moved(prev, self.scroll_offset);
-        };
-        let [cw, ch] = layout.size();
-        let caret = layout.caret_rect(self.buffer.display_caret_cursor(), self.caret_width);
-        let caret_right = sanitize_non_negative(caret.x + caret.width.max(self.caret_width));
-        let max_x = (cw + self.caret_width - bw)
-            .max(caret_right - bw)
-            .max(0.0);
-        self.scroll_offset[0] = sanitize_non_negative(self.scroll_offset[0]).min(max_x);
-        if self.multiline {
-            let max_y = (ch - bh).max(0.0);
-            self.scroll_offset[1] = sanitize_non_negative(self.scroll_offset[1]).min(max_y);
-        } else {
-            self.scroll_offset[1] = 0.0;
-        }
-        scroll_moved(prev, self.scroll_offset)
+    fn ensure_caret_visible(&mut self, bounds: Bounds, layout: Option<&TextLayout>) -> bool {
+        self.update_scroll_offset(bounds, layout, true)
     }
 
-    fn ensure_caret_visible(&mut self, bounds: Bounds, layout: Option<&TextLayout>) -> bool {
+    fn update_scroll_offset(
+        &mut self,
+        bounds: Bounds,
+        layout: Option<&TextLayout>,
+        reveal_caret: bool,
+    ) -> bool {
         let prev = self.scroll_offset;
-        let bw = sanitize_non_negative(bounds.x);
-        let bh = sanitize_non_negative(bounds.y);
         let Some(layout) = layout else {
             self.scroll_offset = [0.0, 0.0];
             return scroll_moved(prev, self.scroll_offset);
         };
+
+        let offset = |old: f32, max: f32, viewport: f32, (start, end): (f32, f32)| {
+            let current = sanitize_non_negative(old).min(max);
+            if !reveal_caret {
+                return current;
+            }
+            if start < current {
+                start
+            } else if viewport > 0.0 && end > current + viewport {
+                (end - viewport).clamp(0.0, max)
+            } else {
+                current
+            }
+        };
+
         let [cw, ch] = layout.size();
         let caret = layout.caret_rect(self.buffer.display_caret_cursor(), self.caret_width);
-
-        let caret_left = sanitize_non_negative(caret.x);
-        let caret_right = sanitize_non_negative(caret.x + caret.width.max(self.caret_width));
-        let max_x = (cw + self.caret_width - bw)
-            .max(caret_right - bw)
-            .max(0.0);
-        let mut sx = sanitize_non_negative(self.scroll_offset[0]).min(max_x);
-        if caret_left < sx {
-            sx = caret_left;
-        } else if bw > 0.0 && caret_right > sx + bw {
-            sx = (caret_right - bw).max(0.0);
-        }
-        self.scroll_offset[0] = sx.clamp(0.0, max_x);
-
-        if self.multiline {
-            let max_y = (ch - bh).max(0.0);
-            let mut sy = sanitize_non_negative(self.scroll_offset[1]).min(max_y);
-            let caret_top = sanitize_non_negative(caret.y);
-            let caret_bottom = sanitize_non_negative(caret.y + caret.height);
-            if caret_top < sy {
-                sy = caret_top;
-            } else if bh > 0.0 && caret_bottom > sy + bh {
-                sy = (caret_bottom - bh).max(0.0);
-            }
-            self.scroll_offset[1] = sy.clamp(0.0, max_y);
+        let width = sanitize_non_negative(bounds.x);
+        let left = sanitize_non_negative(caret.x);
+        let right = sanitize_non_negative(caret.x + caret.width.max(self.caret_width));
+        let max_x = (cw + self.caret_width - width).max(right - width).max(0.0);
+        self.scroll_offset[0] = offset(prev[0], max_x, width, (left, right));
+        self.scroll_offset[1] = if self.multiline {
+            let height = sanitize_non_negative(bounds.y);
+            let top = sanitize_non_negative(caret.y);
+            let bottom = sanitize_non_negative(caret.y + caret.height);
+            offset(prev[1], (ch - height).max(0.0), height, (top, bottom))
         } else {
-            self.scroll_offset[1] = 0.0;
-        }
-
+            0.0
+        };
         scroll_moved(prev, self.scroll_offset)
     }
 
@@ -1746,14 +1728,9 @@ impl Widget for TextInputWidget {
             result
         };
 
-        let scroll_changed = if !has_positive_xy(sanitized) {
-            self.clamp_scroll_offset(sanitized, text_layout.as_deref())
-        } else if self.needs_caret_scroll {
-            self.needs_caret_scroll = false;
-            self.ensure_caret_visible(sanitized, text_layout.as_deref())
-        } else {
-            self.clamp_scroll_offset(sanitized, text_layout.as_deref())
-        };
+        // Keep a pending reveal until the input gets a visible viewport.
+        let reveal = has_positive_xy(sanitized) && std::mem::take(&mut self.needs_caret_scroll);
+        let scroll_changed = self.update_scroll_offset(sanitized, text_layout.as_deref(), reveal);
 
         if font_gen_changed || scroll_changed {
             LayoutEffect::RenderChanged
