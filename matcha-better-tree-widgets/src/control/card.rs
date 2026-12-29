@@ -6,13 +6,13 @@
 use std::marker::PhantomData;
 
 use matcha_better_tree::context::Context;
-use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
+use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
     Children, Dirty, Draw, LayoutEffect, MeasureChildren, MouseRay, TreeContext, View, Widget,
     WidgetInput, WidgetRender,
 };
-use nalgebra::{Matrix4, Vector3};
 
+use crate::layout::{layout_padded, measure_padded};
 use crate::metrics::{EdgeInsets, sanitize_non_negative};
 use crate::model::{Color, CornerRadius, PaintSink, ShapeStyle, Visual};
 
@@ -233,34 +233,16 @@ impl<V: View> Widget for CardWidget<V> {
         children: MeasureChildren<'_, ()>,
         ctx: &mut Context<'_>,
     ) -> Measured {
-        let padding = self.appearance.padding();
-        let inner = padding.deflate_constraints(constraints);
-        padding.inflate_measured(children.measure_passthrough(inner, ctx))
+        measure_padded(self.appearance.padding(), constraints, children, ctx)
     }
 
     fn layout(
         &mut self,
         bounds: Bounds,
-        mut children: Children<'_, ()>,
+        children: Children<'_, ()>,
         ctx: &mut Context<'_>,
     ) -> LayoutEffect {
-        let padding = self.appearance.padding();
-        let inner = padding.deflate_bounds(bounds);
-        let affine = Matrix4::new_translation(&Vector3::new(
-            padding.left(),
-            padding.top(),
-            0.0,
-        ));
-        children.for_each(|_, mut child| {
-            child.layout(
-                Position {
-                    bounds: inner,
-                    affine,
-                },
-                ctx,
-            );
-        });
-        LayoutEffect::Unchanged
+        layout_padded(self.appearance.padding(), bounds, children, ctx)
     }
 }
 

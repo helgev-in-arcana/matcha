@@ -18,6 +18,7 @@ use matcha_better_tree::widget::{
 use nalgebra::{Matrix4, Vector3};
 
 use crate::function::SharedCallback;
+use crate::layout::measure_padded;
 use crate::metrics::{EdgeInsets, sanitize_non_negative};
 use crate::model::{
     Color, CornerRadius, FontWeight, PaintSink, ShapeStyle, Text, TextAlign, TextVisual, TextWrap,
@@ -520,39 +521,43 @@ impl<V: View> Widget for ButtonWidget<V> {
         ctx: &mut Context<'_>,
     ) -> Measured {
         let padding = self.appearance.resolve().padding;
-        let inner = padding.deflate_constraints(constraints);
-        padding.inflate_measured(children.measure_passthrough(inner, ctx))
+        measure_padded(padding, constraints, children, ctx)
     }
 
     fn layout(
         &mut self,
         bounds: Bounds,
-        mut children: Children<'_, ()>,
+        children: Children<'_, ()>,
         ctx: &mut Context<'_>,
     ) -> LayoutEffect {
         let padding = self.appearance.resolve().padding;
-        let inner = padding.deflate_bounds(bounds);
-        let child_constraints = Constraints::new(
-            [0.0, inner.x],
-            [0.0, inner.y],
-            [0.0, inner.z],
-        );
-        children.for_each(|_, mut child| {
-            let cm = child.measure(child_constraints, ctx);
-            let cw = resolve_axis_fit(inner.x, cm.min.x, cm.max.x);
-            let ch = resolve_axis_fit(inner.y, cm.min.y, cm.max.y);
-            let ox = padding.left() + (inner.x - cw) * 0.5;
-            let oy = padding.top() + (inner.y - ch) * 0.5;
-            child.layout(
-                Position {
-                    bounds: Bounds::new(cw, ch, cm.preferred.z),
-                    affine: Matrix4::new_translation(&Vector3::new(ox, oy, 0.0)),
-                },
-                ctx,
-            );
-        });
-        LayoutEffect::Unchanged
+        layout_button_content(padding, bounds, children, ctx)
     }
+}
+
+/// A button fits each child to the padded area and centers it within that area.
+pub(super) fn layout_button_content(
+    padding: EdgeInsets,
+    bounds: Bounds,
+    mut children: Children<'_>,
+    ctx: &mut Context<'_>,
+) -> LayoutEffect {
+    let inner = padding.deflate_bounds(bounds);
+    children.for_each(|_, mut child| {
+        let measured = child.measure(Constraints::from_max_bounds(inner), ctx);
+        let width = resolve_axis_fit(inner.x, measured.min.x, measured.max.x);
+        let height = resolve_axis_fit(inner.y, measured.min.y, measured.max.y);
+        let x = padding.left() + (inner.x - width) * 0.5;
+        let y = padding.top() + (inner.y - height) * 0.5;
+        child.layout(
+            Position {
+                bounds: Bounds::new(width, height, measured.preferred.z),
+                affine: Matrix4::new_translation(&Vector3::new(x, y, 0.0)),
+            },
+            ctx,
+        );
+    });
+    LayoutEffect::Unchanged
 }
 
 impl<V: View> WidgetInput for ButtonWidget<V> {

@@ -10,14 +10,14 @@
 use std::sync::Arc;
 
 use matcha_better_tree::context::Context;
-use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
+use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
     Children, CursorIcon, Dirty, Draw, FocusPolicy, HitPolicy, InputPolicy, LayoutEffect,
     MeasureChildren, MouseRay, TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender,
 };
-use nalgebra::{Matrix4, Vector3};
 
 use crate::function::{TextInput, TextState};
+use crate::layout::{layout_padded, measure_padded};
 use crate::metrics::{EdgeInsets, sanitize_measured, sanitize_non_negative};
 use crate::model::{Color, CornerRadius, PaintSink, ShapeStyle, TextStyle, Visual};
 
@@ -377,9 +377,7 @@ impl Widget for TextFieldWidget {
         ctx: &mut Context<'_>,
     ) -> Measured {
         let padding = self.appearance.layout_style().padding;
-        let inner_constraints = padding.deflate_constraints(constraints);
-        let child_m = children.measure_passthrough(inner_constraints, ctx);
-        let inflated = padding.inflate_measured(child_m);
+        let inflated = measure_padded(padding, constraints, children, ctx);
         sanitize_measured(
             inflated.min,
             Bounds::new(
@@ -394,23 +392,11 @@ impl Widget for TextFieldWidget {
     fn layout(
         &mut self,
         bounds: Bounds,
-        mut children: Children<'_, ()>,
+        children: Children<'_, ()>,
         ctx: &mut Context<'_>,
     ) -> LayoutEffect {
         let padding = self.appearance.layout_style().padding;
-        let inner_bounds = padding.deflate_bounds(bounds);
-        let affine =
-            Matrix4::new_translation(&Vector3::new(padding.left(), padding.top(), 0.0));
-        children.for_each(|_, mut child| {
-            child.layout(
-                Position {
-                    bounds: inner_bounds,
-                    affine,
-                },
-                ctx,
-            );
-        });
-        LayoutEffect::Unchanged
+        layout_padded(padding, bounds, children, ctx)
     }
 }
 

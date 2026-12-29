@@ -69,6 +69,7 @@ pub use empty::Empty;
 pub use flex::{Flex, FlexItem, FlexSizing, column, row};
 pub use grid::{Grid, GridItem, TrackSize};
 pub use padding::Padding;
+pub(crate) use padding::{layout_padded, measure_padded};
 pub use sized::SizedBox;
 pub use stack::{Stack, StackItem, StackPlacement};
 pub use transform::Transform;

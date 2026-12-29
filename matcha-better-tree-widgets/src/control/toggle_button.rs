@@ -10,23 +10,24 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 
 use matcha_better_tree::context::Context;
-use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
+use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, InputEffect, InputPolicy, LayoutEffect,
     MeasureChildren, MouseRay, TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender,
 };
-use nalgebra::{Matrix4, Vector3};
 
 use crate::function::SharedCallback;
+use crate::layout::measure_padded;
 use crate::metrics::{EdgeInsets, sanitize_non_negative};
 use crate::model::{
     Color, CornerRadius, FontWeight, PaintSink, ShapeStyle, Text, TextAlign, TextVisual, TextWrap,
     Visual,
 };
 
+use super::button::layout_button_content;
 use super::label::{ControlLabel, LabelFontVersion, LabelWidget, label_dirty, measure_single_line};
 use super::press::PressableState;
-use super::style::{Appearance, ControlPalette, FOCUS_RING_WIDTH, control_text_style, resolve_axis_fit};
+use super::style::{Appearance, ControlPalette, FOCUS_RING_WIDTH, control_text_style};
 
 /// Complete visual and spacing styling descriptor for [`ToggleButton`].
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -393,35 +394,17 @@ impl<V: View> Widget for ToggleButtonWidget<V> {
         ctx: &mut Context<'_>,
     ) -> Measured {
         let padding = self.appearance.layout_style().padding;
-        let inner = padding.deflate_constraints(constraints);
-        padding.inflate_measured(children.measure_passthrough(inner, ctx))
+        measure_padded(padding, constraints, children, ctx)
     }
 
     fn layout(
         &mut self,
         bounds: Bounds,
-        mut children: Children<'_, ()>,
+        children: Children<'_, ()>,
         ctx: &mut Context<'_>,
     ) -> LayoutEffect {
         let padding = self.appearance.layout_style().padding;
-        let inner = padding.deflate_bounds(bounds);
-        let child_constraints =
-            Constraints::new([0.0, inner.x], [0.0, inner.y], [0.0, inner.z]);
-        children.for_each(|_, mut child| {
-            let cm = child.measure(child_constraints, ctx);
-            let cw = resolve_axis_fit(inner.x, cm.min.x, cm.max.x);
-            let ch = resolve_axis_fit(inner.y, cm.min.y, cm.max.y);
-            let ox = padding.left() + (inner.x - cw) * 0.5;
-            let oy = padding.top() + (inner.y - ch) * 0.5;
-            child.layout(
-                Position {
-                    bounds: Bounds::new(cw, ch, cm.preferred.z),
-                    affine: Matrix4::new_translation(&Vector3::new(ox, oy, 0.0)),
-                },
-                ctx,
-            );
-        });
-        LayoutEffect::Unchanged
+        layout_button_content(padding, bounds, children, ctx)
     }
 }
 

@@ -87,31 +87,41 @@ impl<V: View> Widget for PaddingWidget<V> {
         children: MeasureChildren<'_, ()>,
         ctx: &mut Context<'_>,
     ) -> Measured {
-        let inner_constraints = self.insets.deflate_constraints(constraints);
-        self.insets
-            .inflate_measured(children.measure_passthrough(inner_constraints, ctx))
+        measure_padded(self.insets, constraints, children, ctx)
     }
 
     fn layout(
         &mut self,
         bounds: Bounds,
-        mut children: Children<'_, ()>,
+        children: Children<'_, ()>,
         ctx: &mut Context<'_>,
     ) -> LayoutEffect {
-        let inner_bounds = self.insets.deflate_bounds(bounds);
-        let affine =
-            Matrix4::new_translation(&Vector3::new(self.insets.left(), self.insets.top(), 0.0));
-        children.for_each(|_, mut child| {
-            child.layout(
-                Position {
-                    bounds: inner_bounds,
-                    affine,
-                },
-                ctx,
-            );
-        });
-        LayoutEffect::Unchanged
+        layout_padded(self.insets, bounds, children, ctx)
     }
+}
+
+pub(crate) fn measure_padded(
+    insets: EdgeInsets,
+    constraints: Constraints,
+    children: MeasureChildren<'_>,
+    ctx: &mut Context<'_>,
+) -> Measured {
+    let inner = insets.deflate_constraints(constraints);
+    insets.inflate_measured(children.measure_passthrough(inner, ctx))
+}
+
+pub(crate) fn layout_padded(
+    insets: EdgeInsets,
+    bounds: Bounds,
+    mut children: Children<'_>,
+    ctx: &mut Context<'_>,
+) -> LayoutEffect {
+    let position = Position {
+        bounds: insets.deflate_bounds(bounds),
+        affine: Matrix4::new_translation(&Vector3::new(insets.left(), insets.top(), 0.0)),
+    };
+    children.for_each(|_, mut child| child.layout(position, ctx));
+    LayoutEffect::Unchanged
 }
 
 impl<V: View> WidgetInput for PaddingWidget<V> {}
