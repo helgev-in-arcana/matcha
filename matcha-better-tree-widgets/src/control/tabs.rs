@@ -31,7 +31,7 @@ use crate::model::{
 };
 
 use super::header::{HeaderAction, HeaderPointer, navigation_target};
-use super::label::{layout_font_changes, text_style_same_layout};
+use super::label::layout_font_changes;
 use super::panel;
 use super::style::{
     ControlPalette, FOCUS_RING_WIDTH, control_text_style, layout_style, paint_visual_at,
@@ -495,15 +495,15 @@ impl TabBarWidget {
                 .iter()
                 .zip(&view.tabs)
                 .any(|(a, b)| a.label != b.label);
-        let text_metrics_changed =
-            !text_style_same_layout(&prev_layout.text_style, &next_layout.text_style);
         let layout_changed = prev_layout.tab_padding != next_layout.tab_padding
             || sanitize_non_negative(prev_layout.tab_gap)
                 != sanitize_non_negative(next_layout.tab_gap)
             || sanitize_non_negative(prev_layout.indicator_height)
                 != sanitize_non_negative(next_layout.indicator_height)
             || labels_changed
-            || text_metrics_changed;
+            || !prev_layout
+                .text_style
+                .same_layout_as(&next_layout.text_style);
         let render_changed = layout_changed
             || self.selected != next_selected
             || self.tabs != view.tabs
@@ -877,6 +877,30 @@ mod tests {
     impl WidgetInput for FixedPanel {}
 
     impl WidgetRender for FixedPanel {}
+
+    #[test]
+    fn tab_width_tracks_decorated_trailing_spaces_on_update() {
+        let mut ui = crate::test_support::test_ui();
+        let env = FrameEnv::default();
+        let mut width = |text_style| {
+            let tabs = Tabs::new(0)
+                .style(TabsStyle {
+                    text_style,
+                    ..TabsStyle::default()
+                })
+                .tab("Title   ", Text::new("Body"));
+            let probe = MeasureProbe::new(tabs.bar, Constraints::unbounded());
+            ui.update(&probe, env);
+            let _ = ui.poll(env);
+            ui.layout(Bounds::xy(320.0, 48.0), env);
+            probe.measured().preferred.x
+        };
+
+        let plain = width(TextStyle::new());
+        assert!(width(TextStyle::new().underline(true)) > plain);
+        assert_eq!(width(TextStyle::new()), plain);
+        assert!(width(TextStyle::new().strikethrough(true)) > plain);
+    }
 
     #[test]
     fn tabs_style_metadata_and_empty_tabs_behave_cleanly() {

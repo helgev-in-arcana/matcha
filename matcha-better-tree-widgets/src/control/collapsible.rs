@@ -28,7 +28,7 @@ use crate::model::{
 };
 
 use super::icon::build_chevron_paint;
-use super::label::{layout_font_changes, measure_wrapped_text, text_style_same_layout};
+use super::label::{layout_font_changes, measure_wrapped_text};
 use super::panel;
 use super::press::{PressableState, delegate_pressable};
 use super::style::{
@@ -330,7 +330,9 @@ impl CollapsibleHeaderWidget {
         let next_layout = layout_style(view.explicit_style.as_ref());
         let layout_changed = self.title != view.title
             || prev_layout.header_padding != next_layout.header_padding
-            || !text_style_same_layout(&prev_layout.text_style, &next_layout.text_style);
+            || !prev_layout
+                .text_style
+                .same_layout_as(&next_layout.text_style);
         let render_changed = layout_changed
             || self.open != view.open
             || self.explicit_style != view.explicit_style;

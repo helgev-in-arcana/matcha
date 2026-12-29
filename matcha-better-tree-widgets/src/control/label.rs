@@ -201,17 +201,6 @@ pub(super) fn measure_wrapped_text(
         .measure_wrapped(max_x, TextAlign::Start, None)
 }
 
-#[must_use]
-pub(super) fn text_style_same_layout(a: &TextStyle, b: &TextStyle) -> bool {
-    a.family() == b.family()
-        && a.fallback_families() == b.fallback_families()
-        && a.size().to_bits() == b.size().to_bits()
-        && a.weight() == b.weight()
-        && a.style() == b.style()
-        && a.height() == b.height()
-        && a.spacing().to_bits() == b.spacing().to_bits()
-}
-
 pub(super) fn measure_single_line(
     engine: &TextEngine,
     text: &str,

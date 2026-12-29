@@ -36,7 +36,7 @@ use crate::model::{
 
 use super::header::{HeaderAction, HeaderPointer, navigation_target};
 use super::icon::build_chevron_paint;
-use super::label::{layout_font_changes, measure_wrapped_text, text_style_same_layout};
+use super::label::{layout_font_changes, measure_wrapped_text};
 use super::style::{
     ControlPalette, FOCUS_RING_WIDTH, control_text_style, paint_visual_at, resolve_axis_fit,
     resolve_style,
@@ -672,7 +672,7 @@ impl AccordionWidget {
                 old.divider_color.is_transparent() != new.divider_color.is_transparent()
                     || old.header_padding != new.header_padding
                     || old.content_padding != new.content_padding
-                    || !text_style_same_layout(&old.text_style, &new.text_style)
+                    || !old.text_style.same_layout_as(&new.text_style)
             }
             // Switching between inherited and explicit styles may alter divider transparency or metrics.
             _ => true,

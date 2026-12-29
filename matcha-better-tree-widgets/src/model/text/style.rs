@@ -254,7 +254,8 @@ impl Default for TextStyle {
 }
 
 impl TextStyle {
-    /// Compare the shaping and layout inputs of Text and TextInput, excluding paint color.
+    /// Compare inputs to text measurement. Color only affects painting, but
+    /// underline and strikethrough make trailing spaces count toward line width.
     pub(crate) fn same_layout_as(&self, other: &Self) -> bool {
         self.family() == other.family()
             && self.fallback_families() == other.fallback_families()
@@ -708,6 +709,14 @@ fn sanitize_oblique_angle(angle: Option<f32>) -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn layout_ignores_color_and_the_sign_of_zero_spacing() {
+        let style = TextStyle::new();
+        assert!(style.same_layout_as(&TextStyle::new().color(Color::WHITE)));
+        assert!(style.same_layout_as(&TextStyle::new().letter_spacing(-0.0)));
+        assert!(!style.same_layout_as(&TextStyle::new().letter_spacing(1.0)));
+    }
 
     #[test]
     fn text_style_defaults_and_builders() {
