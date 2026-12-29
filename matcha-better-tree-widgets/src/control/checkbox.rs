@@ -25,7 +25,9 @@ use crate::metrics::{
 use crate::model::{Color, CornerRadius, ShapeStyle, TextStyle, TextVisual};
 
 use super::icon::build_mitered_polyline_paint;
-use super::label::{ControlLabel, LabelFontVersion, LabelWidget, label_dirty, measure_wrapped_text};
+use super::label::{
+    ControlLabel, LabelFontVersion, LabelWidget, label_dirty, measure_wrapped_text,
+};
 use super::press::PressableState;
 use super::style::{
     Appearance, ControlPalette, FOCUS_RING_WIDTH, control_text_style, paint_visual_at,

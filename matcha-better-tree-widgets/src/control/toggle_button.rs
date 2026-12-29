@@ -497,7 +497,9 @@ impl<V: View> WidgetRender for ToggleButtonWidget<V> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{click_at, first_phase_textures, key_event, setup_ui, setup_with_font};
+    use crate::test_support::{
+        click_at, first_phase_textures, key_event, setup_ui, setup_with_font,
+    };
     use std::sync::Mutex;
 
     use matcha_window::event::device_event::{

@@ -1,6 +1,8 @@
 //! Shared input for the headers of tabs and accordion sections.
 use matcha_better_tree::widget::{Dirty, InputEffect, PointerCapture, Propagation, WidgetEvent};
-use matcha_window::event::device_event::{ElementState, Key, MouseInput, MouseLogicalButton, NamedKey};
+use matcha_window::event::device_event::{
+    ElementState, Key, MouseInput, MouseLogicalButton, NamedKey,
+};
 
 use crate::metrics::Axis;
 

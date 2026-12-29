@@ -521,7 +521,9 @@ impl WidgetRender for TextFieldWidget {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{click_at, first_phase_textures, press_key_with_text, setup_text_input};
+    use crate::test_support::{
+        click_at, first_phase_textures, press_key_with_text, setup_text_input,
+    };
     use std::sync::{Arc, Mutex};
 
     use matcha_window::event::device_event::{

@@ -395,8 +395,8 @@ impl<V: View + Sized> ModelExt for V {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{MeasureLog, MeasureProbe, probe_draw};
     use crate::model::color::Color;
+    use crate::test_support::{MeasureLog, MeasureProbe, probe_draw};
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
     use matcha_better_tree::widget::{Children, LayoutEffect};

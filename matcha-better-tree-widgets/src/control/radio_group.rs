@@ -25,7 +25,9 @@ use crate::metrics::{
 use crate::model::{Color, ShapeStyle, TextStyle, TextVisual};
 
 use super::choice::{ChoiceItem, ChoiceKind, ChoiceState, ItemRect, Selection};
-use super::label::{ControlLabel, LabelFontVersion, LabelWidget, label_dirty, measure_wrapped_text};
+use super::label::{
+    ControlLabel, LabelFontVersion, LabelWidget, label_dirty, measure_wrapped_text,
+};
 use super::style::{
     Appearance, ControlPalette, FOCUS_RING_WIDTH, control_text_style, paint_visual_at,
     resolve_axis_fit,

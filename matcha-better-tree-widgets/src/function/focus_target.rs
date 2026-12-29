@@ -92,7 +92,9 @@ mod tests {
     use crate::test_support::{click_at, press_key_with_text, test_ui};
     use matcha_better_tree::context::Context;
     use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
-    use matcha_better_tree::widget::{Children, FocusPolicy, HitPolicy, LayoutEffect, MeasureChildren};
+    use matcha_better_tree::widget::{
+        Children, FocusPolicy, HitPolicy, LayoutEffect, MeasureChildren,
+    };
     use nalgebra::Matrix4;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};

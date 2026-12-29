@@ -8,15 +8,13 @@ mod geometry;
 mod length;
 mod space;
 
-pub(crate) use geometry::{has_positive_xy, rect_hit_test};
 pub use geometry::{
     AxisMeasured, loosen_xy, sanitize_bounds, sanitize_finite, sanitize_limit, sanitize_measured,
     sanitize_non_negative, sanitize_range,
 };
+pub(crate) use geometry::{has_positive_xy, rect_hit_test};
 pub use length::Length;
-pub use space::{
-    Alignment, Axis, AxisAlign, CrossAlign, EdgeInsets, MainAlign, MainDistribution,
-};
+pub use space::{Alignment, Axis, AxisAlign, CrossAlign, EdgeInsets, MainAlign, MainDistribution};
 
 #[cfg(test)]
 mod tests {

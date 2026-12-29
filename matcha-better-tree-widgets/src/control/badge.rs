@@ -616,7 +616,9 @@ mod tests {
 
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
-    use matcha_window::event::device_event::{DeviceEventState, ElementState, Key, Modifiers, NamedKey};
+    use matcha_window::event::device_event::{
+        DeviceEventState, ElementState, Key, Modifiers, NamedKey,
+    };
 
     #[test]
     fn badge_variants_and_palette_order_commute() {

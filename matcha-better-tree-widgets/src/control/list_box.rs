@@ -138,7 +138,6 @@ impl Default for ListBoxStyle {
     }
 }
 
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ListBoxTextRole {
     secondary: bool,

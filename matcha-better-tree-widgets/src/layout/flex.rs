@@ -626,7 +626,9 @@ mod tests {
     use matcha_better_tree::context::Context;
     use matcha_better_tree::env::FrameEnv;
     use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
-    use matcha_better_tree::widget::{Children, Dirty, LayoutEffect, MeasureChildren, View, Widget};
+    use matcha_better_tree::widget::{
+        Children, Dirty, LayoutEffect, MeasureChildren, View, Widget,
+    };
 
     use super::*;
 

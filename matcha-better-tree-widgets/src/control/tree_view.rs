@@ -1092,16 +1092,18 @@ fn build_chevron_paint(
 
 #[cfg(test)]
 mod tests {
-    use nalgebra::Matrix4;
     use super::*;
     use crate::test_support::{click_at, key_event, setup_ui};
     use matcha_better_tree::widget::{Children, LayoutEffect};
+    use nalgebra::Matrix4;
     use std::sync::Mutex;
 
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
     use matcha_better_tree::metrics::Position;
-    use matcha_window::event::device_event::{DeviceEventState, ElementState, Key, Modifiers, NamedKey};
+    use matcha_window::event::device_event::{
+        DeviceEventState, ElementState, Key, Modifiers, NamedKey,
+    };
 
     use crate::function::KeyArea;
 

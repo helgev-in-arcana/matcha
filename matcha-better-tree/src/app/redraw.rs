@@ -62,10 +62,7 @@ impl RedrawQueue {
     }
 
     pub(crate) fn take_pending(&self) -> Option<Pending> {
-        self.pending
-            .lock()
-            .expect("redraw queue poisoned")
-            .take()
+        self.pending.lock().expect("redraw queue poisoned").take()
     }
 }
 

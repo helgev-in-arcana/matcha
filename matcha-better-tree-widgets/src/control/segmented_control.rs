@@ -337,7 +337,9 @@ impl ControlLabel for SegmentLabel {
     }
 
     fn visual(&self, ctx: &mut Context<'_>) -> TextVisual {
-        let style = self.appearance.resolve(ctx, SegmentedControlStyle::from_palette);
+        let style = self
+            .appearance
+            .resolve(ctx, SegmentedControlStyle::from_palette);
         let text_style = resolve_segment_text_style(&style, self.disabled(), self.active);
         TextVisual::new(self.option.label.clone())
             .style(text_style)
@@ -511,7 +513,9 @@ impl WidgetRender for SegmentedControlWidget {
         if !has_positive_xy(bounds) || self.segment_rects.is_empty() {
             return draw;
         }
-        let style = self.appearance.resolve(ctx, SegmentedControlStyle::from_palette);
+        let style = self
+            .appearance
+            .resolve(ctx, SegmentedControlStyle::from_palette);
 
         // 1. Outer track pill.
         let mut track = ShapeStyle::rounded_corners(style.radius).fill(style.track_bg);
