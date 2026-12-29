@@ -67,13 +67,17 @@ impl PressableState {
         self.dirty_since(prev)
     }
 
-    /// Returns [`FocusPolicy::TabStop`] while enabled and [`FocusPolicy::None`] when disabled.
+    /// Disabled controls still block hits but are skipped by focus traversal.
     #[must_use]
-    pub fn focus_policy(&self) -> FocusPolicy {
-        if self.disabled {
-            FocusPolicy::None
-        } else {
-            FocusPolicy::TabStop
+    pub fn input_policy(&self) -> InputPolicy {
+        InputPolicy {
+            hit: HitPolicy::OPAQUE,
+            focus: if self.disabled {
+                FocusPolicy::None
+            } else {
+                FocusPolicy::TabStop
+            },
+            ..Default::default()
         }
     }
 
@@ -111,12 +115,18 @@ impl PressableState {
     }
 
     /// Processes pointer press/move/release and keyboard `Enter`/`Space` activation.
-    pub fn handle_input(
+    pub fn handle_input<T>(
         &mut self,
         event: &DeviceEvent,
         hit_test: impl FnOnce(MouseRay) -> bool,
-        on_activate: impl FnOnce(),
+        callback: Option<&SharedCallback<T>>,
+        value: T,
     ) -> InputEffect {
+        let on_activate = || {
+            if let Some(callback) = callback {
+                callback(value);
+            }
+        };
         match event.event() {
             DeviceEventData::MouseInput {
                 event: mouse_event, ..
@@ -337,11 +347,7 @@ impl CloseButton {
         if !self.visible() {
             return InputPolicy::default();
         }
-        InputPolicy {
-            hit: HitPolicy::OPAQUE,
-            focus: FocusPolicy::TabStop,
-            ..Default::default()
-        }
+        self.press.input_policy()
     }
 
     pub fn input(

@@ -11,9 +11,9 @@ use std::sync::Arc;
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
-    Children, CursorIcon, DeviceEvent, Dirty, Draw, HitPolicy, InputEffect, InputPolicy,
-    LayoutEffect, MeasureChildren, MouseRay, Paint, TreeContext, View, Widget, WidgetEvent,
-    WidgetInput, WidgetRender,
+    Children, CursorIcon, DeviceEvent, Dirty, Draw, InputEffect, InputPolicy, LayoutEffect,
+    MeasureChildren, MouseRay, Paint, TreeContext, View, Widget, WidgetEvent, WidgetInput,
+    WidgetRender,
 };
 use nalgebra::{Matrix4, Vector3};
 
@@ -455,16 +455,11 @@ impl WidgetInput for CheckboxWidget {
         event: &DeviceEvent,
         _ctx: &mut Context<'_>,
     ) -> InputEffect {
-        let next_value = self.state.next_bool();
-        let on_change = &self.on_change;
         self.pressable.handle_input(
             event,
             |ray| rect_hit_test(bounds, ray),
-            || {
-                if let Some(cb) = on_change {
-                    cb(next_value);
-                }
-            },
+            self.on_change.as_ref(),
+            self.state.next_bool(),
         )
     }
 
@@ -473,11 +468,7 @@ impl WidgetInput for CheckboxWidget {
     }
 
     fn input_policy(&self) -> InputPolicy {
-        InputPolicy {
-            hit: HitPolicy::OPAQUE,
-            focus: self.pressable.focus_policy(),
-            ..Default::default()
-        }
+        self.pressable.input_policy()
     }
 
     fn cursor(

@@ -12,9 +12,8 @@ use std::sync::Arc;
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
-    Children, CursorIcon, DeviceEvent, Dirty, Draw, HitPolicy, InputEffect, InputPolicy,
-    LayoutEffect, MeasureChildren, MouseRay, TreeContext, View, Widget, WidgetEvent, WidgetInput,
-    WidgetRender,
+    Children, CursorIcon, DeviceEvent, Dirty, Draw, InputEffect, InputPolicy, LayoutEffect,
+    MeasureChildren, MouseRay, TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender,
 };
 use nalgebra::{Matrix4, Vector3};
 
@@ -454,16 +453,11 @@ impl<V: View> Widget for ToggleButtonWidget<V> {
 impl<V: View> WidgetInput for ToggleButtonWidget<V> {
     fn input(&mut self, bounds: Bounds, event: &DeviceEvent, ctx: &mut Context<'_>) -> InputEffect {
         let shape = ShapeStyle::rounded_corners(self.appearance.layout_style().radius);
-        let next = !self.pressed;
-        let on_change = &self.on_change;
         self.pressable.handle_input(
             event,
             |ray| shape.hit_test(bounds, ray, ctx),
-            || {
-                if let Some(cb) = on_change {
-                    cb(next);
-                }
-            },
+            self.on_change.as_ref(),
+            !self.pressed,
         )
     }
 
@@ -472,11 +466,7 @@ impl<V: View> WidgetInput for ToggleButtonWidget<V> {
     }
 
     fn input_policy(&self) -> InputPolicy {
-        InputPolicy {
-            hit: HitPolicy::OPAQUE,
-            focus: self.pressable.focus_policy(),
-            ..Default::default()
-        }
+        self.pressable.input_policy()
     }
 
     fn cursor(

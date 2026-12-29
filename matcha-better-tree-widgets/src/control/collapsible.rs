@@ -13,9 +13,9 @@ use std::sync::Arc;
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
-    Children, CursorIcon, DeviceEvent, Dirty, Draw, HitPolicy, InputEffect, InputPolicy,
-    LayoutEffect, MeasureChildren, MouseRay, NextPoll, PollEffect, TreeContext, View, Widget,
-    WidgetEvent, WidgetInput, WidgetRender, WidgetState,
+    Children, CursorIcon, DeviceEvent, Dirty, Draw, InputEffect, InputPolicy, LayoutEffect,
+    MeasureChildren, MouseRay, NextPoll, PollEffect, TreeContext, View, Widget, WidgetEvent,
+    WidgetInput, WidgetRender, WidgetState,
 };
 use nalgebra::{Matrix4, Vector3};
 
@@ -565,16 +565,11 @@ impl WidgetInput for CollapsibleHeaderWidget {
         event: &DeviceEvent,
         _ctx: &mut Context<'_>,
     ) -> InputEffect {
-        let next_open = !self.open;
-        let on_toggle = &self.on_toggle;
         self.pressable.handle_input(
             event,
             |ray| rect_hit_test(bounds, ray),
-            || {
-                if let Some(cb) = on_toggle {
-                    cb(next_open);
-                }
-            },
+            self.on_toggle.as_ref(),
+            !self.open,
         )
     }
 
@@ -583,11 +578,7 @@ impl WidgetInput for CollapsibleHeaderWidget {
     }
 
     fn input_policy(&self) -> InputPolicy {
-        InputPolicy {
-            hit: HitPolicy::OPAQUE,
-            focus: self.pressable.focus_policy(),
-            ..Default::default()
-        }
+        self.pressable.input_policy()
     }
 
     fn cursor(
