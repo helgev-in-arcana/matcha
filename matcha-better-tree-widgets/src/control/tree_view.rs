@@ -28,7 +28,9 @@ use crate::model::{Color, CornerRadius, ShapeStyle, TextAlign, TextStyle, Visual
 
 use super::icon::build_mitered_polyline_paint;
 use super::label::paint_clipped_single_line_text;
-use super::style::{ControlPalette, FOCUS_RING_WIDTH, control_text_style, paint_visual_at};
+use super::style::{
+    ControlPalette, FOCUS_RING_WIDTH, control_text_style, paint_visual_at, resolve_style,
+};
 
 const ROW_HORIZONTAL_PAD: f32 = 6.0;
 const CHEVRON_LABEL_GAP: f32 = 6.0;
@@ -920,15 +922,7 @@ impl WidgetRender for TreeViewWidget {
             return draw;
         }
 
-        let inherited_style;
-        let style = match &self.style {
-            Some(style) => style,
-            None => {
-                let palette = ControlPalette::inherited(ctx);
-                inherited_style = TreeViewStyle::from_palette(&palette);
-                &inherited_style
-            }
-        };
+        let style = resolve_style(self.style.as_ref(), ctx, TreeViewStyle::from_palette);
 
         let border = self.border_width();
         let pad = style.padding;

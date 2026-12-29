@@ -5,7 +5,6 @@
 //! is `true`, its child content view is mounted underneath the header with configurable
 //! padding; when `open` is `false`, the content view is unmounted cleanly.
 
-use std::borrow::Cow;
 use std::fmt;
 use std::marker::PhantomData;
 use std::sync::Arc;
@@ -33,7 +32,8 @@ use super::icon::build_chevron_paint;
 use super::label::{layout_font_changes, measure_wrapped_text, text_style_same_layout};
 use super::press::PressableState;
 use super::style::{
-    ControlPalette, FOCUS_RING_WIDTH, control_text_style, paint_visual_at, resolve_axis_fit,
+    ControlPalette, FOCUS_RING_WIDTH, control_text_style, layout_style, paint_visual_at,
+    resolve_axis_fit, resolve_style,
 };
 
 const CHEVRON_BOX_SIZE: f32 = 12.0;
@@ -228,17 +228,6 @@ impl<C: View> CollapsibleWidget<C> {
             |s| s.content_padding,
         )
     }
-
-    #[must_use]
-    fn resolve_style(&self, ctx: &mut Context<'_>) -> Cow<'_, CollapsibleStyle> {
-        match &self.explicit_style {
-            Some(style) => Cow::Borrowed(style),
-            None => {
-                let palette = ControlPalette::inherited(ctx);
-                Cow::Owned(CollapsibleStyle::from_palette(&palette))
-            }
-        }
-    }
 }
 
 fn surface_shape(style: &CollapsibleStyle) -> ShapeStyle {
@@ -371,7 +360,11 @@ impl<C: View> WidgetRender for CollapsibleWidget<C> {
         if !has_positive_xy(bounds) {
             return draw;
         }
-        let style = self.resolve_style(ctx);
+        let style = resolve_style(
+            self.explicit_style.as_ref(),
+            ctx,
+            CollapsibleStyle::from_palette,
+        );
         surface_shape(&style).paint(bounds, ctx, &mut PaintSink::new(&mut draw));
         draw
     }
@@ -421,25 +414,6 @@ struct CollapsibleHeaderWidget {
 }
 
 impl CollapsibleHeaderWidget {
-    #[must_use]
-    fn layout_style(&self) -> Cow<'_, CollapsibleStyle> {
-        match &self.explicit_style {
-            Some(style) => Cow::Borrowed(style),
-            None => Cow::Owned(CollapsibleStyle::default()),
-        }
-    }
-
-    #[must_use]
-    fn resolve_style(&self, ctx: &mut Context<'_>) -> Cow<'_, CollapsibleStyle> {
-        match &self.explicit_style {
-            Some(style) => Cow::Borrowed(style),
-            None => {
-                let palette = ControlPalette::inherited(ctx);
-                Cow::Owned(CollapsibleStyle::from_palette(&palette))
-            }
-        }
-    }
-
     fn header_corners(&self, style: &CollapsibleStyle, inset: f32) -> CornerRadius {
         let tl = (style.radius.top_left() - inset).max(0.0);
         let tr = (style.radius.top_right() - inset).max(0.0);
@@ -455,11 +429,8 @@ impl CollapsibleHeaderWidget {
 
 impl CollapsibleHeaderWidget {
     fn update(&mut self, view: &CollapsibleHeader) -> Dirty {
-        let prev_layout = self.layout_style();
-        let next_layout = match &view.explicit_style {
-            Some(style) => Cow::Borrowed(style),
-            None => Cow::Owned(CollapsibleStyle::default()),
-        };
+        let prev_layout = layout_style(self.explicit_style.as_ref());
+        let next_layout = layout_style(view.explicit_style.as_ref());
         let layout_changed = self.title != view.title
             || prev_layout.header_padding != next_layout.header_padding
             || !text_style_same_layout(&prev_layout.text_style, &next_layout.text_style);
@@ -494,7 +465,7 @@ impl Widget for CollapsibleHeaderWidget {
         _children: MeasureChildren<'_, ()>,
         ctx: &mut Context<'_>,
     ) -> Measured {
-        let style = self.layout_style();
+        let style = layout_style(self.explicit_style.as_ref());
         let pad = style.header_padding;
         let prefix = pad.left() + CHEVRON_BOX_SIZE + CHEVRON_GAP;
         let horizontal_overhead = prefix + pad.right();
@@ -527,27 +498,23 @@ impl Widget for CollapsibleHeaderWidget {
         _children: Children<'_, ()>,
         ctx: &mut Context<'_>,
     ) -> LayoutEffect {
-        let style = self.layout_style();
+        let style = layout_style(self.explicit_style.as_ref());
         let pad = style.header_padding;
         let title_x = pad.left() + CHEVRON_BOX_SIZE + CHEVRON_GAP;
         let avail_w = (bounds.x - title_x - pad.right()).max(0.0);
         let avail_h = (bounds.y - pad.vertical()).max(0.0);
 
-        let (next_rect, next_font_version) = if self.title.is_empty() {
-            (None, None)
+        let next_rect = if self.title.is_empty() {
+            None
         } else {
             let engine = ctx.get_or_init_resource(TextEngine::new);
-            let ver = Some(engine.version());
+            self.font_version = Some(engine.version());
             let tm = measure_wrapped_text(&engine, &self.title, &style.text_style, avail_w);
             let tw = resolve_axis_fit(avail_w, tm.min.x, tm.max.x);
             let th = resolve_axis_fit(avail_h, tm.min.y, tm.max.y);
             let ty = ((bounds.y - th) * 0.5).max(0.0);
-            (Some([title_x, ty, tw, th]), ver)
+            Some([title_x, ty, tw, th])
         };
-        drop(style);
-        if let Some(ver) = next_font_version {
-            self.font_version = Some(ver);
-        }
 
         if self.title_rect != next_rect {
             self.title_rect = next_rect;
@@ -602,7 +569,11 @@ impl WidgetRender for CollapsibleHeaderWidget {
             return draw;
         }
 
-        let style = self.resolve_style(ctx);
+        let style = resolve_style(
+            self.explicit_style.as_ref(),
+            ctx,
+            CollapsibleStyle::from_palette,
+        );
         let click = self.pressable.click_state();
         let bw = if !style.border_color.is_transparent() {
             sanitize_non_negative(style.border_width)

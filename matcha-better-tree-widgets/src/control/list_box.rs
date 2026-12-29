@@ -28,7 +28,7 @@ use super::choice::{ChoiceItem, ChoiceKind, ChoiceState, ItemRect, Selection};
 use super::label::{StyledText, StyledTextWidget};
 use super::style::{
     ControlPalette, FOCUS_RING_WIDTH, caption_text_style, control_text_style, paint_visual_at,
-    resolve_axis_fit,
+    resolve_axis_fit, resolve_style,
 };
 
 const SECONDARY_LINE_GAP: f32 = 2.0;
@@ -763,15 +763,7 @@ impl WidgetRender for ListBoxWidget {
             return draw;
         }
 
-        let inherited_style;
-        let style = match &self.style {
-            Some(style) => style,
-            None => {
-                let palette = ControlPalette::inherited(ctx);
-                inherited_style = ListBoxStyle::from_palette(&palette);
-                &inherited_style
-            }
-        };
+        let style = resolve_style(self.style.as_ref(), ctx, ListBoxStyle::from_palette);
 
         // 1. Outer list container background and border.
         let mut container =

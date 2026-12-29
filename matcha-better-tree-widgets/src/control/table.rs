@@ -31,6 +31,7 @@ use super::icon::icon_paint;
 use super::label::paint_clipped_single_line_text;
 use super::style::{
     ControlPalette, FOCUS_RING_WIDTH, control_text_style, label_text_style, paint_visual_at,
+    resolve_style,
 };
 
 const DEFAULT_COLUMN_WIDTH: f32 = 120.0;
@@ -988,15 +989,7 @@ impl WidgetRender for TableWidget {
             return draw;
         }
 
-        let inherited_style;
-        let style = match &self.style {
-            Some(style) => style,
-            None => {
-                let palette = ControlPalette::inherited(ctx);
-                inherited_style = TableStyle::from_palette(&palette);
-                &inherited_style
-            }
-        };
+        let style = resolve_style(self.style.as_ref(), ctx, TableStyle::from_palette);
 
         let border = self.border_width();
         let inner_w = (bounds.x - border * 2.0).max(0.0);

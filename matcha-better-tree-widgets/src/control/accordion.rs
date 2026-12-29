@@ -6,7 +6,6 @@
 //! cannot occur. Keyboard navigation (`ArrowUp`, `ArrowDown`, `Home`, `End`, `Enter`, `Space`)
 //! moves across enabled headers using the active-descendant pattern.
 
-use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
 
@@ -39,6 +38,7 @@ use super::icon::build_chevron_paint;
 use super::label::{layout_font_changes, measure_wrapped_text, text_style_same_layout};
 use super::style::{
     ControlPalette, FOCUS_RING_WIDTH, control_text_style, paint_visual_at, resolve_axis_fit,
+    resolve_style,
 };
 
 const CHEVRON_BOX_SIZE: f32 = 12.0;
@@ -479,17 +479,6 @@ pub struct AccordionWidget {
 }
 
 impl AccordionWidget {
-    #[must_use]
-    fn resolve_style(&self, ctx: &mut Context<'_>) -> Cow<'_, AccordionStyle> {
-        match &self.explicit_style {
-            Some(style) => Cow::Borrowed(style),
-            None => {
-                let palette = ControlPalette::inherited(ctx);
-                Cow::Owned(AccordionStyle::from_palette(&palette))
-            }
-        }
-    }
-
     #[inline]
     #[must_use]
     fn divider_height(style: &AccordionStyle) -> f32 {
@@ -730,7 +719,11 @@ impl Widget for AccordionWidget {
             return Measured::exact(Bounds::default());
         }
 
-        let style = self.resolve_style(ctx);
+        let style = resolve_style(
+            self.explicit_style.as_ref(),
+            ctx,
+            AccordionStyle::from_palette,
+        );
         let hpad = style.header_padding;
         let cpad = style.content_padding;
         let header_overhead_x = hpad.left() + CHEVRON_BOX_SIZE + CHEVRON_GAP + hpad.right();
@@ -845,7 +838,11 @@ impl Widget for AccordionWidget {
         mut children: Children<'_, usize>,
         ctx: &mut Context<'_>,
     ) -> LayoutEffect {
-        let style = self.resolve_style(ctx).into_owned();
+        let style = resolve_style(
+            self.explicit_style.as_ref(),
+            ctx,
+            AccordionStyle::from_palette,
+        );
         let hpad = style.header_padding;
         let cpad = style.content_padding;
         let title_x = hpad.left() + CHEVRON_BOX_SIZE + CHEVRON_GAP;
@@ -1026,7 +1023,11 @@ impl WidgetRender for AccordionWidget {
             return draw;
         }
 
-        let style = self.resolve_style(ctx);
+        let style = resolve_style(
+            self.explicit_style.as_ref(),
+            ctx,
+            AccordionStyle::from_palette,
+        );
         Self::surface_shape(&style).paint(bounds, ctx, &mut PaintSink::new(&mut draw));
 
         let bw = if !style.border_color.is_transparent() {

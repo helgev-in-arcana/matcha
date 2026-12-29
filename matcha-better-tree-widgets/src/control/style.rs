@@ -143,11 +143,15 @@ impl<S: Deref> Appearance<S>
 where
     S::Target: Default + Clone,
 {
-    pub fn layout_style(&self) -> Cow<'_, S::Target> {
+    fn explicit(&self) -> Option<&S::Target> {
         match self {
-            Self::Inherited => Cow::Owned(S::Target::default()),
-            Self::Explicit(style) => Cow::Borrowed(style),
+            Self::Inherited => None,
+            Self::Explicit(style) => Some(style),
         }
+    }
+
+    pub fn layout_style(&self) -> Cow<'_, S::Target> {
+        layout_style(self.explicit())
     }
 
     pub fn resolve(
@@ -155,10 +159,24 @@ where
         ctx: &mut Context<'_>,
         from_palette: impl FnOnce(&ControlPalette) -> S::Target,
     ) -> Cow<'_, S::Target> {
-        match self {
-            Self::Inherited => Cow::Owned(from_palette(&ControlPalette::inherited(ctx))),
-            Self::Explicit(style) => Cow::Borrowed(style),
-        }
+        resolve_style(self.explicit(), ctx, from_palette)
+    }
+}
+
+/// Use palette-independent defaults for controls whose layout ignores theme changes.
+pub(super) fn layout_style<S: Default + Clone>(explicit: Option<&S>) -> Cow<'_, S> {
+    explicit.map_or_else(|| Cow::Owned(S::default()), Cow::Borrowed)
+}
+
+/// Read the inherited palette only if the caller provided no override.
+pub(super) fn resolve_style<'a, S: Clone>(
+    explicit: Option<&'a S>,
+    ctx: &mut Context<'_>,
+    from_palette: impl FnOnce(&ControlPalette) -> S,
+) -> Cow<'a, S> {
+    match explicit {
+        Some(style) => Cow::Borrowed(style),
+        None => Cow::Owned(from_palette(&ControlPalette::inherited(ctx))),
     }
 }
 

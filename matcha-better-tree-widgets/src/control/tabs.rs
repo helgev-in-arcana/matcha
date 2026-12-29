@@ -5,7 +5,6 @@
 //! tab's panel view underneath. Active-tab selection is strictly controlled by the caller
 //! (single source of truth), emitting proposed index changes through [`Tabs::on_change`].
 
-use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
 
@@ -34,7 +33,8 @@ use crate::model::{
 use super::header::{HeaderAction, HeaderPointer, navigation_target};
 use super::label::{layout_font_changes, text_style_same_layout};
 use super::style::{
-    ControlPalette, FOCUS_RING_WIDTH, control_text_style, paint_visual_at, resolve_axis_fit,
+    ControlPalette, FOCUS_RING_WIDTH, control_text_style, layout_style, paint_visual_at,
+    resolve_axis_fit, resolve_style,
 };
 
 const TAB_BAR_HAIRLINE_HEIGHT: f32 = 1.0;
@@ -505,25 +505,6 @@ struct TabBarWidget {
 }
 
 impl TabBarWidget {
-    #[must_use]
-    fn layout_style(&self) -> Cow<'_, TabsStyle> {
-        match &self.explicit_style {
-            Some(style) => Cow::Borrowed(style),
-            None => Cow::Owned(TabsStyle::default()),
-        }
-    }
-
-    #[must_use]
-    fn resolve_style(&self, ctx: &mut Context<'_>) -> Cow<'_, TabsStyle> {
-        match &self.explicit_style {
-            Some(style) => Cow::Borrowed(style),
-            None => {
-                let palette = ControlPalette::inherited(ctx);
-                Cow::Owned(TabsStyle::from_palette(&palette))
-            }
-        }
-    }
-
     #[inline]
     #[must_use]
     fn has_enabled_tab(&self) -> bool {
@@ -602,11 +583,8 @@ impl TabBarWidget {
 
     fn update(&mut self, view: &TabBar) -> Dirty {
         let next_selected = view.active_index();
-        let prev_layout = self.layout_style();
-        let next_layout = match &view.explicit_style {
-            Some(style) => Cow::Borrowed(style),
-            None => Cow::Owned(TabsStyle::default()),
-        };
+        let prev_layout = layout_style(self.explicit_style.as_ref());
+        let next_layout = layout_style(view.explicit_style.as_ref());
 
         let labels_changed = self.tabs.len() != view.tabs.len()
             || self
@@ -660,7 +638,7 @@ impl Widget for TabBarWidget {
             return Measured::exact(Bounds::default());
         }
 
-        let style = self.layout_style();
+        let style = layout_style(self.explicit_style.as_ref());
         let pad = style.tab_padding;
         let gap = sanitize_non_negative(style.tab_gap);
         let engine = ctx.get_or_init_resource(TextEngine::new);
@@ -692,30 +670,23 @@ impl Widget for TabBarWidget {
         _children: Children<'_, ()>,
         ctx: &mut Context<'_>,
     ) -> LayoutEffect {
-        let style = self.layout_style();
+        let style = layout_style(self.explicit_style.as_ref());
         let pad = style.tab_padding;
         let gap = sanitize_non_negative(style.tab_gap);
         let avail_w = bounds.x.max(0.0);
         let avail_h = bounds.y.max(0.0);
         let inner_h = (avail_h - pad.vertical()).max(0.0);
 
-        let (label_sizes, next_font_version): (Vec<Bounds>, Option<(u64, u64)>) =
-            if self.tabs.is_empty() {
-                (Vec::new(), None)
-            } else {
-                let engine = ctx.get_or_init_resource(TextEngine::new);
-                let ver = Some(engine.version());
-                let sizes = self
-                    .tabs
-                    .iter()
-                    .map(|tab| measure_nowrap_text(&engine, &tab.label, &style.text_style))
-                    .collect();
-                (sizes, ver)
-            };
-        drop(style);
-        if let Some(ver) = next_font_version {
-            self.font_version = Some(ver);
-        }
+        let label_sizes: Vec<_> = if self.tabs.is_empty() {
+            Vec::new()
+        } else {
+            let engine = ctx.get_or_init_resource(TextEngine::new);
+            self.font_version = Some(engine.version());
+            self.tabs
+                .iter()
+                .map(|tab| measure_nowrap_text(&engine, &tab.label, &style.text_style))
+                .collect()
+        };
 
         let count = label_sizes.len();
         let total_gaps = if count > 1 {
@@ -819,7 +790,7 @@ impl WidgetRender for TabBarWidget {
             return draw;
         }
 
-        let style = self.resolve_style(ctx);
+        let style = resolve_style(self.explicit_style.as_ref(), ctx, TabsStyle::from_palette);
 
         if !style.bar_bg.is_transparent() {
             let bg = ShapeStyle::rect().fill(style.bar_bg);
