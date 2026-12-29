@@ -9,9 +9,9 @@ use matcha_window::window::CursorIcon;
 use smallvec::SmallVec;
 
 use super::routing::{
-    ActivePortals, InputPhase, active_visual_path, collect_active_portals, deliver_direct,
-    diff_and_notify_path, dispatch_normal_path, hit_test_path, is_live_active_in_subtree,
-    notify_if_present,
+    ActivePortals, InputPhase, active_node, active_visual_path, collect_active_portals,
+    deliver_direct, diff_and_notify_path, dispatch_normal_path, hit_test_path,
+    is_live_active_in_subtree, notify_if_present,
 };
 use crate::arena::Id as NodeId;
 use crate::context::Context;
@@ -294,11 +294,7 @@ impl PointerState {
     }
 
     fn prune_hover_path(&mut self, tree: &mut Tree, root: NodeId, ctx: &mut Context) -> Dirty {
-        let valid_len = self
-            .hover_path
-            .iter()
-            .take_while(|&&id| is_live_active_in_subtree(tree, root, id))
-            .count();
+        let valid_len = active_prefix_len(tree, root, &self.hover_path);
         if valid_len == self.hover_path.len() {
             return Dirty::empty();
         }
@@ -320,11 +316,7 @@ impl PointerState {
             }
             active
         });
-        if self
-            .pressed_path
-            .iter()
-            .any(|&id| !is_live_active_in_subtree(tree, root, id))
-        {
+        if active_prefix_len(tree, root, &self.pressed_path) < self.pressed_path.len() {
             update |= self.sync_pressed_path(tree, Vec::new(), ctx);
         }
         update
@@ -485,6 +477,25 @@ impl PointerState {
             }
         }
     }
+}
+
+// Each live parent already establishes membership in the active window.
+// Recheck ancestry at the visual root (possibly a portal) or after relinking.
+fn active_prefix_len(tree: &Tree, root: NodeId, path: &[NodeId]) -> usize {
+    let mut previous = None;
+    for (index, &id) in path.iter().enumerate() {
+        let Some(node) = active_node(tree, id) else {
+            return index;
+        };
+        if id != root
+            && (previous.is_none() || node.parent() != previous)
+            && !is_live_active_in_subtree(tree, root, id)
+        {
+            return index;
+        }
+        previous = Some(id);
+    }
+    path.len()
 }
 
 fn paint_order_key(
