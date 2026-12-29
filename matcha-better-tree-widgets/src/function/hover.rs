@@ -50,17 +50,7 @@ impl<V: View> HoverArea<V, ShapeStyle, EmptyVisual> {
     /// (or the resolved [`Self::visual`] shape when one is attached).
     #[must_use]
     pub fn new(child: V) -> Self {
-        Self {
-            child,
-            hit_shape: None,
-            visual: None,
-            clip: false,
-            cursor: None,
-            on_hover_change: None,
-            on_pointer_move: None,
-            key: None,
-            label: None,
-        }
+        Self::from_child(child, None)
     }
 }
 
@@ -68,9 +58,13 @@ impl<V: View, M: Visual> HoverArea<V, M, EmptyVisual> {
     /// Creates a `HoverArea` whose pointer hit region is explicitly defined by `hit_shape`.
     #[must_use]
     pub fn with_hit_shape(child: V, hit_shape: M) -> Self {
+        Self::from_child(child, Some(hit_shape))
+    }
+
+    fn from_child(child: V, hit_shape: Option<M>) -> Self {
         Self {
             child,
-            hit_shape: Some(hit_shape),
+            hit_shape,
             visual: None,
             clip: false,
             cursor: None,

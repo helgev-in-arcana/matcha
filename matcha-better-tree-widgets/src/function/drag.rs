@@ -94,23 +94,7 @@ impl<V: View> DragArea<V, ShapeStyle, EmptyVisual> {
     /// (`disabled = false`), and no cursor override.
     #[must_use]
     pub fn new(child: V) -> Self {
-        Self {
-            child,
-            hit_shape: None,
-            visual: None,
-            clip: false,
-            button: MouseLogicalButton::Primary,
-            threshold: 0.0,
-            disabled: false,
-            cursor: None,
-            dragging_cursor: None,
-            on_drag_start: None,
-            on_drag_move: None,
-            on_drag_end: None,
-            on_drag_cancel: None,
-            key: None,
-            label: None,
-        }
+        Self::from_child(child, None)
     }
 }
 
@@ -118,9 +102,13 @@ impl<V: View, M: Visual> DragArea<V, M, EmptyVisual> {
     /// Creates a `DragArea` whose pointer hit region is explicitly defined by `hit_shape`.
     #[must_use]
     pub fn with_hit_shape(child: V, hit_shape: M) -> Self {
+        Self::from_child(child, Some(hit_shape))
+    }
+
+    fn from_child(child: V, hit_shape: Option<M>) -> Self {
         Self {
             child,
-            hit_shape: Some(hit_shape),
+            hit_shape,
             visual: None,
             clip: false,
             button: MouseLogicalButton::Primary,

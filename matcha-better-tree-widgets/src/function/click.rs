@@ -91,23 +91,7 @@ impl<V: View> ClickArea<V, ShapeStyle, EmptyVisual> {
     /// [`FocusPolicy::TabStop`], and [`CursorIcon::Pointer`].
     #[must_use]
     pub fn new(child: V) -> Self {
-        Self {
-            child,
-            hit_shape: None,
-            visual: None,
-            clip: false,
-            button: MouseLogicalButton::Primary,
-            disabled: false,
-            focus_policy: FocusPolicy::TabStop,
-            cursor: Some(CursorIcon::Pointer),
-            on_click: None,
-            on_long_press: None,
-            on_hover_change: None,
-            on_active_change: None,
-            on_focus_change: None,
-            key: None,
-            label: None,
-        }
+        Self::from_child(child, None)
     }
 }
 
@@ -115,9 +99,13 @@ impl<V: View, M: Visual> ClickArea<V, M, EmptyVisual> {
     /// Creates a `ClickArea` whose pointer hit region is explicitly defined by `hit_shape`.
     #[must_use]
     pub fn with_hit_shape(child: V, hit_shape: M) -> Self {
+        Self::from_child(child, Some(hit_shape))
+    }
+
+    fn from_child(child: V, hit_shape: Option<M>) -> Self {
         Self {
             child,
-            hit_shape: Some(hit_shape),
+            hit_shape,
             visual: None,
             clip: false,
             button: MouseLogicalButton::Primary,
