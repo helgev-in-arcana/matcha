@@ -53,25 +53,13 @@ impl<V: View> View for Align<V> {
     view_metadata!();
 
     fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
-        let (widget, dirty) = if let Some(mut widget) = widget {
-            let dirty = if widget.alignment != self.alignment {
-                widget.alignment = self.alignment;
-                Dirty::LAYOUT
-            } else {
-                Dirty::empty()
-            };
-            (widget, dirty)
-        } else {
-            (
-                Box::new(AlignWidget::<V> {
-                    alignment: self.alignment,
-                    _marker: std::marker::PhantomData,
-                }),
-                Dirty::empty(),
-            )
+        let next = AlignWidget::<V> {
+            alignment: self.alignment,
+            _marker: std::marker::PhantomData,
         };
+        let result = super::apply_settings(widget, next, |w| w.alignment);
         ctx.children(|children| children.child(&self.child));
-        (widget, dirty)
+        result
     }
 }
 

@@ -391,25 +391,13 @@ impl<V: View> View for Anchored<V> {
     view_metadata!();
 
     fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
-        let (widget, dirty) = if let Some(mut widget) = widget {
-            let dirty = if widget.config != self.config {
-                widget.config = self.config;
-                Dirty::LAYOUT
-            } else {
-                Dirty::empty()
-            };
-            (widget, dirty)
-        } else {
-            (
-                Box::new(AnchoredWidget::<V> {
-                    config: self.config,
-                    _marker: std::marker::PhantomData,
-                }),
-                Dirty::empty(),
-            )
+        let next = AnchoredWidget::<V> {
+            config: self.config,
+            _marker: std::marker::PhantomData,
         };
+        let result = super::apply_settings(widget, next, |w| w.config);
         ctx.children(|children| children.child(&self.child));
-        (widget, dirty)
+        result
     }
 }
 

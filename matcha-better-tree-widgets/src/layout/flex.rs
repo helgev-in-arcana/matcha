@@ -246,16 +246,9 @@ impl View for Flex {
             main_align: self.main_align,
             cross_align: self.cross_align,
         };
-        let (widget, dirty) = match widget {
-            None => (Box::new(next), Dirty::empty()),
-            Some(w) if *w == next => (w, Dirty::empty()),
-            Some(mut w) => {
-                *w = next;
-                (w, Dirty::LAYOUT)
-            }
-        };
+        let result = super::apply_settings(widget, next, |w| *w);
         declare_children(ctx, &self.children);
-        (widget, dirty)
+        result
     }
 }
 

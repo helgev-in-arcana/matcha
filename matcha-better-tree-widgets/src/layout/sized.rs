@@ -199,29 +199,14 @@ impl<V: View> View for SizedBox<V> {
     view_metadata!();
 
     fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
-        let (widget, dirty) = if let Some(mut widget) = widget {
-            let next_x = self.x_spec();
-            let next_y = self.y_spec();
-            let dirty = if widget.x_spec != next_x || widget.y_spec != next_y {
-                widget.x_spec = next_x;
-                widget.y_spec = next_y;
-                Dirty::LAYOUT
-            } else {
-                Dirty::empty()
-            };
-            (widget, dirty)
-        } else {
-            (
-                Box::new(SizedBoxWidget::<V> {
-                    x_spec: self.x_spec(),
-                    y_spec: self.y_spec(),
-                    _marker: std::marker::PhantomData,
-                }),
-                Dirty::empty(),
-            )
+        let next = SizedBoxWidget::<V> {
+            x_spec: self.x_spec(),
+            y_spec: self.y_spec(),
+            _marker: std::marker::PhantomData,
         };
+        let result = super::apply_settings(widget, next, |w| (w.x_spec, w.y_spec));
         ctx.children(|children| children.child(&self.child));
-        (widget, dirty)
+        result
     }
 }
 

@@ -108,25 +108,13 @@ impl<V: View> View for AspectRatio<V> {
     view_metadata!();
 
     fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
-        let (widget, dirty) = if let Some(mut widget) = widget {
-            let dirty = if widget.ratio != self.ratio {
-                widget.ratio = self.ratio;
-                Dirty::LAYOUT
-            } else {
-                Dirty::empty()
-            };
-            (widget, dirty)
-        } else {
-            (
-                Box::new(AspectRatioWidget::<V> {
-                    ratio: self.ratio,
-                    _marker: std::marker::PhantomData,
-                }),
-                Dirty::empty(),
-            )
+        let next = AspectRatioWidget::<V> {
+            ratio: self.ratio,
+            _marker: std::marker::PhantomData,
         };
+        let result = super::apply_settings(widget, next, |w| w.ratio);
         ctx.children(|children| children.child(&self.child));
-        (widget, dirty)
+        result
     }
 }
 

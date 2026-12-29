@@ -63,25 +63,13 @@ impl<V: View> View for Padding<V> {
     view_metadata!();
 
     fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
-        let (widget, dirty) = if let Some(mut widget) = widget {
-            let dirty = if widget.insets != self.insets {
-                widget.insets = self.insets;
-                Dirty::LAYOUT
-            } else {
-                Dirty::empty()
-            };
-            (widget, dirty)
-        } else {
-            (
-                Box::new(PaddingWidget::<V> {
-                    insets: self.insets,
-                    _marker: std::marker::PhantomData,
-                }),
-                Dirty::empty(),
-            )
+        let next = PaddingWidget::<V> {
+            insets: self.insets,
+            _marker: std::marker::PhantomData,
         };
+        let result = super::apply_settings(widget, next, |w| w.insets);
         ctx.children(|children| children.child(&self.child));
-        (widget, dirty)
+        result
     }
 }
 

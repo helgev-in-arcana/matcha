@@ -16,9 +16,26 @@ mod stack;
 mod transform;
 mod wrap;
 
-use matcha_better_tree::widget::{AnyView, TreeContext, View};
+use matcha_better_tree::widget::{AnyView, Dirty, TreeContext, View};
 
 use crate::metrics::{Alignment, EdgeInsets, Length};
+
+/// For layouts whose entire mounted state is a set of copyable settings.
+/// Compare those fields without requiring the child view to implement PartialEq.
+fn apply_settings<W, P: PartialEq>(
+    widget: Option<Box<W>>,
+    next: W,
+    settings: impl Fn(&W) -> P,
+) -> (Box<W>, Dirty) {
+    match widget {
+        None => (Box::new(next), Dirty::empty()),
+        Some(w) if settings(&w) == settings(&next) => (w, Dirty::empty()),
+        Some(mut w) => {
+            *w = next;
+            (w, Dirty::LAYOUT)
+        }
+    }
+}
 
 // The parent owns the placement hints alongside each heterogeneous view.
 struct LayoutChild<P> {
