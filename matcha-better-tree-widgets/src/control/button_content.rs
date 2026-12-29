@@ -97,7 +97,7 @@ impl<P: ButtonLabelProps> ControlLabel for ButtonLabel<P> {
         if self.text.is_empty() {
             return Measured::exact(Bounds::default());
         }
-        let engine = font.for_measure(ctx);
+        let engine = font.engine(ctx);
         let style = button_text(Color::WHITE);
         measure_single_line(&engine, &self.text, &style, TextAlign::Start)
     }

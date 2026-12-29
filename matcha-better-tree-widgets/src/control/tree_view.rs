@@ -13,8 +13,8 @@ use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
     CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy, InputEffect,
-    InputPolicy, MeasureChildren, MouseRay, Paint, PointerCapture, TreeContext, View, Widget,
-    WidgetEvent, WidgetInput, WidgetRender, apply_widget,
+    InputPolicy, MeasureChildren, MouseRay, Paint, PointerCapture, PollEffect, TreeContext, View,
+    Widget, WidgetEvent, WidgetInput, WidgetRender, WidgetState, apply_widget,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -27,7 +27,7 @@ use crate::metrics::{
 use crate::model::{Color, CornerRadius, ShapeStyle, TextAlign, TextStyle, Visual};
 
 use super::icon::build_mitered_polyline_paint;
-use super::label::paint_clipped_single_line_text;
+use super::label::{LabelFontVersion, paint_clipped_single_line_text};
 use super::style::{
     ControlPalette, FOCUS_RING_WIDTH, control_text_style, paint_visual_at, resolve_style,
 };
@@ -302,6 +302,7 @@ impl View for TreeView {
                     hovered_row: None,
                     last_body_click: None,
                     focus: None,
+                    font: LabelFontVersion::default(),
                 }
             },
             |widget| widget.update(self),
@@ -376,6 +377,7 @@ pub struct TreeViewWidget {
     hovered_row: Option<usize>,
     last_body_click: Option<(u64, u32)>,
     focus: Option<FocusReason>,
+    font: LabelFontVersion,
 }
 
 const DEFAULT_BORDER_WIDTH: f32 = 1.0;
@@ -791,6 +793,10 @@ impl TreeViewWidget {
 impl Widget for TreeViewWidget {
     type V = TreeView;
 
+    fn poll(&mut self, state: WidgetState, pass: TreeContext<'_>) -> PollEffect {
+        self.font.poll_cells(state, pass)
+    }
+
     fn measure(
         &self,
         _constraints: Constraints,
@@ -1007,6 +1013,7 @@ impl WidgetRender for TreeViewWidget {
                         text_style = text_style.color(style.selected_text_color);
                     }
                     paint_clipped_single_line_text(
+                        &self.font,
                         &row.label,
                         &text_style,
                         TextAlign::Start,

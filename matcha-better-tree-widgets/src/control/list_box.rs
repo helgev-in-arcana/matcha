@@ -25,7 +25,7 @@ use crate::metrics::{
 use crate::model::{Color, CornerRadius, ShapeStyle, TextStyle};
 
 use super::choice::{ChoiceItem, ChoiceKind, ChoiceState, ItemRect, Selection};
-use super::label::{StyledText, StyledTextWidget};
+use super::label::{LabelWidget, StyledText};
 use super::style::{
     ControlPalette, FOCUS_RING_WIDTH, caption_text_style, control_text_style, paint_visual_at,
     resolve_axis_fit, resolve_style,
@@ -192,11 +192,11 @@ impl StyledText for ListBoxText {
 }
 
 impl View for ListBoxText {
-    type W = StyledTextWidget<Self>;
+    type W = LabelWidget<Self>;
     type ChildData = ();
 
-    fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
-        StyledTextWidget::apply(self, widget)
+    fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        LabelWidget::apply(self, widget, ctx)
     }
 }
 

@@ -564,7 +564,7 @@ impl ControlLabel for FieldTextSlot {
         if content.is_empty() {
             return Measured::exact(Bounds::xy(0.0, 0.0));
         }
-        let engine = font.for_measure(ctx);
+        let engine = font.engine(ctx);
         engine
             .shape_content(&content, text_style, TextWrap::Wrap)
             .measure_wrapped(constraints.max_x(), TextAlign::Start, None)

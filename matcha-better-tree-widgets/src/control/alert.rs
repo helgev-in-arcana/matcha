@@ -25,7 +25,7 @@ use crate::metrics::{
 use crate::model::{Color, CornerRadius, PaintSink, ShapeStyle, TextStyle, Visual};
 
 use super::icon::{build_cross_paint, build_mitered_polyline_paint};
-use super::label::{StyledText, StyledTextWidget};
+use super::label::{LabelWidget, StyledText};
 use super::press::CloseButton;
 use super::style::{
     ControlPalette, FOCUS_RING_WIDTH, control_text_style, label_text_style, paint_visual_at,
@@ -255,15 +255,15 @@ impl StyledText for AlertText {
 }
 
 impl View for AlertText {
-    type W = StyledTextWidget<Self>;
+    type W = LabelWidget<Self>;
     type ChildData = ();
 
     fn key(&self) -> Option<u64> {
         Some(self.key)
     }
 
-    fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
-        StyledTextWidget::apply(self, widget)
+    fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        LabelWidget::apply(self, widget, ctx)
     }
 }
 

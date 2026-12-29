@@ -152,7 +152,7 @@ impl<S: ToggleStyle> ControlLabel for ToggleLabel<S> {
         if text.is_empty() {
             return Measured::exact(Bounds::default());
         }
-        let engine = font.for_measure(ctx);
+        let engine = font.engine(ctx);
         let style = self.appearance.layout_style();
         measure_wrapped_text(&engine, text, style.text_style(), constraints.max_x())
     }

@@ -337,7 +337,7 @@ impl ControlLabel for RadioLabel {
         if self.option.label.is_empty() {
             return Measured::exact(Bounds::xy(0.0, 0.0));
         }
-        let engine = font.for_measure(ctx);
+        let engine = font.engine(ctx);
         let style = self.appearance.layout_style();
         measure_wrapped_text(
             &engine,

@@ -1,6 +1,6 @@
 //! Shared measurement and painting for control labels.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, OnceLock};
 
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
@@ -10,14 +10,13 @@ use matcha_better_tree::widget::{
 };
 use nalgebra::{Matrix4, Vector3};
 
-use crate::metrics::has_positive_xy;
 use crate::model::resources::solid_mask_source;
 use crate::model::text::{TextContent, build_text_paint};
 use crate::model::{PaintSink, TextAlign, TextEngine, TextStyle, TextVisual, TextWrap, Visual};
 
 /// An internal text leaf whose colors are resolved only during painting.
 pub(super) trait StyledText:
-    Clone + PartialEq + View<W = StyledTextWidget<Self>, ChildData = ()>
+    Clone + PartialEq + View<W = LabelWidget<Self>, ChildData = ()>
 {
     const WRAP: TextWrap = TextWrap::Wrap;
 
@@ -26,63 +25,37 @@ pub(super) trait StyledText:
     fn resolve_render(&self, ctx: &mut Context<'_>) -> TextStyle;
 }
 
-pub(super) struct StyledTextWidget<V>(V);
-
-impl<V: StyledText> StyledTextWidget<V> {
-    pub fn apply(view: &V, widget: Option<Box<Self>>) -> (Box<Self>, Dirty) {
-        let Some(mut widget) = widget else {
-            return (Box::new(Self(view.clone())), Dirty::empty());
-        };
-        let old = &widget.0;
-        let dirty = if old.content() != view.content()
-            || !old.layout_style().same_layout_as(&view.layout_style())
-        {
-            Dirty::LAYOUT | Dirty::RENDER
-        } else if old != view {
-            Dirty::RENDER
-        } else {
-            Dirty::empty()
-        };
-        widget.0.clone_from(view);
-        (widget, dirty)
+impl<V: StyledText> ControlLabel for V {
+    fn update_label(&mut self, next: &Self) -> Dirty {
+        let layout_changed = self.content() != next.content()
+            || !self.layout_style().same_layout_as(&next.layout_style());
+        let dirty = label_dirty(layout_changed, self != next);
+        self.clone_from(next);
+        dirty
     }
-}
 
-impl<V: StyledText> Widget for StyledTextWidget<V> {
-    type V = V;
-
-    fn measure(
+    fn measure_label(
         &self,
         constraints: Constraints,
-        _: MeasureChildren<'_>,
+        font: &LabelFontVersion,
         ctx: &mut Context<'_>,
     ) -> Measured {
-        let text = self.0.content();
+        let text = self.content();
         if text.is_empty() {
             return Measured::exact(Bounds::default());
         }
-        let engine = ctx.get_or_init_resource(TextEngine::new);
-        let style = self.0.layout_style();
+        let engine = font.engine(ctx);
+        let style = self.layout_style();
         match V::WRAP {
             TextWrap::Wrap => measure_wrapped_text(&engine, text, &style, constraints.max_x()),
             TextWrap::NoWrap => measure_single_line(&engine, text, &style, TextAlign::Start),
         }
     }
-}
 
-impl<V: StyledText> WidgetInput for StyledTextWidget<V> {}
-
-impl<V: StyledText> WidgetRender for StyledTextWidget<V> {
-    fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
-        let mut draw = Draw::default();
-        let text = self.0.content();
-        if has_positive_xy(bounds) && !text.is_empty() {
-            TextVisual::new(text)
-                .style(self.0.resolve_render(ctx))
-                .wrap(V::WRAP)
-                .paint(bounds, ctx, &mut PaintSink::new(&mut draw));
-        }
-        draw
+    fn visual(&self, ctx: &mut Context<'_>) -> TextVisual {
+        TextVisual::new(self.content())
+            .style(self.resolve_render(ctx))
+            .wrap(V::WRAP)
     }
 }
 
@@ -174,20 +147,21 @@ pub(super) fn label_dirty(layout_changed: bool, visual_changed: bool) -> Dirty {
     super::dirty_flags(layout_changed, layout_changed || visual_changed)
 }
 
-/// A label may mount before the text engine exists. Its first measurement
-/// establishes the baseline without scheduling an extra layout.
-pub(super) struct LabelFontVersion(Mutex<Option<(u64, u64)>>);
+/// Remember the engine and font generation used for measurement or painting.
+/// A table can paint many cells through a shared reference in one render pass.
+#[derive(Default)]
+pub(super) struct LabelFontVersion(OnceLock<(u64, u64)>);
 
 impl LabelFontVersion {
     fn new(ctx: &Context<'_>) -> Self {
-        let version = ctx.resource::<TextEngine>().map(|engine| engine.version());
-        Self(Mutex::new(version))
+        ctx.resource::<TextEngine>()
+            .map(|engine| Self(OnceLock::from(engine.version())))
+            .unwrap_or_default()
     }
 
-    pub fn for_measure(&self, ctx: &mut Context<'_>) -> Arc<TextEngine> {
+    pub fn engine(&self, ctx: &mut Context<'_>) -> Arc<TextEngine> {
         let engine = ctx.get_or_init_resource(TextEngine::new);
-        let mut version = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        version.get_or_insert_with(|| engine.version());
+        self.0.get_or_init(|| engine.version());
         engine
     }
 
@@ -196,12 +170,19 @@ impl LabelFontVersion {
             return Dirty::empty();
         };
         let current = engine.version();
-        let version = self.0.get_mut().unwrap_or_else(PoisonError::into_inner);
-        if version.replace(current).is_some_and(|old| old != current) {
-            Dirty::LAYOUT | Dirty::RENDER
-        } else {
-            Dirty::empty()
+        if *self.0.get_or_init(|| current) == current {
+            return Dirty::empty();
         }
+        self.0 = OnceLock::from(current);
+        Dirty::LAYOUT | Dirty::RENDER
+    }
+
+    /// Fixed cell sizes are independent of font metrics.
+    pub fn poll_cells(&mut self, state: WidgetState, mut pass: TreeContext<'_>) -> PollEffect {
+        if self.0.get().is_none() {
+            return state.default_effect();
+        }
+        state.effect(self.poll(&pass.context()) & Dirty::RENDER, NextPoll::Wait)
     }
 }
 
@@ -244,6 +225,7 @@ pub(super) fn measure_single_line(
 
 /// Shapes, ellipsizes, vertically centers, and clips a single line of text to `rect` (`[x, y, w, h]`).
 pub(super) fn paint_clipped_single_line_text(
+    font: &LabelFontVersion,
     text: &str,
     style: &TextStyle,
     align: TextAlign,
@@ -256,7 +238,7 @@ pub(super) fn paint_clipped_single_line_text(
         return;
     }
 
-    let engine = ctx.get_or_init_resource(TextEngine::new);
+    let engine = font.engine(ctx);
     let content = TextContent::Plain(text.to_owned());
     let layout = if let Some(ellipsized) = engine.shape_ellipsized(
         &content,
@@ -288,4 +270,64 @@ pub(super) fn paint_clipped_single_line_text(
             * Matrix4::new_nonuniform_scaling(&Vector3::new(w, h, 1.0)),
     });
     out.color.push(paint);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::control::{
+        Alert, Badge, ListBox, ListBoxItem, Table, TableColumn, TableRow, TreeNode, TreeView,
+    };
+    use crate::model::GenericFamily;
+    use crate::test_support::load_noto_sans_jp_bytes;
+    use matcha_better_tree::StandaloneUi;
+    use matcha_better_tree::env::FrameEnv;
+
+    #[test]
+    fn retained_labels_appear_after_font_registration() {
+        let Some(bytes) = load_noto_sans_jp_bytes() else {
+            return;
+        };
+        fn check(view: &impl View, expected: Dirty, bytes: &Arc<[u8]>) {
+            let env = FrameEnv::default();
+            let bounds = Bounds::xy(300.0, 100.0);
+            let mut ui = StandaloneUi::new();
+            ui.resources_mut().insert_resource(TextEngine::empty());
+            ui.update(view, env);
+            let _ = ui.poll(env);
+            ui.layout(bounds, env);
+            let before = ui.render(env).expect("empty font collection");
+
+            let engine = ui.resources().resource::<TextEngine>().expect("engine");
+            assert!(engine.register_font_bytes(bytes.clone()) > 0);
+            assert!(engine.set_generic_family(GenericFamily::SansSerif, "Noto Sans JP"));
+            assert_eq!(ui.poll(env).dirty, expected);
+            ui.layout(bounds, env);
+            let after = ui.render(env).expect("registered font");
+            assert!(after.phases[0].objects.len() > before.phases[0].objects.len());
+            assert!(ui.poll(env).dirty.is_empty());
+        }
+
+        let resize = Dirty::LAYOUT | Dirty::RENDER;
+        check(&Alert::new("通知"), resize, &bytes);
+        check(&Badge::new("新着"), resize, &bytes);
+        check(
+            &ListBox::single([ListBoxItem::new("項目")], None),
+            resize,
+            &bytes,
+        );
+        check(
+            &TreeView::new([TreeNode::leaf(1, "項目")]),
+            Dirty::RENDER,
+            &bytes,
+        );
+        check(
+            &Table::new(
+                [TableColumn::new("名前")],
+                [TableRow::new(["項目".to_owned()])],
+            ),
+            Dirty::RENDER,
+            &bytes,
+        );
+    }
 }
