@@ -13,9 +13,8 @@ use std::sync::Arc;
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
-    CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy, InputEffect,
-    InputPolicy, MeasureChildren, MouseRay, PointerCapture, Presence, Propagation, TreeContext,
-    View, Widget, WidgetEvent, WidgetInput, WidgetRender,
+    CursorIcon, DeviceEvent, Dirty, Draw, InputEffect, InputPolicy, MeasureChildren, MouseRay,
+    TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -24,6 +23,7 @@ use matcha_window::event::device_event::{
 use crate::function::SharedCallback;
 use crate::metrics::{rect_hit_test, sanitize_finite};
 
+use super::slider_input::{SliderInput, slider_input_policy};
 use super::slider_track::{SliderScale, SliderStyle, SliderTrack, Thumb, TrackFill};
 use super::style::ControlPalette;
 
@@ -145,12 +145,7 @@ impl View for Slider {
                     scale: self.scale,
                     disabled: self.disabled,
                     style: self.style,
-                    on_change: self.on_change.clone(),
-                    on_commit: self.on_commit.clone(),
-                    hovered: false,
-                    focus_presence: Presence::None,
-                    focus_reason: None,
-                    drag: None,
+                    input: SliderInput::new(self.on_change.clone(), self.on_commit.clone()),
                 }),
                 Dirty::empty(),
             )
@@ -158,23 +153,12 @@ impl View for Slider {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-struct SliderDrag {
-    last_emitted: f32,
-    changed: bool,
-}
-
 pub struct SliderWidget {
     value: f32,
     scale: SliderScale,
     disabled: bool,
     style: Option<SliderStyle>,
-    on_change: Option<SharedCallback<f32>>,
-    on_commit: Option<SharedCallback<f32>>,
-    hovered: bool,
-    focus_presence: Presence,
-    focus_reason: Option<FocusReason>,
-    drag: Option<SliderDrag>,
+    input: SliderInput<f32>,
 }
 
 impl SliderWidget {
@@ -182,22 +166,6 @@ impl SliderWidget {
     #[must_use]
     fn layout_style(&self) -> SliderStyle {
         self.style.unwrap_or_default()
-    }
-
-    #[must_use]
-    fn focus_visible(&self) -> bool {
-        !self.disabled
-            && self.focus_presence.is_direct()
-            && matches!(self.focus_reason, Some(FocusReason::Keyboard))
-    }
-
-    #[must_use]
-    fn current_capture(&self) -> PointerCapture {
-        if self.drag.is_some() {
-            PointerCapture::Exclusive
-        } else {
-            PointerCapture::None
-        }
     }
 
     fn snap(&self, raw: f32) -> f32 {
@@ -229,11 +197,7 @@ impl SliderWidget {
             mouse_event,
             Some(MouseInput::Scroll { .. } | MouseInput::ScrollRaw { .. })
         ) {
-            return InputEffect {
-                dirty: Dirty::empty(),
-                propagation: Propagation::Continue,
-                capture: self.current_capture(),
-            };
+            return self.input.pass();
         }
 
         match mouse_event {
@@ -251,102 +215,41 @@ impl SliderWidget {
                     return InputEffect::default();
                 };
                 let next = self.value_from_local_x(bounds, local_x);
-                let changed = next != self.value;
-                self.drag = Some(SliderDrag {
-                    last_emitted: next,
-                    changed,
-                });
-                if changed && let Some(cb) = &self.on_change {
-                    cb(next);
-                }
-                InputEffect {
-                    dirty: Dirty::RENDER,
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::Exclusive,
-                }
+                self.input.begin((), self.value, next)
             }
             Some(MouseInput::Click {
                 click_state: ElementState::Released(_),
                 button: MouseLogicalButton::Primary,
             }) => {
-                let Some(mut drag) = self.drag.take() else {
-                    return InputEffect::default();
-                };
-                if let Some([local_x, _]) = event.mouse_position() {
-                    let next = self.value_from_local_x(bounds, local_x);
-                    if next != drag.last_emitted {
-                        drag.last_emitted = next;
-                        drag.changed = true;
-                        if let Some(cb) = &self.on_change {
-                            cb(next);
-                        }
-                    }
-                }
-                if drag.changed
-                    && let Some(cb) = &self.on_commit
-                {
-                    cb(drag.last_emitted);
-                }
-                InputEffect {
-                    dirty: Dirty::RENDER,
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::None,
-                }
+                let next = event
+                    .mouse_position()
+                    .map(|[x, _]| self.value_from_local_x(bounds, x));
+                self.input.release(next)
             }
-            None | Some(MouseInput::Moved { .. }) => {
-                if self.drag.is_none() {
-                    return InputEffect::default();
+            None | Some(MouseInput::Moved { .. }) if self.input.dragged_thumb().is_some() => {
+                if let Some([x, _]) = event.mouse_position() {
+                    self.input.drag_to(self.value_from_local_x(bounds, x));
                 }
-                if let Some([local_x, _]) = event.mouse_position() {
-                    let next = self.value_from_local_x(bounds, local_x);
-                    let changed = if let Some(drag) = &mut self.drag
-                        && next != drag.last_emitted
-                    {
-                        drag.last_emitted = next;
-                        drag.changed = true;
-                        true
-                    } else {
-                        false
-                    };
-                    if changed && let Some(cb) = &self.on_change {
-                        cb(next);
-                    }
-                }
-                InputEffect {
-                    dirty: Dirty::empty(),
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::Exclusive,
-                }
+                self.input.handled(Dirty::empty())
             }
-            _ if self.drag.is_some() => InputEffect {
-                dirty: Dirty::empty(),
-                propagation: Propagation::Stop,
-                capture: PointerCapture::Exclusive,
-            },
+            _ if self.input.dragged_thumb().is_some() => self.input.handled(Dirty::empty()),
             _ => InputEffect::default(),
         }
     }
 
     fn handle_keyboard(&mut self, key: &KeyInput) -> InputEffect {
-        if self.disabled || !self.focus_presence.is_direct() {
+        if self.disabled || !self.input.focused() {
             return InputEffect::default();
         }
         if !matches!(key.state(), ElementState::Pressed(_)) {
             return InputEffect::default();
         }
         if key.ctrl_held() || key.alt_held() || key.super_held() {
-            return InputEffect {
-                dirty: Dirty::empty(),
-                propagation: Propagation::Continue,
-                capture: self.current_capture(),
-            };
+            return self.input.pass();
         }
 
         let Some(raw) = self.scale.keyboard_target(self.value, key.logical_key()) else {
-            return InputEffect {
-                capture: self.current_capture(),
-                ..InputEffect::default()
-            };
+            return self.input.pass();
         };
         // Home and End can reach an endpoint even when it falls between steps.
         let next = match key.logical_key() {
@@ -354,27 +257,14 @@ impl SliderWidget {
             _ => self.snap(raw),
         };
 
-        if next != self.value {
-            if let Some(cb) = &self.on_change {
-                cb(next);
-            }
-            if let Some(cb) = &self.on_commit {
-                cb(next);
-            }
-        }
-
-        InputEffect {
-            dirty: Dirty::empty(),
-            propagation: Propagation::Stop,
-            capture: self.current_capture(),
-        }
+        self.input.key_change(self.value, next)
     }
 }
 
 impl SliderWidget {
     fn update(&mut self, view: &Slider) -> Dirty {
-        self.on_change = view.on_change.clone();
-        self.on_commit = view.on_commit.clone();
+        self.input.on_change = view.on_change.clone();
+        self.input.on_commit = view.on_commit.clone();
 
         let prev_layout = self.layout_style();
         let next_layout = view.style.unwrap_or_default();
@@ -387,7 +277,7 @@ impl SliderWidget {
             || self.style != view.style;
 
         if !self.disabled && view.disabled {
-            self.drag = None;
+            self.input.disable();
         }
 
         self.value = view.value;
@@ -420,15 +310,7 @@ impl Widget for SliderWidget {
 
 impl WidgetInput for SliderWidget {
     fn input_policy(&self) -> InputPolicy {
-        InputPolicy {
-            hit: HitPolicy::OPAQUE,
-            focus: if self.disabled {
-                FocusPolicy::None
-            } else {
-                FocusPolicy::TabStop
-            },
-            ..Default::default()
-        }
+        slider_input_policy(self.disabled)
     }
 
     fn cursor(
@@ -437,13 +319,7 @@ impl WidgetInput for SliderWidget {
         _ray: MouseRay,
         _ctx: &mut Context<'_>,
     ) -> Option<CursorIcon> {
-        if self.disabled {
-            None
-        } else if self.drag.is_some() {
-            Some(CursorIcon::Grabbing)
-        } else {
-            Some(CursorIcon::Pointer)
-        }
+        self.input.cursor(self.disabled)
     }
 
     fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> bool {
@@ -466,37 +342,7 @@ impl WidgetInput for SliderWidget {
     }
 
     fn notify(&mut self, event: WidgetEvent, _ctx: &mut Context<'_>) -> Dirty {
-        match event {
-            WidgetEvent::AppLifecycle(_) => Dirty::empty(),
-            WidgetEvent::HoverChanged(presence) => {
-                let hovered = presence.is_within();
-                if self.hovered != hovered {
-                    self.hovered = hovered;
-                    if !self.disabled {
-                        return Dirty::RENDER;
-                    }
-                }
-                Dirty::empty()
-            }
-            WidgetEvent::FocusChanged { presence, reason } => {
-                let prev_ring = self.focus_visible();
-                self.focus_presence = presence;
-                self.focus_reason = Some(reason);
-                if self.focus_visible() != prev_ring {
-                    Dirty::RENDER
-                } else {
-                    Dirty::empty()
-                }
-            }
-            WidgetEvent::CaptureLost => {
-                if self.drag.take().is_some() {
-                    Dirty::RENDER
-                } else {
-                    Dirty::empty()
-                }
-            }
-            WidgetEvent::PressedChanged(_) => Dirty::empty(),
-        }
+        self.input.notify(event, self.disabled)
     }
 }
 
@@ -510,13 +356,13 @@ impl WidgetRender for SliderWidget {
         let x = track.thumb_x(fraction);
         let thumb = Thumb {
             x,
-            dragged: self.drag.is_some(),
-            hovered: self.hovered,
+            dragged: self.input.dragged_thumb().is_some(),
+            hovered: self.input.hovered,
         };
         track.paint(
             TrackFill::Value(fraction),
             self.disabled,
-            self.focus_visible().then_some(x),
+            self.input.focus_visible(self.disabled).then_some(x),
             &[thumb],
             ctx,
         )
@@ -536,6 +382,7 @@ mod tests {
 
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
+    use matcha_better_tree::widget::Propagation;
     use matcha_window::event::device_event::{Code, DeviceEventState, KeyboardState, Location};
 
     fn press_key(

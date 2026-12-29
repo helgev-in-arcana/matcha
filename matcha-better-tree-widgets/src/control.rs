@@ -44,6 +44,7 @@ mod segmented_control;
 mod select;
 mod separator;
 mod slider;
+mod slider_input;
 mod slider_track;
 mod spinner;
 mod split_pane;
