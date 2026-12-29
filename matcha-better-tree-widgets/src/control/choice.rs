@@ -1,5 +1,6 @@
 //! Active-descendant interaction shared by controls with one focus stop.
 //! The parent controls selection. The active item can move ahead of that value.
+use std::borrow::Cow;
 use std::fmt;
 
 use matcha_better_tree::widget::{
@@ -14,15 +15,22 @@ use crate::function::SharedCallback;
 
 /// A labeled option for [RadioGroup](super::RadioGroup),
 /// [SegmentedControl](super::SegmentedControl), or [Select](super::Select).
-/// Both `&str` and `String` convert to enabled options.
+/// Strings (`&str`, `String`, `&String`, and `Cow<str>`) convert to enabled options.
+/// Borrowed labels are copied. Owned strings move into the option.
 ///
 /// ```
 /// use matcha_better_tree_widgets::control::{ChoiceOption, RadioGroup, SegmentedControl, Select};
+/// use std::borrow::Cow;
 ///
-/// let labels = ["Small", "Large"];
-/// let radio = RadioGroup::new(labels, Some(0));
-/// let segments = SegmentedControl::new(labels, 0);
-/// let menu = Select::new(labels.into_iter().map(String::from)).selected(Some(0));
+/// let radio = RadioGroup::new(["Small", "Large"], Some(0));
+/// let menu = Select::new(["Small", "Large"].map(String::from)).selected(Some(0));
+///
+/// let names = vec![String::from("Small"), String::from("Large")];
+/// let radio = RadioGroup::new(&names, None);
+/// let segments = SegmentedControl::new(&names, 0);
+/// let menu = Select::new(&names);
+///
+/// let menu = Select::new([Cow::Borrowed("Small"), Cow::Owned(String::from("Large"))]);
 ///
 /// let options = ["Small".into(), ChoiceOption::new("Large").disabled(true)];
 /// let menu = Select::new(options);
@@ -55,6 +63,18 @@ impl ChoiceOption {
 
 impl From<&str> for ChoiceOption {
     fn from(label: &str) -> Self {
+        Self::new(label)
+    }
+}
+
+impl From<&String> for ChoiceOption {
+    fn from(label: &String) -> Self {
+        Self::new(label)
+    }
+}
+
+impl From<Cow<'_, str>> for ChoiceOption {
+    fn from(label: Cow<'_, str>) -> Self {
         Self::new(label)
     }
 }
@@ -493,6 +513,7 @@ impl<T: PartialEq> ChoiceState<T> {
 #[cfg(test)]
 mod tests {
     use super::ChoiceOption;
+    use std::borrow::Cow;
 
     #[test]
     fn strings_create_enabled_options() {
@@ -502,6 +523,11 @@ mod tests {
 
         let from_string: ChoiceOption = String::from("Beta").into();
         assert_eq!(from_string, ChoiceOption::new("Beta"));
+
+        let label = String::from("Beta");
+        assert_eq!(ChoiceOption::from(&label), from_string);
+        assert_eq!(ChoiceOption::from(Cow::Borrowed("Beta")), from_string);
+        assert_eq!(ChoiceOption::from(Cow::Owned(label)), from_string);
 
         let disabled = ChoiceOption::new("Gamma").disabled(true);
         assert!(disabled.disabled);
