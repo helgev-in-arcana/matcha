@@ -450,26 +450,60 @@ struct SharedTextBinding {
     seen_revision: u64,
 }
 
-struct LayoutConfig<'a> {
-    style: &'a TextStyle,
-    multiline: bool,
-    align: TextAlign,
+#[derive(Clone, Copy)]
+enum InputContent<'a> {
+    Text(&'a TextEditBuffer),
+    Placeholder(&'a str, Color),
 }
+
+impl InputContent<'_> {
+    fn is_empty(self) -> bool {
+        match self {
+            Self::Text(buffer) => buffer.text().is_empty() && !buffer.is_composing(),
+            Self::Placeholder(text, _) => text.is_empty(),
+        }
+    }
+
+    fn shape(self, style: &TextStyle, multiline: bool, engine: &TextEngine) -> TextLayout {
+        let wrap = if multiline {
+            TextWrap::Wrap
+        } else {
+            TextWrap::NoWrap
+        };
+        match self {
+            Self::Text(buffer) => match buffer.display_spans(style) {
+                Some(spans) => engine.shape_content(&TextContent::Rich(spans), style, wrap),
+                None => engine.shape_plain_with_wrap(buffer.text(), style, wrap),
+            },
+            Self::Placeholder(text, color) => {
+                engine.shape_plain_with_wrap(text, &style.clone().color(color), wrap)
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct InputLayout {
+    color: Option<Color>,
+    shaped: Option<TextLayout>,
+    layout: Option<(LayoutKey, CachedLayout)>,
+}
+
+impl InputLayout {
+    fn invalidate(&mut self) {
+        // Keep the last resolved color for measurement before the next render.
+        self.shaped = None;
+        self.layout = None;
+    }
+}
+
 #[derive(Default)]
 struct TextInputCache {
     notified_version: Option<(u64, u64)>,
     shaped_version: Option<(u64, u64)>,
-    shaped_text: Option<TextLayout>,
-    laid_out_text: Option<CachedLayout>,
     laid_out_version: Option<(u64, u64)>,
-    last_text_key: Option<LayoutKey>,
-    cached_text_color: Option<Color>,
-
-    shaped_placeholder: Option<TextLayout>,
-    laid_out_placeholder: Option<CachedLayout>,
-    last_placeholder_key: Option<LayoutKey>,
-    cached_placeholder_color: Option<Color>,
-
+    text: InputLayout,
+    placeholder: InputLayout,
     fallback_line_height: Option<f32>,
 }
 
@@ -482,30 +516,16 @@ impl TextInputCache {
         }
     }
 
-    fn invalidate_text(&mut self) {
-        self.shaped_text = None;
-        self.laid_out_text = None;
-        self.last_text_key = None;
-    }
-
-    fn invalidate_placeholder(&mut self) {
-        self.shaped_placeholder = None;
-        self.laid_out_placeholder = None;
-        self.last_placeholder_key = None;
-    }
-
     fn invalidate_all(&mut self) {
-        self.invalidate_text();
-        self.invalidate_placeholder();
+        self.text.invalidate();
+        self.placeholder.invalidate();
         self.fallback_line_height = None;
     }
 
     fn has_stale_version(&self, current: (u64, u64)) -> bool {
-        let has_work = self.shaped_text.is_some()
-            || self.laid_out_text.is_some()
+        let has_work = self.text.shaped.is_some()
             || self.laid_out_version.is_some()
-            || self.shaped_placeholder.is_some()
-            || self.laid_out_placeholder.is_some()
+            || self.placeholder.shaped.is_some()
             || self.fallback_line_height.is_some();
         has_work && self.notified_version != Some(current)
     }
@@ -524,8 +544,7 @@ impl TextInputCache {
         let current = engine.version();
         self.sync_shaped_version(current);
         *self.fallback_line_height.get_or_insert_with(|| {
-            let content = TextContent::Plain(String::from(" "));
-            let mut layout = engine.shape_content(&content, style, TextWrap::NoWrap);
+            let mut layout = engine.shape_plain_with_wrap(" ", style, TextWrap::NoWrap);
             layout.break_lines(None, TextAlign::Start, None);
             let h = sanitize_non_negative(layout.size()[1]);
             if h > 0.0 {
@@ -536,65 +555,34 @@ impl TextInputCache {
         })
     }
 
-    fn ensure_shaped_text(
+    fn layer(&mut self, content: InputContent<'_>, style: &TextStyle) -> &mut InputLayout {
+        let (layer, color) = match content {
+            InputContent::Text(_) => (&mut self.text, style.text_color()),
+            InputContent::Placeholder(_, color) => (&mut self.placeholder, color),
+        };
+        if layer.color != Some(color) {
+            layer.invalidate();
+            layer.color = Some(color);
+        }
+        layer
+    }
+
+    fn ensure_shaped(
         &mut self,
-        buffer: &TextEditBuffer,
+        content: InputContent<'_>,
         style: &TextStyle,
         multiline: bool,
         engine: &TextEngine,
     ) -> &mut TextLayout {
-        let current = engine.version();
-        self.sync_shaped_version(current);
-        let text_color = style.text_color();
-        if self.cached_text_color != Some(text_color) {
-            self.invalidate_text();
-            self.cached_text_color = Some(text_color);
-        }
-        let wrap = if multiline {
-            TextWrap::Wrap
-        } else {
-            TextWrap::NoWrap
-        };
-        self.shaped_text.get_or_insert_with(|| {
-            if let Some(spans) = buffer.display_spans(style) {
-                let content = TextContent::Rich(spans);
-                engine.shape_content(&content, style, wrap)
-            } else {
-                let content = TextContent::Plain(buffer.text().to_owned());
-                engine.shape_content(&content, style, wrap)
-            }
-        })
+        self.sync_shaped_version(engine.version());
+        self.layer(content, style)
+            .shaped
+            .get_or_insert_with(|| content.shape(style, multiline, engine))
     }
 
-    fn ensure_shaped_placeholder(
+    fn ensure_laid_out(
         &mut self,
-        placeholder: &str,
-        placeholder_color: Color,
-        style: &TextStyle,
-        multiline: bool,
-        engine: &TextEngine,
-    ) -> &mut TextLayout {
-        let current = engine.version();
-        self.sync_shaped_version(current);
-        if self.cached_placeholder_color != Some(placeholder_color) {
-            self.invalidate_placeholder();
-            self.cached_placeholder_color = Some(placeholder_color);
-        }
-        let wrap = if multiline {
-            TextWrap::Wrap
-        } else {
-            TextWrap::NoWrap
-        };
-        self.shaped_placeholder.get_or_insert_with(|| {
-            let ph_style = style.clone().color(placeholder_color);
-            let content = TextContent::Plain(placeholder.to_owned());
-            engine.shape_content(&content, &ph_style, wrap)
-        })
-    }
-
-    fn ensure_laid_out_text(
-        &mut self,
-        buffer: &TextEditBuffer,
+        content: InputContent<'_>,
         style: &TextStyle,
         multiline: bool,
         align: TextAlign,
@@ -603,82 +591,29 @@ impl TextInputCache {
     ) -> (Option<CachedLayout>, bool) {
         let current = engine.version();
         self.sync_shaped_version(current);
-        let text_color = style.text_color();
-        if self.cached_text_color != Some(text_color) {
-            self.invalidate_text();
-            self.cached_text_color = Some(text_color);
-        }
-        let version_changed = self
-            .laid_out_version
-            .is_some_and(|prev| prev != current);
+        // Only the editable text layout drives the caret and reports font changes.
+        let version_changed = matches!(content, InputContent::Text(_))
+            && self.laid_out_version.is_some_and(|prev| prev != current);
         let key = LayoutKey::from_bounds(bounds);
-
-        if self.last_text_key == Some(key) && !version_changed {
-            return (self.laid_out_text.clone(), false);
+        let layer = self.layer(content, style);
+        if !version_changed
+            && let Some((prev, layout)) = &layer.layout
+            && *prev == key
+        {
+            return (Some(layout.clone()), false);
         }
-
-
-        if buffer.text().is_empty() && !buffer.is_composing() {
-            self.laid_out_text = None;
+        let layout = (!content.is_empty()).then(|| {
+            let mut layout = self
+                .ensure_shaped(content, style, multiline, engine)
+                .clone();
+            break_input_lines(&mut layout, multiline, align, bounds);
+            CachedLayout::new(layout)
+        });
+        self.layer(content, style).layout = layout.clone().map(|layout| (key, layout));
+        if matches!(content, InputContent::Text(_)) {
             self.laid_out_version = Some(current);
-            self.last_text_key = Some(key);
-            return (None, version_changed);
         }
-
-        let mut layout = self
-            .ensure_shaped_text(buffer, style, multiline, engine)
-            .clone();
-        break_input_lines(&mut layout, multiline, align, bounds);
-
-        let shared = CachedLayout::new(layout);
-        self.laid_out_text = Some(shared.clone());
-        self.laid_out_version = Some(current);
-        self.last_text_key = Some(key);
-        (Some(shared), version_changed)
-    }
-
-    fn ensure_laid_out_placeholder(
-        &mut self,
-        placeholder: &str,
-        placeholder_color: Color,
-        cfg: LayoutConfig<'_>,
-        bounds: Bounds,
-        engine: &TextEngine,
-    ) -> Option<CachedLayout> {
-        let current = engine.version();
-        self.sync_shaped_version(current);
-        if self.cached_placeholder_color != Some(placeholder_color) {
-            self.invalidate_placeholder();
-            self.cached_placeholder_color = Some(placeholder_color);
-        }
-        let key = LayoutKey::from_bounds(bounds);
-
-        if self.last_placeholder_key == Some(key) {
-            return self.laid_out_placeholder.clone();
-        }
-
-
-        if placeholder.is_empty() {
-            self.laid_out_placeholder = None;
-            self.last_placeholder_key = Some(key);
-            return None;
-        }
-
-        let mut layout = self
-            .ensure_shaped_placeholder(
-                placeholder,
-                placeholder_color,
-                cfg.style,
-                cfg.multiline,
-                engine,
-            )
-            .clone();
-        break_input_lines(&mut layout, cfg.multiline, cfg.align, bounds);
-
-        let shared = CachedLayout::new(layout);
-        self.laid_out_placeholder = Some(shared.clone());
-        self.last_placeholder_key = Some(key);
-        Some(shared)
+        (layout, version_changed)
     }
 }
 
@@ -713,7 +648,7 @@ pub struct TextInputWidget {
 
 impl TextInputWidget {
     fn display_is_empty(&self) -> bool {
-        self.buffer.text().is_empty() && !self.buffer.is_composing()
+        InputContent::Text(&self.buffer).is_empty()
     }
 
     fn current_capture(&self) -> PointerCapture {
@@ -728,14 +663,16 @@ impl TextInputWidget {
         self.cache
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .invalidate_text();
+            .text
+            .invalidate();
     }
 
     fn invalidate_placeholder_cache(&self) {
         self.cache
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .invalidate_placeholder();
+            .placeholder
+            .invalidate();
     }
 
     fn invalidate_all_cache(&self) {
@@ -811,9 +748,9 @@ impl TextInputWidget {
             .cache
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let style = self.layout_text_style(cache.cached_text_color);
-        cache.ensure_laid_out_text(
-            &self.buffer,
+        let style = self.layout_text_style(cache.text.color);
+        cache.ensure_laid_out(
+            InputContent::Text(&self.buffer),
             &style,
             self.multiline,
             self.align,
@@ -1820,32 +1757,23 @@ impl Widget for TextInputWidget {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let fallback_h = cache.ensure_fallback_line_height(&self.style, &engine);
-        let text_style = self.layout_text_style(cache.cached_text_color);
-        let ph_color = self.layout_placeholder_color(cache.cached_placeholder_color);
+        let text_style = self.layout_text_style(cache.text.color);
+        let ph_color = self.layout_placeholder_color(cache.placeholder.color);
 
+        let text = InputContent::Text(&self.buffer);
+        let placeholder = InputContent::Placeholder(&self.placeholder, ph_color);
+        let mut measure = |content: InputContent<'_>, width| {
+            if content.is_empty() {
+                return [0.0, 0.0];
+            }
+            let shaped = cache.ensure_shaped(content, &text_style, self.multiline, &engine);
+            shaped.break_lines(width, self.align, None);
+            shaped.size()
+        };
         if !self.multiline {
-            let [content_w, content_h] = if !self.display_is_empty() {
-                let shaped = cache.ensure_shaped_text(&self.buffer, &text_style, false, &engine);
-                shaped.break_lines(None, self.align, None);
-                shaped.size()
-            } else {
-                [0.0, 0.0]
-            };
-
-            let [ph_w, ph_h] = if !self.placeholder.is_empty() {
-                let shaped = cache.ensure_shaped_placeholder(
-                    &self.placeholder,
-                    ph_color,
-                    &text_style,
-                    false,
-                    &engine,
-                );
-                shaped.break_lines(None, self.align, None);
-                shaped.size()
-            } else {
-                [0.0, 0.0]
-            };
-
+            // Single-line inputs reserve space for both values to avoid width jumps.
+            let [content_w, content_h] = measure(text, None);
+            let [ph_w, ph_h] = measure(placeholder, None);
             let pref_w = sanitize_non_negative(content_w.max(ph_w));
             let line_h = if content_h > 0.0 {
                 sanitize_non_negative(content_h)
@@ -1864,24 +1792,8 @@ impl Widget for TextInputWidget {
             let max_x = sanitize_limit(constraints.max_x());
             let hint_w = max_x.is_finite().then_some(max_x);
 
-            let [raw_w, raw_h] = if !self.display_is_empty() {
-                let shaped = cache.ensure_shaped_text(&self.buffer, &text_style, true, &engine);
-                shaped.break_lines(hint_w, self.align, None);
-                shaped.size()
-            } else if !self.placeholder.is_empty() {
-                let shaped = cache.ensure_shaped_placeholder(
-                    &self.placeholder,
-                    ph_color,
-                    &text_style,
-                    true,
-                    &engine,
-                );
-                shaped.break_lines(hint_w, self.align, None);
-                shaped.size()
-            } else {
-                [0.0, 0.0]
-            };
-
+            let displayed = if text.is_empty() { placeholder } else { text };
+            let [raw_w, raw_h] = measure(displayed, hint_w);
             let pref_w = sanitize_non_negative(raw_w);
             let pref_h = sanitize_non_negative(raw_h).max(fallback_h);
 
@@ -1908,10 +1820,10 @@ impl Widget for TextInputWidget {
                 .cache
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let text_style = self.layout_text_style(cache.cached_text_color);
-            let ph_color = self.layout_placeholder_color(cache.cached_placeholder_color);
-            let result = cache.ensure_laid_out_text(
-                &self.buffer,
+            let text_style = self.layout_text_style(cache.text.color);
+            let ph_color = self.layout_placeholder_color(cache.placeholder.color);
+            let result = cache.ensure_laid_out(
+                InputContent::Text(&self.buffer),
                 &text_style,
                 self.multiline,
                 self.align,
@@ -1919,14 +1831,11 @@ impl Widget for TextInputWidget {
                 &engine,
             );
             if self.display_is_empty() && !self.placeholder.is_empty() {
-                let _ = cache.ensure_laid_out_placeholder(
-                    &self.placeholder,
-                    ph_color,
-                    LayoutConfig {
-                        style: &text_style,
-                        multiline: self.multiline,
-                        align: self.align,
-                    },
+                let _ = cache.ensure_laid_out(
+                    InputContent::Placeholder(&self.placeholder, ph_color),
+                    &text_style,
+                    self.multiline,
+                    self.align,
                     sanitized,
                     &engine,
                 );
@@ -2124,31 +2033,28 @@ impl WidgetRender for TextInputWidget {
                 .cache
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !empty {
-                let (layout, _) = cache.ensure_laid_out_text(
-                    &self.buffer,
-                    &text_style,
-                    self.multiline,
-                    self.align,
-                    bounds,
-                    &engine,
-                );
-                layout
+            let content = if !empty {
+                Some(InputContent::Text(&self.buffer))
             } else if !self.placeholder.is_empty() {
-                cache.ensure_laid_out_placeholder(
+                Some(InputContent::Placeholder(
                     &self.placeholder,
                     colors.placeholder,
-                    LayoutConfig {
-                        style: &text_style,
-                        multiline: self.multiline,
-                        align: self.align,
-                    },
-                    bounds,
-                    &engine,
-                )
+                ))
             } else {
                 None
-            }
+            };
+            content.and_then(|content| {
+                cache
+                    .ensure_laid_out(
+                        content,
+                        &text_style,
+                        self.multiline,
+                        self.align,
+                        bounds,
+                        &engine,
+                    )
+                    .0
+            })
         };
 
         // Placeholder glyphs never participate in selection or caret positioning.
