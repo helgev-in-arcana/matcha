@@ -9,7 +9,7 @@ use std::ops::Deref;
 
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::Bounds;
-use matcha_better_tree::widget::Draw;
+use matcha_better_tree::widget::{Draw, Mask};
 use nalgebra::{Matrix4, Vector3};
 
 use crate::model::{Color, FontFamily, FontWeight, LineHeight, PaintSink, TextStyle, Visual};
@@ -211,15 +211,32 @@ pub(crate) fn paint_visual_at(
     ctx: &mut Context<'_>,
     out: &mut Draw,
 ) {
-    let mut sub = Draw::default();
-    visual.paint(size, ctx, &mut PaintSink::new(&mut sub));
+    paint_visual_at_masked(visual, size, offset, None, ctx, out);
+}
+
+/// An outer mask replaces the visual's masks in the destination coordinate space.
+pub(crate) fn paint_visual_at_masked(
+    visual: &impl Visual,
+    size: Bounds,
+    offset: [f32; 2],
+    mask: Option<&Mask>,
+    ctx: &mut Context<'_>,
+    out: &mut Draw,
+) {
+    let start = out.color.len();
+    visual.paint(size, ctx, &mut PaintSink::new(out));
+    let paints = &mut out.color[start..];
     if offset[0] != 0.0 || offset[1] != 0.0 {
         let translation = Matrix4::new_translation(&Vector3::new(offset[0], offset[1], 0.0));
-        for paint in &mut sub.color {
+        for paint in paints.iter_mut() {
             paint.transform = translation * paint.transform;
         }
     }
-    out.color.extend(sub.color);
+    if let Some(mask) = mask {
+        for paint in paints {
+            paint.mask = Some(mask.clone());
+        }
+    }
 }
 
 /// Resolves a child's single-axis fit size within `available` respecting `[min, max]`.

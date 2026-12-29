@@ -11,7 +11,7 @@ use std::sync::Arc;
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
-    Children, CursorIcon, DeviceEvent, Dirty, Draw, InputEffect, InputPolicy, LayoutEffect, Mask,
+    Children, CursorIcon, DeviceEvent, Dirty, Draw, InputEffect, InputPolicy, LayoutEffect,
     MeasureChildren, MouseRay, Paint, TreeContext, View, Widget, WidgetEvent, WidgetInput,
     WidgetRender,
 };
@@ -29,6 +29,7 @@ use super::label::{StyledText, StyledTextWidget};
 use super::press::CloseButton;
 use super::style::{
     ControlPalette, FOCUS_RING_WIDTH, control_text_style, label_text_style, paint_visual_at,
+    paint_visual_at_masked,
 };
 
 const TITLE_SLOT_KEY: u64 = 1;
@@ -663,7 +664,7 @@ impl WidgetRender for AlertWidget {
         if accent_w > 0.0 && !style.accent_color.is_transparent() {
             let clip = container_shape.clip_mask(bounds, ctx);
             let stripe = ShapeStyle::rect().fill(style.accent_color);
-            paint_masked_visual_at(
+            paint_visual_at_masked(
                 &stripe,
                 Bounds::xy(accent_w, bounds.y),
                 [0.0, 0.0],
@@ -730,32 +731,6 @@ impl WidgetRender for AlertWidget {
 
         draw
     }
-}
-
-fn paint_masked_visual_at(
-    visual: &impl Visual,
-    size: Bounds,
-    offset: [f32; 2],
-    mask: Option<&Mask>,
-    ctx: &mut Context<'_>,
-    out: &mut Draw,
-) {
-    let mut sub = Draw::default();
-    visual.paint(size, ctx, &mut PaintSink::new(&mut sub));
-    let translation = if offset[0] != 0.0 || offset[1] != 0.0 {
-        Some(Matrix4::new_translation(&Vector3::new(offset[0], offset[1], 0.0)))
-    } else {
-        None
-    };
-    for paint in &mut sub.color {
-        if let Some(t) = translation {
-            paint.transform = t * paint.transform;
-        }
-        if let Some(m) = mask {
-            paint.mask = Some(m.clone());
-        }
-    }
-    out.color.extend(sub.color);
 }
 
 fn paint_status_icon(

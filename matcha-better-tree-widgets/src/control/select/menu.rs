@@ -23,10 +23,10 @@ use crate::metrics::{
 use crate::model::{Color, PaintSink, ShapeStyle, TextEngine, Visual};
 
 use super::super::label::layout_font_changes;
-use super::super::style::{ControlPalette, FOCUS_RING_WIDTH};
+use super::super::style::{ControlPalette, FOCUS_RING_WIDTH, paint_visual_at_masked};
 use super::paint::{
-    build_checkmark_paint, measure_single_line_text, paint_single_line_label,
-    paint_visual_at_masked, rounded_box_shape, select_text_style,
+    build_checkmark_paint, measure_single_line_text, paint_single_line_label, rounded_box_shape,
+    select_text_style,
 };
 use super::state::{
     PopupState, first_enabled_option, has_command_modifier, is_confirm_key, is_option_enabled,

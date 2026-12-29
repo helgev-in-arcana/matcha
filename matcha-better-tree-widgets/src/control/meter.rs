@@ -11,16 +11,15 @@ use std::ops::RangeInclusive;
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
-    Dirty, Draw, Mask, MeasureChildren, NextPoll, PollEffect, TreeContext, View, Widget,
-    WidgetInput, WidgetRender, WidgetState,
+    Dirty, Draw, MeasureChildren, NextPoll, PollEffect, TreeContext, View, Widget, WidgetInput,
+    WidgetRender, WidgetState,
 };
-use nalgebra::{Matrix4, Vector3};
 use web_time::Instant;
 
 use crate::metrics::{has_positive_xy, sanitize_finite, sanitize_measured, sanitize_non_negative};
 use crate::model::{Color, CornerRadius, PaintSink, ShapeStyle, Visual};
 
-use super::style::ControlPalette;
+use super::style::{ControlPalette, paint_visual_at_masked};
 
 const INDETERMINATE_PERIOD_SECS: f32 = 1.4;
 const INDETERMINATE_SEGMENT_RATIO: f32 = 0.35;
@@ -405,7 +404,7 @@ impl WidgetRender for MeterWidget {
                 MeterMode::Determinate(fraction) => {
                     let fill_w = (bounds.x * fraction).clamp(0.0, bounds.x);
                     if fill_w > 0.0 {
-                        paint_masked_visual_at(
+                        paint_visual_at_masked(
                             &fill_shape,
                             Bounds::xy(fill_w, bounds.y),
                             [0.0, 0.0],
@@ -422,7 +421,7 @@ impl WidgetRender for MeterWidget {
                         let t = (self.phase + INDETERMINATE_INITIAL_OFFSET).rem_euclid(1.0);
                         let eased = smoothstep(t);
                         let seg_x = -seg_w + (bounds.x + seg_w) * eased;
-                        paint_masked_visual_at(
+                        paint_visual_at_masked(
                             &fill_shape,
                             Bounds::xy(seg_w, bounds.y),
                             [seg_x, 0.0],
@@ -477,32 +476,6 @@ fn smoothstep(t: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-fn paint_masked_visual_at(
-    visual: &impl Visual,
-    size: Bounds,
-    offset: [f32; 2],
-    mask: Option<&Mask>,
-    ctx: &mut Context<'_>,
-    out: &mut Draw,
-) {
-    let mut sub = Draw::default();
-    visual.paint(size, ctx, &mut PaintSink::new(&mut sub));
-    let translation = if offset[0] != 0.0 || offset[1] != 0.0 {
-        Some(Matrix4::new_translation(&Vector3::new(offset[0], offset[1], 0.0)))
-    } else {
-        None
-    };
-    for paint in &mut sub.color {
-        if let Some(t) = translation {
-            paint.transform = t * paint.transform;
-        }
-        if let Some(m) = mask {
-            paint.mask = Some(m.clone());
-        }
-    }
-    out.color.extend(sub.color);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -514,6 +487,7 @@ mod tests {
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
     use matcha_better_tree::metrics::Position;
+    use nalgebra::Matrix4;
 
     struct MeasureProbe<V: View> {
         constraints: Constraints,
