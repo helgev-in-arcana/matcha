@@ -882,3 +882,12 @@ fn wide_shuffle_matches_explicit_keys_and_unkeyed_occurrences_across_exits() {
     let _ = ui.poll(env);
     assert_eq!(ids(&ui), next[..COUNT + 3]);
 }
+
+#[test]
+#[cfg(debug_assertions)]
+#[should_panic(expected = "explicit key Key(7) is used by more than one sibling")]
+fn duplicate_explicit_key_is_rejected_during_declaration() {
+    let child = NodeView::new(7, 1.0, vec![]);
+    let view = NodeView::new(0, 0.0, vec![child.clone(), child]);
+    StandaloneUi::new().update(&view, FrameEnv::default());
+}

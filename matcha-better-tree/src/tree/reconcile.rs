@@ -3,6 +3,8 @@
 pub(crate) mod host;
 
 use std::collections::HashMap;
+#[cfg(debug_assertions)]
+use std::collections::HashSet;
 
 use smallvec::SmallVec;
 
@@ -31,6 +33,8 @@ pub struct DeclContext<'a, P = ()> {
     current: NodeId,
     old_children: Vec<Candidate>,
     queued: Vec<QueuedView<'a, P>>,
+    #[cfg(debug_assertions)]
+    explicit_keys: HashSet<u64>,
     pub(super) provided: Option<ProvidedValue>,
 }
 
@@ -82,6 +86,8 @@ impl<'a, P: PartialEq> DeclContext<'a, P> {
             current,
             old_children,
             queued: Vec::new(),
+            #[cfg(debug_assertions)]
+            explicit_keys: HashSet::new(),
             provided: None,
         }
     }
@@ -286,10 +292,13 @@ impl<'a, P> DeclContext<'a, P> {
 
     fn push_child(&mut self, view: DeclaredView<'a>, data: P, z_index: i32) {
         let key = view.as_view().ui_key();
-        debug_assert!(
-            matches!(key, UiKey::Type(_)) || self.queued.iter().all(|q| q.key != key),
-            "explicit key {key:?} is used by more than one sibling"
-        );
+        #[cfg(debug_assertions)]
+        if let UiKey::Key(id) = key {
+            debug_assert!(
+                self.explicit_keys.insert(id),
+                "explicit key {key:?} is used by more than one sibling"
+            );
+        }
         self.queued.push(QueuedView {
             key,
             existing: None,
