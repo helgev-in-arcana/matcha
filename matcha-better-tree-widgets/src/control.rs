@@ -26,6 +26,7 @@ mod badge;
 mod button;
 mod card;
 mod checkbox;
+mod choice;
 mod collapsible;
 mod dialog;
 mod field;
