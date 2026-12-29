@@ -1220,11 +1220,12 @@ impl TextInputWidget {
                 return handled(Dirty::empty());
             }
             if ch.eq_ignore_ascii_case("x") {
-                if !self.read_only && !self.buffer.selection().is_collapsed() {
-                    let selected = self.buffer.selected_text().to_owned();
-                    if ctx.clipboard().set_text(selected) && self.buffer.cut().is_some() {
-                        return handled(self.after_text_edit(ctx));
-                    }
+                if !self.read_only
+                    && !self.buffer.selection().is_collapsed()
+                    && ctx.clipboard().set_text(self.buffer.selected_text())
+                    && self.buffer.delete_selection()
+                {
+                    return handled(self.after_text_edit(ctx));
                 }
                 return handled(Dirty::empty());
             }

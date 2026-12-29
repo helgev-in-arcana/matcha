@@ -169,75 +169,30 @@ impl TextEditBuffer {
     /// Deletes the active selection, or one logical character/combining cluster (`\r\n` as one
     /// unit) before the caret when collapsed. Returns `true` if text changed.
     pub(super) fn backspace(&mut self) -> bool {
-        self.desired_x = None;
-        if !self.selection.is_collapsed() {
-            return self.delete_active_selection();
-        }
-        let focus = self.selection.focus;
-        if focus == 0 {
-            return false;
-        }
-        let start = prev_cluster_boundary(&self.text, focus);
-        self.delete_range(start..focus)
+        self.delete_to(prev_cluster_boundary)
     }
 
     /// Deletes the active selection, or one logical character/combining cluster (`\r\n` as one
     /// unit) after the caret when collapsed. Returns `true` if text changed.
     pub(super) fn delete_forward(&mut self) -> bool {
-        self.desired_x = None;
-        if !self.selection.is_collapsed() {
-            return self.delete_active_selection();
-        }
-        let focus = self.selection.focus;
-        if focus >= self.text.len() {
-            return false;
-        }
-        let end = next_cluster_boundary(&self.text, focus);
-        self.delete_range(focus..end)
+        self.delete_to(next_cluster_boundary)
     }
 
     /// Deletes the active selection, or from the previous word boundary to the caret.
     /// Returns `true` if text changed.
     pub(super) fn delete_word_backward(&mut self) -> bool {
-        self.desired_x = None;
-        if !self.selection.is_collapsed() {
-            return self.delete_active_selection();
-        }
-        let focus = self.selection.focus;
-        if focus == 0 {
-            return false;
-        }
-        let start = prev_word_boundary(&self.text, focus);
-        self.delete_range(start..focus)
+        self.delete_to(prev_word_boundary)
     }
 
     /// Deletes the active selection, or from the caret to the next word boundary.
     /// Returns `true` if text changed.
     pub(super) fn delete_word_forward(&mut self) -> bool {
-        self.desired_x = None;
-        if !self.selection.is_collapsed() {
-            return self.delete_active_selection();
-        }
-        let focus = self.selection.focus;
-        if focus >= self.text.len() {
-            return false;
-        }
-        let end = next_word_boundary(&self.text, focus);
-        self.delete_range(focus..end)
+        self.delete_to(next_word_boundary)
     }
 
-    /// Removes and returns the selected text, or `None` when the selection is collapsed.
-    pub(super) fn cut(&mut self) -> Option<String> {
-        if self.selection.is_collapsed() {
-            return None;
-        }
-        let range = self.selection.range();
-        let start = range.start;
-        let removed: String = self.text.drain(range).collect();
-        self.selection = TextSelection::collapsed(start);
-        self.affinity = TextAffinity::Downstream;
-        self.desired_x = None;
-        Some(removed)
+    /// Removes only the selection, after the clipboard has accepted its contents.
+    pub(super) fn delete_selection(&mut self) -> bool {
+        self.delete_range(self.selection.range())
     }
 
     /// Moves the caret to `cursor` (clamped to a valid UTF-8 boundary), optionally extending the
@@ -579,9 +534,13 @@ impl TextEditBuffer {
         }
     }
 
-    fn delete_active_selection(&mut self) -> bool {
-        let range = self.selection.range();
-        self.delete_range(range)
+    fn delete_to(&mut self, boundary: impl FnOnce(&str, usize) -> usize) -> bool {
+        self.desired_x = None;
+        let mut selection = self.selection;
+        if selection.is_collapsed() {
+            selection.focus = boundary(&self.text, selection.focus);
+        }
+        self.delete_range(selection.range())
     }
 
     fn delete_range(&mut self, range: Range<usize>) -> bool {
@@ -893,15 +852,17 @@ mod tests {
         assert_eq!(buf.text(), "");
         assert!(!buf.delete_forward());
 
-        // Selection deletion and cut().
+        // Cut reads the selected text before deleting it.
         let mut buf = TextEditBuffer::with_selection(
             "hello world".to_owned(),
             TextSelection::new(11, 6),
         );
-        assert_eq!(buf.cut(), Some("world".to_owned()));
+        assert_eq!(buf.selected_text(), "world");
+        assert!(buf.delete_selection());
         assert_eq!(buf.text(), "hello ");
         assert_eq!(buf.selection(), TextSelection::collapsed(6));
-        assert_eq!(buf.cut(), None);
+        assert_eq!(buf.selected_text(), "");
+        assert!(!buf.delete_selection());
     }
 
     #[test]
