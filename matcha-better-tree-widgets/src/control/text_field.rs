@@ -18,9 +18,10 @@ use matcha_better_tree::widget::{
 
 use crate::function::{TextInput, TextState};
 use crate::layout::{layout_padded, measure_padded};
-use crate::metrics::{EdgeInsets, sanitize_measured, sanitize_non_negative};
+use crate::metrics::{EdgeInsets, sanitize_measured};
 use crate::model::{Color, CornerRadius, PaintSink, ShapeStyle, TextStyle, Visual};
 
+use super::input_chrome::{InputChrome, InputPresence};
 use super::style::{Appearance, ControlPalette, control_text_style};
 
 const DEFAULT_PREFERRED_WIDTH: f32 = 200.0;
@@ -61,6 +62,23 @@ pub struct TextFieldStyle {
 }
 
 impl TextFieldStyle {
+    #[must_use]
+    fn chrome(&self, disabled: bool, invalid: bool) -> InputChrome {
+        InputChrome {
+            background: self.background,
+            disabled_background: self.disabled_background,
+            border_color: self.border_color,
+            hover_border_color: self.hover_border_color,
+            focused_border_color: self.focused_border_color,
+            error_border_color: self.error_border_color,
+            border_width: self.border_width,
+            focused_border_width: self.focused_border_width,
+            radius: self.radius,
+            disabled,
+            invalid,
+        }
+    }
+
     /// Constructs a [`TextFieldStyle`] derived from `palette`.
     #[must_use]
     pub fn from_palette(palette: &ControlPalette) -> Self {
@@ -282,8 +300,7 @@ impl View for TextField {
                     appearance: self.appearance.clone(),
                     disabled: self.input.is_disabled(),
                     invalid: self.invalid,
-                    hovered: false,
-                    focused: false,
+                    presence: InputPresence::default(),
                 }),
                 Dirty::empty(),
             )
@@ -293,78 +310,11 @@ impl View for TextField {
     }
 }
 
-/// Pure chrome parameters used by [`TextFieldWidget`] to resolve its border and fill.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct BoxChrome {
-    background: Color,
-    disabled_background: Color,
-    border_color: Color,
-    hover_border_color: Color,
-    focused_border_color: Color,
-    error_border_color: Color,
-    border_width: f32,
-    focused_border_width: f32,
-    radius: CornerRadius,
-    disabled: bool,
-    invalid: bool,
-}
-
-impl BoxChrome {
-    #[must_use]
-    fn from_style(style: &TextFieldStyle, disabled: bool, invalid: bool) -> Self {
-        Self {
-            background: style.background,
-            disabled_background: style.disabled_background,
-            border_color: style.border_color,
-            hover_border_color: style.hover_border_color,
-            focused_border_color: style.focused_border_color,
-            error_border_color: style.error_border_color,
-            border_width: sanitize_non_negative(style.border_width),
-            focused_border_width: sanitize_non_negative(style.focused_border_width),
-            radius: style.radius,
-            disabled,
-            invalid,
-        }
-    }
-
-    #[must_use]
-    fn resolve_shape(&self, hovered: bool, focused: bool) -> ShapeStyle {
-        let bg = if self.disabled {
-            self.disabled_background
-        } else {
-            self.background
-        };
-        let border_color = if self.disabled {
-            self.border_color
-        } else if self.invalid {
-            self.error_border_color
-        } else if focused {
-            self.focused_border_color
-        } else if hovered {
-            self.hover_border_color
-        } else {
-            self.border_color
-        };
-        let border_width = if !self.disabled && focused {
-            self.focused_border_width
-        } else {
-            self.border_width
-        };
-
-        let mut shape = ShapeStyle::rounded_corners(self.radius).fill(bg);
-        if border_width > 0.0 {
-            shape = shape.stroke(border_width, border_color);
-        }
-        shape
-    }
-}
-
 pub struct TextFieldWidget {
     appearance: Appearance<TextFieldStyle>,
     disabled: bool,
     invalid: bool,
-    hovered: bool,
-    focused: bool,
+    presence: InputPresence,
 }
 
 impl Widget for TextFieldWidget {
@@ -432,30 +382,7 @@ impl WidgetInput for TextFieldWidget {
     }
 
     fn notify(&mut self, event: WidgetEvent, _ctx: &mut Context<'_>) -> Dirty {
-        match event {
-            WidgetEvent::AppLifecycle(_) => Dirty::empty(),
-            WidgetEvent::HoverChanged(presence) => {
-                let next = presence.is_within();
-                if self.hovered != next {
-                    self.hovered = next;
-                    if !self.disabled {
-                        return Dirty::RENDER;
-                    }
-                }
-                Dirty::empty()
-            }
-            WidgetEvent::FocusChanged { presence, .. } => {
-                let next = presence.is_within();
-                if self.focused != next {
-                    self.focused = next;
-                    if !self.disabled {
-                        return Dirty::RENDER;
-                    }
-                }
-                Dirty::empty()
-            }
-            WidgetEvent::PressedChanged(_) | WidgetEvent::CaptureLost => Dirty::empty(),
-        }
+        self.presence.notify(event, self.disabled)
     }
 }
 
@@ -463,9 +390,9 @@ impl WidgetRender for TextFieldWidget {
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         let mut draw = Draw::default();
         let style = self.appearance.resolve(ctx, TextFieldStyle::from_palette);
-        let chrome = BoxChrome::from_style(&style, self.disabled, self.invalid);
+        let chrome = style.chrome(self.disabled, self.invalid);
         chrome
-            .resolve_shape(self.hovered, self.focused)
+            .shape(self.presence)
             .paint(bounds, ctx, &mut PaintSink::new(&mut draw));
         draw
     }
@@ -722,11 +649,7 @@ mod tests {
 
         // Disabling applies disabled_text_color to the inner TextInput cleanly.
         let disabled = invalid.disabled(true);
-        let disabled_chrome = BoxChrome::from_style(
-            &expected_style,
-            disabled.input.is_disabled(),
-            disabled.invalid,
-        );
+        let disabled_chrome = expected_style.chrome(disabled.input.is_disabled(), disabled.invalid);
         assert!(disabled_chrome.disabled);
         assert_eq!(disabled_chrome.disabled_background, light.disabled_bg);
         ui.update(&disabled, env);

@@ -30,6 +30,7 @@ use crate::metrics::{
 };
 use crate::model::{Color, CornerRadius, PaintSink, ShapeStyle, TextStyle, Visual};
 
+use super::input_chrome::{InputChrome, InputPresence};
 use super::style::{Appearance, ControlPalette, control_text_style, paint_visual_at};
 
 const DEFAULT_STEP: f64 = 1.0;
@@ -87,6 +88,23 @@ pub struct NumberInputStyle {
 }
 
 impl NumberInputStyle {
+    #[must_use]
+    fn chrome(&self, disabled: bool, invalid: bool) -> InputChrome {
+        InputChrome {
+            background: self.background,
+            disabled_background: self.disabled_background,
+            border_color: self.border_color,
+            hover_border_color: self.hover_border_color,
+            focused_border_color: self.focused_border_color,
+            error_border_color: self.error_border_color,
+            border_width: self.border_width,
+            focused_border_width: self.focused_border_width,
+            radius: self.radius,
+            disabled,
+            invalid,
+        }
+    }
+
     /// Constructs a [`NumberInputStyle`] derived from `palette`.
     #[must_use]
     pub fn from_palette(palette: &ControlPalette) -> Self {
@@ -487,75 +505,6 @@ impl PointerInteraction {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct InputChrome {
-    background: Color,
-    disabled_background: Color,
-    border_color: Color,
-    hover_border_color: Color,
-    focused_border_color: Color,
-    error_border_color: Color,
-    border_width: f32,
-    focused_border_width: f32,
-    radius: CornerRadius,
-    disabled: bool,
-    invalid: bool,
-}
-
-impl InputChrome {
-    #[must_use]
-    fn from_style(style: &NumberInputStyle, disabled: bool, invalid: bool) -> Self {
-        Self {
-            background: style.background,
-            disabled_background: style.disabled_background,
-            border_color: style.border_color,
-            hover_border_color: style.hover_border_color,
-            focused_border_color: style.focused_border_color,
-            error_border_color: style.error_border_color,
-            border_width: sanitize_non_negative(style.border_width),
-            focused_border_width: sanitize_non_negative(style.focused_border_width),
-            radius: style.radius,
-            disabled,
-            invalid,
-        }
-    }
-
-    #[must_use]
-    fn active_border_width(&self, focused: bool) -> f32 {
-        if !self.disabled && focused {
-            self.focused_border_width
-        } else {
-            self.border_width
-        }
-    }
-
-    #[must_use]
-    fn resolve_box_shape(&self, hovered: bool, focused: bool) -> ShapeStyle {
-        let bg = if self.disabled {
-            self.disabled_background
-        } else {
-            self.background
-        };
-        let border_color = if self.disabled {
-            self.border_color
-        } else if self.invalid {
-            self.error_border_color
-        } else if focused {
-            self.focused_border_color
-        } else if hovered {
-            self.hover_border_color
-        } else {
-            self.border_color
-        };
-        let border_width = self.active_border_width(focused);
-        let mut shape = ShapeStyle::rounded_corners(self.radius).fill(bg);
-        if border_width > 0.0 {
-            shape = shape.stroke(border_width, border_color);
-        }
-        shape
-    }
-}
-
 #[derive(Debug, Clone, Copy)]
 struct NumberGeometry {
     scrub_w: f32,
@@ -641,8 +590,7 @@ pub struct NumberInputWidget {
     invalid: bool,
     disabled: bool,
     read_only: bool,
-    hovered: bool,
-    focused: bool,
+    presence: InputPresence,
     hovered_region: Option<ChromeRegion>,
     interaction: PointerInteraction,
 }
@@ -673,8 +621,7 @@ impl NumberInputWidget {
             invalid: view.invalid,
             disabled: view.disabled,
             read_only: view.read_only,
-            hovered: false,
-            focused: false,
+            presence: InputPresence::default(),
             hovered_region: None,
             interaction: PointerInteraction::Idle,
         }
@@ -956,7 +903,7 @@ impl NumberInputWidget {
                     }
                 }
                 PointerInteraction::Idle => {
-                    let next_region = if self.hovered && self.is_editable() {
+                    let next_region = if self.presence.hovered && self.is_editable() {
                         event.mouse_position().and_then(|pos| geom.region_at(pos))
                     } else {
                         None
@@ -984,7 +931,7 @@ impl NumberInputWidget {
     }
 
     fn handle_preview_keyboard(&mut self, key: &KeyInput) -> InputEffect {
-        if !self.focused || !self.is_editable() {
+        if !self.presence.focused || !self.is_editable() {
             return InputEffect::default();
         }
         if !matches!(key.state(), ElementState::Pressed(_)) {
@@ -1201,42 +1148,20 @@ impl WidgetInput for NumberInputWidget {
     }
 
     fn notify(&mut self, event: WidgetEvent, _ctx: &mut Context<'_>) -> Dirty {
+        let mut dirty = self.presence.notify(event, self.disabled);
         match event {
-            WidgetEvent::AppLifecycle(_) => Dirty::empty(),
-            WidgetEvent::HoverChanged(presence) => {
-                let next = presence.is_within();
-                let mut dirty = Dirty::empty();
-                if self.hovered != next {
-                    self.hovered = next;
-                    if !self.disabled {
-                        dirty |= Dirty::RENDER;
-                    }
-                }
-                if !self.hovered && self.hovered_region.take().is_some() {
+            WidgetEvent::HoverChanged(_) if !self.presence.hovered => {
+                if self.hovered_region.take().is_some() {
                     dirty |= Dirty::RENDER;
                 }
-                dirty
             }
-            WidgetEvent::FocusChanged { presence, .. } => {
-                let next = presence.is_within();
-                if self.focused != next {
-                    self.focused = next;
-                    if !self.disabled {
-                        return Dirty::RENDER;
-                    }
-                }
-                Dirty::empty()
+            WidgetEvent::CaptureLost if self.interaction.is_active() => {
+                self.interaction = PointerInteraction::Idle;
+                dirty |= Dirty::RENDER;
             }
-            WidgetEvent::CaptureLost => {
-                if self.interaction.is_active() {
-                    self.interaction = PointerInteraction::Idle;
-                    Dirty::RENDER
-                } else {
-                    Dirty::empty()
-                }
-            }
-            WidgetEvent::PressedChanged(_) => Dirty::empty(),
+            _ => {}
         }
+        dirty
     }
 }
 
@@ -1244,18 +1169,16 @@ impl WidgetRender for NumberInputWidget {
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         let mut draw = Draw::default();
         let style = self.appearance.resolve(ctx, NumberInputStyle::from_palette);
-        let chrome = InputChrome::from_style(&style, self.disabled, self.invalid);
-        chrome.resolve_box_shape(self.hovered, self.focused).paint(
-            bounds,
-            ctx,
-            &mut PaintSink::new(&mut draw),
-        );
+        let chrome = style.chrome(self.disabled, self.invalid);
+        chrome
+            .shape(self.presence)
+            .paint(bounds, ctx, &mut PaintSink::new(&mut draw));
 
         let Some(geom) = NumberGeometry::compute(bounds, &style, self.scrubbable) else {
             return draw;
         };
 
-        let inset = chrome.active_border_width(self.focused);
+        let inset = chrome.active_border_width(self.presence.focused);
         let inner_h = (geom.height - 2.0 * inset).max(0.0);
         let clamped_r = chrome.radius.clamped(bounds.x, bounds.y);
         let icon_color = if self.disabled {

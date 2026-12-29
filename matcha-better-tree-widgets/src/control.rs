@@ -35,6 +35,7 @@ mod dialog;
 mod field;
 mod header;
 mod icon;
+mod input_chrome;
 mod label;
 mod list_box;
 mod meter;
