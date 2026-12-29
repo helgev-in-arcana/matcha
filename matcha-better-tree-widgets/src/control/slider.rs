@@ -22,8 +22,9 @@ use matcha_window::event::device_event::{
 };
 
 use crate::function::SharedCallback;
-use crate::metrics::{sanitize_finite, sanitize_measured, sanitize_non_negative};
-use crate::model::resources::has_positive_xy;
+use crate::metrics::{
+    has_positive_xy, rect_hit_test, sanitize_finite, sanitize_measured, sanitize_non_negative,
+};
 use crate::model::{Color, ShapeStyle};
 
 use super::style::{ControlPalette, FOCUS_RING_WIDTH, paint_visual_at};
@@ -652,11 +653,7 @@ impl WidgetInput for SliderWidget {
     }
 
     fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> bool {
-        has_positive_xy(bounds)
-            && bounds.z >= 0.0
-            && ray.intersect_xy().is_some_and(|[x, y]| {
-                (0.0..=bounds.x).contains(&x) && (0.0..=bounds.y).contains(&y)
-            })
+        rect_hit_test(bounds, ray)
     }
 
     fn input(

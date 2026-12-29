@@ -20,12 +20,14 @@ use matcha_better_tree::widget::{
 use nalgebra::{Matrix4, Vector3};
 
 use crate::function::SharedCallback;
-use crate::metrics::{EdgeInsets, sanitize_bounds, sanitize_measured, sanitize_non_negative};
-use crate::model::resources::has_positive_xy;
+use crate::metrics::{
+    EdgeInsets, has_positive_xy, rect_hit_test, sanitize_bounds, sanitize_measured,
+    sanitize_non_negative,
+};
 use crate::model::text::TextContent;
 use crate::model::{
-    Color, CornerRadius, FontWeight, PaintSink, ShapeStyle, TextAlign, TextStyle,
-    TextVisual, TextWrap, Visual,
+    Color, CornerRadius, FontWeight, PaintSink, ShapeStyle, TextAlign, TextStyle, TextVisual,
+    TextWrap, Visual,
 };
 
 use super::choice::{ChoiceItem, ChoiceKind, ChoiceState, ItemRect, Selection};
@@ -595,11 +597,7 @@ impl WidgetInput for SegmentedControlWidget {
     }
 
     fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> bool {
-        has_positive_xy(bounds)
-            && bounds.z >= 0.0
-            && ray.intersect_xy().is_some_and(|[x, y]| {
-                (0.0..=bounds.x).contains(&x) && (0.0..=bounds.y).contains(&y)
-            })
+        rect_hit_test(bounds, ray)
     }
 }
 

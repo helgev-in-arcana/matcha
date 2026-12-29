@@ -9,6 +9,7 @@ use matcha_better_tree::metrics::Bounds;
 use matcha_better_tree::widget::{Draw, Mask, MouseRay, Paint};
 
 use super::resources;
+use crate::metrics::rect_hit_test;
 
 /// Write-only sink appending [`Paint`] commands into a widget's [`Draw`] record.
 ///
@@ -42,11 +43,7 @@ pub trait Visual: Clone + PartialEq + Send + Sync + 'static {
     /// on the local XY plane when `bounds` has finite positive X/Y and `bounds.z >= 0.0`.
     #[must_use]
     fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> bool {
-        resources::has_positive_xy(bounds)
-            && bounds.z >= 0.0
-            && ray.intersect_xy().is_some_and(|[x, y]| {
-                (0.0..=bounds.x).contains(&x) && (0.0..=bounds.y).contains(&y)
-            })
+        rect_hit_test(bounds, ray)
     }
 
     /// Builds a coverage [`Mask`] matching this visual's shape within `bounds`.

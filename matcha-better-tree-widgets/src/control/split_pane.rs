@@ -24,9 +24,9 @@ use nalgebra::{Matrix4, Vector3};
 
 use crate::function::SharedCallback;
 use crate::metrics::{
-    Axis, AxisMeasured, sanitize_finite, sanitize_limit, sanitize_non_negative, sanitize_range,
+    Axis, AxisMeasured, has_positive_xy, sanitize_finite, sanitize_limit, sanitize_non_negative,
+    sanitize_range,
 };
-use crate::model::resources::has_positive_xy;
 use crate::model::{Color, ShapeStyle};
 
 use super::style::{ControlPalette, FOCUS_RING_WIDTH, paint_visual_at};

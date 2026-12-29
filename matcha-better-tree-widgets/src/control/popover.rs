@@ -26,9 +26,9 @@ use nalgebra::{Matrix4, Vector3};
 use crate::function::SharedCallback;
 use crate::layout::{AnchorPlacement, Anchored};
 use crate::metrics::{
-    sanitize_bounds, sanitize_limit, sanitize_measured, sanitize_non_negative, sanitize_range,
+    has_positive_xy, sanitize_bounds, sanitize_limit, sanitize_measured, sanitize_non_negative,
+    sanitize_range,
 };
-use crate::model::resources::has_positive_xy;
 use crate::model::{Color, PaintSink, ShapeStyle, Visual};
 
 use super::style::ControlPalette;

@@ -17,9 +17,9 @@ use nalgebra::{Matrix4, Vector3};
 
 use crate::function::{SharedCallback, extract_scroll_delta};
 use crate::metrics::{
-    sanitize_bounds, sanitize_finite, sanitize_measured, sanitize_non_negative, sanitize_range,
+    has_positive_xy, rect_hit_test, sanitize_bounds, sanitize_finite, sanitize_measured,
+    sanitize_non_negative, sanitize_range,
 };
-use crate::model::resources::has_positive_xy;
 use crate::model::{Color, PaintSink, ShapeStyle, TextEngine, Visual};
 
 use super::super::style::{ControlPalette, FOCUS_RING_WIDTH};
@@ -28,9 +28,8 @@ use super::paint::{
     paint_visual_at_masked, rounded_box_shape, select_text_style,
 };
 use super::state::{
-    PopupState, first_enabled_option, has_command_modifier, is_confirm_key,
-    is_option_enabled, last_enabled_option, next_enabled_option, prev_enabled_option,
-    rect_hit_test, sanitize_active_index,
+    PopupState, first_enabled_option, has_command_modifier, is_confirm_key, is_option_enabled,
+    last_enabled_option, next_enabled_option, prev_enabled_option, sanitize_active_index,
 };
 use super::{SelectOption, SelectStyle, apply_select_palette};
 

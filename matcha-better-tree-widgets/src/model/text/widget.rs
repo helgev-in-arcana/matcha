@@ -14,9 +14,10 @@ use matcha_better_tree::widget::{
     TreeContext, View, Widget, WidgetInput, WidgetRender, WidgetState,
 };
 
-use crate::metrics::{sanitize_bounds, sanitize_limit, sanitize_measured, sanitize_non_negative};
+use crate::metrics::{
+    has_positive_xy, sanitize_bounds, sanitize_limit, sanitize_measured, sanitize_non_negative,
+};
 use crate::model::color::{Color, sanitize_unit};
-use crate::model::resources::has_positive_xy;
 use crate::model::visual::{PaintSink, Visual};
 
 use super::engine::{TextEngine, TextLayout};

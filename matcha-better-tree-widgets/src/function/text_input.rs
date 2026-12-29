@@ -35,9 +35,10 @@ use matcha_window::event::device_event::{
 use nalgebra::{Matrix4, Vector3};
 
 use crate::metrics::{
-    sanitize_bounds, sanitize_finite, sanitize_limit, sanitize_measured, sanitize_non_negative,
+    has_positive_xy, rect_hit_test, sanitize_bounds, sanitize_finite, sanitize_limit,
+    sanitize_measured, sanitize_non_negative,
 };
-use crate::model::resources::{empty_clip_mask, has_positive_xy, solid_texture};
+use crate::model::resources::{empty_clip_mask, solid_texture};
 use crate::model::text::{TextContent, build_text_paint};
 use crate::model::{
     Color, FontFamily, FontWeight, LineHeight, ShapeStyle, TextAffinity, TextAlign, TextCursor,
@@ -1991,11 +1992,7 @@ impl WidgetInput for TextInputWidget {
     }
 
     fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> bool {
-        has_positive_xy(bounds)
-            && bounds.z >= 0.0
-            && ray.intersect_xy().is_some_and(|[x, y]| {
-                (0.0..=bounds.x).contains(&x) && (0.0..=bounds.y).contains(&y)
-            })
+        rect_hit_test(bounds, ray)
     }
 
     fn cursor(

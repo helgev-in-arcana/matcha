@@ -31,9 +31,9 @@ use crate::function::{
     ScrollAxis, ScrollMetrics, ScrollOffset, ScrollState, ScrollView, SharedCallback,
 };
 use crate::metrics::{
-    Axis, sanitize_finite, sanitize_limit, sanitize_measured, sanitize_non_negative, sanitize_range,
+    Axis, has_positive_xy, rect_hit_test, sanitize_finite, sanitize_limit, sanitize_measured,
+    sanitize_non_negative, sanitize_range,
 };
-use crate::model::resources::has_positive_xy;
 use crate::model::{Color, ShapeStyle};
 
 use super::style::{ControlPalette, paint_visual_at};
@@ -581,11 +581,7 @@ impl WidgetInput for ScrollbarWidget {
         if self.auto_hide && self.axis_max_offset(self.state.metrics()) <= 0.0 {
             return false;
         }
-        has_positive_xy(bounds)
-            && bounds.z >= 0.0
-            && ray.intersect_xy().is_some_and(|[x, y]| {
-                (0.0..=bounds.x).contains(&x) && (0.0..=bounds.y).contains(&y)
-            })
+        rect_hit_test(bounds, ray)
     }
 
     fn input(

@@ -3,11 +3,8 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use matcha_better_tree::context::Context;
-use matcha_better_tree::metrics::Bounds;
-use matcha_better_tree::widget::{MouseRay, UiId};
+use matcha_better_tree::widget::UiId;
 use matcha_window::event::device_event::{Key, KeyInput, NamedKey};
-
-use crate::model::resources::has_positive_xy;
 
 use super::SelectOption;
 
@@ -210,14 +207,4 @@ pub fn is_space_key(key: &Key) -> bool {
 #[must_use]
 pub fn is_confirm_key(key: &Key) -> bool {
     matches!(key, Key::Named(NamedKey::Enter)) || is_space_key(key)
-}
-
-#[inline]
-#[must_use]
-pub fn rect_hit_test(bounds: Bounds, ray: MouseRay) -> bool {
-    has_positive_xy(bounds)
-        && bounds.z >= 0.0
-        && ray
-            .intersect_xy()
-            .is_some_and(|[x, y]| (0.0..=bounds.x).contains(&x) && (0.0..=bounds.y).contains(&y))
 }

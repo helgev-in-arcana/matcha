@@ -22,8 +22,10 @@ use matcha_window::event::device_event::{
 use nalgebra::{Matrix4, Vector3};
 
 use crate::function::SharedCallback;
-use crate::metrics::{EdgeInsets, sanitize_measured, sanitize_non_negative};
-use crate::model::resources::{has_positive_xy, solid_mask_source};
+use crate::metrics::{
+    EdgeInsets, has_positive_xy, rect_hit_test, sanitize_measured, sanitize_non_negative,
+};
+use crate::model::resources::solid_mask_source;
 use crate::model::text::{TextContent, build_text_paint};
 use crate::model::{
     Color, CornerRadius, ShapeStyle, TextAlign, TextEngine, TextStyle, TextWrap, Visual,
@@ -900,11 +902,7 @@ impl WidgetInput for TreeViewWidget {
     }
 
     fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> bool {
-        has_positive_xy(bounds)
-            && bounds.z >= 0.0
-            && ray.intersect_xy().is_some_and(|[x, y]| {
-                (0.0..=bounds.x).contains(&x) && (0.0..=bounds.y).contains(&y)
-            })
+        rect_hit_test(bounds, ray)
     }
 
     fn input(

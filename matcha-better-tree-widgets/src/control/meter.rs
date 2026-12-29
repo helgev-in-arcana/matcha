@@ -16,8 +16,7 @@ use matcha_better_tree::widget::{
 };
 use nalgebra::{Matrix4, Vector3};
 
-use crate::metrics::{sanitize_finite, sanitize_measured, sanitize_non_negative};
-use crate::model::resources::has_positive_xy;
+use crate::metrics::{has_positive_xy, sanitize_finite, sanitize_measured, sanitize_non_negative};
 use crate::model::{Color, CornerRadius, PaintSink, ShapeStyle, Visual};
 
 use super::style::ControlPalette;

@@ -13,9 +13,9 @@ use matcha_better_tree::widget::{
 use nalgebra::{Matrix4, Vector3};
 use render_interface::unit_quad;
 
-use crate::metrics::{Axis, AxisMeasured, sanitize_non_negative};
+use crate::metrics::{Axis, AxisMeasured, has_positive_xy, sanitize_non_negative};
 use crate::model::Color;
-use crate::model::resources::{has_positive_xy, solid_texture};
+use crate::model::resources::solid_texture;
 
 use super::style::ControlPalette;
 

@@ -26,9 +26,10 @@ use render_interface::unit_quad;
 
 use crate::function::SharedCallback;
 use crate::metrics::{
-    EdgeInsets, sanitize_limit, sanitize_measured, sanitize_non_negative, sanitize_range,
+    EdgeInsets, has_positive_xy, sanitize_limit, sanitize_measured, sanitize_non_negative,
+    sanitize_range,
 };
-use crate::model::resources::{has_positive_xy, solid_texture};
+use crate::model::resources::solid_texture;
 use crate::model::{
     Color, CornerRadius, FontWeight, PaintSink, ShapeStyle, TextEngine, TextStyle, TextVisual,
     TextWrap, Visual,

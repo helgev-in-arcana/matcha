@@ -20,8 +20,9 @@ use matcha_better_tree::widget::{
 };
 
 use crate::layout::{AnchorPlacement, Anchored};
-use crate::metrics::{sanitize_bounds, sanitize_limit, sanitize_measured, sanitize_non_negative};
-use crate::model::resources::has_positive_xy;
+use crate::metrics::{
+    has_positive_xy, sanitize_bounds, sanitize_limit, sanitize_measured, sanitize_non_negative,
+};
 use crate::model::{
     Color, FontFamily, FontWeight, LineHeight, PaintSink, ShapeStyle, TextAlign, TextEngine,
     TextStyle, TextVisual, TextWrap, Visual,

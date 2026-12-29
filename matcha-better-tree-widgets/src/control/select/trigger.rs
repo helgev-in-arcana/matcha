@@ -15,8 +15,9 @@ use matcha_window::event::device_event::{
 };
 use nalgebra::{Matrix4, Vector3};
 
-use crate::metrics::{sanitize_measured, sanitize_non_negative, sanitize_range};
-use crate::model::resources::has_positive_xy;
+use crate::metrics::{
+    has_positive_xy, rect_hit_test, sanitize_measured, sanitize_non_negative, sanitize_range,
+};
 use crate::model::{Color, PaintSink, ShapeStyle, TextEngine, Visual};
 
 use super::super::style::{ControlPalette, FOCUS_RING_WIDTH};
@@ -24,10 +25,7 @@ use super::paint::{
     build_trigger_chevron_paint, measure_single_line_text, paint_single_line_label,
     rounded_box_shape, select_text_style,
 };
-use super::state::{
-    PopupState, has_command_modifier, initial_active_index, is_confirm_key,
-    rect_hit_test,
-};
+use super::state::{PopupState, has_command_modifier, initial_active_index, is_confirm_key};
 use super::{Select, SelectOption, SelectStyle, apply_select_palette};
 
 const CHEVRON_BOX_SIZE: f32 = 12.0;

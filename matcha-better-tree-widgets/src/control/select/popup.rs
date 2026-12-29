@@ -13,10 +13,10 @@ use matcha_window::event::device_event::{
 use nalgebra::Matrix4;
 
 use crate::layout::Anchored;
-use crate::metrics::{sanitize_bounds, sanitize_measured, sanitize_range};
+use crate::metrics::{rect_hit_test, sanitize_bounds, sanitize_measured, sanitize_range};
 
 use super::menu::SelectMenu;
-use super::state::{PopupState, has_command_modifier, rect_hit_test};
+use super::state::{PopupState, has_command_modifier};
 
 pub struct SelectPopupBackdrop {
     popup: PopupState,

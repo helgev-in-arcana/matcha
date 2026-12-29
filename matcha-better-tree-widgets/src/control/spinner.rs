@@ -17,9 +17,10 @@ use matcha_better_tree::widget::{
 use nalgebra::Matrix4;
 use render_interface::{MeshSource, Vertex};
 
+use crate::metrics::has_positive_xy;
 use crate::metrics::sanitize_non_negative;
 use crate::model::Color;
-use crate::model::resources::{has_positive_xy, mesh_from_triangles, solid_texture};
+use crate::model::resources::{mesh_from_triangles, solid_texture};
 
 use super::style::ControlPalette;
 

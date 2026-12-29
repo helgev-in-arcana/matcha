@@ -23,8 +23,9 @@ use matcha_window::event::device_event::{
 use nalgebra::{Matrix4, Vector3};
 
 use crate::function::SharedCallback;
-use crate::metrics::{sanitize_limit, sanitize_measured, sanitize_non_negative, sanitize_range};
-use crate::model::resources::has_positive_xy;
+use crate::metrics::{
+    has_positive_xy, sanitize_limit, sanitize_measured, sanitize_non_negative, sanitize_range,
+};
 use crate::model::{
     Color, FontFamily, FontWeight, LineHeight, PaintSink, ShapeStyle, TextAlign, TextEngine,
     TextStyle, TextVisual, TextWrap, Visual,

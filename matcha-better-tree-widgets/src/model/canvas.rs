@@ -15,8 +15,9 @@ use matcha_better_tree::widget::{
     Dirty, Draw, MeasureChildren, MouseRay, TreeContext, View, Widget, WidgetInput, WidgetRender,
 };
 
-use super::resources::{has_positive_xy, next_visual_id};
+use super::resources::next_visual_id;
 use super::visual::{PaintSink, Visual};
+use crate::metrics::has_positive_xy;
 
 type CanvasPainter =
     Arc<dyn Fn(Bounds, &mut Context<'_>, &mut PaintSink<'_>) + Send + Sync + 'static>;

@@ -21,9 +21,9 @@ use nalgebra::{Matrix4, Vector3};
 
 use crate::function::SharedCallback;
 use crate::metrics::{
-    EdgeInsets, sanitize_limit, sanitize_measured, sanitize_non_negative, sanitize_range,
+    EdgeInsets, has_positive_xy, rect_hit_test, sanitize_limit, sanitize_measured,
+    sanitize_non_negative, sanitize_range,
 };
-use crate::model::resources::has_positive_xy;
 use crate::model::{
     Color, CornerRadius, FontWeight, PaintSink, ShapeStyle, TextAlign, TextEngine, TextStyle,
     TextVisual, TextWrap, Visual,
@@ -755,16 +755,6 @@ pub(super) fn text_style_same_layout(a: &TextStyle, b: &TextStyle) -> bool {
         && a.style() == b.style()
         && a.height() == b.height()
         && a.spacing().to_bits() == b.spacing().to_bits()
-}
-
-#[inline]
-#[must_use]
-fn rect_hit_test(bounds: Bounds, ray: MouseRay) -> bool {
-    has_positive_xy(bounds)
-        && bounds.z >= 0.0
-        && ray
-            .intersect_xy()
-            .is_some_and(|[x, y]| (0.0..=bounds.x).contains(&x) && (0.0..=bounds.y).contains(&y))
 }
 
 #[cfg(test)]

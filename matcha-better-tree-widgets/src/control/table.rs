@@ -24,10 +24,10 @@ use nalgebra::{Matrix4, Vector3};
 use render_interface::Vertex;
 
 use crate::function::SharedCallback;
-use crate::metrics::{sanitize_finite, sanitize_measured, sanitize_non_negative};
-use crate::model::resources::{
-    has_positive_xy, mesh_from_triangles, solid_mask_source, solid_texture,
+use crate::metrics::{
+    has_positive_xy, rect_hit_test, sanitize_finite, sanitize_measured, sanitize_non_negative,
 };
+use crate::model::resources::{mesh_from_triangles, solid_mask_source, solid_texture};
 use crate::model::text::{TextContent, build_text_paint};
 use crate::model::{
     Color, CornerRadius, ShapeStyle, TextAlign, TextEngine, TextStyle, TextWrap, Visual,
@@ -1048,11 +1048,7 @@ impl WidgetInput for TableWidget {
     }
 
     fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> bool {
-        has_positive_xy(bounds)
-            && bounds.z >= 0.0
-            && ray.intersect_xy().is_some_and(|[x, y]| {
-                (0.0..=bounds.x).contains(&x) && (0.0..=bounds.y).contains(&y)
-            })
+        rect_hit_test(bounds, ray)
     }
 
     fn input(

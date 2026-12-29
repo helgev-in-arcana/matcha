@@ -6,6 +6,24 @@
 //! into valid non-negative ranges while preserving `Constraints::UNBOUNDED` on `max`.
 
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
+use matcha_better_tree::widget::MouseRay;
+
+/// Returns `true` when `bounds` has finite, strictly positive X and Y dimensions.
+#[inline]
+#[must_use]
+pub(crate) fn has_positive_xy(bounds: Bounds) -> bool {
+    bounds.x.is_finite() && bounds.y.is_finite() && bounds.x > 0.0 && bounds.y > 0.0
+}
+
+#[inline]
+#[must_use]
+pub(crate) fn rect_hit_test(bounds: Bounds, ray: MouseRay) -> bool {
+    has_positive_xy(bounds)
+        && bounds.z >= 0.0
+        && ray
+            .intersect_xy()
+            .is_some_and(|[x, y]| (0.0..=bounds.x).contains(&x) && (0.0..=bounds.y).contains(&y))
+}
 
 /// Returns `v` if finite (canonicalizing `-0.0` to `0.0`), otherwise `fallback`.
 #[inline]

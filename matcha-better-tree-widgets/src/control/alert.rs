@@ -22,9 +22,9 @@ use nalgebra::{Matrix4, Vector3};
 
 use crate::function::SharedCallback;
 use crate::metrics::{
-    EdgeInsets, sanitize_limit, sanitize_measured, sanitize_non_negative, sanitize_range,
+    EdgeInsets, has_positive_xy, sanitize_limit, sanitize_measured, sanitize_non_negative,
+    sanitize_range,
 };
-use crate::model::resources::has_positive_xy;
 use crate::model::text::TextContent;
 use crate::model::{
     Color, CornerRadius, PaintSink, ShapeStyle, TextAlign, TextEngine, TextStyle, TextVisual,

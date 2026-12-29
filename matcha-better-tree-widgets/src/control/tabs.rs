@@ -25,9 +25,10 @@ use render_interface::unit_quad;
 
 use crate::function::SharedCallback;
 use crate::metrics::{
-    EdgeInsets, sanitize_limit, sanitize_measured, sanitize_non_negative, sanitize_range,
+    EdgeInsets, has_positive_xy, rect_hit_test, sanitize_limit, sanitize_measured,
+    sanitize_non_negative, sanitize_range,
 };
-use crate::model::resources::{has_positive_xy, solid_texture};
+use crate::model::resources::solid_texture;
 use crate::model::{
     Color, CornerRadius, FontWeight, ShapeStyle, TextAlign, TextEngine, TextStyle, TextVisual,
     TextWrap,
@@ -1027,11 +1028,7 @@ impl WidgetInput for TabBarWidget {
     }
 
     fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> bool {
-        has_positive_xy(bounds)
-            && bounds.z >= 0.0
-            && ray.intersect_xy().is_some_and(|[x, y]| {
-                (0.0..=bounds.x).contains(&x) && (0.0..=bounds.y).contains(&y)
-            })
+        rect_hit_test(bounds, ray)
     }
 }
 

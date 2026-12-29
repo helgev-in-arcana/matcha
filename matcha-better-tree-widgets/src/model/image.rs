@@ -19,10 +19,10 @@ use matcha_better_tree::widget::{
 use nalgebra::{Matrix4, Vector3};
 use render_interface::{PrepareOutputLayout, TextureDescriptor, TextureSource};
 
-use crate::metrics::{Alignment, sanitize_limit};
+use crate::metrics::{Alignment, has_positive_xy, sanitize_limit};
 
 use super::color::{f32_to_f16, sanitize_unit, srgb_to_linear};
-use super::resources::{has_positive_xy, next_visual_id, rect_mask};
+use super::resources::{next_visual_id, rect_mask};
 use super::visual::{PaintSink, Visual};
 
 static SRGB_U8_TO_LINEAR: LazyLock<[f32; 256]> =

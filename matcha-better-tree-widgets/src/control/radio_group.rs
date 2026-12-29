@@ -21,9 +21,9 @@ use nalgebra::{Matrix4, Vector3};
 
 use crate::function::SharedCallback;
 use crate::metrics::{
-    Axis, sanitize_limit, sanitize_measured, sanitize_non_negative, sanitize_range,
+    Axis, has_positive_xy, rect_hit_test, sanitize_limit, sanitize_measured, sanitize_non_negative,
+    sanitize_range,
 };
-use crate::model::resources::has_positive_xy;
 use crate::model::text::TextContent;
 use crate::model::{
     Color, PaintSink, ShapeStyle, TextAlign, TextStyle, TextVisual, TextWrap, Visual,
@@ -737,11 +737,7 @@ impl WidgetInput for RadioGroupWidget {
     }
 
     fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> bool {
-        has_positive_xy(bounds)
-            && bounds.z >= 0.0
-            && ray.intersect_xy().is_some_and(|[x, y]| {
-                (0.0..=bounds.x).contains(&x) && (0.0..=bounds.y).contains(&y)
-            })
+        rect_hit_test(bounds, ray)
     }
 }
 

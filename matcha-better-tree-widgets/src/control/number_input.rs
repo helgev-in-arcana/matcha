@@ -26,10 +26,9 @@ use nalgebra::{Matrix4, Vector3};
 
 use crate::function::{FocusChange, SharedCallback, TextInput, TextSelection, TextState};
 use crate::metrics::{
-    EdgeInsets, sanitize_finite, sanitize_limit, sanitize_measured, sanitize_non_negative,
-    sanitize_range,
+    EdgeInsets, has_positive_xy, sanitize_finite, sanitize_limit, sanitize_measured,
+    sanitize_non_negative, sanitize_range,
 };
-use crate::model::resources::has_positive_xy;
 use crate::model::{Color, CornerRadius, PaintSink, ShapeStyle, TextStyle, Visual};
 
 use super::style::{ControlPalette, control_text_style, paint_visual_at};
