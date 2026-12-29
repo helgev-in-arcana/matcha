@@ -861,22 +861,16 @@ impl<V: View> ScrollAreaWidget<V> {
             ScrollAxis::Both => (Some(1), Some(2)),
         }
     }
-}
 
-impl<V: View> Widget for ScrollAreaWidget<V> {
-    type V = ScrollArea<V>;
-
-    fn measure(
+    fn measure_scrollbars(
         &self,
-        constraints: Constraints,
-        mut children: MeasureChildren<'_, ()>,
+        children: &mut MeasureChildren<'_>,
         ctx: &mut Context<'_>,
-    ) -> Measured {
+    ) -> (f32, f32) {
         let (v_idx, h_idx) = self.bar_indices();
         let mut v_w = 0.0_f32;
         let mut h_h = 0.0_f32;
 
-        // Pass 1: measure gutter scrollbars to learn their thickness.
         let mut idx = 0usize;
         children.for_each(|_, mut child| {
             if Some(idx) == v_idx {
@@ -888,8 +882,20 @@ impl<V: View> Widget for ScrollAreaWidget<V> {
             }
             idx += 1;
         });
+        (v_w, h_h)
+    }
+}
 
-        // Pass 2: measure ScrollView with viewport constraints deflated by gutter sizes.
+impl<V: View> Widget for ScrollAreaWidget<V> {
+    type V = ScrollArea<V>;
+
+    fn measure(
+        &self,
+        constraints: Constraints,
+        mut children: MeasureChildren<'_, ()>,
+        ctx: &mut Context<'_>,
+    ) -> Measured {
+        let (v_w, h_h) = self.measure_scrollbars(&mut children, ctx);
         let gutters = EdgeInsets::only(0.0, v_w, h_h, 0.0);
         let mut viewport = None;
         children.for_each(|_, mut child| {
@@ -911,25 +917,13 @@ impl<V: View> Widget for ScrollAreaWidget<V> {
         let z = sanitize_non_negative(bounds.z);
         let (v_idx, h_idx) = self.bar_indices();
 
-        // Pass 1: measure scrollbar gutter thicknesses.
-        let mut v_w = 0.0_f32;
-        let mut h_h = 0.0_f32;
-        let mut idx = 0usize;
-        children.for_each(|_, mut child| {
-            if Some(idx) == v_idx {
-                let m = child.measure(Constraints::unbounded(), ctx);
-                v_w = sanitize_non_negative(m.preferred.x).min(w);
-            } else if Some(idx) == h_idx {
-                let m = child.measure(Constraints::unbounded(), ctx);
-                h_h = sanitize_non_negative(m.preferred.y).min(h);
-            }
-            idx += 1;
-        });
-
+        let (v_w, h_h) = self.measure_scrollbars(children.as_measure(), ctx);
+        let v_w = v_w.min(w);
+        let h_h = h_h.min(h);
         let vp_w = (w - v_w).max(0.0);
         let vp_h = (h - h_h).max(0.0);
 
-        // Pass 2: lay out ScrollView first so ScrollState receives fresh metrics before
+        // Lay out ScrollView first so ScrollState receives fresh metrics before
         // sibling Scrollbar::layout runs on the very same frame.
         let mut idx = 0usize;
         children.for_each(|_, mut child| {

@@ -671,15 +671,21 @@ impl GridWidget {
     // fractional-row adjustment depends on having actual layout bounds.
     fn resolve(
         &self,
-        items: &[GridItem],
+        children: &mut MeasureChildren<'_, GridItem>,
         x_limit: f32,
         y_limit: f32,
         z: [f32; 2],
-        mut measure: impl FnMut(&mut [GridCell]),
-    ) -> ResolvedGrid {
+        ctx: &mut Context<'_>,
+    ) -> Option<ResolvedGrid> {
+        let count = children.len();
+        if count == 0 {
+            return None;
+        }
+        let mut items = Vec::with_capacity(count);
+        children.for_each(|&item, _| items.push(item));
         let col_tracks = effective_col_tracks(&self.columns);
         let (placements, row_count) = place_items(
-            items,
+            &items,
             col_tracks.len(),
             self.rows.len(),
             self.align_x,
@@ -716,6 +722,15 @@ impl GridWidget {
                 }
             })
             .collect();
+        let mut measure = |cells: &mut [GridCell]| {
+            let mut cells = cells.iter_mut();
+            children.for_each(|_, mut child| {
+                cells
+                    .next()
+                    .expect("one cell per child")
+                    .measure(|c| child.measure(c, ctx));
+            });
+        };
         measure(&mut cells);
 
         let col_widths = known_widths.unwrap_or_else(|| {
@@ -741,13 +756,13 @@ impl GridWidget {
             y_limit,
             &row_requests(&cells, |m| m.preferred.y),
         );
-        ResolvedGrid {
+        Some(ResolvedGrid {
             cells,
             col_tracks,
             row_tracks,
             col_widths,
             row_heights,
-        }
+        })
     }
 }
 
@@ -760,30 +775,18 @@ impl Widget for GridWidget {
         mut children: MeasureChildren<'_, GridItem>,
         ctx: &mut Context<'_>,
     ) -> Measured {
-        let count = children.len();
-        if count == 0 {
-            return Measured::exact(Bounds::default());
-        }
-
         let x_limit = sanitize_limit(constraints.x[1]);
         let y_limit = sanitize_limit(constraints.y[1]);
-        let mut items = Vec::with_capacity(count);
-        children.for_each(|&item, _| items.push(item));
-        let ResolvedGrid {
+        let Some(ResolvedGrid {
             cells,
             col_tracks,
             row_tracks,
             col_widths,
             row_heights,
-        } = self.resolve(&items, x_limit, y_limit, constraints.z, |cells| {
-            let mut cells = cells.iter_mut();
-            children.for_each(|_, mut child| {
-                cells
-                    .next()
-                    .expect("one cell per child")
-                    .measure(|c| child.measure(c, ctx));
-            });
-        });
+        }) = self.resolve(&mut children, x_limit, y_limit, constraints.z, ctx)
+        else {
+            return Measured::exact(Bounds::default());
+        };
 
         let x_min = resolve_axis_min(
             &col_tracks,
@@ -836,33 +839,21 @@ impl Widget for GridWidget {
         mut children: Children<'_, GridItem>,
         ctx: &mut Context<'_>,
     ) -> LayoutEffect {
-        let count = children.len();
-        if count == 0 {
-            return LayoutEffect::Unchanged;
-        }
-
         let bound_w = sanitize_non_negative(bounds.x);
         let bound_h = sanitize_non_negative(bounds.y);
         let bound_z = sanitize_non_negative(bounds.z);
         let z_range = [0.0, bound_z];
 
-        let mut items = Vec::with_capacity(count);
-        children.for_each(|&item, _| items.push(item));
-        let ResolvedGrid {
+        let Some(ResolvedGrid {
             cells,
             row_tracks,
             col_widths,
             row_heights,
             ..
-        } = self.resolve(&items, bound_w, bound_h, z_range, |cells| {
-            let mut cells = cells.iter_mut();
-            children.for_each(|_, mut child| {
-                cells
-                    .next()
-                    .expect("one cell per child")
-                    .measure(|c| child.measure(c, ctx));
-            });
-        });
+        }) = self.resolve(children.as_measure(), bound_w, bound_h, z_range, ctx)
+        else {
+            return LayoutEffect::Unchanged;
+        };
 
         let col_offsets = track_offsets(&col_widths, self.col_gap);
         let row_offsets = track_offsets(&row_heights, self.row_gap);
