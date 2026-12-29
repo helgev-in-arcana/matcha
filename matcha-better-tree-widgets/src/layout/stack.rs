@@ -300,7 +300,7 @@ impl WidgetRender for StackWidget {}
 #[cfg(test)]
 mod tests {
     use crate::test_support::{
-        BoxLeaf, MeasureAndLayoutProbe, opaque_object_xy as object_xy, run_layout_and_render,
+        BoxLeaf, MeasureProbe, opaque_object_xy as object_xy, run_layout_and_render,
     };
     use std::sync::{Arc, Mutex};
 
@@ -317,7 +317,7 @@ mod tests {
 
         let out_empty = Arc::new(Mutex::new(None));
         run_layout_and_render(
-            &MeasureAndLayoutProbe {
+            &MeasureProbe {
                 constraints: Constraints::new([50.0, 300.0], [50.0, 300.0], [0.0, 0.0]),
                 child: Stack::new().key(1).label("empty"),
                 observed: Arc::clone(&out_empty),
@@ -329,7 +329,7 @@ mod tests {
         // Positioned children do not inflate Stack's intrinsic measured size.
         let out_pos = Arc::new(Mutex::new(None));
         run_layout_and_render(
-            &MeasureAndLayoutProbe {
+            &MeasureProbe {
                 constraints: Constraints::new([50.0, 300.0], [50.0, 300.0], [0.0, 0.0]),
                 child: Stack::new().positioned(pos_leaf, Some(10.0), Some(10.0), None, None),
                 observed: Arc::clone(&out_pos),
@@ -346,7 +346,7 @@ mod tests {
         let (pos, log_pos) = BoxLeaf::fixed(3, 500.0, 500.0);
 
         let out = Arc::new(Mutex::new(None));
-        let view = MeasureAndLayoutProbe {
+        let view = MeasureProbe {
             constraints: Constraints::new([100.0, 300.0], [80.0, 200.0], [0.0, 10.0]),
             child: Stack::new()
                 .child(a)

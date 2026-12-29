@@ -394,7 +394,7 @@ impl WidgetRender for WrapWidget {}
 
 #[cfg(test)]
 mod tests {
-    use crate::test_support::{BoxLeaf, MeasureAndLayoutProbe, object_xy, run_layout_and_render};
+    use crate::test_support::{BoxLeaf, MeasureProbe, object_xy, run_layout_and_render};
     use std::sync::{Arc, Mutex};
 
     use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
@@ -416,7 +416,7 @@ mod tests {
 
         let out = Arc::new(Mutex::new(None));
         let scene = run_layout_and_render(
-            &MeasureAndLayoutProbe {
+            &MeasureProbe {
                 constraints: Constraints::from_max_size([200.0, 200.0]),
                 child: wrap,
                 observed: Arc::clone(&out),
@@ -452,7 +452,7 @@ mod tests {
 
         let out = Arc::new(Mutex::new(None));
         let scene = run_layout_and_render(
-            &MeasureAndLayoutProbe {
+            &MeasureProbe {
                 constraints: Constraints::new([0.0, 130.0], [0.0, 999.0], [0.0, 0.0]),
                 child: wrap,
                 observed: Arc::clone(&out),
@@ -478,7 +478,7 @@ mod tests {
         let wrap = Wrap::new().gap(10.0).child(a).child(b).child(c);
         let out = Arc::new(Mutex::new(None));
         let _ = run_layout_and_render(
-            &MeasureAndLayoutProbe {
+            &MeasureProbe {
                 constraints: Constraints::unbounded(),
                 child: wrap,
                 observed: Arc::clone(&out),
@@ -514,7 +514,7 @@ mod tests {
 
         let out = Arc::new(Mutex::new(None));
         let scene = run_layout_and_render(
-            &MeasureAndLayoutProbe {
+            &MeasureProbe {
                 constraints: Constraints::new([0.0, 500.0], [0.0, 100.0], [0.0, 0.0]),
                 child: wrap,
                 observed: Arc::clone(&out),

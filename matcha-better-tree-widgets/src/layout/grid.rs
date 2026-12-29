@@ -923,7 +923,7 @@ impl WidgetRender for GridWidget {}
 
 #[cfg(test)]
 mod tests {
-    use crate::test_support::{BoxLeaf, MeasureAndLayoutProbe, object_xy, run_layout_and_render};
+    use crate::test_support::{BoxLeaf, MeasureProbe, object_xy, run_layout_and_render};
     use std::sync::{Arc, Mutex};
 
     use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
@@ -947,7 +947,7 @@ mod tests {
         assert_eq!(View::label(&grid), Some("empty-grid"));
 
         let out = Arc::new(Mutex::new(None));
-        let probe = MeasureAndLayoutProbe {
+        let probe = MeasureProbe {
             constraints: Constraints::from_max_size([300.0, 200.0]),
             child: grid,
             observed: Arc::clone(&out),
@@ -974,7 +974,7 @@ mod tests {
             .child(c);
 
         let out = Arc::new(Mutex::new(None));
-        let probe = MeasureAndLayoutProbe {
+        let probe = MeasureProbe {
             constraints: Constraints::new([0.0, 210.0], [0.0, 500.0], [0.0, 0.0]),
             child: grid,
             observed: Arc::clone(&out),
@@ -1021,7 +1021,7 @@ mod tests {
 
         let out_fin = Arc::new(Mutex::new(None));
         let _scene = run_layout_and_render(
-            &MeasureAndLayoutProbe {
+            &MeasureProbe {
                 constraints: Constraints::new([0.0, 430.0], [0.0, 200.0], [0.0, 0.0]),
                 child: grid_fin,
                 observed: Arc::clone(&out_fin),
@@ -1051,7 +1051,7 @@ mod tests {
 
         let out_unb = Arc::new(Mutex::new(None));
         let _ = run_layout_and_render(
-            &MeasureAndLayoutProbe {
+            &MeasureProbe {
                 constraints: Constraints::unbounded(),
                 child: grid_unb,
                 observed: Arc::clone(&out_unb),
@@ -1110,7 +1110,7 @@ mod tests {
 
         let out = Arc::new(Mutex::new(None));
         let _ = run_layout_and_render(
-            &MeasureAndLayoutProbe {
+            &MeasureProbe {
                 constraints: Constraints::new([0.0, 210.0], [0.0, Constraints::UNBOUNDED], [0.0, 0.0]),
                 child: grid,
                 observed: Arc::clone(&out),
