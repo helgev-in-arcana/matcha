@@ -22,12 +22,10 @@ use crate::function::SharedCallback;
 use crate::metrics::{
     EdgeInsets, has_positive_xy, sanitize_measured, sanitize_non_negative, sanitize_range,
 };
-use crate::model::{
-    Color, CornerRadius, PaintSink, ShapeStyle, TextEngine, TextStyle, TextVisual, TextWrap, Visual,
-};
+use crate::model::{Color, CornerRadius, PaintSink, ShapeStyle, TextStyle, Visual};
 
 use super::icon::{build_cross_paint, build_mitered_polyline_paint};
-use super::label::measure_wrapped_text;
+use super::label::{StyledText, StyledTextWidget};
 use super::press::CloseButton;
 use super::style::{
     ControlPalette, FOCUS_RING_WIDTH, control_text_style, label_text_style, paint_visual_at,
@@ -221,31 +219,6 @@ enum AlertTextStyle {
     Explicit(TextStyle),
 }
 
-impl AlertTextStyle {
-    #[must_use]
-    fn layout_style(&self) -> TextStyle {
-        match self {
-            Self::Inherited(AlertTextRole::Title) => label_text_style(Color::WHITE),
-            Self::Inherited(AlertTextRole::Message) => control_text_style(Color::WHITE),
-            Self::Explicit(style) => style.clone(),
-        }
-    }
-
-    #[must_use]
-    fn resolve_render(&self, ctx: &mut Context<'_>) -> TextStyle {
-        match self {
-            Self::Inherited(role) => {
-                let palette = ControlPalette::inherited(ctx);
-                match role {
-                    AlertTextRole::Title => label_text_style(palette.text),
-                    AlertTextRole::Message => control_text_style(palette.text),
-                }
-            }
-            Self::Explicit(style) => style.clone(),
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq)]
 struct AlertText {
     content: String,
@@ -253,8 +226,35 @@ struct AlertText {
     key: u64,
 }
 
+impl StyledText for AlertText {
+    fn content(&self) -> &str {
+        &self.content
+    }
+
+    fn layout_style(&self) -> TextStyle {
+        match &self.style {
+            AlertTextStyle::Inherited(AlertTextRole::Title) => label_text_style(Color::WHITE),
+            AlertTextStyle::Inherited(AlertTextRole::Message) => control_text_style(Color::WHITE),
+            AlertTextStyle::Explicit(style) => style.clone(),
+        }
+    }
+
+    fn resolve_render(&self, ctx: &mut Context<'_>) -> TextStyle {
+        match &self.style {
+            AlertTextStyle::Inherited(role) => {
+                let palette = ControlPalette::inherited(ctx);
+                match role {
+                    AlertTextRole::Title => label_text_style(palette.text),
+                    AlertTextRole::Message => control_text_style(palette.text),
+                }
+            }
+            AlertTextStyle::Explicit(style) => style.clone(),
+        }
+    }
+}
+
 impl View for AlertText {
-    type W = AlertTextWidget;
+    type W = StyledTextWidget<Self>;
     type ChildData = ();
 
     fn key(&self) -> Option<u64> {
@@ -262,72 +262,7 @@ impl View for AlertText {
     }
 
     fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
-        if let Some(mut widget) = widget {
-            let prev_layout = widget.style.layout_style().color(Color::TRANSPARENT);
-            let next_layout = self.style.layout_style().color(Color::TRANSPARENT);
-            let layout_changed = widget.content != self.content || prev_layout != next_layout;
-            let render_changed = layout_changed || widget.style != self.style;
-
-            widget.content = self.content.clone();
-            widget.style = self.style.clone();
-
-            let mut dirty = Dirty::empty();
-            if layout_changed {
-                dirty |= Dirty::LAYOUT;
-            }
-            if render_changed {
-                dirty |= Dirty::RENDER;
-            }
-            (widget, dirty)
-        } else {
-            (
-                Box::new(AlertTextWidget {
-                    content: self.content.clone(),
-                    style: self.style.clone(),
-                }),
-                Dirty::empty(),
-            )
-        }
-    }
-}
-
-struct AlertTextWidget {
-    content: String,
-    style: AlertTextStyle,
-}
-
-impl Widget for AlertTextWidget {
-    type V = AlertText;
-
-    fn measure(
-        &self,
-        constraints: Constraints,
-        _children: MeasureChildren<'_, ()>,
-        ctx: &mut Context<'_>,
-    ) -> Measured {
-        if self.content.is_empty() {
-            return Measured::exact(Bounds::xy(0.0, 0.0));
-        }
-        let engine = ctx.get_or_init_resource(TextEngine::new);
-        let style = self.style.layout_style();
-        measure_wrapped_text(&engine, &self.content, &style, constraints.max_x())
-    }
-}
-
-impl WidgetInput for AlertTextWidget {}
-
-impl WidgetRender for AlertTextWidget {
-    fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
-        let mut draw = Draw::default();
-        if !has_positive_xy(bounds) || self.content.is_empty() {
-            return draw;
-        }
-        let style = self.style.resolve_render(ctx);
-        TextVisual::new(self.content.as_str())
-            .style(style)
-            .wrap(TextWrap::Wrap)
-            .paint(bounds, ctx, &mut PaintSink::new(&mut draw));
-        draw
+        StyledTextWidget::apply(self, widget)
     }
 }
 

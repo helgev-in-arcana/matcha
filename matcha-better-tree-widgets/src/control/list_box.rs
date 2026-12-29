@@ -22,12 +22,10 @@ use crate::metrics::{
     EdgeInsets, has_positive_xy, rect_hit_test, sanitize_measured, sanitize_non_negative,
     sanitize_range,
 };
-use crate::model::{
-    Color, CornerRadius, PaintSink, ShapeStyle, TextEngine, TextStyle, TextVisual, TextWrap, Visual,
-};
+use crate::model::{Color, CornerRadius, ShapeStyle, TextStyle};
 
 use super::choice::{ChoiceItem, ChoiceKind, ChoiceState, ItemRect, Selection};
-use super::label::measure_wrapped_text;
+use super::label::{StyledText, StyledTextWidget};
 use super::style::{
     ControlPalette, FOCUS_RING_WIDTH, caption_text_style, control_text_style, paint_visual_at,
     resolve_axis_fit,
@@ -154,25 +152,33 @@ enum ListBoxTextStyle {
     Explicit(TextStyle),
 }
 
-impl ListBoxTextStyle {
-    #[must_use]
+#[derive(Debug, Clone, PartialEq)]
+struct ListBoxText {
+    content: String,
+    style: ListBoxTextStyle,
+}
+
+impl StyledText for ListBoxText {
+    fn content(&self) -> &str {
+        &self.content
+    }
+
     fn layout_style(&self) -> TextStyle {
-        match self {
-            Self::Inherited(role) => {
+        match &self.style {
+            ListBoxTextStyle::Inherited(role) => {
                 if role.secondary {
                     caption_text_style(Color::WHITE)
                 } else {
                     control_text_style(Color::WHITE)
                 }
             }
-            Self::Explicit(style) => style.clone(),
+            ListBoxTextStyle::Explicit(style) => style.clone(),
         }
     }
 
-    #[must_use]
     fn resolve_render(&self, ctx: &mut Context<'_>) -> TextStyle {
-        match self {
-            Self::Inherited(role) => {
+        match &self.style {
+            ListBoxTextStyle::Inherited(role) => {
                 let palette = ControlPalette::inherited(ctx);
                 let style = ListBoxStyle::from_palette(&palette);
                 if role.secondary {
@@ -181,88 +187,17 @@ impl ListBoxTextStyle {
                     resolve_primary_style(&style, role.disabled, role.selected)
                 }
             }
-            Self::Explicit(style) => style.clone(),
+            ListBoxTextStyle::Explicit(style) => style.clone(),
         }
     }
-}
-
-#[derive(Debug, Clone, PartialEq)]
-struct ListBoxText {
-    content: String,
-    style: ListBoxTextStyle,
 }
 
 impl View for ListBoxText {
-    type W = ListBoxTextWidget;
+    type W = StyledTextWidget<Self>;
     type ChildData = ();
 
     fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
-        if let Some(mut widget) = widget {
-            let prev_layout = widget.style.layout_style().color(Color::TRANSPARENT);
-            let next_layout = self.style.layout_style().color(Color::TRANSPARENT);
-            let layout_changed = widget.content != self.content || prev_layout != next_layout;
-            let render_changed = layout_changed || widget.style != self.style;
-
-            widget.content = self.content.clone();
-            widget.style = self.style.clone();
-
-            let mut dirty = Dirty::empty();
-            if layout_changed {
-                dirty |= Dirty::LAYOUT;
-            }
-            if render_changed {
-                dirty |= Dirty::RENDER;
-            }
-            (widget, dirty)
-        } else {
-            (
-                Box::new(ListBoxTextWidget {
-                    content: self.content.clone(),
-                    style: self.style.clone(),
-                }),
-                Dirty::empty(),
-            )
-        }
-    }
-}
-
-struct ListBoxTextWidget {
-    content: String,
-    style: ListBoxTextStyle,
-}
-
-impl Widget for ListBoxTextWidget {
-    type V = ListBoxText;
-
-    fn measure(
-        &self,
-        constraints: Constraints,
-        _children: MeasureChildren<'_, ()>,
-        ctx: &mut Context<'_>,
-    ) -> Measured {
-        if self.content.is_empty() {
-            return Measured::exact(Bounds::xy(0.0, 0.0));
-        }
-        let engine = ctx.get_or_init_resource(TextEngine::new);
-        let style = self.style.layout_style();
-        measure_wrapped_text(&engine, &self.content, &style, constraints.max_x())
-    }
-}
-
-impl WidgetInput for ListBoxTextWidget {}
-
-impl WidgetRender for ListBoxTextWidget {
-    fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
-        let mut draw = Draw::default();
-        if !has_positive_xy(bounds) || self.content.is_empty() {
-            return draw;
-        }
-        let style = self.style.resolve_render(ctx);
-        TextVisual::new(self.content.as_str())
-            .style(style)
-            .wrap(TextWrap::Wrap)
-            .paint(bounds, ctx, &mut PaintSink::new(&mut draw));
-        draw
+        StyledTextWidget::apply(self, widget)
     }
 }
 

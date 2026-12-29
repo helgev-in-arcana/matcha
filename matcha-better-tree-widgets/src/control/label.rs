@@ -1,16 +1,94 @@
 //! Shared measurement and painting for control labels.
+
 use std::sync::{Arc, Mutex, PoisonError};
 
 use matcha_better_tree::context::Context;
-use matcha_better_tree::metrics::{Bounds, Measured};
-use matcha_better_tree::widget::{Dirty, Draw, Mask, NextPoll, PollEffect, WidgetState};
-
+use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
+use matcha_better_tree::widget::{
+    Dirty, Draw, Mask, MeasureChildren, NextPoll, PollEffect, View, Widget, WidgetInput,
+    WidgetRender, WidgetState,
+};
 use nalgebra::{Matrix4, Vector3};
 
-use crate::metrics::{sanitize_bounds, sanitize_limit, sanitize_measured, sanitize_non_negative};
+use crate::metrics::{
+    has_positive_xy, sanitize_bounds, sanitize_limit, sanitize_measured, sanitize_non_negative,
+};
 use crate::model::resources::solid_mask_source;
 use crate::model::text::{TextContent, build_text_paint};
-use crate::model::{TextAlign, TextEngine, TextLayout, TextStyle, TextWrap};
+use crate::model::{
+    PaintSink, TextAlign, TextEngine, TextLayout, TextStyle, TextVisual, TextWrap, Visual,
+};
+
+/// An internal text leaf whose colors are resolved only during painting.
+pub(super) trait StyledText:
+    Clone + PartialEq + View<W = StyledTextWidget<Self>, ChildData = ()>
+{
+    const WRAP: TextWrap = TextWrap::Wrap;
+
+    fn content(&self) -> &str;
+    fn layout_style(&self) -> TextStyle;
+    fn resolve_render(&self, ctx: &mut Context<'_>) -> TextStyle;
+}
+
+pub(super) struct StyledTextWidget<V>(V);
+
+impl<V: StyledText> StyledTextWidget<V> {
+    pub fn apply(view: &V, widget: Option<Box<Self>>) -> (Box<Self>, Dirty) {
+        let Some(mut widget) = widget else {
+            return (Box::new(Self(view.clone())), Dirty::empty());
+        };
+        let old = &widget.0;
+        let dirty = if old.content() != view.content()
+            || !old.layout_style().same_layout_as(&view.layout_style())
+        {
+            Dirty::LAYOUT | Dirty::RENDER
+        } else if old != view {
+            Dirty::RENDER
+        } else {
+            Dirty::empty()
+        };
+        widget.0.clone_from(view);
+        (widget, dirty)
+    }
+}
+
+impl<V: StyledText> Widget for StyledTextWidget<V> {
+    type V = V;
+
+    fn measure(
+        &self,
+        constraints: Constraints,
+        _: MeasureChildren<'_>,
+        ctx: &mut Context<'_>,
+    ) -> Measured {
+        let text = self.0.content();
+        if text.is_empty() {
+            return Measured::exact(Bounds::default());
+        }
+        let engine = ctx.get_or_init_resource(TextEngine::new);
+        let style = self.0.layout_style();
+        match V::WRAP {
+            TextWrap::Wrap => measure_wrapped_text(&engine, text, &style, constraints.max_x()),
+            TextWrap::NoWrap => measure_single_line(&engine, text, &style, TextAlign::Start),
+        }
+    }
+}
+
+impl<V: StyledText> WidgetInput for StyledTextWidget<V> {}
+
+impl<V: StyledText> WidgetRender for StyledTextWidget<V> {
+    fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
+        let mut draw = Draw::default();
+        let text = self.0.content();
+        if has_positive_xy(bounds) && !text.is_empty() {
+            TextVisual::new(text)
+                .style(self.0.resolve_render(ctx))
+                .wrap(V::WRAP)
+                .paint(bounds, ctx, &mut PaintSink::new(&mut draw));
+        }
+        draw
+    }
+}
 
 /// Controls that draw their own labels establish the baseline during layout.
 /// Until that first layout there's no geometry to invalidate.

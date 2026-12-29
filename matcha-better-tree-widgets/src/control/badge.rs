@@ -24,12 +24,11 @@ use crate::metrics::{
     sanitize_range,
 };
 use crate::model::{
-    Color, CornerRadius, FontWeight, PaintSink, ShapeStyle, TextAlign, TextEngine, TextStyle,
-    TextVisual, TextWrap, Visual,
+    Color, CornerRadius, FontWeight, PaintSink, ShapeStyle, TextStyle, TextWrap, Visual,
 };
 
 use super::icon::build_cross_paint;
-use super::label::measure_single_line;
+use super::label::{StyledText, StyledTextWidget};
 use super::press::CloseButton;
 use super::style::{
     ControlPalette, FOCUS_RING_WIDTH, caption_text_style, paint_visual_at, resolve_axis_fit,
@@ -205,106 +204,45 @@ enum BadgeTextStyle {
     Explicit(TextStyle),
 }
 
-impl BadgeTextStyle {
-    #[must_use]
-    fn layout_style(&self) -> TextStyle {
-        match self {
-            Self::Inherited(_) => {
-                caption_text_style(Color::WHITE).font_weight(FontWeight::SEMI_BOLD)
-            }
-            Self::Explicit(style) => style.clone(),
-        }
-    }
-
-    #[must_use]
-    fn resolve_render(&self, ctx: &mut Context<'_>) -> TextStyle {
-        match self {
-            Self::Inherited(variant) => {
-                let palette = ControlPalette::inherited(ctx);
-                BadgeStyle::from_palette(&palette, *variant).text_style
-            }
-            Self::Explicit(style) => style.clone(),
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq)]
 struct BadgeText {
     content: String,
     style: BadgeTextStyle,
 }
 
+impl StyledText for BadgeText {
+    const WRAP: TextWrap = TextWrap::NoWrap;
+
+    fn content(&self) -> &str {
+        &self.content
+    }
+
+    fn layout_style(&self) -> TextStyle {
+        match &self.style {
+            BadgeTextStyle::Inherited(_) => {
+                caption_text_style(Color::WHITE).font_weight(FontWeight::SEMI_BOLD)
+            }
+            BadgeTextStyle::Explicit(style) => style.clone(),
+        }
+    }
+
+    fn resolve_render(&self, ctx: &mut Context<'_>) -> TextStyle {
+        match &self.style {
+            BadgeTextStyle::Inherited(variant) => {
+                let palette = ControlPalette::inherited(ctx);
+                BadgeStyle::from_palette(&palette, *variant).text_style
+            }
+            BadgeTextStyle::Explicit(style) => style.clone(),
+        }
+    }
+}
+
 impl View for BadgeText {
-    type W = BadgeTextWidget;
+    type W = StyledTextWidget<Self>;
     type ChildData = ();
 
     fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
-        if let Some(mut widget) = widget {
-            let prev_layout = widget.style.layout_style().color(Color::TRANSPARENT);
-            let next_layout = self.style.layout_style().color(Color::TRANSPARENT);
-            let layout_changed = widget.content != self.content || prev_layout != next_layout;
-            let render_changed = layout_changed || widget.style != self.style;
-
-            widget.content = self.content.clone();
-            widget.style = self.style.clone();
-
-            let mut dirty = Dirty::empty();
-            if layout_changed {
-                dirty |= Dirty::LAYOUT;
-            }
-            if render_changed {
-                dirty |= Dirty::RENDER;
-            }
-            (widget, dirty)
-        } else {
-            (
-                Box::new(BadgeTextWidget {
-                    content: self.content.clone(),
-                    style: self.style.clone(),
-                }),
-                Dirty::empty(),
-            )
-        }
-    }
-}
-
-struct BadgeTextWidget {
-    content: String,
-    style: BadgeTextStyle,
-}
-
-impl Widget for BadgeTextWidget {
-    type V = BadgeText;
-
-    fn measure(
-        &self,
-        _constraints: Constraints,
-        _children: MeasureChildren<'_, ()>,
-        ctx: &mut Context<'_>,
-    ) -> Measured {
-        if self.content.is_empty() {
-            return Measured::exact(Bounds::xy(0.0, 0.0));
-        }
-        let engine = ctx.get_or_init_resource(TextEngine::new);
-        let style = self.style.layout_style();
-        measure_single_line(&engine, &self.content, &style, TextAlign::Start)
-    }
-}
-
-impl WidgetInput for BadgeTextWidget {}
-
-impl WidgetRender for BadgeTextWidget {
-    fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
-        let mut draw = Draw::default();
-        if !has_positive_xy(bounds) || self.content.is_empty() {
-            return draw;
-        }
-        let style = self.style.resolve_render(ctx);
-        TextVisual::new(self.content.as_str())
-            .style(style)
-            .wrap(TextWrap::NoWrap)
-            .paint(bounds, ctx, &mut PaintSink::new(&mut draw));
-        draw
+        StyledTextWidget::apply(self, widget)
     }
 }
 
