@@ -85,7 +85,7 @@ pub use segmented_control::{SegmentOption, SegmentedControl, SegmentedControlSty
 pub use select::{Select, SelectOption, SelectStyle};
 pub use separator::{Separator, SeparatorStyle};
 pub use slider::Slider;
-pub use slider_track::{SliderStyle, SliderStyle as RangeSliderStyle};
+pub use slider_track::SliderStyle;
 pub use spinner::{Spinner, SpinnerStyle};
 pub use split_pane::{SplitPane, SplitPaneStyle};
 pub use style::ControlPalette;

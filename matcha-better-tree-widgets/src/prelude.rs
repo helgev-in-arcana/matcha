@@ -14,12 +14,11 @@ pub use crate::control::{
     CheckboxStyle, Collapsible, CollapsibleStyle, ControlPalette, Dialog, DialogStyle, Field,
     FieldStyle, ListBox, ListBoxItem, ListBoxStyle, Meter, MeterStyle, MeterVariant, NumberInput,
     NumberInputStyle, Popover, PopoverStyle, RadioGroup, RadioGroupStyle, RadioOption, RangeSlider,
-    RangeSliderStyle, ScrollArea, Scrollbar, ScrollbarStyle, SegmentOption, SegmentedControl,
-    SegmentedControlStyle, Select, SelectOption, SelectStyle, Separator, SeparatorStyle, Slider,
-    SliderStyle, SortDirection, Spinner, SpinnerStyle, SplitPane, SplitPaneStyle, Switch,
-    SwitchStyle, TabItem, Table, TableColumn, TableRow, TableStyle, Tabs, TabsStyle, TextField,
-    TextFieldStyle, ToggleButton, ToggleButtonStyle, Tooltip, TooltipStyle, TreeNode, TreeView,
-    TreeViewStyle,
+    ScrollArea, Scrollbar, ScrollbarStyle, SegmentOption, SegmentedControl, SegmentedControlStyle,
+    Select, SelectOption, SelectStyle, Separator, SeparatorStyle, Slider, SliderStyle,
+    SortDirection, Spinner, SpinnerStyle, SplitPane, SplitPaneStyle, Switch, SwitchStyle, TabItem,
+    Table, TableColumn, TableRow, TableStyle, Tabs, TabsStyle, TextField, TextFieldStyle,
+    ToggleButton, ToggleButtonStyle, Tooltip, TooltipStyle, TreeNode, TreeView, TreeViewStyle,
 };
 pub use crate::function::{
     ClickArea, ClickEvent, ClickState, DragArea, DragEvent, DragState, EventSenderExt,

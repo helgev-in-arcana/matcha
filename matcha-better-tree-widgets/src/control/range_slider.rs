@@ -469,7 +469,6 @@ fn snap_within(raw: f32, grid_origin: f32, lo: f32, hi: f32, step: Option<f32>) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::control::RangeSliderStyle;
     use crate::model::Color;
     use crate::test_support::{move_mouse, press_key, press_mouse, release_mouse, setup_ui};
     use std::sync::Mutex;
@@ -678,7 +677,7 @@ mod tests {
     fn disabled_ignores_input_and_palette_derives_style() {
         let light = ControlPalette::light();
         let themed = RangeSlider::new(10.0, 90.0, 0.0..=100.0).palette(&light);
-        assert_eq!(themed.style, Some(RangeSliderStyle::from_palette(&light)));
+        assert_eq!(themed.style, Some(SliderStyle::from_palette(&light)));
 
         let changes = Arc::new(Mutex::new(Vec::<(f32, f32)>::new()));
         let changes_c = Arc::clone(&changes);
