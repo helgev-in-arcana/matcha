@@ -99,7 +99,7 @@ impl WindowEntry {
             .widget_context(Context::new(env, Some(&self.platform), shared))
     }
 
-    pub fn sync_platform(&mut self) {
+    fn sync_platform(&mut self) {
         self.platform.sync_to_window(&self.window);
     }
 
@@ -143,19 +143,20 @@ impl WindowEntry {
         }
     }
 
-    pub fn input_pass<'a>(
-        &'a mut self,
-        tree: &'a mut Tree,
-        services: &'a mut SharedServices,
+    pub fn run_input(
+        &mut self,
+        tree: &mut Tree,
+        services: &mut SharedServices,
         now: Instant,
-    ) -> InputPass<'a> {
+        run: impl FnOnce(InputPass<'_>) -> Dirty,
+    ) -> Dirty {
         // Focus events and low-level passes can precede the first presentation.
         let mut env = self
             .presented
             .clone()
             .unwrap_or_else(|| self.snapshot(tree, now));
         env.frame.frame_time = now;
-        InputPass {
+        let dirty = run(InputPass {
             root: tree
                 .node_ref(self.node)
                 .and_then(|node| node.body().branch().child_ids().next()),
@@ -164,7 +165,13 @@ impl WindowEntry {
             platform: &mut self.platform,
             services,
             state: &mut self.input,
+        });
+        // Routing already drained focus. Only publish the resulting changes here.
+        if !dirty.is_empty() {
+            self.window.request_redraw();
         }
+        self.sync_platform();
+        dirty
     }
 }
 

@@ -221,8 +221,7 @@ impl<V: View> App<V> {
         }
         self.ui.end_frame(id, env);
         // Hover changes may request another frame, never loop back into this one.
-        let sync = self.ui.sync_input_state_window(id, now);
-        self.ui.finish_window_update(id, sync);
+        let _ = self.ui.sync_input_state_window(id, now);
     }
 }
 
@@ -305,9 +304,7 @@ impl<V: View> Application for App<V> {
         if self.active_schedule.is_none() || !self.ui.has_frame(id) {
             return;
         }
-        let now = Instant::now();
-        let result = self.ui.input_window(id, &event, now);
-        self.ui.finish_window_update(id, result.dirty);
+        let _ = self.ui.input_window(id, &event, Instant::now());
     }
 
     fn ui_command(&mut self, event_loop: &impl EventLoop, (): ()) {
