@@ -39,7 +39,7 @@ use crate::metrics::{
     sanitize_measured, sanitize_non_negative,
 };
 use crate::model::resources::{empty_clip_mask, solid_texture};
-use crate::model::text::{TextContent, build_text_paint};
+use crate::model::text::{CachedLayout, LayoutKey, TextContent};
 use crate::model::{
     Color, FontFamily, FontWeight, LineHeight, ShapeStyle, TextAffinity, TextAlign, TextCursor,
     TextEngine, TextLayout, TextRect, TextStyle, TextWrap, Visual,
@@ -455,37 +455,20 @@ struct LayoutConfig<'a> {
     multiline: bool,
     align: TextAlign,
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct LayoutKey {
-    width_bits: u32,
-    height_bits: u32,
-}
-
-impl LayoutKey {
-    fn from_bounds(bounds: Bounds) -> Self {
-        Self {
-            width_bits: canonical_f32_bits(bounds.x),
-            height_bits: canonical_f32_bits(bounds.y),
-        }
-    }
-}
-
 #[derive(Default)]
 struct TextInputCache {
     notified_version: Option<(u64, u64)>,
     shaped_version: Option<(u64, u64)>,
     shaped_text: Option<TextLayout>,
-    laid_out_text: Option<Arc<TextLayout>>,
+    laid_out_text: Option<CachedLayout>,
     laid_out_version: Option<(u64, u64)>,
     last_text_key: Option<LayoutKey>,
     cached_text_color: Option<Color>,
-    cached_text_paint: Option<Option<Paint>>,
 
     shaped_placeholder: Option<TextLayout>,
-    laid_out_placeholder: Option<Arc<TextLayout>>,
+    laid_out_placeholder: Option<CachedLayout>,
     last_placeholder_key: Option<LayoutKey>,
     cached_placeholder_color: Option<Color>,
-    cached_placeholder_paint: Option<Option<Paint>>,
 
     fallback_line_height: Option<f32>,
 }
@@ -503,14 +486,12 @@ impl TextInputCache {
         self.shaped_text = None;
         self.laid_out_text = None;
         self.last_text_key = None;
-        self.cached_text_paint = None;
     }
 
     fn invalidate_placeholder(&mut self) {
         self.shaped_placeholder = None;
         self.laid_out_placeholder = None;
         self.last_placeholder_key = None;
-        self.cached_placeholder_paint = None;
     }
 
     fn invalidate_all(&mut self) {
@@ -619,7 +600,7 @@ impl TextInputCache {
         align: TextAlign,
         bounds: Bounds,
         engine: &TextEngine,
-    ) -> (Option<Arc<TextLayout>>, bool) {
+    ) -> (Option<CachedLayout>, bool) {
         let current = engine.version();
         self.sync_shaped_version(current);
         let text_color = style.text_color();
@@ -636,7 +617,6 @@ impl TextInputCache {
             return (self.laid_out_text.clone(), false);
         }
 
-        self.cached_text_paint = None;
 
         if buffer.text().is_empty() && !buffer.is_composing() {
             self.laid_out_text = None;
@@ -650,8 +630,8 @@ impl TextInputCache {
             .clone();
         break_input_lines(&mut layout, multiline, align, bounds);
 
-        let shared = Arc::new(layout);
-        self.laid_out_text = Some(Arc::clone(&shared));
+        let shared = CachedLayout::new(layout);
+        self.laid_out_text = Some(shared.clone());
         self.laid_out_version = Some(current);
         self.last_text_key = Some(key);
         (Some(shared), version_changed)
@@ -664,7 +644,7 @@ impl TextInputCache {
         cfg: LayoutConfig<'_>,
         bounds: Bounds,
         engine: &TextEngine,
-    ) -> Option<Arc<TextLayout>> {
+    ) -> Option<CachedLayout> {
         let current = engine.version();
         self.sync_shaped_version(current);
         if self.cached_placeholder_color != Some(placeholder_color) {
@@ -677,7 +657,6 @@ impl TextInputCache {
             return self.laid_out_placeholder.clone();
         }
 
-        self.cached_placeholder_paint = None;
 
         if placeholder.is_empty() {
             self.laid_out_placeholder = None;
@@ -696,8 +675,8 @@ impl TextInputCache {
             .clone();
         break_input_lines(&mut layout, cfg.multiline, cfg.align, bounds);
 
-        let shared = Arc::new(layout);
-        self.laid_out_placeholder = Some(Arc::clone(&shared));
+        let shared = CachedLayout::new(layout);
+        self.laid_out_placeholder = Some(shared.clone());
         self.last_placeholder_key = Some(key);
         Some(shared)
     }
@@ -826,7 +805,7 @@ impl TextInputWidget {
         &self,
         bounds: Bounds,
         ctx: &mut Context<'_>,
-    ) -> (Option<Arc<TextLayout>>, bool) {
+    ) -> (Option<CachedLayout>, bool) {
         let engine = ctx.get_or_init_resource(TextEngine::new);
         let mut cache = self
             .cache
@@ -2139,14 +2118,13 @@ impl WidgetRender for TextInputWidget {
             0.0,
         ));
         let engine = ctx.get_or_init_resource(TextEngine::new);
-        let key = LayoutKey::from_bounds(bounds);
-
-        let (text_layout, cached_text_paint, placeholder_layout, cached_ph_paint) = {
+        let empty = self.display_is_empty();
+        let displayed = {
             let mut cache = self
                 .cache
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !self.display_is_empty() {
+            if !empty {
                 let (layout, _) = cache.ensure_laid_out_text(
                     &self.buffer,
                     &text_style,
@@ -2155,9 +2133,9 @@ impl WidgetRender for TextInputWidget {
                     bounds,
                     &engine,
                 );
-                (layout, cache.cached_text_paint.clone(), None, None)
+                layout
             } else if !self.placeholder.is_empty() {
-                let ph = cache.ensure_laid_out_placeholder(
+                cache.ensure_laid_out_placeholder(
                     &self.placeholder,
                     colors.placeholder,
                     LayoutConfig {
@@ -2167,18 +2145,20 @@ impl WidgetRender for TextInputWidget {
                     },
                     bounds,
                     &engine,
-                );
-                (None, None, ph, cache.cached_placeholder_paint.clone())
+                )
             } else {
-                (None, None, None, None)
+                None
             }
         };
+
+        // Placeholder glyphs never participate in selection or caret positioning.
+        let text_layout = if empty { None } else { displayed.as_deref() };
 
         // 1. Selection highlight rectangles (when directly focused, non-collapsed, not composing).
         if self.focus_presence.is_direct()
             && !self.buffer.is_composing()
             && !self.buffer.selection().is_collapsed()
-            && let Some(layout) = text_layout.as_deref()
+            && let Some(layout) = text_layout
         {
             let sel = self.buffer.selection();
             let anchor = TextCursor::new(sel.anchor, TextAffinity::Downstream);
@@ -2192,7 +2172,7 @@ impl WidgetRender for TextInputWidget {
         if self.buffer.is_composing()
             && let Some((_, Some(clause_range))) = self.buffer.preedit_display_ranges()
             && clause_range.start < clause_range.end
-            && let Some(layout) = text_layout.as_deref()
+            && let Some(layout) = text_layout
         {
             let anchor = TextCursor::new(clause_range.start, TextAffinity::Downstream);
             let focus = TextCursor::new(clause_range.end, TextAffinity::Downstream);
@@ -2202,42 +2182,9 @@ impl WidgetRender for TextInputWidget {
         }
 
         // 3. Text paint or placeholder paint.
-        if let Some(layout) = text_layout.as_deref() {
-            let paint = if let Some(cached) = cached_text_paint {
-                cached
-            } else {
-                let built = build_text_paint(layout, 1.0, ctx);
-                let mut cache = self
-                    .cache
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if cache.last_text_key == Some(key) {
-                    cache.cached_text_paint = Some(built.clone());
-                }
-                built
-            };
-            if let Some(mut paint) = paint {
-                paint.transform = scroll_tx * paint.transform;
-                draw.color.push(paint);
-            }
-        } else if let Some(ph_layout) = placeholder_layout.as_deref() {
-            let paint = if let Some(cached) = cached_ph_paint {
-                cached
-            } else {
-                let built = build_text_paint(ph_layout, 1.0, ctx);
-                let mut cache = self
-                    .cache
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if cache.last_placeholder_key == Some(key) {
-                    cache.cached_placeholder_paint = Some(built.clone());
-                }
-                built
-            };
-            if let Some(mut paint) = paint {
-                paint.transform = scroll_tx * paint.transform;
-                draw.color.push(paint);
-            }
+        if let Some(mut paint) = displayed.as_ref().and_then(|layout| layout.paint(ctx)) {
+            paint.transform = scroll_tx * paint.transform;
+            draw.color.push(paint);
         }
 
         // 4. Caret rectangle: steady composition caret when IME preedit has a collapsed cursor
@@ -2256,7 +2203,7 @@ impl WidgetRender for TextInputWidget {
             && (show_normal_caret || show_ime_caret)
         {
             let caret_color = colors.caret;
-            let caret_rect = if let Some(layout) = text_layout.as_deref() {
+            let caret_rect = if let Some(layout) = text_layout {
                 let mut rect =
                     layout.caret_rect(self.buffer.display_caret_cursor(), self.caret_width);
                 if rect.height <= 0.0 {
@@ -2349,17 +2296,6 @@ fn push_solid_rect(
         mask: None,
         reads_backdrop: false,
     });
-}
-
-#[inline]
-fn canonical_f32_bits(value: f32) -> u32 {
-    if value == 0.0 {
-        0.0_f32.to_bits()
-    } else if value.is_nan() {
-        f32::NAN.to_bits()
-    } else {
-        value.to_bits()
-    }
 }
 
 #[inline]

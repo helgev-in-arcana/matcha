@@ -5,7 +5,7 @@
 //! with `layout` containers without special-casing. Retained shaping and line-breaking caches
 //! stay private inside `TextWidget`.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
@@ -20,6 +20,7 @@ use crate::metrics::{
 use crate::model::color::{Color, sanitize_unit};
 use crate::model::visual::{PaintSink, Visual};
 
+use super::cache::{CachedLayout, LayoutKey};
 use super::engine::{TextEngine, TextLayout};
 use super::raster::build_text_paint;
 use super::style::{
@@ -467,21 +468,6 @@ impl View for Text {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct LayoutKey {
-    width_bits: u32,
-    height_bits: u32,
-}
-
-impl LayoutKey {
-    fn from_bounds(bounds: Bounds) -> Self {
-        Self {
-            width_bits: canonical_f32_bits(bounds.x),
-            height_bits: canonical_f32_bits(bounds.y),
-        }
-    }
-}
-
 #[derive(Default)]
 struct TextLayoutCache {
     /// Engine `(id, font_generation)` last acknowledged by tree invalidation (`poll`/`update`
@@ -490,10 +476,9 @@ struct TextLayoutCache {
     notified_version: Option<(u64, u64)>,
     shaped_version: Option<(u64, u64)>,
     shaped: Option<TextLayout>,
-    laid_out: Option<Arc<TextLayout>>,
+    laid_out: Option<CachedLayout>,
     laid_out_version: Option<(u64, u64)>,
     last_layout_key: Option<LayoutKey>,
-    cached_paint: Option<Option<matcha_better_tree::widget::Paint>>,
 }
 
 impl TextLayoutCache {
@@ -505,7 +490,6 @@ impl TextLayoutCache {
             laid_out: None,
             laid_out_version: None,
             last_layout_key: None,
-            cached_paint: None,
         }
     }
 
@@ -513,7 +497,6 @@ impl TextLayoutCache {
         self.shaped = None;
         self.laid_out = None;
         self.last_layout_key = None;
-        self.cached_paint = None;
     }
 
     fn has_stale_version(&self, current: (u64, u64)) -> bool {
@@ -550,7 +533,7 @@ impl TextLayoutCache {
         visual: &TextVisual,
         bounds: Bounds,
         engine: &TextEngine,
-    ) -> (Option<Arc<TextLayout>>, bool) {
+    ) -> (Option<CachedLayout>, bool) {
         let current = engine.version();
         self.sync_shaped_version(current);
         let version_changed = self
@@ -562,7 +545,6 @@ impl TextLayoutCache {
             return (self.laid_out.clone(), false);
         }
 
-        self.cached_paint = None;
 
         if !has_positive_xy(bounds) || visual.content.is_empty() || visual.max_lines == Some(0) {
             self.laid_out = None;
@@ -589,8 +571,8 @@ impl TextLayoutCache {
             layout
         };
 
-        let shared = Arc::new(laid_out);
-        self.laid_out = Some(Arc::clone(&shared));
+        let shared = CachedLayout::new(laid_out);
+        self.laid_out = Some(shared.clone());
         self.laid_out_version = Some(current);
         self.last_layout_key = Some(key);
         (Some(shared), version_changed)
@@ -746,51 +728,16 @@ impl WidgetRender for TextWidget {
         }
 
         let engine = ctx.get_or_init_resource(TextEngine::new);
-        let (layout, cached_paint) = {
-            let mut cache = self
-                .cache
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let (layout, _) = cache.ensure_laid_out(&self.visual, bounds, &engine);
-            (layout, cache.cached_paint.clone())
-        };
-
-        if let Some(cached) = cached_paint {
-            if let Some(mut paint) = cached {
-                paint.opacity = opacity;
-                draw.color.push(paint);
-            }
-            return draw;
-        }
-
-        let built = layout
-            .as_deref()
-            .and_then(|layout| build_text_paint(layout, 1.0, ctx));
-        {
-            let mut cache = self
-                .cache
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if cache.last_layout_key == Some(LayoutKey::from_bounds(bounds)) {
-                cache.cached_paint = Some(built.clone());
-            }
-        }
-        if let Some(mut paint) = built {
+        let (layout, _) = self
+            .cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .ensure_laid_out(&self.visual, bounds, &engine);
+        if let Some(mut paint) = layout.and_then(|layout| layout.paint(ctx)) {
             paint.opacity = opacity;
             draw.color.push(paint);
         }
         draw
-    }
-}
-
-#[inline]
-fn canonical_f32_bits(value: f32) -> u32 {
-    if value == 0.0 {
-        0.0_f32.to_bits()
-    } else if value.is_nan() {
-        f32::NAN.to_bits()
-    } else {
-        value.to_bits()
     }
 }
 
@@ -833,6 +780,7 @@ mod tests {
     use matcha_better_tree::widget::HitPolicy;
     use std::marker::PhantomData;
     use std::path::Path;
+    use std::sync::Arc;
 
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
@@ -1015,6 +963,28 @@ mod tests {
         assert!(wrap_plain.min.x <= wrap_plain.preferred.x);
         assert!(wrap_plain.preferred.x <= wrap_plain.max.x);
         assert!(wrap_plain.preferred.y > nowrap_plain.preferred.y);
+    }
+
+    #[test]
+    fn cached_paint_is_reused_only_for_its_layout() {
+        crate::test_support::with_tree_context(&mut test_ui(), |mut pass| {
+            let ctx = &mut pass.context();
+            let engine = ctx.resource::<TextEngine>().expect("test engine");
+            let shape = |text| {
+                let mut layout = engine.shape_plain(text, &TextStyle::default());
+                layout.break_lines(None, TextAlign::Start, None);
+                CachedLayout::new(layout)
+            };
+            let layout = shape("Hello");
+            let mut first = layout.paint(ctx).expect("first paint");
+            first.opacity = 0.4;
+            let cached = layout.clone().paint(ctx).expect("cached paint");
+            assert_eq!(cached.texture.id(), first.texture.id());
+            assert_eq!(cached.opacity, 1.0);
+            let replacement = shape("World").paint(ctx).expect("replacement paint");
+            assert_ne!(replacement.texture.id(), first.texture.id());
+            assert!(shape("  ").paint(ctx).is_none());
+        });
     }
 
     #[test]

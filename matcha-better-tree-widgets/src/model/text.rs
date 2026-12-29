@@ -5,11 +5,13 @@
 //! measurement and hit-testing pure, GPU-independent, and decoupled from layout and interaction
 //! modules.
 
+mod cache;
 mod engine;
 mod raster;
 mod style;
 mod widget;
 
+pub(crate) use cache::{CachedLayout, LayoutKey};
 pub(crate) use raster::build_text_paint;
 pub(crate) use style::TextContent;
 pub use engine::{
