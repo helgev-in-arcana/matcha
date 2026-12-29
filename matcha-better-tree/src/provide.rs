@@ -10,49 +10,37 @@ use crate::arena::Id as NodeId;
 use crate::tree::Tree;
 use crate::widget::{Dirty, TreeContext, View, Widget, WidgetInput, WidgetRender};
 
-#[cfg(not(web))]
-pub(crate) type DynProvided = dyn Any + Send + Sync;
-#[cfg(web)]
-pub(crate) type DynProvided = dyn Any;
+trait Provided: Any + utils::MaybeSendSync {
+    fn equals(&self, other: &dyn Any) -> bool;
+}
+
+impl<T: Any + PartialEq + utils::MaybeSendSync> Provided for T {
+    fn equals(&self, other: &dyn Any) -> bool {
+        other.downcast_ref::<T>().is_some_and(|value| self == value)
+    }
+}
 
 /// Type-erased inherited value retained by a mounted [`Provide`] node.
-///
-/// Carries the concrete `PartialEq` comparator so reconciliation can detect value
-/// equality without downcasting or cloning `T`.
 #[derive(Clone)]
-pub(crate) struct ProvidedValue {
-    ty: TypeId,
-    value: Arc<DynProvided>,
-    eq: fn(&DynProvided, &DynProvided) -> bool,
-}
+pub(crate) struct ProvidedValue(Arc<dyn Provided>);
 
 impl ProvidedValue {
     pub fn new<T: PartialEq + utils::MaybeSendSync + 'static>(value: Arc<T>) -> Self {
-        fn eq_typed<T: PartialEq + 'static>(a: &DynProvided, b: &DynProvided) -> bool {
-            match (a.downcast_ref::<T>(), b.downcast_ref::<T>()) {
-                (Some(a), Some(b)) => a == b,
-                _ => false,
-            }
-        }
-        Self {
-            ty: TypeId::of::<T>(),
-            value,
-            eq: eq_typed::<T>,
-        }
+        Self(value)
     }
 
     pub fn type_id(&self) -> TypeId {
-        self.ty
+        self.0.as_ref().type_id()
     }
 
     pub fn same_value(&self, other: &Self) -> bool {
-        self.ty == other.ty
-            && (Arc::ptr_eq(&self.value, &other.value) || (self.eq)(&*self.value, &*other.value))
+        self.type_id() == other.type_id()
+            && (Arc::ptr_eq(&self.0, &other.0) || self.0.equals(other.0.as_ref()))
     }
 }
 
 struct InheritedEntry {
-    value: Arc<DynProvided>,
+    value: Arc<dyn Provided>,
     parent: Option<Arc<InheritedEntry>>,
 }
 
@@ -70,7 +58,7 @@ impl InheritedScope {
 
     pub fn push(&self, provided: ProvidedValue) -> Self {
         Self(Some(Arc::new(InheritedEntry {
-            value: provided.value,
+            value: provided.0,
             parent: self.0.clone(),
         })))
     }
@@ -85,7 +73,7 @@ impl InheritedScope {
     pub fn get<T: utils::MaybeSendSync + 'static>(&self) -> Option<&T> {
         let mut current = self.0.as_deref();
         while let Some(entry) = current {
-            if let Some(value) = entry.value.downcast_ref::<T>() {
+            if let Some(value) = (entry.value.as_ref() as &dyn Any).downcast_ref::<T>() {
                 return Some(value);
             }
             current = entry.parent.as_deref();
