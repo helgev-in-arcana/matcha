@@ -19,8 +19,8 @@ use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, HitPolicy, InputEffect, InputPolicy,
-    LayoutEffect, MeasureChildren, MouseRay, NextPoll, PointerCapture, PollEffect, Propagation,
-    TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender, WidgetState, apply_widget,
+    LayoutEffect, MeasureChildren, MouseRay, NextPoll, PointerCapture, PollEffect, TreeContext,
+    View, Widget, WidgetEvent, WidgetInput, WidgetRender, WidgetState, apply_widget,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, MouseInput, MouseLogicalButton,
@@ -404,11 +404,7 @@ impl ScrollbarWidget {
         };
 
         self.drag = Some(ThumbDrag { grab_offset });
-        InputEffect {
-            dirty: Dirty::RENDER,
-            propagation: Propagation::Stop,
-            capture: PointerCapture::Exclusive,
-        }
+        InputEffect::stop(Dirty::RENDER, PointerCapture::Exclusive)
     }
 
     fn handle_move(&mut self, bounds: Bounds, event: &DeviceEvent) -> InputEffect {
@@ -429,20 +425,12 @@ impl ScrollbarWidget {
                 }
             }
         }
-        InputEffect {
-            dirty,
-            propagation: Propagation::Stop,
-            capture: PointerCapture::Exclusive,
-        }
+        InputEffect::stop(dirty, PointerCapture::Exclusive)
     }
 
     fn handle_release(&mut self) -> InputEffect {
         if self.drag.take().is_some() {
-            InputEffect {
-                dirty: Dirty::RENDER,
-                propagation: Propagation::Stop,
-                capture: PointerCapture::None,
-            }
+            InputEffect::stop(Dirty::RENDER, PointerCapture::None)
         } else {
             InputEffect::default()
         }
@@ -576,15 +564,14 @@ impl WidgetInput for ScrollbarWidget {
             mouse_event,
             Some(MouseInput::Scroll { .. } | MouseInput::ScrollRaw { .. })
         ) {
-            return InputEffect {
-                dirty: Dirty::empty(),
-                propagation: Propagation::Continue,
-                capture: if self.drag.is_some() {
+            return InputEffect::propagate(
+                Dirty::empty(),
+                if self.drag.is_some() {
                     PointerCapture::Exclusive
                 } else {
                     PointerCapture::None
                 },
-            };
+            );
         }
 
         match *mouse_event {
@@ -597,11 +584,9 @@ impl WidgetInput for ScrollbarWidget {
                 button: MouseLogicalButton::Primary,
             }) => self.handle_release(),
             None | Some(MouseInput::Moved { .. }) => self.handle_move(bounds, event),
-            _ if self.drag.is_some() => InputEffect {
-                dirty: Dirty::empty(),
-                propagation: Propagation::Stop,
-                capture: PointerCapture::Exclusive,
-            },
+            _ if self.drag.is_some() => {
+                InputEffect::stop(Dirty::empty(), PointerCapture::Exclusive)
+            }
             _ => InputEffect::default(),
         }
     }

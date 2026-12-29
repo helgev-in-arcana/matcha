@@ -18,8 +18,8 @@ use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::Bounds;
 use matcha_better_tree::widget::{
     CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, HitPolicy, InputEffect, InputPolicy,
-    MouseRay, PointerCapture, Presence, Propagation, TreeContext, View, Widget, WidgetEvent,
-    WidgetInput, WidgetRender, apply_widget,
+    MouseRay, PointerCapture, Presence, TreeContext, View, Widget, WidgetEvent, WidgetInput,
+    WidgetRender, apply_widget,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -362,11 +362,7 @@ impl<V: View, M: Visual, R: Visual> ClickAreaWidget<V, M, R> {
                 self.press_count = Some(count);
                 self.pointer_inside_while_pressed = true;
                 let dirty = self.visual.sync_state(self.current_state());
-                InputEffect {
-                    dirty,
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::Shared,
-                }
+                InputEffect::stop(dirty, PointerCapture::Shared)
             }
             Some(MouseInput::Click {
                 click_state: ElementState::LongPressed(count),
@@ -386,11 +382,7 @@ impl<V: View, M: Visual, R: Visual> ClickAreaWidget<V, M, R> {
                         position: event.mouse_position(),
                     });
                 }
-                InputEffect {
-                    dirty: Dirty::empty(),
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::Shared,
-                }
+                InputEffect::stop(Dirty::empty(), PointerCapture::Shared)
             }
             Some(MouseInput::Click {
                 click_state: ElementState::Released(count),
@@ -413,11 +405,7 @@ impl<V: View, M: Visual, R: Visual> ClickAreaWidget<V, M, R> {
                         position: event.mouse_position(),
                     });
                 }
-                InputEffect {
-                    dirty,
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::None,
-                }
+                InputEffect::stop(dirty, PointerCapture::None)
             }
             _ => {
                 if self.press_count.is_some() && !self.disabled {
@@ -434,11 +422,7 @@ impl<V: View, M: Visual, R: Visual> ClickAreaWidget<V, M, R> {
                     } else {
                         Dirty::empty()
                     };
-                    InputEffect {
-                        dirty,
-                        propagation: Propagation::Continue,
-                        capture: PointerCapture::Shared,
-                    }
+                    InputEffect::propagate(dirty, PointerCapture::Shared)
                 } else {
                     InputEffect::default()
                 }
@@ -463,11 +447,7 @@ impl<V: View, M: Visual, R: Visual> ClickAreaWidget<V, M, R> {
                             position: None,
                         });
                     }
-                    return InputEffect {
-                        dirty: Dirty::empty(),
-                        propagation: Propagation::Stop,
-                        capture: PointerCapture::None,
-                    };
+                    return InputEffect::stop(Dirty::empty(), PointerCapture::None);
                 }
             }
             Key::Character(text) if text == " " => match key.state() {
@@ -475,17 +455,9 @@ impl<V: View, M: Visual, R: Visual> ClickAreaWidget<V, M, R> {
                     if !key.is_repeat() && no_cmd_mods {
                         self.space_pressed = true;
                         let dirty = self.visual.sync_state(self.current_state());
-                        return InputEffect {
-                            dirty,
-                            propagation: Propagation::Stop,
-                            capture: PointerCapture::None,
-                        };
+                        return InputEffect::stop(dirty, PointerCapture::None);
                     } else if self.space_pressed {
-                        return InputEffect {
-                            dirty: Dirty::empty(),
-                            propagation: Propagation::Stop,
-                            capture: PointerCapture::None,
-                        };
+                        return InputEffect::stop(Dirty::empty(), PointerCapture::None);
                     }
                 }
                 ElementState::Released(_) if self.space_pressed => {
@@ -498,11 +470,7 @@ impl<V: View, M: Visual, R: Visual> ClickAreaWidget<V, M, R> {
                             position: None,
                         });
                     }
-                    return InputEffect {
-                        dirty,
-                        propagation: Propagation::Stop,
-                        capture: PointerCapture::None,
-                    };
+                    return InputEffect::stop(dirty, PointerCapture::None);
                 }
                 _ => {}
             },
@@ -640,7 +608,7 @@ mod tests {
     use super::*;
     use crate::test_support::{key_event_with_repeat, setup_ui};
     use matcha_better_tree::metrics::{Constraints, Measured, Position};
-    use matcha_better_tree::widget::{Children, LayoutEffect, MeasureChildren};
+    use matcha_better_tree::widget::{Children, LayoutEffect, MeasureChildren, Propagation};
     use nalgebra::Matrix4;
     use std::sync::{Arc, Mutex};
 

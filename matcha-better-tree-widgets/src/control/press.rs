@@ -1,7 +1,7 @@
 //! Pointer and keyboard activation of controls.
 use matcha_better_tree::widget::{
     CursorIcon, DeviceEvent, Dirty, FocusPolicy, HitPolicy, InputEffect, InputPolicy, MouseRay,
-    PointerCapture, Propagation, WidgetEvent,
+    PointerCapture, WidgetEvent,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -183,11 +183,7 @@ impl PressableState {
                     return InputEffect::default();
                 }
                 self.pointer = PointerPress::Inside;
-                InputEffect {
-                    dirty: self.dirty_since(prev),
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::Shared,
-                }
+                InputEffect::stop(self.dirty_since(prev), PointerCapture::Shared)
             }
             Some(MouseInput::Click {
                 click_state: ElementState::LongPressed(_),
@@ -196,11 +192,7 @@ impl PressableState {
                 if self.disabled || self.pointer == PointerPress::Idle {
                     return InputEffect::default();
                 }
-                InputEffect {
-                    dirty: Dirty::empty(),
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::Shared,
-                }
+                InputEffect::stop(Dirty::empty(), PointerCapture::Shared)
             }
             Some(MouseInput::Click {
                 click_state: ElementState::Released(_),
@@ -214,11 +206,7 @@ impl PressableState {
                 if hit {
                     on_activate();
                 }
-                InputEffect {
-                    dirty,
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::None,
-                }
+                InputEffect::stop(dirty, PointerCapture::None)
             }
             _ => {
                 if self.pointer != PointerPress::Idle && !self.disabled {
@@ -229,11 +217,7 @@ impl PressableState {
                             PointerPress::Outside
                         };
                     }
-                    InputEffect {
-                        dirty: self.dirty_since(prev),
-                        propagation: Propagation::Continue,
-                        capture: PointerCapture::Shared,
-                    }
+                    InputEffect::propagate(self.dirty_since(prev), PointerCapture::Shared)
                 } else {
                     InputEffect::default()
                 }
@@ -258,39 +242,23 @@ impl PressableState {
                     if !key.is_repeat() {
                         on_activate();
                     }
-                    return InputEffect {
-                        dirty: Dirty::empty(),
-                        propagation: Propagation::Stop,
-                        capture: PointerCapture::None,
-                    };
+                    return InputEffect::stop(Dirty::empty(), PointerCapture::None);
                 }
             }
             Key::Character(text) if text == " " => match key.state() {
                 ElementState::Pressed(_) => {
                     if !key.is_repeat() && no_cmd_mods {
                         self.space_pressed = true;
-                        return InputEffect {
-                            dirty: self.dirty_since(prev),
-                            propagation: Propagation::Stop,
-                            capture: PointerCapture::None,
-                        };
+                        return InputEffect::stop(self.dirty_since(prev), PointerCapture::None);
                     } else if self.space_pressed {
-                        return InputEffect {
-                            dirty: Dirty::empty(),
-                            propagation: Propagation::Stop,
-                            capture: PointerCapture::None,
-                        };
+                        return InputEffect::stop(Dirty::empty(), PointerCapture::None);
                     }
                 }
                 ElementState::Released(_) if self.space_pressed => {
                     self.space_pressed = false;
                     let dirty = self.dirty_since(prev);
                     on_activate();
-                    return InputEffect {
-                        dirty,
-                        propagation: Propagation::Stop,
-                        capture: PointerCapture::None,
-                    };
+                    return InputEffect::stop(dirty, PointerCapture::None);
                 }
                 _ => {}
             },

@@ -13,8 +13,8 @@ use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
     CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy, InputEffect,
-    InputPolicy, MeasureChildren, MouseRay, Paint, PointerCapture, Propagation, TreeContext, View,
-    Widget, WidgetEvent, WidgetInput, WidgetRender, apply_widget,
+    InputPolicy, MeasureChildren, MouseRay, Paint, PointerCapture, TreeContext, View, Widget,
+    WidgetEvent, WidgetInput, WidgetRender, apply_widget,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -545,11 +545,7 @@ impl TreeViewWidget {
                 };
                 if row.disabled {
                     self.last_body_click = None;
-                    return InputEffect {
-                        dirty: Dirty::empty(),
-                        propagation: Propagation::Stop,
-                        capture: PointerCapture::None,
-                    };
+                    return InputEffect::stop(Dirty::empty(), PointerCapture::None);
                 }
 
                 let row_id = row.id;
@@ -584,11 +580,7 @@ impl TreeViewWidget {
                     }
                 }
 
-                InputEffect {
-                    dirty: Dirty::empty(),
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::None,
-                }
+                InputEffect::stop(Dirty::empty(), PointerCapture::None)
             }
             None | Some(MouseInput::Moved { .. }) => {
                 let next_hover = event
@@ -604,11 +596,7 @@ impl TreeViewWidget {
                 } else {
                     Dirty::empty()
                 };
-                InputEffect {
-                    dirty,
-                    propagation: Propagation::Continue,
-                    capture: PointerCapture::None,
-                }
+                InputEffect::propagate(dirty, PointerCapture::None)
             }
             _ => InputEffect::default(),
         }
@@ -619,11 +607,7 @@ impl TreeViewWidget {
             return InputEffect::default();
         }
         if super::has_command_modifier(key) {
-            return InputEffect {
-                dirty: Dirty::empty(),
-                propagation: Propagation::Continue,
-                capture: PointerCapture::None,
-            };
+            return InputEffect::propagate(Dirty::empty(), PointerCapture::None);
         }
 
         let current_idx = self
@@ -752,19 +736,11 @@ impl TreeViewWidget {
                 }
             }
             _ => {
-                return InputEffect {
-                    dirty: Dirty::empty(),
-                    propagation: Propagation::Continue,
-                    capture: PointerCapture::None,
-                };
+                return InputEffect::propagate(Dirty::empty(), PointerCapture::None);
             }
         }
 
-        InputEffect {
-            dirty: Dirty::empty(),
-            propagation: Propagation::Stop,
-            capture: PointerCapture::None,
-        }
+        InputEffect::stop(Dirty::empty(), PointerCapture::None)
     }
 }
 
@@ -1092,6 +1068,7 @@ fn build_chevron_paint(
 mod tests {
     use super::*;
     use crate::test_support::{MeasureProbe, click_at, key_event, setup_ui};
+    use matcha_better_tree::widget::Propagation;
     use std::sync::Mutex;
 
     use matcha_better_tree::StandaloneUi;

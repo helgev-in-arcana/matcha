@@ -4,8 +4,8 @@ use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
     Children, DeviceEvent, Dirty, FocusPolicy, FocusScope, HitPolicy, InputEffect, InputPolicy,
-    LayoutEffect, MeasureChildren, MouseRay, NextPoll, PointerCapture, PollEffect, Propagation,
-    TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender, WidgetState,
+    LayoutEffect, MeasureChildren, MouseRay, NextPoll, PointerCapture, PollEffect, TreeContext,
+    View, Widget, WidgetEvent, WidgetInput, WidgetRender, WidgetState,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, MouseInput, MouseLogicalButton, NamedKey,
@@ -75,45 +75,25 @@ impl SelectPopupBackdropWidget {
             }) => {
                 self.pressed_backdrop = true;
                 self.popup.dismiss(ctx);
-                InputEffect {
-                    dirty: Dirty::RENDER,
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::Shared,
-                }
+                InputEffect::stop(Dirty::RENDER, PointerCapture::Shared)
             }
             Some(MouseInput::Click {
                 click_state: ElementState::LongPressed(_),
                 button: MouseLogicalButton::Primary,
-            }) => InputEffect {
-                dirty: Dirty::empty(),
-                propagation: Propagation::Stop,
-                capture: self.active_capture(),
-            },
+            }) => InputEffect::stop(Dirty::empty(), self.active_capture()),
             Some(MouseInput::Click {
                 click_state: ElementState::Released(_),
                 button: MouseLogicalButton::Primary,
             }) => {
                 self.pressed_backdrop = false;
-                InputEffect {
-                    dirty: Dirty::empty(),
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::None,
-                }
+                InputEffect::stop(Dirty::empty(), PointerCapture::None)
             }
             Some(
                 MouseInput::Click { .. }
                 | MouseInput::Scroll { .. }
                 | MouseInput::ScrollRaw { .. },
-            ) => InputEffect {
-                dirty: Dirty::empty(),
-                propagation: Propagation::Stop,
-                capture: self.active_capture(),
-            },
-            _ if self.pressed_backdrop => InputEffect {
-                dirty: Dirty::empty(),
-                propagation: Propagation::Stop,
-                capture: PointerCapture::Shared,
-            },
+            ) => InputEffect::stop(Dirty::empty(), self.active_capture()),
+            _ if self.pressed_backdrop => InputEffect::stop(Dirty::empty(), PointerCapture::Shared),
             _ => InputEffect::default(),
         }
     }
@@ -183,11 +163,7 @@ impl WidgetInput for SelectPopupBackdropWidget {
                     if !key.is_repeat() {
                         self.popup.dismiss(ctx);
                     }
-                    return InputEffect {
-                        dirty: Dirty::RENDER,
-                        propagation: Propagation::Stop,
-                        capture: PointerCapture::None,
-                    };
+                    return InputEffect::stop(Dirty::RENDER, PointerCapture::None);
                 }
                 InputEffect::default()
             }

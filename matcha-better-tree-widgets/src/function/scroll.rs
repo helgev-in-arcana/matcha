@@ -22,8 +22,8 @@ use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
     Children, DeviceEvent, Dirty, Draw, HitPolicy, InputEffect, InputPolicy, LayoutEffect,
-    MeasureChildren, MouseRay, NextPoll, PointerCapture, PollEffect, Propagation, TreeContext,
-    View, Widget, WidgetInput, WidgetRender, WidgetState, apply_widget,
+    MeasureChildren, MouseRay, NextPoll, PointerCapture, PollEffect, TreeContext, View, Widget,
+    WidgetInput, WidgetRender, WidgetState, apply_widget,
 };
 use matcha_window::event::device_event::mouse_input::ScrollDelta;
 use matcha_window::event::device_event::{DeviceEventData, MouseInput};
@@ -749,11 +749,7 @@ impl<V: View> WidgetInput for ScrollViewWidget<V> {
             if let Some(cb) = &self.on_scroll {
                 cb(metrics);
             }
-            InputEffect {
-                dirty,
-                propagation: Propagation::Stop,
-                capture: PointerCapture::None,
-            }
+            InputEffect::stop(dirty, PointerCapture::None)
         } else {
             InputEffect::default()
         }
@@ -862,6 +858,7 @@ mod tests {
     use crate::test_support::{MeasureLog, MeasureProbe};
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
+    use matcha_better_tree::widget::Propagation;
     use matcha_window::event::device_event::DeviceEventState;
     use std::sync::atomic::{AtomicUsize, Ordering};
 

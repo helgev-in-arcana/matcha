@@ -25,8 +25,7 @@ use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, HitPolicy, ImeConfig, InputEffect,
     InputPolicy, LayoutEffect, MeasureChildren, MouseRay, NextPoll, Paint, PointerCapture,
-    PollEffect, Propagation, TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender,
-    WidgetState,
+    PollEffect, TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender, WidgetState,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, ImeEvent, Key, KeyInput, Modifiers, MouseInput,
@@ -983,11 +982,7 @@ impl TextInputWidget {
                     } else {
                         Dirty::RENDER
                     };
-                InputEffect {
-                    dirty,
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::Exclusive,
-                }
+                InputEffect::stop(dirty, PointerCapture::Exclusive)
             }
             Some(MouseInput::Click {
                 click_state: ElementState::Released(_),
@@ -995,22 +990,14 @@ impl TextInputWidget {
             }) => {
                 if self.dragging_selection {
                     self.dragging_selection = false;
-                    InputEffect {
-                        dirty: Dirty::empty(),
-                        propagation: Propagation::Stop,
-                        capture: PointerCapture::None,
-                    }
+                    InputEffect::stop(Dirty::empty(), PointerCapture::None)
                 } else {
                     InputEffect::default()
                 }
             }
             Some(MouseInput::Scroll { .. } | MouseInput::ScrollRaw { .. }) => {
                 if !self.multiline {
-                    return InputEffect {
-                        dirty: Dirty::empty(),
-                        propagation: Propagation::Continue,
-                        capture: self.current_capture(),
-                    };
+                    return InputEffect::propagate(Dirty::empty(), self.current_capture());
                 }
                 let Some([_, raw_dy]) = extract_scroll_delta(event) else {
                     return InputEffect::default();
@@ -1021,27 +1008,15 @@ impl TextInputWidget {
                 let bh = sanitize_non_negative(bounds.y);
                 let max_y = (content_h - bh).max(0.0);
                 if max_y <= 0.0 {
-                    return InputEffect {
-                        dirty: Dirty::empty(),
-                        propagation: Propagation::Continue,
-                        capture: self.current_capture(),
-                    };
+                    return InputEffect::propagate(Dirty::empty(), self.current_capture());
                 }
                 let current = sanitize_non_negative(self.scroll_offset[1]).min(max_y);
                 let next = sanitize_non_negative(current - dy).min(max_y);
                 if (next - current).abs() > SCROLL_EPSILON {
                     self.scroll_offset[1] = next;
-                    InputEffect {
-                        dirty: Dirty::RENDER,
-                        propagation: Propagation::Stop,
-                        capture: self.current_capture(),
-                    }
+                    InputEffect::stop(Dirty::RENDER, self.current_capture())
                 } else {
-                    InputEffect {
-                        dirty: Dirty::empty(),
-                        propagation: Propagation::Continue,
-                        capture: self.current_capture(),
-                    }
+                    InputEffect::propagate(Dirty::empty(), self.current_capture())
                 }
             }
             None | Some(MouseInput::Moved { .. }) if self.dragging_selection => {
@@ -1060,17 +1035,11 @@ impl TextInputWidget {
                         conflict_dirty |= self.commit_shared_selection();
                     }
                 }
-                InputEffect {
-                    dirty: Dirty::RENDER | conflict_dirty,
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::Exclusive,
-                }
+                InputEffect::stop(Dirty::RENDER | conflict_dirty, PointerCapture::Exclusive)
             }
-            _ if self.dragging_selection => InputEffect {
-                dirty: Dirty::empty(),
-                propagation: Propagation::Stop,
-                capture: PointerCapture::Exclusive,
-            },
+            _ if self.dragging_selection => {
+                InputEffect::stop(Dirty::empty(), PointerCapture::Exclusive)
+            }
             _ => InputEffect::default(),
         }
     }
@@ -1094,19 +1063,11 @@ impl TextInputWidget {
         let shift = key.shift_held();
         let alt = key.alt_held();
         let capture = self.current_capture();
-        let handled = |dirty| InputEffect {
-            dirty,
-            propagation: Propagation::Stop,
-            capture,
-        };
+        let handled = |dirty| InputEffect::stop(dirty, capture);
 
         // Tab is delegated to framework Tab traversal.
         if *key.logical_key() == Key::Named(NamedKey::Tab) {
-            return InputEffect {
-                dirty: Dirty::empty(),
-                propagation: Propagation::Continue,
-                capture,
-            };
+            return InputEffect::propagate(Dirty::empty(), capture);
         }
 
         // Primary shortcuts: Select All / Copy / Cut / Paste.
@@ -1262,11 +1223,7 @@ impl TextInputWidget {
             }
         }
 
-        InputEffect {
-            dirty: Dirty::empty(),
-            propagation: Propagation::Continue,
-            capture,
-        }
+        InputEffect::propagate(Dirty::empty(), capture)
     }
 
     fn navigate(
@@ -1291,11 +1248,7 @@ impl TextInputWidget {
             } else {
                 Dirty::empty()
             };
-        InputEffect {
-            dirty,
-            propagation: Propagation::Stop,
-            capture: self.current_capture(),
-        }
+        InputEffect::stop(dirty, self.current_capture())
     }
 
     fn handle_ime(
@@ -1347,11 +1300,7 @@ impl TextInputWidget {
                 }
             }
         };
-        InputEffect {
-            dirty,
-            propagation: Propagation::Stop,
-            capture,
-        }
+        InputEffect::stop(dirty, capture)
     }
 
     fn after_preedit(&mut self, changed: bool, ctx: &mut Context<'_>) -> Dirty {
@@ -1726,11 +1675,7 @@ impl WidgetInput for TextInputWidget {
             DeviceEventData::Keyboard(key) => self.handle_keyboard(effective_bounds, key, ctx),
             DeviceEventData::ModifiersChanged(mods) => {
                 self.last_modifiers = *mods;
-                InputEffect {
-                    dirty: Dirty::empty(),
-                    propagation: Propagation::Continue,
-                    capture: self.current_capture(),
-                }
+                InputEffect::propagate(Dirty::empty(), self.current_capture())
             }
             DeviceEventData::Ime(ime_event) => self.handle_ime(effective_bounds, ime_event, ctx),
             _ => InputEffect::default(),
@@ -1992,7 +1937,7 @@ mod tests {
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
     use matcha_better_tree::metrics::Position;
-    use matcha_better_tree::widget::{FocusReason, Presence};
+    use matcha_better_tree::widget::{FocusReason, Presence, Propagation};
     use matcha_window::event::device_event::mouse_input::{PhysicalMouseButton, ScrollDelta};
     use matcha_window::event::device_event::{Code, DeviceEventState, KeyboardState, Location};
 

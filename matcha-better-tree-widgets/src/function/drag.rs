@@ -20,7 +20,7 @@ use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::Bounds;
 use matcha_better_tree::widget::{
     CursorIcon, DeviceEvent, Dirty, Draw, HitPolicy, InputEffect, InputPolicy, MouseRay,
-    PointerCapture, Propagation, TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender,
+    PointerCapture, TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender,
     apply_widget,
 };
 use matcha_window::event::device_event::{
@@ -438,18 +438,10 @@ impl<V: View, M: Visual, R: Visual> DragAreaWidget<V, M, R> {
         }
         match self.phase {
             DragPhase::Dragging(_) => {
-                return InputEffect {
-                    dirty: Dirty::empty(),
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::Exclusive,
-                };
+                return InputEffect::stop(Dirty::empty(), PointerCapture::Exclusive);
             }
             DragPhase::Pending(_) => {
-                return InputEffect {
-                    dirty: Dirty::empty(),
-                    propagation: Propagation::Continue,
-                    capture: PointerCapture::Shared,
-                };
+                return InputEffect::propagate(Dirty::empty(), PointerCapture::Shared);
             }
             DragPhase::Idle => {}
         }
@@ -482,19 +474,11 @@ impl<V: View, M: Visual, R: Visual> DragAreaWidget<V, M, R> {
                     total_delta: [0.0, 0.0],
                 });
             }
-            InputEffect {
-                dirty,
-                propagation: Propagation::Stop,
-                capture: PointerCapture::Exclusive,
-            }
+            InputEffect::stop(dirty, PointerCapture::Exclusive)
         } else {
             self.phase = DragPhase::Pending(session);
             let dirty = self.visual.sync_state(self.current_state());
-            InputEffect {
-                dirty,
-                propagation: Propagation::Continue,
-                capture: PointerCapture::Shared,
-            }
+            InputEffect::propagate(dirty, PointerCapture::Shared)
         }
     }
 
@@ -503,11 +487,7 @@ impl<V: View, M: Visual, R: Visual> DragAreaWidget<V, M, R> {
             DragPhase::Idle => InputEffect::default(),
             DragPhase::Pending(_) => {
                 let dirty = self.visual.sync_state(self.current_state());
-                InputEffect {
-                    dirty,
-                    propagation: Propagation::Continue,
-                    capture: PointerCapture::None,
-                }
+                InputEffect::propagate(dirty, PointerCapture::None)
             }
             DragPhase::Dragging(session) => {
                 let dirty = self.visual.sync_state(self.current_state());
@@ -533,11 +513,7 @@ impl<V: View, M: Visual, R: Visual> DragAreaWidget<V, M, R> {
                 if let Some(cb) = &self.on_drag_end {
                     cb(drag_event);
                 }
-                InputEffect {
-                    dirty,
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::None,
-                }
+                InputEffect::stop(dirty, PointerCapture::None)
             }
         }
     }
@@ -582,18 +558,10 @@ impl<V: View, M: Visual, R: Visual> DragAreaWidget<V, M, R> {
                                 total_delta,
                             });
                         }
-                        return InputEffect {
-                            dirty,
-                            propagation: Propagation::Stop,
-                            capture: PointerCapture::Exclusive,
-                        };
+                        return InputEffect::stop(dirty, PointerCapture::Exclusive);
                     }
                 }
-                InputEffect {
-                    dirty: Dirty::empty(),
-                    propagation: Propagation::Continue,
-                    capture: PointerCapture::Shared,
-                }
+                InputEffect::propagate(Dirty::empty(), PointerCapture::Shared)
             }
             DragPhase::Dragging(mut session) => {
                 if is_move && let Some(pos) = event.mouse_position() {
@@ -615,11 +583,7 @@ impl<V: View, M: Visual, R: Visual> DragAreaWidget<V, M, R> {
                         });
                     }
                 }
-                InputEffect {
-                    dirty: Dirty::empty(),
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::Exclusive,
-                }
+                InputEffect::stop(Dirty::empty(), PointerCapture::Exclusive)
             }
         }
     }
@@ -752,7 +716,7 @@ mod tests {
     use super::*;
     use crate::test_support::{move_mouse, setup_ui};
     use matcha_better_tree::metrics::{Constraints, Measured, Position};
-    use matcha_better_tree::widget::{Children, LayoutEffect, MeasureChildren};
+    use matcha_better_tree::widget::{Children, LayoutEffect, MeasureChildren, Propagation};
     use nalgebra::Matrix4;
     use std::sync::{Arc, Mutex};
 

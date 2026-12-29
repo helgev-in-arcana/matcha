@@ -14,8 +14,8 @@ use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusScope, HitPolicy,
     InputEffect, InputPolicy, LayoutEffect, MeasureChildren, MouseRay, NextPoll, PointerCapture,
-    PollEffect, Propagation, TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender,
-    WidgetState, apply_widget,
+    PollEffect, TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender, WidgetState,
+    apply_widget,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -392,6 +392,15 @@ enum DialogPress {
     },
 }
 
+impl DialogPress {
+    fn capture(self) -> PointerCapture {
+        match self {
+            Self::None => PointerCapture::None,
+            Self::Backdrop | Self::Close { .. } => PointerCapture::Shared,
+        }
+    }
+}
+
 struct DialogSurfaceWidget<C: View> {
     title: Option<String>,
     description: Option<String>,
@@ -489,40 +498,20 @@ impl<C: View> DialogSurfaceWidget<C> {
                         pointer_inside: true,
                     };
                     self.close_hovered = true;
-                    return InputEffect {
-                        dirty: self.dirty_close(prev_highlight),
-                        propagation: Propagation::Stop,
-                        capture: PointerCapture::Shared,
-                    };
+                    return InputEffect::stop(
+                        self.dirty_close(prev_highlight),
+                        PointerCapture::Shared,
+                    );
                 }
                 if ray.is_some_and(|r| !self.hit_panel(r)) {
                     self.press = DialogPress::Backdrop;
-                    return InputEffect {
-                        dirty: self.dirty_close(prev_highlight),
-                        propagation: Propagation::Stop,
-                        capture: PointerCapture::Shared,
-                    };
+                    return InputEffect::stop(
+                        self.dirty_close(prev_highlight),
+                        PointerCapture::Shared,
+                    );
                 }
                 self.press = DialogPress::None;
-                InputEffect {
-                    dirty: self.dirty_close(prev_highlight),
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::None,
-                }
-            }
-            Some(MouseInput::Click {
-                click_state: ElementState::LongPressed(_),
-                button: MouseLogicalButton::Primary,
-            }) => {
-                let capture = match self.press {
-                    DialogPress::None => PointerCapture::None,
-                    DialogPress::Backdrop | DialogPress::Close { .. } => PointerCapture::Shared,
-                };
-                InputEffect {
-                    dirty: Dirty::empty(),
-                    propagation: Propagation::Stop,
-                    capture,
-                }
+                InputEffect::stop(self.dirty_close(prev_highlight), PointerCapture::None)
             }
             Some(MouseInput::Click {
                 click_state: ElementState::Released(_),
@@ -545,20 +534,11 @@ impl<C: View> DialogSurfaceWidget<C> {
                     DialogPress::None | DialogPress::Backdrop | DialogPress::Close { .. } => {}
                 }
 
-                InputEffect {
-                    dirty,
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::None,
-                }
+                InputEffect::stop(dirty, PointerCapture::None)
             }
-            Some(MouseInput::Click { .. } | MouseInput::Scroll { .. }) => InputEffect {
-                dirty: Dirty::empty(),
-                propagation: Propagation::Stop,
-                capture: match self.press {
-                    DialogPress::None => PointerCapture::None,
-                    DialogPress::Backdrop | DialogPress::Close { .. } => PointerCapture::Shared,
-                },
-            },
+            Some(MouseInput::Click { .. } | MouseInput::Scroll { .. }) => {
+                InputEffect::stop(Dirty::empty(), self.press.capture())
+            }
             _ => {
                 if matches!(mouse_event, None | Some(MouseInput::Moved { .. })) {
                     let over_close = ray.is_some_and(|r| self.hit_close_button(r));
@@ -567,15 +547,7 @@ impl<C: View> DialogSurfaceWidget<C> {
                         *pointer_inside = over_close;
                     }
                 }
-                let capture = match self.press {
-                    DialogPress::None => PointerCapture::None,
-                    DialogPress::Backdrop | DialogPress::Close { .. } => PointerCapture::Shared,
-                };
-                InputEffect {
-                    dirty: self.dirty_close(prev_highlight),
-                    propagation: Propagation::Continue,
-                    capture,
-                }
+                InputEffect::propagate(self.dirty_close(prev_highlight), self.press.capture())
             }
         }
     }
@@ -594,11 +566,7 @@ impl<C: View> DialogSurfaceWidget<C> {
             if !key.is_repeat() {
                 self.trigger_dismiss();
             }
-            return InputEffect {
-                dirty: Dirty::empty(),
-                propagation: Propagation::Stop,
-                capture: PointerCapture::None,
-            };
+            return InputEffect::stop(Dirty::empty(), PointerCapture::None);
         }
         InputEffect::default()
     }
@@ -1039,6 +1007,7 @@ mod tests {
     use crate::test_support::{
         click_effect as click_at, key_event, mouse_event, scene_textures, tap_key,
     };
+    use matcha_better_tree::widget::Propagation;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
 

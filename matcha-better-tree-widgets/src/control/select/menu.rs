@@ -7,8 +7,8 @@ use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, HitPolicy, InputEffect,
     InputPolicy, LayoutEffect, Mask, MeasureChildren, MouseRay, NextPoll, PointerCapture,
-    PollEffect, Propagation, TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender,
-    WidgetState, apply_widget,
+    PollEffect, TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender, WidgetState,
+    apply_widget,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -240,11 +240,7 @@ impl SelectMenuWidget {
         } else {
             Dirty::empty()
         };
-        InputEffect {
-            dirty,
-            propagation: Propagation::Stop,
-            capture: self.active_capture(),
-        }
+        InputEffect::stop(dirty, self.active_capture())
     }
 
     fn handle_mouse(
@@ -272,19 +268,11 @@ impl SelectMenuWidget {
                     self.hovered_index = Some(idx);
                     self.pressed_index = Some(idx);
                     self.set_active(Some(idx));
-                    InputEffect {
-                        dirty: Dirty::RENDER,
-                        propagation: Propagation::Stop,
-                        capture: PointerCapture::Shared,
-                    }
+                    InputEffect::stop(Dirty::RENDER, PointerCapture::Shared)
                 } else {
                     // Stop propagation so clicking a disabled item or menu padding does not
                     // bubble to the backdrop and dismiss the menu.
-                    InputEffect {
-                        dirty: Dirty::empty(),
-                        propagation: Propagation::Stop,
-                        capture: PointerCapture::None,
-                    }
+                    InputEffect::stop(Dirty::empty(), PointerCapture::None)
                 }
             }
             Some(MouseInput::Click {
@@ -292,11 +280,7 @@ impl SelectMenuWidget {
                 button: MouseLogicalButton::Primary,
             }) => {
                 let Some(pressed) = self.pressed_index.take() else {
-                    return InputEffect {
-                        dirty: Dirty::empty(),
-                        propagation: Propagation::Stop,
-                        capture: PointerCapture::None,
-                    };
+                    return InputEffect::stop(Dirty::empty(), PointerCapture::None);
                 };
                 let hovered = event
                     .mouse_position()
@@ -305,11 +289,7 @@ impl SelectMenuWidget {
                 if hovered == Some(pressed) && self.is_enabled(pressed) {
                     self.select_and_close(pressed, ctx);
                 }
-                InputEffect {
-                    dirty: Dirty::RENDER,
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::None,
-                }
+                InputEffect::stop(Dirty::RENDER, PointerCapture::None)
             }
             None | Some(MouseInput::Moved { .. }) => {
                 let next_hover = event
@@ -321,17 +301,9 @@ impl SelectMenuWidget {
                 } else {
                     Dirty::empty()
                 };
-                InputEffect {
-                    dirty,
-                    propagation: Propagation::Stop,
-                    capture: self.active_capture(),
-                }
+                InputEffect::stop(dirty, self.active_capture())
             }
-            _ => InputEffect {
-                dirty: Dirty::empty(),
-                propagation: Propagation::Stop,
-                capture: self.active_capture(),
-            },
+            _ => InputEffect::stop(Dirty::empty(), self.active_capture()),
         }
     }
 
@@ -342,15 +314,12 @@ impl SelectMenuWidget {
             let vh = self.inner_viewport_height();
             self.scroll_active_into_view(vh);
         }
-        InputEffect {
-            dirty: if changed {
-                Dirty::RENDER
-            } else {
-                Dirty::empty()
-            },
-            propagation: Propagation::Stop,
-            capture: PointerCapture::None,
-        }
+        let dirty = if changed {
+            Dirty::RENDER
+        } else {
+            Dirty::empty()
+        };
+        InputEffect::stop(dirty, PointerCapture::None)
     }
 
     fn handle_keyboard(&mut self, key: &KeyInput, ctx: &mut Context<'_>) -> InputEffect {
@@ -381,21 +350,13 @@ impl SelectMenuWidget {
                         self.popup.dismiss(ctx);
                     }
                 }
-                InputEffect {
-                    dirty: Dirty::RENDER,
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::None,
-                }
+                InputEffect::stop(Dirty::RENDER, PointerCapture::None)
             }
             Key::Named(NamedKey::Escape) => {
                 if !key.is_repeat() {
                     self.popup.dismiss(ctx);
                 }
-                InputEffect {
-                    dirty: Dirty::RENDER,
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::None,
-                }
+                InputEffect::stop(Dirty::RENDER, PointerCapture::None)
             }
             _ => InputEffect::default(),
         }

@@ -402,15 +402,12 @@ impl<T: PartialEq> ChoiceState<T> {
             }
             _ => return InputEffect::default(),
         };
-        InputEffect {
-            dirty: if redraw {
-                Dirty::RENDER
-            } else {
-                Dirty::empty()
-            },
-            propagation: Propagation::Stop,
-            capture: PointerCapture::None,
-        }
+        let dirty = if redraw {
+            Dirty::RENDER
+        } else {
+            Dirty::empty()
+        };
+        InputEffect::stop(dirty, PointerCapture::None)
     }
 
     fn navigation_target(&self, kind: ChoiceKind, key: NamedKey, active: usize) -> Option<usize> {

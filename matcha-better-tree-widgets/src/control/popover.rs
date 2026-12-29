@@ -15,8 +15,8 @@ use matcha_better_tree::layer::Overlay;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
     Children, DeviceEvent, Dirty, Draw, FocusPolicy, FocusScope, HitPolicy, InputEffect,
-    InputPolicy, LayoutEffect, MeasureChildren, MouseRay, PointerCapture, Propagation, TreeContext,
-    View, Widget, WidgetInput, WidgetRender,
+    InputPolicy, LayoutEffect, MeasureChildren, MouseRay, PointerCapture, TreeContext, View,
+    Widget, WidgetInput, WidgetRender,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -337,11 +337,7 @@ impl<C: View> PopoverBackdropWidget<C> {
             && !key.is_repeat()
         {
             self.trigger_dismiss();
-            return InputEffect {
-                dirty: Dirty::empty(),
-                propagation: Propagation::Stop,
-                capture: PointerCapture::None,
-            };
+            return InputEffect::stop(Dirty::empty(), PointerCapture::None);
         }
         InputEffect::default()
     }
@@ -400,11 +396,7 @@ impl<C: View> WidgetInput for PopoverBackdropWidget<C> {
             } if self.dismiss_on_outside_click => {
                 // Presses inside `PopoverPanel` stop propagation before reaching this backdrop.
                 self.trigger_dismiss();
-                InputEffect {
-                    dirty: Dirty::empty(),
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::None,
-                }
+                InputEffect::stop(Dirty::empty(), PointerCapture::None)
             }
             DeviceEventData::MouseInput {
                 event:
@@ -413,11 +405,9 @@ impl<C: View> WidgetInput for PopoverBackdropWidget<C> {
                         button: MouseLogicalButton::Primary,
                     }),
                 ..
-            } if self.dismiss_on_outside_click => InputEffect {
-                dirty: Dirty::empty(),
-                propagation: Propagation::Stop,
-                capture: PointerCapture::None,
-            },
+            } if self.dismiss_on_outside_click => {
+                InputEffect::stop(Dirty::empty(), PointerCapture::None)
+            }
             DeviceEventData::Keyboard(key) => self.handle_keyboard(key),
             _ => InputEffect::default(),
         }
@@ -601,11 +591,7 @@ impl<C: View> WidgetInput for PopoverPanelWidget<C> {
                 ..
             }
         ) {
-            return InputEffect {
-                dirty: Dirty::empty(),
-                propagation: Propagation::Stop,
-                capture: PointerCapture::None,
-            };
+            return InputEffect::stop(Dirty::empty(), PointerCapture::None);
         }
         InputEffect::default()
     }
@@ -635,6 +621,7 @@ impl<C: View> WidgetRender for PopoverPanelWidget<C> {
 mod tests {
     use super::*;
     use crate::test_support::{click_at, scene_textures, tap_key};
+    use matcha_better_tree::widget::Propagation;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use matcha_better_tree::StandaloneUi;

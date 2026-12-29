@@ -14,8 +14,8 @@ use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy,
-    InputEffect, InputPolicy, LayoutEffect, MeasureChildren, MouseRay, PointerCapture, Propagation,
-    TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender, apply_widget,
+    InputEffect, InputPolicy, LayoutEffect, MeasureChildren, MouseRay, PointerCapture, TreeContext,
+    View, Widget, WidgetEvent, WidgetInput, WidgetRender, apply_widget,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -463,11 +463,7 @@ impl<A: View, B: View> SplitPaneWidget<A, B> {
                     grab_offset,
                     last_emitted: self.effective_ratio(),
                 });
-                InputEffect {
-                    dirty: Dirty::RENDER,
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::Exclusive,
-                }
+                InputEffect::stop(Dirty::RENDER, PointerCapture::Exclusive)
             }
             Some(MouseInput::Click {
                 click_state: ElementState::Released(_),
@@ -488,11 +484,7 @@ impl<A: View, B: View> SplitPaneWidget<A, B> {
                         self.apply_proposed_ratio(next_ratio, Some(drag.last_emitted));
                     dirty |= change_dirty;
                 }
-                InputEffect {
-                    dirty,
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::None,
-                }
+                InputEffect::stop(dirty, PointerCapture::None)
             }
             None | Some(MouseInput::Moved { .. }) => {
                 let Some(drag) = self.drag else {
@@ -513,17 +505,11 @@ impl<A: View, B: View> SplitPaneWidget<A, B> {
                         active.last_emitted = next_ratio;
                     }
                 }
-                InputEffect {
-                    dirty,
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::Exclusive,
-                }
+                InputEffect::stop(dirty, PointerCapture::Exclusive)
             }
-            _ if self.drag.is_some() => InputEffect {
-                dirty: Dirty::empty(),
-                propagation: Propagation::Stop,
-                capture: PointerCapture::Exclusive,
-            },
+            _ if self.drag.is_some() => {
+                InputEffect::stop(Dirty::empty(), PointerCapture::Exclusive)
+            }
             _ => InputEffect::default(),
         }
     }
@@ -533,11 +519,7 @@ impl<A: View, B: View> SplitPaneWidget<A, B> {
             return InputEffect::default();
         }
         if super::has_command_modifier(key) {
-            return InputEffect {
-                dirty: Dirty::empty(),
-                propagation: Propagation::Continue,
-                capture: self.current_capture(),
-            };
+            return InputEffect::propagate(Dirty::empty(), self.current_capture());
         }
 
         let current = self.effective_ratio();
@@ -549,11 +531,7 @@ impl<A: View, B: View> SplitPaneWidget<A, B> {
             (_, Key::Named(NamedKey::Home)) => 0.0,
             (_, Key::Named(NamedKey::End)) => 1.0,
             _ => {
-                return InputEffect {
-                    dirty: Dirty::empty(),
-                    propagation: Propagation::Continue,
-                    capture: self.current_capture(),
-                };
+                return InputEffect::propagate(Dirty::empty(), self.current_capture());
             }
         };
 
@@ -564,11 +542,7 @@ impl<A: View, B: View> SplitPaneWidget<A, B> {
         };
         let (dirty, _) = self.apply_proposed_ratio(next_ratio, None);
 
-        InputEffect {
-            dirty,
-            propagation: Propagation::Stop,
-            capture: self.current_capture(),
-        }
+        InputEffect::stop(dirty, self.current_capture())
     }
 }
 
@@ -916,6 +890,7 @@ mod tests {
     use crate::test_support::{
         MeasureProbe, move_mouse, press_key, press_mouse, release_mouse, setup_ui,
     };
+    use matcha_better_tree::widget::Propagation;
     use std::sync::Mutex;
 
     use matcha_better_tree::StandaloneUi;

@@ -15,8 +15,8 @@ use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, HitPolicy, InputEffect, InputPolicy,
-    LayoutEffect, MeasureChildren, MouseRay, PointerCapture, Propagation, TreeContext, View,
-    Widget, WidgetEvent, WidgetInput, WidgetRender,
+    LayoutEffect, MeasureChildren, MouseRay, PointerCapture, TreeContext, View, Widget,
+    WidgetEvent, WidgetInput, WidgetRender,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -766,11 +766,7 @@ impl NumberInputWidget {
                             changed: false,
                         };
                         self.hovered_region = Some(ChromeRegion::Scrub);
-                        InputEffect {
-                            dirty: Dirty::RENDER,
-                            propagation: Propagation::Stop,
-                            capture: PointerCapture::Exclusive,
-                        }
+                        InputEffect::stop(Dirty::RENDER, PointerCapture::Exclusive)
                     }
                     Some(region @ (ChromeRegion::Decrement | ChromeRegion::Increment)) => {
                         self.interaction = PointerInteraction::Stepper {
@@ -778,11 +774,7 @@ impl NumberInputWidget {
                             inside: true,
                         };
                         self.hovered_region = Some(region);
-                        InputEffect {
-                            dirty: Dirty::RENDER,
-                            propagation: Propagation::Stop,
-                            capture: PointerCapture::Exclusive,
-                        }
+                        InputEffect::stop(Dirty::RENDER, PointerCapture::Exclusive)
                     }
                     None => InputEffect::default(),
                 }
@@ -809,11 +801,7 @@ impl NumberInputWidget {
                                 self.apply_step_and_commit(dir);
                             }
                         }
-                        InputEffect {
-                            dirty: Dirty::RENDER,
-                            propagation: Propagation::Stop,
-                            capture: PointerCapture::None,
-                        }
+                        InputEffect::stop(Dirty::RENDER, PointerCapture::None)
                     }
                     PointerInteraction::Scrub {
                         start_x,
@@ -837,11 +825,7 @@ impl NumberInputWidget {
                                 cb(last_emitted);
                             }
                         }
-                        InputEffect {
-                            dirty: Dirty::RENDER,
-                            propagation: Propagation::Stop,
-                            capture: PointerCapture::None,
-                        }
+                        InputEffect::stop(Dirty::RENDER, PointerCapture::None)
                     }
                 }
             }
@@ -865,11 +849,7 @@ impl NumberInputWidget {
                             if let Some(cb) = on_change {
                                 cb(next);
                             }
-                            return InputEffect {
-                                dirty: Dirty::RENDER,
-                                propagation: Propagation::Stop,
-                                capture: PointerCapture::Exclusive,
-                            };
+                            return InputEffect::stop(Dirty::RENDER, PointerCapture::Exclusive);
                         }
                         self.interaction = PointerInteraction::Scrub {
                             start_x,
@@ -878,11 +858,7 @@ impl NumberInputWidget {
                             changed,
                         };
                     }
-                    InputEffect {
-                        dirty: Dirty::empty(),
-                        propagation: Propagation::Stop,
-                        capture: PointerCapture::Exclusive,
-                    }
+                    InputEffect::stop(Dirty::empty(), PointerCapture::Exclusive)
                 }
                 PointerInteraction::Stepper { region, inside } => {
                     let now_inside = event
@@ -892,15 +868,12 @@ impl NumberInputWidget {
                         region,
                         inside: now_inside,
                     };
-                    InputEffect {
-                        dirty: if now_inside != inside {
-                            Dirty::RENDER
-                        } else {
-                            Dirty::empty()
-                        },
-                        propagation: Propagation::Stop,
-                        capture: PointerCapture::Exclusive,
-                    }
+                    let dirty = if now_inside != inside {
+                        Dirty::RENDER
+                    } else {
+                        Dirty::empty()
+                    };
+                    InputEffect::stop(dirty, PointerCapture::Exclusive)
                 }
                 PointerInteraction::Idle => {
                     let next_region = if self.presence.hovered && self.is_editable() {
@@ -914,18 +887,12 @@ impl NumberInputWidget {
                     } else {
                         Dirty::empty()
                     };
-                    InputEffect {
-                        dirty,
-                        propagation: Propagation::Continue,
-                        capture: PointerCapture::None,
-                    }
+                    InputEffect::propagate(dirty, PointerCapture::None)
                 }
             },
-            _ if self.interaction.is_active() => InputEffect {
-                dirty: Dirty::empty(),
-                propagation: Propagation::Stop,
-                capture: self.interaction.capture(),
-            },
+            _ if self.interaction.is_active() => {
+                InputEffect::stop(Dirty::empty(), self.interaction.capture())
+            }
             _ => InputEffect::default(),
         }
     }
@@ -938,31 +905,19 @@ impl NumberInputWidget {
             return InputEffect::default();
         }
         if super::has_command_modifier(key) {
-            return InputEffect {
-                dirty: Dirty::empty(),
-                propagation: Propagation::Continue,
-                capture: self.interaction.capture(),
-            };
+            return InputEffect::propagate(Dirty::empty(), self.interaction.capture());
         }
 
         let direction = match key.logical_key() {
             Key::Named(NamedKey::ArrowUp) => 1.0,
             Key::Named(NamedKey::ArrowDown) => -1.0,
             _ => {
-                return InputEffect {
-                    dirty: Dirty::empty(),
-                    propagation: Propagation::Continue,
-                    capture: self.interaction.capture(),
-                };
+                return InputEffect::propagate(Dirty::empty(), self.interaction.capture());
             }
         };
 
         self.apply_step_and_commit(direction);
-        InputEffect {
-            dirty: Dirty::RENDER,
-            propagation: Propagation::Stop,
-            capture: self.interaction.capture(),
-        }
+        InputEffect::stop(Dirty::RENDER, self.interaction.capture())
     }
 
     fn region_highlight_color(
@@ -1425,6 +1380,7 @@ mod tests {
         release_mouse, setup_text_input,
     };
 
+    use matcha_better_tree::widget::Propagation;
     use matcha_window::event::device_event::{Code, DeviceEventState, Modifiers};
 
     #[test]

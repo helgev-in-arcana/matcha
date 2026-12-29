@@ -7,8 +7,8 @@ use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, HitPolicy, InputEffect,
     InputPolicy, LayoutEffect, MeasureChildren, MouseRay, NextPoll, PointerCapture, PollEffect,
-    Propagation, TreeContext, UiId, View, Widget, WidgetEvent, WidgetInput, WidgetRender,
-    WidgetState, apply_widget,
+    TreeContext, UiId, View, Widget, WidgetEvent, WidgetInput, WidgetRender, WidgetState,
+    apply_widget,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -178,36 +178,20 @@ impl SelectWidget {
                 self.pressed = true;
                 self.popup
                     .toggle(initial_active_index(&self.options, self.selected));
-                InputEffect {
-                    dirty: Dirty::RENDER,
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::Shared,
-                }
+                InputEffect::stop(Dirty::RENDER, PointerCapture::Shared)
             }
             Some(MouseInput::Click {
                 click_state: ElementState::LongPressed(_),
                 button: MouseLogicalButton::Primary,
-            }) if self.pressed => InputEffect {
-                dirty: Dirty::empty(),
-                propagation: Propagation::Stop,
-                capture: PointerCapture::Shared,
-            },
+            }) if self.pressed => InputEffect::stop(Dirty::empty(), PointerCapture::Shared),
             Some(MouseInput::Click {
                 click_state: ElementState::Released(_),
                 button: MouseLogicalButton::Primary,
             }) if self.pressed => {
                 self.pressed = false;
-                InputEffect {
-                    dirty: Dirty::empty(),
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::None,
-                }
+                InputEffect::stop(Dirty::empty(), PointerCapture::None)
             }
-            _ if self.pressed => InputEffect {
-                dirty: Dirty::empty(),
-                propagation: Propagation::Continue,
-                capture: PointerCapture::Shared,
-            },
+            _ if self.pressed => InputEffect::propagate(Dirty::empty(), PointerCapture::Shared),
             _ => InputEffect::default(),
         }
     }
@@ -233,11 +217,7 @@ impl SelectWidget {
             self.popup
                 .open(initial_active_index(&self.options, self.selected));
         }
-        InputEffect {
-            dirty: Dirty::RENDER,
-            propagation: Propagation::Stop,
-            capture: PointerCapture::None,
-        }
+        InputEffect::stop(Dirty::RENDER, PointerCapture::None)
     }
 }
 

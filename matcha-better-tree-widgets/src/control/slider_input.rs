@@ -3,7 +3,7 @@
 use matcha_better_tree::metrics::Bounds;
 use matcha_better_tree::widget::{
     CursorIcon, DeviceEvent, Dirty, FocusPolicy, FocusReason, HitPolicy, InputEffect, InputPolicy,
-    PointerCapture, Propagation, WidgetEvent,
+    PointerCapture, WidgetEvent,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, KeyInput, MouseInput, MouseLogicalButton,
@@ -192,23 +192,20 @@ impl<Value: Copy + PartialEq, Thumb: Copy> SliderInput<Value, Thumb> {
         }
     }
 
-    pub fn pass(&self) -> InputEffect {
-        InputEffect {
-            capture: if self.drag.is_some() {
-                PointerCapture::Exclusive
-            } else {
-                PointerCapture::None
-            },
-            ..InputEffect::default()
+    fn capture(&self) -> PointerCapture {
+        if self.drag.is_some() {
+            PointerCapture::Exclusive
+        } else {
+            PointerCapture::None
         }
     }
 
+    pub fn pass(&self) -> InputEffect {
+        InputEffect::propagate(Dirty::empty(), self.capture())
+    }
+
     pub fn handled(&self, dirty: Dirty) -> InputEffect {
-        InputEffect {
-            dirty,
-            propagation: Propagation::Stop,
-            ..self.pass()
-        }
+        InputEffect::stop(dirty, self.capture())
     }
 
     pub fn begin(&mut self, thumb: Thumb, current: Value, next: Value) -> InputEffect {
