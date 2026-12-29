@@ -17,9 +17,8 @@ use std::sync::Arc;
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::Bounds;
 use matcha_better_tree::widget::{
-    DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy, InputEffect, InputPolicy,
-    MouseRay, PointerCapture, Presence, Propagation, TreeContext, View, Widget, WidgetEvent,
-    WidgetInput, WidgetRender,
+    DeviceEvent, Dirty, Draw, FocusPolicy, HitPolicy, InputEffect, InputPolicy, MouseRay,
+    PointerCapture, Propagation, TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender,
 };
 use matcha_window::event::device_event::{DeviceEventData, ElementState, KeyInput, Modifiers};
 
@@ -230,32 +229,14 @@ impl<V: View, R: Visual> KeyArea<V, R> {
         self
     }
 
-    /// Assigns an explicit sibling reconciliation key.
-    #[must_use]
-    pub fn key(mut self, key: u64) -> Self {
-        self.key = Some(key);
-        self
-    }
-
-    /// Assigns a diagnostic label for this node.
-    #[must_use]
-    pub fn label(mut self, label: impl Into<String>) -> Self {
-        self.label = Some(label.into());
-        self
-    }
+    view_builders!(key, label);
 }
 
 impl<V: View, R: Visual> View for KeyArea<V, R> {
     type W = KeyAreaWidget<V, R>;
     type ChildData = ();
 
-    fn label(&self) -> Option<&str> {
-        self.label.as_deref()
-    }
-
-    fn key(&self) -> Option<u64> {
-        self.key
-    }
+    view_metadata!();
 
     fn apply(
         &self,
@@ -295,8 +276,7 @@ impl<V: View, R: Visual> View for KeyArea<V, R> {
                     hit_policy: self.hit_policy,
                     disabled: self.disabled,
                     clip: self.clip,
-                    focus_presence: Presence::None,
-                    focus_reason: None,
+                    focus: None,
                     visual: VisualSlot::build(self.visual.clone(), initial_state),
                     on_preview_key_down: self.on_preview_key_down.clone(),
                     on_key_down: self.on_key_down.clone(),
@@ -318,8 +298,7 @@ pub struct KeyAreaWidget<V: View, R: Visual> {
     hit_policy: HitPolicy,
     disabled: bool,
     clip: bool,
-    focus_presence: Presence,
-    focus_reason: Option<FocusReason>,
+    focus: Option<FocusChange>,
     visual: VisualSlot<KeyState, R>,
     on_preview_key_down: Option<KeyCallback>,
     on_key_down: Option<KeyCallback>,
@@ -332,19 +311,10 @@ pub struct KeyAreaWidget<V: View, R: Visual> {
 impl<V: View, R: Visual> KeyAreaWidget<V, R> {
     #[must_use]
     fn current_state(&self) -> KeyState {
-        if self.disabled {
-            KeyState {
-                focused: false,
-                focus_visible: false,
-                disabled: true,
-            }
-        } else {
-            let focused = self.focus_presence.is_within();
-            KeyState {
-                focused,
-                focus_visible: focused && matches!(self.focus_reason, Some(FocusReason::Keyboard)),
-                disabled: false,
-            }
+        KeyState {
+            focused: !self.disabled && self.focus.is_some(),
+            focus_visible: !self.disabled && self.focus.is_some_and(FocusChange::is_focus_visible),
+            disabled: self.disabled,
         }
     }
 }
@@ -440,10 +410,10 @@ impl<V: View, R: Visual> WidgetInput for KeyAreaWidget<V, R> {
 
     fn notify(&mut self, event: WidgetEvent, _ctx: &mut Context<'_>) -> Dirty {
         if let WidgetEvent::FocusChanged { presence, reason } = event {
-            self.focus_presence = presence;
-            self.focus_reason = Some(reason);
+            let change = FocusChange::new(presence, reason);
+            self.focus = change.is_focused().then_some(change);
             if let Some(cb) = &self.on_focus_change {
-                cb(FocusChange::new(presence, reason));
+                cb(change);
             }
             return self.visual.sync_state(self.current_state());
         }
@@ -461,14 +431,13 @@ impl<V: View, R: Visual> WidgetRender for KeyAreaWidget<V, R> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::device_key_event;
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
     use matcha_better_tree::metrics::{Constraints, Measured, Position};
     use matcha_better_tree::widget::{Children, LayoutEffect, MeasureChildren};
     use matcha_better_tree::widget::{FocusReason, Presence};
-    use matcha_window::event::device_event::{
-        Code, DeviceEventState, Key, KeyboardState, Location, NamedKey,
-    };
+    use matcha_window::event::device_event::{Code, DeviceEventState, Key, NamedKey};
     use nalgebra::Matrix4;
     use std::sync::Mutex;
 
@@ -599,25 +568,6 @@ mod tests {
 
     impl<A: View, B: View> WidgetRender for PairWidget<A, B> {}
 
-    fn key_event(
-        device: &mut DeviceEventState,
-        code: Code,
-        logical_key: Key,
-        state: ElementState,
-    ) -> DeviceEvent {
-        device
-            .process(DeviceEvent::stateless(DeviceEventData::Keyboard(KeyInput {
-                physical_key: code,
-                logical_key,
-                text: None,
-                location: Location::Standard,
-                state,
-                repeat: false,
-                snapshot: KeyboardState::default(),
-            })))
-            .expect("keyboard event")
-    }
-
     #[test]
     fn key_area_passes_through_layout_preserving_z_and_renders_headless() {
         let child_m = Measured::new(
@@ -717,7 +667,7 @@ mod tests {
         ui.layout(Bounds::xy(100.0, 100.0), env);
         let _ = ui.sync_input_state(env);
 
-        let down = key_event(
+        let down = device_key_event(
             &mut device,
             Code::KeyA,
             Key::Character("a".into()),
@@ -727,7 +677,7 @@ mod tests {
         assert_eq!(eff.propagation, Propagation::Stop);
         assert_eq!(*log.lock().expect("log lock"), vec!["outer-preview"]);
 
-        let up = key_event(
+        let up = device_key_event(
             &mut device,
             Code::KeyA,
             Key::Character("a".into()),
@@ -742,7 +692,7 @@ mod tests {
         // 2. Preview returns Continue, inner returns Continue -> outer-preview, inner-down, outer-down.
         log.lock().expect("log lock").clear();
         ui.update(&make_tree_view(false, false), env);
-        let down2 = key_event(
+        let down2 = device_key_event(
             &mut device,
             Code::KeyB,
             Key::Character("b".into()),
@@ -758,7 +708,7 @@ mod tests {
         // 3. Preview returns Continue, inner returns Stop -> outer-down skipped.
         log.lock().expect("log lock").clear();
         ui.update(&make_tree_view(false, true), env);
-        let down3 = key_event(
+        let down3 = device_key_event(
             &mut device,
             Code::KeyC,
             Key::Character("c".into()),
@@ -828,14 +778,14 @@ mod tests {
         );
         assert!(focus_b.lock().expect("fb lock").is_empty());
 
-        let tab_press = key_event(
+        let tab_press = device_key_event(
             &mut device,
             Code::Tab,
             Key::Named(NamedKey::Tab),
             ElementState::Pressed(0),
         );
         let _ = ui.input(&tab_press, env);
-        let tab_release = key_event(
+        let tab_release = device_key_event(
             &mut device,
             Code::Tab,
             Key::Named(NamedKey::Tab),
@@ -848,7 +798,7 @@ mod tests {
 
         // Now allow Tab to continue -> focus moves from A to B with FocusReason::Keyboard.
         ui.update(&make_pair(false), env);
-        let tab_press2 = key_event(
+        let tab_press2 = device_key_event(
             &mut device,
             Code::Tab,
             Key::Named(NamedKey::Tab),
@@ -916,7 +866,7 @@ mod tests {
             vec![FocusChange::new(Presence::Direct, FocusReason::Programmatic)]
         );
 
-        let down = key_event(
+        let down = device_key_event(
             &mut device,
             Code::KeyX,
             Key::Character("x".into()),
@@ -933,7 +883,7 @@ mod tests {
             Some(FocusChange::new(Presence::None, FocusReason::Programmatic))
         );
 
-        let down2 = key_event(
+        let down2 = device_key_event(
             &mut device,
             Code::KeyY,
             Key::Character("y".into()),
@@ -1057,7 +1007,7 @@ mod tests {
         assert_eq!(paints_b.load(Ordering::Relaxed), 1);
 
         // Tab from A to B -> A loses focus, B gains keyboard focus (focus_visible = true).
-        let tab = key_event(
+        let tab = device_key_event(
             &mut device,
             Code::Tab,
             Key::Named(NamedKey::Tab),

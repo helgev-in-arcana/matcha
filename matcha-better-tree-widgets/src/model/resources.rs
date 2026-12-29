@@ -14,12 +14,13 @@ use matcha_better_tree::metrics::Bounds;
 use matcha_better_tree::widget::Mask;
 use nalgebra::{Matrix4, Vector3};
 use render_interface::{
-    MaskDescriptor, MaskSource, MeshDescriptor, MeshSource, PrepareOutputLayout,
-    TextureDescriptor, TextureSource, Vertex,
+    MaskDescriptor, MaskSource, MeshDescriptor, MeshSource, PrepareOutputLayout, TextureDescriptor,
+    TextureSource, Vertex,
 };
 
 use super::color::{Color, premultiplied_linear_f32_to_f16_bytes};
 use super::paint::LinearGradient;
+use crate::metrics::has_positive_xy;
 
 const SOLID_COLOR_CACHE_LIMIT: usize = 4096;
 const GRADIENT_LUT_WIDTH: usize = 256;
@@ -53,13 +54,6 @@ type GradientLutKey = Vec<[u32; 5]>;
 #[derive(Default)]
 struct GradientLutCache {
     entries: Mutex<HashMap<GradientLutKey, TextureSource>>,
-}
-
-/// Returns `true` when `bounds` has finite, strictly positive X and Y dimensions.
-#[inline]
-#[must_use]
-pub(crate) fn has_positive_xy(bounds: Bounds) -> bool {
-    bounds.x.is_finite() && bounds.y.is_finite() && bounds.x > 0.0 && bounds.y > 0.0
 }
 
 /// Returns the shared 1x1 full-coverage (`255`) `R8Unorm` mask source.

@@ -242,6 +242,15 @@ impl Context<'_> {
         self.env.viewport_size
     }
 
+    /// Time supplied by the host for the current frame.
+    ///
+    /// Measurement and layout compare the time they read when checking cached
+    /// results. Reading the time in render does not schedule work or invalidate
+    /// a cached draw as time passes.
+    ///
+    /// For animation, advance state in [Widget::poll](crate::widget::Widget::poll).
+    /// Request another poll with [NextPoll](crate::widget::NextPoll) and return
+    /// [Dirty::RENDER](crate::widget::Dirty::RENDER) when the drawing changes.
     pub fn frame_time(&mut self) -> Instant {
         self.record_env_read(EnvMask::FRAME_TIME);
         self.env.frame_time

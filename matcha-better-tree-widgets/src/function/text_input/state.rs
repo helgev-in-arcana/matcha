@@ -92,6 +92,23 @@ struct TextStateInner {
     text: String,
     selection: TextSelection,
     revision: u64,
+    // The last revision that changed the text, regardless of subsequent selection changes.
+    text_revision: u64,
+}
+
+impl TextStateInner {
+    fn advance(&mut self, text_changed: bool) {
+        self.revision = self.revision.wrapping_add(1);
+        if text_changed {
+            self.text_revision = self.revision;
+        }
+    }
+}
+
+pub(super) struct TextUpdate {
+    pub text: Option<String>,
+    pub selection: TextSelection,
+    pub revision: u64,
 }
 
 /// Shared, thread-safe handle holding text content and selection as a single source of truth.
@@ -125,7 +142,7 @@ impl TextState {
             inner: Arc::new(Mutex::new(TextStateInner {
                 text,
                 selection: TextSelection::collapsed(end),
-                revision: 0,
+                ..TextStateInner::default()
             })),
         }
     }
@@ -170,7 +187,7 @@ impl TextState {
         if inner.text != next {
             inner.text = next;
             inner.selection = inner.selection.clamped(&inner.text);
-            inner.revision = inner.revision.wrapping_add(1);
+            inner.advance(true);
         }
     }
 
@@ -181,7 +198,7 @@ impl TextState {
         let clamped = selection.clamped(&inner.text);
         if inner.selection != clamped {
             inner.selection = clamped;
-            inner.revision = inner.revision.wrapping_add(1);
+            inner.advance(false);
         }
     }
 
@@ -190,11 +207,25 @@ impl TextState {
         self.set_text("");
     }
 
-    /// Returns the current monotonic revision counter for O(1) change detection.
-    #[inline]
-    #[must_use]
-    pub(super) fn revision(&self) -> u64 {
+    #[cfg(test)]
+    fn revision(&self) -> u64 {
         self.lock_inner().revision
+    }
+
+    /// Read one consistent update for an existing binding. Only revisions since
+    /// the last text change can reuse the local buffer. On counter wrap, fall
+    /// back to sending the text until the revisions are ordered again.
+    pub(super) fn changes_since(&self, seen: u64) -> Option<TextUpdate> {
+        let inner = self.lock_inner();
+        if seen == inner.revision {
+            return None;
+        }
+        let same_text = (inner.text_revision..=inner.revision).contains(&seen);
+        Some(TextUpdate {
+            text: (!same_text).then(|| inner.text.clone()),
+            selection: inner.selection,
+            revision: inner.revision,
+        })
     }
 
     /// Returns an atomic `(text, selection, revision)` snapshot.
@@ -204,55 +235,27 @@ impl TextState {
         (inner.text.clone(), inner.selection, inner.revision)
     }
 
-    /// Commits widget-edited text and selection back into this state handle if the stored
-    /// revision still matches `expected_revision`.
-    ///
-    /// If another writer advanced the revision in the meantime, leaves the stored state untouched
-    /// and returns `Err((latest_text, latest_selection, latest_revision))`. Otherwise updates text
-    /// and clamped selection, bumps the revision only when something changed, drops the mutex guard
-    /// before returning, and returns `Ok(new_revision)`.
+    /// Commit a widget edit or return the current snapshot on a revision conflict.
+    /// A selection-only edit passes no text, so it need not scan or copy the buffer.
     pub(super) fn commit_from_widget(
         &self,
         expected_revision: u64,
-        text: &str,
+        text: Option<&str>,
         selection: TextSelection,
     ) -> Result<u64, (String, TextSelection, u64)> {
         let mut inner = self.lock_inner();
         if inner.revision != expected_revision {
             return Err((inner.text.clone(), inner.selection, inner.revision));
         }
-        let clamped = selection.clamped(text);
-        let text_changed = inner.text != text;
-        let selection_changed = inner.selection != clamped;
-        if text_changed || selection_changed {
-            if text_changed {
-                inner.text.clear();
-                inner.text.push_str(text);
-            }
-            inner.selection = clamped;
-            inner.revision = inner.revision.wrapping_add(1);
-        }
-        Ok(inner.revision)
-    }
-
-    /// Commits only a widget-driven selection change in O(1) without scanning the text buffer,
-    /// provided the stored revision still matches `expected_revision`.
-    ///
-    /// On revision mismatch, leaves the stored state untouched and returns
-    /// `Err((latest_text, latest_selection, latest_revision))`.
-    pub(super) fn commit_selection_from_widget(
-        &self,
-        expected_revision: u64,
-        selection: TextSelection,
-    ) -> Result<u64, (String, TextSelection, u64)> {
-        let mut inner = self.lock_inner();
-        if inner.revision != expected_revision {
-            return Err((inner.text.clone(), inner.selection, inner.revision));
+        let replacement = text.filter(|&text| text != inner.text);
+        if let Some(text) = replacement {
+            inner.text.clear();
+            inner.text.push_str(text);
         }
         let clamped = selection.clamped(&inner.text);
-        if inner.selection != clamped {
+        if replacement.is_some() || inner.selection != clamped {
             inner.selection = clamped;
-            inner.revision = inner.revision.wrapping_add(1);
+            inner.advance(replacement.is_some());
         }
         Ok(inner.revision)
     }
@@ -270,23 +273,12 @@ impl TextState {
     }
 }
 
-/// Returns the greatest valid UTF-8 character boundary in `s` that is `<= byte_index`.
-#[inline]
-#[must_use]
-pub(super) fn floor_char_boundary(s: &str, byte_index: usize) -> usize {
-    let mut idx = byte_index.min(s.len());
-    while idx > 0 && !s.is_char_boundary(idx) {
-        idx -= 1;
-    }
-    idx
-}
-
 /// Returns the greatest valid UTF-8 character boundary in `s` that is `<= byte_index`,
 /// snapping back by 1 byte if the index falls directly between `\r` and `\n` of a CRLF pair.
 #[inline]
 #[must_use]
 pub(super) fn clamp_selection_boundary(s: &str, byte_index: usize) -> usize {
-    let idx = floor_char_boundary(s, byte_index);
+    let idx = s.floor_char_boundary(byte_index);
     let bytes = s.as_bytes();
     if idx > 0 && idx < bytes.len() && bytes[idx - 1] == b'\r' && bytes[idx] == b'\n' {
         idx - 1
@@ -438,22 +430,22 @@ mod tests {
         );
 
         // Identical commit with matching revision succeeds without bumping revision.
-        let r0 = state.commit_from_widget(0, "hello", TextSelection::collapsed(5));
+        let r0 = state.commit_from_widget(0, Some("hello"), TextSelection::collapsed(5));
         assert_eq!(r0, Ok(0));
 
         // Selection-only commit succeeds in O(1) and bumps revision.
-        let r1 = state.commit_selection_from_widget(0, TextSelection::new(0, 5));
+        let r1 = state.commit_from_widget(0, None, TextSelection::new(0, 5));
         assert_eq!(r1, Ok(1));
         assert_eq!(state.selection(), TextSelection::new(0, 5));
 
         // No-op selection commit does not bump revision.
         assert_eq!(
-            state.commit_selection_from_widget(1, TextSelection::new(0, 5)),
+            state.commit_from_widget(1, None, TextSelection::new(0, 5)),
             Ok(1)
         );
 
         // Text + out-of-bounds selection clamps cleanly and bumps revision.
-        let r2 = state.commit_from_widget(1, "日本", TextSelection::new(1, 99));
+        let r2 = state.commit_from_widget(1, Some("日本"), TextSelection::new(1, 99));
         assert_eq!(r2, Ok(2));
         assert_eq!(
             state.snapshot(),
@@ -464,7 +456,7 @@ mod tests {
         state.set_text("external");
         assert_eq!(state.revision(), 3);
 
-        let stale_text = state.commit_from_widget(2, "stale", TextSelection::collapsed(5));
+        let stale_text = state.commit_from_widget(2, Some("stale"), TextSelection::collapsed(5));
         assert_eq!(
             stale_text,
             Err(("external".to_owned(), TextSelection::new(0, 6), 3))
@@ -472,13 +464,46 @@ mod tests {
         assert_eq!(state.text(), "external");
         assert_eq!(state.revision(), 3);
 
-        let stale_sel = state.commit_selection_from_widget(2, TextSelection::collapsed(1));
+        let stale_sel = state.commit_from_widget(2, None, TextSelection::collapsed(1));
         assert_eq!(
             stale_sel,
             Err(("external".to_owned(), TextSelection::new(0, 6), 3))
         );
         assert_eq!(state.selection(), TextSelection::new(0, 6));
         assert_eq!(state.revision(), 3);
+    }
+
+    #[test]
+    fn selection_updates_omit_text_only_for_up_to_date_readers() {
+        let state = TextState::with_text("abc");
+        assert!(state.changes_since(0).is_none());
+        state.set_selection(TextSelection::collapsed(0));
+        let first = state.changes_since(0).expect("selection");
+        assert_eq!(first.text, None);
+        assert_eq!(first.selection, TextSelection::collapsed(0));
+
+        state.set_text("xyz");
+        let second = state.changes_since(first.revision).expect("text");
+        state.set_selection(TextSelection::collapsed(2));
+        let recent = state.changes_since(second.revision).expect("selection");
+        let stale = state
+            .changes_since(first.revision)
+            .expect("text and selection");
+        assert_eq!(recent.text, None);
+        assert_eq!(stale.text.as_deref(), Some("xyz"));
+        assert_eq!(stale.selection, recent.selection);
+        assert_eq!(stale.revision, recent.revision);
+
+        let revision = state
+            .commit_from_widget(recent.revision, Some("日本"), TextSelection::collapsed(0))
+            .expect("edit from another widget");
+        let edit = state.changes_since(recent.revision).expect("widget text");
+        assert_eq!(edit.text.as_deref(), Some("日本"));
+        state
+            .commit_from_widget(revision, None, TextSelection::collapsed(3))
+            .expect("selection");
+        let selection = state.changes_since(revision).expect("selection");
+        assert!(selection.text.is_none());
     }
 
     #[test]

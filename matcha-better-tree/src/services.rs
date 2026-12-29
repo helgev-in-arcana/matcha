@@ -82,10 +82,4 @@ impl Services {
     pub(crate) fn parts(&mut self) -> (&PlatformState, &mut SharedServices) {
         (&self.platform, &mut self.shared)
     }
-
-    pub(crate) fn input_parts_mut(
-        &mut self,
-    ) -> (&mut PlatformState, &mut SharedServices, &mut InputState) {
-        (&mut self.platform, &mut self.shared, &mut self.input)
-    }
 }

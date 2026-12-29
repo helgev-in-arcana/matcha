@@ -6,13 +6,13 @@
 use std::marker::PhantomData;
 
 use matcha_better_tree::context::Context;
-use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
+use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
     Children, Dirty, Draw, LayoutEffect, MeasureChildren, MouseRay, TreeContext, View, Widget,
     WidgetInput, WidgetRender,
 };
-use nalgebra::{Matrix4, Vector3};
 
+use crate::layout::{layout_padded, measure_padded};
 use crate::metrics::{EdgeInsets, sanitize_non_negative};
 use crate::model::{Color, CornerRadius, PaintSink, ShapeStyle, Visual};
 
@@ -91,9 +91,7 @@ impl CardAppearance {
                 radius,
                 padding,
             } => {
-                let palette = ctx
-                    .inherited::<ControlPalette>()
-                    .map_or_else(ControlPalette::default, |p| *p);
+                let palette = ControlPalette::inherited(ctx);
                 let mut style = CardStyle::from_palette(&palette);
                 if let Some(bg) = background {
                     style.background = *bg;
@@ -179,32 +177,14 @@ impl<V: View> Card<V> {
         self
     }
 
-    /// Assigns an explicit sibling reconciliation key.
-    #[must_use]
-    pub fn key(mut self, key: u64) -> Self {
-        self.key = Some(key);
-        self
-    }
-
-    /// Assigns a diagnostic label for this node.
-    #[must_use]
-    pub fn label(mut self, label: impl Into<String>) -> Self {
-        self.label = Some(label.into());
-        self
-    }
+    view_builders!(key, label);
 }
 
 impl<V: View> View for Card<V> {
     type W = CardWidget<V>;
     type ChildData = ();
 
-    fn label(&self) -> Option<&str> {
-        self.label.as_deref()
-    }
-
-    fn key(&self) -> Option<u64> {
-        self.key
-    }
+    view_metadata!();
 
     fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
         let (widget, dirty) = if let Some(mut widget) = widget {
@@ -213,14 +193,7 @@ impl<V: View> View for Card<V> {
 
             widget.appearance = self.appearance;
 
-            let mut dirty = Dirty::empty();
-            if layout_changed {
-                dirty |= Dirty::LAYOUT;
-            }
-            if render_changed {
-                dirty |= Dirty::RENDER;
-            }
-            (widget, dirty)
+            (widget, super::dirty_flags(layout_changed, render_changed))
         } else {
             (
                 Box::new(CardWidget::<V> {
@@ -260,34 +233,16 @@ impl<V: View> Widget for CardWidget<V> {
         children: MeasureChildren<'_, ()>,
         ctx: &mut Context<'_>,
     ) -> Measured {
-        let padding = self.appearance.padding();
-        let inner = padding.deflate_constraints(constraints);
-        padding.inflate_measured(children.measure_passthrough(inner, ctx))
+        measure_padded(self.appearance.padding(), constraints, children, ctx)
     }
 
     fn layout(
         &mut self,
         bounds: Bounds,
-        mut children: Children<'_, ()>,
+        children: Children<'_, ()>,
         ctx: &mut Context<'_>,
     ) -> LayoutEffect {
-        let padding = self.appearance.padding();
-        let inner = padding.deflate_bounds(bounds);
-        let affine = Matrix4::new_translation(&Vector3::new(
-            padding.left(),
-            padding.top(),
-            0.0,
-        ));
-        children.for_each(|_, mut child| {
-            child.layout(
-                Position {
-                    bounds: inner,
-                    affine,
-                },
-                ctx,
-            );
-        });
-        LayoutEffect::Unchanged
+        layout_padded(self.appearance.padding(), bounds, children, ctx)
     }
 }
 

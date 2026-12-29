@@ -14,15 +14,15 @@ use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
     Dirty, Draw, MeasureChildren, MouseRay, Paint, TreeContext, View, Widget, WidgetInput,
-    WidgetRender,
+    WidgetRender, apply_widget,
 };
 use nalgebra::{Matrix4, Vector3};
 use render_interface::{PrepareOutputLayout, TextureDescriptor, TextureSource};
 
-use crate::metrics::{Alignment, sanitize_limit};
+use crate::metrics::{Alignment, has_positive_xy, sanitize_limit};
 
 use super::color::{f32_to_f16, sanitize_unit, srgb_to_linear};
-use super::resources::{has_positive_xy, next_visual_id, rect_mask};
+use super::resources::{next_visual_id, rect_mask};
 use super::visual::{PaintSink, Visual};
 
 static SRGB_U8_TO_LINEAR: LazyLock<[f32; 256]> =
@@ -454,45 +454,23 @@ impl Image {
         self
     }
 
-    /// Assigns an explicit sibling reconciliation key.
-    #[must_use]
-    pub fn key(mut self, key: u64) -> Self {
-        self.key = Some(key);
-        self
-    }
-
-    /// Assigns a diagnostic label for this node.
-    #[must_use]
-    pub fn label(mut self, label: impl Into<String>) -> Self {
-        self.label = Some(label.into());
-        self
-    }
+    view_builders!(key, label);
 }
 
 impl View for Image {
     type W = ImageWidget;
     type ChildData = ();
 
-    fn label(&self) -> Option<&str> {
-        self.label.as_deref()
-    }
-
-    fn key(&self) -> Option<u64> {
-        self.key
-    }
+    view_metadata!();
 
     fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
-        if let Some(mut widget) = widget {
-            let dirty = widget.update(self);
-            (widget, dirty)
-        } else {
-            (
-                Box::new(ImageWidget {
-                    visual: self.visual.clone(),
-                }),
-                Dirty::empty(),
-            )
-        }
+        apply_widget(
+            widget,
+            || ImageWidget {
+                visual: self.visual.clone(),
+            },
+            |widget| widget.update(self),
+        )
     }
 }
 

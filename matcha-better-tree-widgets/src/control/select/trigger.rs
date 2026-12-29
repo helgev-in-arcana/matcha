@@ -5,30 +5,31 @@ use std::sync::Arc;
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
-    Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy,
-    InputEffect, InputPolicy, LayoutEffect, MeasureChildren, MouseRay, NextPoll, PointerCapture,
-    PollEffect, Presence, Propagation, TreeContext, UiId, View, Widget, WidgetEvent, WidgetInput,
-    WidgetRender, WidgetState,
+    Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, HitPolicy, InputEffect,
+    InputPolicy, LayoutEffect, MeasureChildren, MouseRay, NextPoll, PointerCapture, PollEffect,
+    TreeContext, UiId, View, Widget, WidgetEvent, WidgetInput, WidgetRender, WidgetState,
+    apply_widget,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
 };
 use nalgebra::{Matrix4, Vector3};
 
-use crate::metrics::{sanitize_measured, sanitize_non_negative, sanitize_range};
-use crate::model::resources::has_positive_xy;
+use crate::function::FocusChange;
+use crate::metrics::{
+    has_positive_xy, rect_hit_test, sanitize_measured, sanitize_non_negative, sanitize_range,
+};
 use crate::model::{Color, PaintSink, ShapeStyle, TextEngine, Visual};
 
+use super::super::has_command_modifier;
+use super::super::label::layout_font_changes;
 use super::super::style::{ControlPalette, FOCUS_RING_WIDTH};
 use super::paint::{
     build_trigger_chevron_paint, measure_single_line_text, paint_single_line_label,
     rounded_box_shape, select_text_style,
 };
-use super::state::{
-    PopupState, has_command_modifier, initial_active_index, is_confirm_key,
-    rect_hit_test,
-};
-use super::{Select, SelectOption, SelectStyle, apply_select_palette};
+use super::state::{PopupState, initial_active_index, is_confirm_key};
+use super::{ChoiceOption, Select, SelectStyle, apply_select_palette};
 
 const CHEVRON_BOX_SIZE: f32 = 12.0;
 const CHEVRON_GAP: f32 = 8.0;
@@ -37,28 +38,18 @@ impl View for Select {
     type W = SelectWidget;
     type ChildData = ();
 
-    fn label(&self) -> Option<&str> {
-        self.label.as_deref()
-    }
-
-    fn key(&self) -> Option<u64> {
-        self.key
-    }
+    view_metadata!();
 
     fn apply(
         &self,
         widget: Option<Box<Self::W>>,
         mut ctx: TreeContext<'_>,
     ) -> (Box<Self::W>, Dirty) {
-        let (widget, dirty) = if let Some(mut widget) = widget {
-            let dirty = widget.update(self);
-            (widget, dirty)
-        } else {
-            (
-                Box::new(SelectWidget::from_view(self, ctx.context().node_id())),
-                Dirty::empty(),
-            )
-        };
+        let (widget, dirty) = apply_widget(
+            widget,
+            || SelectWidget::from_view(self, ctx.context().node_id()),
+            |widget| widget.update(self),
+        );
         let overlay = self.overlay(&widget.popup);
         ctx.children(|children| children.child(&overlay));
         (widget, dirty)
@@ -66,7 +57,7 @@ impl View for Select {
 }
 
 pub struct SelectWidget {
-    options: Arc<[SelectOption]>,
+    options: Arc<[ChoiceOption]>,
     selected: Option<usize>,
     placeholder: String,
     disabled: bool,
@@ -75,9 +66,8 @@ pub struct SelectWidget {
     explicit_palette: bool,
     popup: PopupState,
     last_open: bool,
-    hover_presence: Presence,
-    focus_presence: Presence,
-    focus_reason: Option<FocusReason>,
+    hovered: bool,
+    focus: Option<FocusChange>,
     pressed: bool,
     font_version: Option<(u64, u64)>,
 }
@@ -97,9 +87,8 @@ impl SelectWidget {
             explicit_palette: view.explicit_palette,
             popup,
             last_open: false,
-            hover_presence: Presence::None,
-            focus_presence: Presence::None,
-            focus_reason: None,
+            hovered: false,
+            focus: None,
             pressed: false,
             font_version: None,
         }
@@ -110,9 +99,7 @@ impl SelectWidget {
         if self.explicit_palette {
             return self.style;
         }
-        let palette = ctx
-            .inherited::<ControlPalette>()
-            .map_or_else(ControlPalette::default, |p| *p);
+        let palette = ControlPalette::inherited(ctx);
         apply_select_palette(self.style, &palette)
     }
 
@@ -128,15 +115,13 @@ impl SelectWidget {
     #[inline]
     #[must_use]
     fn is_hovered(&self) -> bool {
-        !self.disabled && self.hover_presence.is_within()
+        !self.disabled && self.hovered
     }
 
     #[inline]
     #[must_use]
     fn is_focus_visible(&self) -> bool {
-        !self.disabled
-            && self.focus_presence.is_within()
-            && matches!(self.focus_reason, Some(FocusReason::Keyboard))
+        !self.disabled && self.focus.is_some_and(FocusChange::is_focus_visible)
     }
 
     fn resolve_background(&self, style: &SelectStyle) -> Color {
@@ -193,43 +178,27 @@ impl SelectWidget {
                 self.pressed = true;
                 self.popup
                     .toggle(initial_active_index(&self.options, self.selected));
-                InputEffect {
-                    dirty: Dirty::RENDER,
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::Shared,
-                }
+                InputEffect::stop(Dirty::RENDER, PointerCapture::Shared)
             }
             Some(MouseInput::Click {
                 click_state: ElementState::LongPressed(_),
                 button: MouseLogicalButton::Primary,
-            }) if self.pressed => InputEffect {
-                dirty: Dirty::empty(),
-                propagation: Propagation::Stop,
-                capture: PointerCapture::Shared,
-            },
+            }) if self.pressed => InputEffect::stop(Dirty::empty(), PointerCapture::Shared),
             Some(MouseInput::Click {
                 click_state: ElementState::Released(_),
                 button: MouseLogicalButton::Primary,
             }) if self.pressed => {
                 self.pressed = false;
-                InputEffect {
-                    dirty: Dirty::empty(),
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::None,
-                }
+                InputEffect::stop(Dirty::empty(), PointerCapture::None)
             }
-            _ if self.pressed => InputEffect {
-                dirty: Dirty::empty(),
-                propagation: Propagation::Continue,
-                capture: PointerCapture::Shared,
-            },
+            _ if self.pressed => InputEffect::propagate(Dirty::empty(), PointerCapture::Shared),
             _ => InputEffect::default(),
         }
     }
 
     fn handle_keyboard(&mut self, key: &KeyInput) -> InputEffect {
         if self.disabled
-            || !self.focus_presence.is_direct()
+            || !self.focus.is_some_and(FocusChange::is_direct)
             || has_command_modifier(key)
             || !matches!(key.state(), ElementState::Pressed(_))
         {
@@ -248,11 +217,7 @@ impl SelectWidget {
             self.popup
                 .open(initial_active_index(&self.options, self.selected));
         }
-        InputEffect {
-            dirty: Dirty::RENDER,
-            propagation: Propagation::Stop,
-            capture: PointerCapture::None,
-        }
+        InputEffect::stop(Dirty::RENDER, PointerCapture::None)
     }
 }
 
@@ -296,14 +261,7 @@ impl SelectWidget {
         self.style = view.style;
         self.explicit_palette = view.explicit_palette;
 
-        let mut dirty = Dirty::empty();
-        if layout_changed {
-            dirty |= Dirty::LAYOUT;
-        }
-        if render_changed {
-            dirty |= Dirty::RENDER;
-        }
-        dirty
+        super::super::dirty_flags(layout_changed, render_changed)
     }
 }
 
@@ -319,14 +277,7 @@ impl Widget for SelectWidget {
             extra_dirty |= Dirty::RENDER;
         }
 
-        if let Some(engine) = pass.context().resource::<TextEngine>() {
-            let version = engine.version();
-            if self.font_version.is_some() && self.font_version != Some(version) {
-                self.font_version = Some(version);
-                extra_dirty |= Dirty::LAYOUT | Dirty::RENDER;
-            }
-        }
-
+        extra_dirty |= layout_font_changes(&mut self.font_version, &pass.context());
         state.effect(extra_dirty, NextPoll::Wait)
     }
 
@@ -404,11 +355,11 @@ impl WidgetInput for SelectWidget {
         match event {
             WidgetEvent::AppLifecycle(_) => return Dirty::empty(),
             WidgetEvent::HoverChanged(presence) => {
-                self.hover_presence = presence;
+                self.hovered = presence.is_within();
             }
             WidgetEvent::FocusChanged { presence, reason } => {
-                self.focus_presence = presence;
-                self.focus_reason = presence.is_within().then_some(reason);
+                let change = FocusChange::new(presence, reason);
+                self.focus = change.is_focused().then_some(change);
             }
             WidgetEvent::CaptureLost => {
                 self.pressed = false;

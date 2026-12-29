@@ -1,4 +1,4 @@
-//! Horizontal dual-thumb range slider control ([`RangeSlider`] and [`RangeSliderStyle`]).
+//! Horizontal dual-thumb range slider control ([`RangeSlider`] and [`SliderStyle`]).
 //!
 //! `RangeSlider` is a leaf [`View`] backed by a retained `Widget` so track hit-testing,
 //! nearer-thumb selection, pointer-to-value mapping, and dual-thumb rendering derive directly
@@ -13,93 +13,21 @@ use std::sync::Arc;
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
-    CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy, InputEffect,
-    InputPolicy, MeasureChildren, MouseRay, PointerCapture, Presence, Propagation, TreeContext,
-    View, Widget, WidgetEvent, WidgetInput, WidgetRender,
+    CursorIcon, DeviceEvent, Dirty, Draw, InputEffect, InputPolicy, MeasureChildren, MouseRay,
+    TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender, apply_widget,
 };
-use matcha_window::event::device_event::{
-    DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
-};
+use matcha_window::event::device_event::{Key, KeyInput};
 
-use crate::metrics::{sanitize_finite, sanitize_measured, sanitize_non_negative};
-use crate::model::resources::has_positive_xy;
-use crate::model::{Color, ShapeStyle};
+use crate::function::SharedCallback;
+use crate::metrics::{rect_hit_test, sanitize_finite, sanitize_non_negative};
 
-use super::style::{ControlPalette, FOCUS_RING_WIDTH, paint_visual_at};
+use super::slider_input::{SliderAction, SliderInput};
+use super::slider_track::{SliderScale, SliderStyle, SliderTrack, Thumb, TrackFill};
+use super::style::ControlPalette;
 
-const THUMB_BORDER_WIDTH: f32 = 2.0;
-const FOCUS_RING_OUTSET: f32 = 3.0;
-const KEYBOARD_PAGE_MULTIPLIER: f32 = 10.0;
-const DEFAULT_KEYBOARD_DIVISIONS: f32 = 100.0;
 const TIE_EPSILON: f32 = 1e-4;
 
-#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-type RangeCallback = Arc<dyn Fn(f32, f32) + Send + Sync + 'static>;
-
-#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-type RangeCallback = Arc<dyn Fn(f32, f32) + 'static>;
-
-/// Visual and dimensional styling descriptor for [`RangeSlider`].
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct RangeSliderStyle {
-    /// Fixed control height in logical pixels (also the pointer hit height).
-    pub height: f32,
-    /// Minimum negotiated width in logical pixels.
-    pub min_width: f32,
-    /// Preferred negotiated width in logical pixels.
-    pub preferred_width: f32,
-    /// Thickness of the horizontal track bar in logical pixels.
-    pub track_height: f32,
-    /// Diameter of each circular thumb handle in logical pixels.
-    pub thumb_size: f32,
-    /// Background color of the unfilled track.
-    pub track_color: Color,
-    /// Color of the active filled span between the low and high thumbs when enabled.
-    pub fill_color: Color,
-    /// Fill color of a thumb at rest.
-    pub thumb_color: Color,
-    /// Fill color of a thumb when hovered.
-    pub thumb_hover_color: Color,
-    /// Fill color of a thumb while actively dragged.
-    pub thumb_active_color: Color,
-    /// Stroke color of each circular thumb border when enabled.
-    pub thumb_border_color: Color,
-    /// Stroke color of the keyboard focus-visible ring drawn around the active thumb.
-    pub focus_ring_color: Color,
-    /// Color of the active filled span when disabled.
-    pub disabled_fill_color: Color,
-    /// Fill color of both thumbs when disabled.
-    pub disabled_thumb_color: Color,
-}
-
-impl RangeSliderStyle {
-    /// Constructs a [`RangeSliderStyle`] derived from `palette`.
-    #[must_use]
-    pub const fn from_palette(palette: &ControlPalette) -> Self {
-        Self {
-            height: 28.0,
-            min_width: 80.0,
-            preferred_width: 200.0,
-            track_height: 6.0,
-            thumb_size: 18.0,
-            track_color: palette.well,
-            fill_color: palette.accent,
-            thumb_color: palette.text_on_accent,
-            thumb_hover_color: palette.accent_hover,
-            thumb_active_color: palette.accent_pressed,
-            thumb_border_color: palette.accent,
-            focus_ring_color: palette.focus_ring,
-            disabled_fill_color: palette.disabled_fg,
-            disabled_thumb_color: palette.disabled_bg,
-        }
-    }
-}
-
-impl Default for RangeSliderStyle {
-    fn default() -> Self {
-        Self::from_palette(&ControlPalette::default())
-    }
-}
+type RangeCallback = SharedCallback<(f32, f32)>;
 
 /// Controlled horizontal dual-thumb range slider leaf [`View`].
 ///
@@ -111,12 +39,10 @@ impl Default for RangeSliderStyle {
 pub struct RangeSlider {
     low: f32,
     high: f32,
-    min: f32,
-    max: f32,
-    step: Option<f32>,
+    scale: SliderScale,
     min_gap: f32,
     disabled: bool,
-    style: Option<RangeSliderStyle>,
+    style: Option<SliderStyle>,
     on_change: Option<RangeCallback>,
     on_commit: Option<RangeCallback>,
     key: Option<u64>,
@@ -128,9 +54,9 @@ impl fmt::Debug for RangeSlider {
         f.debug_struct("RangeSlider")
             .field("low", &self.low)
             .field("high", &self.high)
-            .field("min", &self.min)
-            .field("max", &self.max)
-            .field("step", &self.step)
+            .field("min", &self.scale.min)
+            .field("max", &self.scale.max)
+            .field("step", &self.scale.step)
             .field("min_gap", &self.min_gap)
             .field("disabled", &self.disabled)
             .field("style", &self.style)
@@ -150,14 +76,12 @@ impl RangeSlider {
     /// and ordered so `low <= high`.
     #[must_use]
     pub fn new(low: f32, high: f32, range: RangeInclusive<f32>) -> Self {
-        let (min, max) = sanitize_slider_range(range);
-        let (low, high) = normalize_endpoints(low, high, min, max, 0.0);
+        let scale = SliderScale::new(range);
+        let (low, high) = normalize_endpoints(low, high, scale, 0.0);
         Self {
             low,
             high,
-            min,
-            max,
-            step: None,
+            scale,
             min_gap: 0.0,
             disabled: false,
             style: None,
@@ -173,7 +97,7 @@ impl RangeSlider {
     /// Non-finite or non-positive values disable discrete snapping.
     #[must_use]
     pub fn step(mut self, step: f32) -> Self {
-        self.step = (step.is_finite() && step > 0.0).then_some(step);
+        self.scale.set_step(step);
         self
     }
 
@@ -183,11 +107,9 @@ impl RangeSlider {
     /// clamp to `max - min`. Existing endpoints are re-normalized to satisfy the gap.
     #[must_use]
     pub fn min_gap(mut self, gap: f32) -> Self {
-        let span = (self.max - self.min).max(0.0);
+        let span = (self.scale.max - self.scale.min).max(0.0);
         self.min_gap = sanitize_non_negative(gap).min(span);
-        let (low, high) = normalize_endpoints(self.low, self.high, self.min, self.max, self.min_gap);
-        self.low = low;
-        self.high = high;
+        (self.low, self.high) = normalize_endpoints(self.low, self.high, self.scale, self.min_gap);
         self
     }
 
@@ -198,17 +120,17 @@ impl RangeSlider {
         self
     }
 
-    /// Replaces the [`RangeSliderStyle`].
+    /// Replaces the [`SliderStyle`].
     #[must_use]
-    pub fn style(mut self, style: RangeSliderStyle) -> Self {
+    pub fn style(mut self, style: SliderStyle) -> Self {
         self.style = Some(style);
         self
     }
 
-    /// Derives the [`RangeSliderStyle`] from `palette`.
+    /// Derives the [`SliderStyle`] from `palette`.
     #[must_use]
     pub fn palette(self, palette: &ControlPalette) -> Self {
-        self.style(RangeSliderStyle::from_palette(palette))
+        self.style(SliderStyle::from_palette(palette))
     }
 
     /// Registers a callback invoked whenever pointer or keyboard input produces a new `(low, high)`.
@@ -217,7 +139,7 @@ impl RangeSlider {
         mut self,
         callback: impl Fn(f32, f32) + utils::MaybeSendSync + 'static,
     ) -> Self {
-        self.on_change = Some(Arc::new(callback));
+        self.on_change = Some(Arc::new(move |(low, high)| callback(low, high)));
         self
     }
 
@@ -228,64 +150,37 @@ impl RangeSlider {
         mut self,
         callback: impl Fn(f32, f32) + utils::MaybeSendSync + 'static,
     ) -> Self {
-        self.on_commit = Some(Arc::new(callback));
+        self.on_commit = Some(Arc::new(move |(low, high)| callback(low, high)));
         self
     }
 
-    /// Assigns an explicit sibling reconciliation key.
-    #[must_use]
-    pub fn key(mut self, key: u64) -> Self {
-        self.key = Some(key);
-        self
-    }
-
-    /// Assigns a diagnostic label for this node.
-    #[must_use]
-    pub fn label(mut self, label: impl Into<String>) -> Self {
-        self.label = Some(label.into());
-        self
-    }
+    view_builders!(key, label);
 }
 
 impl View for RangeSlider {
     type W = RangeSliderWidget;
     type ChildData = ();
 
-    fn label(&self) -> Option<&str> {
-        self.label.as_deref()
-    }
-
-    fn key(&self) -> Option<u64> {
-        self.key
-    }
+    view_metadata!();
 
     fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
-        if let Some(mut widget) = widget {
-            let dirty = widget.update(self);
-            (widget, dirty)
-        } else {
-            (
-                Box::new(RangeSliderWidget {
-                    low: self.low,
-                    high: self.high,
-                    min: self.min,
-                    max: self.max,
-                    step: self.step,
-                    min_gap: self.min_gap,
-                    disabled: self.disabled,
-                    style: self.style,
-                    on_change: self.on_change.clone(),
-                    on_commit: self.on_commit.clone(),
-                    active_thumb: ActiveThumb::Low,
-                    hovered_thumb: None,
-                    hovered: false,
-                    focus_presence: Presence::None,
-                    focus_reason: None,
-                    drag: None,
-                }),
-                Dirty::empty(),
-            )
-        }
+        apply_widget(
+            widget,
+            || RangeSliderWidget {
+                low: self.low,
+                high: self.high,
+                scale: self.scale,
+                min_gap: self.min_gap,
+                style: self.style,
+                input: SliderInput::new(
+                    self.disabled,
+                    self.on_change.clone(),
+                    self.on_commit.clone(),
+                ),
+                active_thumb: ActiveThumb::Low,
+            },
+            |widget| widget.update(self),
+        )
     }
 }
 
@@ -305,130 +200,32 @@ impl ActiveThumb {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-struct RangeDrag {
-    thumb: ActiveThumb,
-    last_low: f32,
-    last_high: f32,
-    changed: bool,
-}
-
-#[derive(Debug, Clone, Copy)]
-struct RangeGeometry {
-    thumb_diameter: f32,
-    thumb_radius: f32,
-    travel: f32,
-    track_x: f32,
-    track_w: f32,
-    track_y: f32,
-    track_h: f32,
-}
-
-impl RangeGeometry {
-    #[must_use]
-    fn compute(bounds: Bounds, style: &RangeSliderStyle) -> Option<Self> {
-        if !has_positive_xy(bounds) {
-            return None;
-        }
-        let thumb_diameter = sanitize_non_negative(style.thumb_size)
-            .min(bounds.y)
-            .min(bounds.x);
-        let thumb_radius = thumb_diameter * 0.5;
-        let travel = (bounds.x - thumb_diameter).max(0.0);
-        let track_h = sanitize_non_negative(style.track_height).min(bounds.y);
-        let track_y = (bounds.y - track_h) * 0.5;
-        let track_x = (thumb_radius - track_h * 0.5).max(0.0);
-        let track_w = (bounds.x - 2.0 * track_x).max(0.0);
-        Some(Self {
-            thumb_diameter,
-            thumb_radius,
-            travel,
-            track_x,
-            track_w,
-            track_y,
-            track_h,
-        })
-    }
-
-    #[must_use]
-    fn thumb_cx(&self, fraction: f32) -> f32 {
-        self.thumb_radius + fraction.clamp(0.0, 1.0) * self.travel
-    }
-}
-
 pub struct RangeSliderWidget {
     low: f32,
     high: f32,
-    min: f32,
-    max: f32,
-    step: Option<f32>,
+    scale: SliderScale,
     min_gap: f32,
-    disabled: bool,
-    style: Option<RangeSliderStyle>,
-    on_change: Option<RangeCallback>,
-    on_commit: Option<RangeCallback>,
+    style: Option<SliderStyle>,
+    input: SliderInput<(f32, f32), ActiveThumb>,
     active_thumb: ActiveThumb,
-    hovered_thumb: Option<ActiveThumb>,
-    hovered: bool,
-    focus_presence: Presence,
-    focus_reason: Option<FocusReason>,
-    drag: Option<RangeDrag>,
 }
 
 impl RangeSliderWidget {
     #[inline]
     #[must_use]
-    fn layout_style(&self) -> RangeSliderStyle {
+    fn layout_style(&self) -> SliderStyle {
         self.style.unwrap_or_default()
-    }
-
-    #[must_use]
-    fn resolve_render_style(&self, ctx: &mut Context<'_>) -> RangeSliderStyle {
-        match self.style {
-            Some(style) => style,
-            None => {
-                let palette = ctx
-                    .inherited::<ControlPalette>()
-                    .map_or_else(ControlPalette::default, |p| *p);
-                RangeSliderStyle::from_palette(&palette)
-            }
-        }
-    }
-    #[must_use]
-    fn focus_visible(&self) -> bool {
-        !self.disabled
-            && self.focus_presence.is_direct()
-            && matches!(self.focus_reason, Some(FocusReason::Keyboard))
-    }
-
-    #[must_use]
-    fn current_capture(&self) -> PointerCapture {
-        if self.drag.is_some() {
-            PointerCapture::Exclusive
-        } else {
-            PointerCapture::None
-        }
-    }
-
-    #[must_use]
-    fn fraction_of(&self, value: f32) -> f32 {
-        let span = self.max - self.min;
-        if span > 0.0 && span.is_finite() {
-            ((value - self.min) / span).clamp(0.0, 1.0)
-        } else {
-            0.0
-        }
     }
 
     #[must_use]
     fn pick_thumb(&self, bounds: Bounds, local_x: f32) -> ActiveThumb {
         let style = self.layout_style();
-        let Some(geom) = RangeGeometry::compute(bounds, &style) else {
+        let Some(geom) = SliderTrack::new(bounds, &style) else {
             return self.active_thumb;
         };
-        let x = sanitize_finite(local_x, geom.thumb_radius);
-        let low_cx = geom.thumb_cx(self.fraction_of(self.low));
-        let high_cx = geom.thumb_cx(self.fraction_of(self.high));
+        let x = geom.local_x(local_x);
+        let low_cx = geom.thumb_x(self.scale.fraction(self.low));
+        let high_cx = geom.thumb_x(self.scale.fraction(self.high));
         let dist_low = (x - low_cx).abs();
         let dist_high = (x - high_cx).abs();
 
@@ -436,7 +233,7 @@ impl RangeSliderWidget {
             let mid = (low_cx + high_cx) * 0.5;
             if (x - mid).abs() <= TIE_EPSILON {
                 // Coincident thumbs at max can only move Low leftward; otherwise prefer High.
-                if (self.high - self.max).abs() <= TIE_EPSILON && self.low > self.min {
+                if (self.high - self.scale.max).abs() <= TIE_EPSILON && self.low > self.scale.min {
                     ActiveThumb::Low
                 } else {
                     ActiveThumb::High
@@ -454,210 +251,32 @@ impl RangeSliderWidget {
     }
 
     #[must_use]
-    fn raw_value_from_local_x(&self, bounds: Bounds, local_x: f32) -> f32 {
-        let span = self.max - self.min;
-        if !span.is_finite() || span <= 0.0 {
-            return self.min;
-        }
-        let style = self.layout_style();
-        let Some(geom) = RangeGeometry::compute(bounds, &style) else {
-            return self.min;
-        };
-        let x = sanitize_finite(local_x, geom.thumb_radius);
-        let t = if geom.travel > 0.0 {
-            ((x - geom.thumb_radius) / geom.travel).clamp(0.0, 1.0)
-        } else if x >= bounds.x * 0.5 {
-            1.0
-        } else {
-            0.0
-        };
-        self.min + t * span
+    fn value_at(&self, thumb: ActiveThumb, bounds: Bounds, x: f32) -> (f32, f32) {
+        let raw = self
+            .scale
+            .value_at(bounds, &self.layout_style(), x)
+            .unwrap_or(self.scale.min);
+        self.propose_for_thumb(thumb, raw)
     }
 
     #[must_use]
     fn propose_for_thumb(&self, thumb: ActiveThumb, raw: f32) -> (f32, f32) {
+        let SliderScale { min, max, step } = self.scale;
         match thumb {
             ActiveThumb::Low => {
-                let upper = (self.high - self.min_gap).clamp(self.min, self.max);
-                let next_low = snap_within(raw, self.min, self.min, upper, self.step);
+                let upper = (self.high - self.min_gap).clamp(min, max);
+                let next_low = snap_within(raw, min, min, upper, step);
                 (next_low, self.high)
             }
             ActiveThumb::High => {
-                let lower = (self.low + self.min_gap).clamp(self.min, self.max);
-                let next_high = snap_within(raw, self.min, lower, self.max, self.step);
+                let lower = (self.low + self.min_gap).clamp(min, max);
+                let next_high = snap_within(raw, min, lower, max, step);
                 (self.low, next_high)
             }
         }
     }
 
-    #[must_use]
-    fn keyboard_increment(&self) -> f32 {
-        if let Some(step) = self.step {
-            return step;
-        }
-        let span = self.max - self.min;
-        if span > 0.0 && span.is_finite() {
-            span / DEFAULT_KEYBOARD_DIVISIONS
-        } else {
-            1.0
-        }
-    }
-
-    fn handle_mouse(
-        &mut self,
-        bounds: Bounds,
-        event: &DeviceEvent,
-        mouse_event: Option<MouseInput>,
-        ctx: &mut Context<'_>,
-    ) -> InputEffect {
-        if self.disabled {
-            return InputEffect::default();
-        }
-        if matches!(
-            mouse_event,
-            Some(MouseInput::Scroll { .. } | MouseInput::ScrollRaw { .. })
-        ) {
-            return InputEffect {
-                dirty: Dirty::empty(),
-                propagation: Propagation::Continue,
-                capture: self.current_capture(),
-            };
-        }
-
-        match mouse_event {
-            Some(MouseInput::Click {
-                click_state: ElementState::Pressed(_),
-                button: MouseLogicalButton::Primary,
-            }) => {
-                if !event
-                    .mouse_ray()
-                    .is_some_and(|ray| self.hit_test(bounds, ray, ctx))
-                {
-                    return InputEffect::default();
-                }
-                let Some([local_x, _]) = event.mouse_position() else {
-                    return InputEffect::default();
-                };
-                let thumb = self.pick_thumb(bounds, local_x);
-                self.active_thumb = thumb;
-                self.hovered_thumb = Some(thumb);
-                let raw = self.raw_value_from_local_x(bounds, local_x);
-                let (next_low, next_high) = self.propose_for_thumb(thumb, raw);
-                let changed = next_low != self.low || next_high != self.high;
-                self.drag = Some(RangeDrag {
-                    thumb,
-                    last_low: next_low,
-                    last_high: next_high,
-                    changed,
-                });
-                if changed && let Some(cb) = &self.on_change {
-                    cb(next_low, next_high);
-                }
-                InputEffect {
-                    dirty: Dirty::RENDER,
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::Exclusive,
-                }
-            }
-            Some(MouseInput::Click {
-                click_state: ElementState::Released(_),
-                button: MouseLogicalButton::Primary,
-            }) => {
-                let Some(mut drag) = self.drag.take() else {
-                    return InputEffect::default();
-                };
-                if let Some([local_x, _]) = event.mouse_position() {
-                    let raw = self.raw_value_from_local_x(bounds, local_x);
-                    let (next_low, next_high) = self.propose_for_thumb(drag.thumb, raw);
-                    if next_low != drag.last_low || next_high != drag.last_high {
-                        drag.last_low = next_low;
-                        drag.last_high = next_high;
-                        drag.changed = true;
-                        if let Some(cb) = &self.on_change {
-                            cb(next_low, next_high);
-                        }
-                    }
-                }
-                if drag.changed
-                    && let Some(cb) = &self.on_commit
-                {
-                    cb(drag.last_low, drag.last_high);
-                }
-                InputEffect {
-                    dirty: Dirty::RENDER,
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::None,
-                }
-            }
-            None | Some(MouseInput::Moved { .. }) => {
-                if let Some(drag) = self.drag {
-                    if let Some([local_x, _]) = event.mouse_position() {
-                        let raw = self.raw_value_from_local_x(bounds, local_x);
-                        let (next_low, next_high) = self.propose_for_thumb(drag.thumb, raw);
-                        let changed = if let Some(active_drag) = &mut self.drag
-                            && (next_low != active_drag.last_low
-                                || next_high != active_drag.last_high)
-                        {
-                            active_drag.last_low = next_low;
-                            active_drag.last_high = next_high;
-                            active_drag.changed = true;
-                            true
-                        } else {
-                            false
-                        };
-                        if changed && let Some(cb) = &self.on_change {
-                            cb(next_low, next_high);
-                        }
-                    }
-                    return InputEffect {
-                        dirty: Dirty::empty(),
-                        propagation: Propagation::Stop,
-                        capture: PointerCapture::Exclusive,
-                    };
-                }
-                let next_hover = if self.hovered
-                    && let Some([local_x, _]) = event.mouse_position()
-                {
-                    Some(self.pick_thumb(bounds, local_x))
-                } else {
-                    None
-                };
-                let dirty = if self.hovered_thumb != next_hover {
-                    self.hovered_thumb = next_hover;
-                    Dirty::RENDER
-                } else {
-                    Dirty::empty()
-                };
-                InputEffect {
-                    dirty,
-                    propagation: Propagation::Continue,
-                    capture: PointerCapture::None,
-                }
-            }
-            _ if self.drag.is_some() => InputEffect {
-                dirty: Dirty::empty(),
-                propagation: Propagation::Stop,
-                capture: PointerCapture::Exclusive,
-            },
-            _ => InputEffect::default(),
-        }
-    }
-
     fn handle_keyboard(&mut self, key: &KeyInput) -> InputEffect {
-        if self.disabled || !self.focus_presence.is_direct() {
-            return InputEffect::default();
-        }
-        if !matches!(key.state(), ElementState::Pressed(_)) {
-            return InputEffect::default();
-        }
-        if key.ctrl_held() || key.alt_held() || key.super_held() {
-            return InputEffect {
-                dirty: Dirty::empty(),
-                propagation: Propagation::Continue,
-                capture: self.current_capture(),
-            };
-        }
-
         if let Key::Character(text) = key.logical_key()
             && text == " "
         {
@@ -667,127 +286,46 @@ impl RangeSliderWidget {
             } else {
                 Dirty::empty()
             };
-            return InputEffect {
-                dirty,
-                propagation: Propagation::Stop,
-                capture: self.current_capture(),
-            };
+            return self.input.handled(dirty);
         }
 
         let current = match self.active_thumb {
             ActiveThumb::Low => self.low,
             ActiveThumb::High => self.high,
         };
-        let inc = self.keyboard_increment();
-        let raw = match key.logical_key() {
-            Key::Named(NamedKey::ArrowLeft | NamedKey::ArrowDown) => current - inc,
-            Key::Named(NamedKey::ArrowRight | NamedKey::ArrowUp) => current + inc,
-            Key::Named(NamedKey::PageDown) => current - inc * KEYBOARD_PAGE_MULTIPLIER,
-            Key::Named(NamedKey::PageUp) => current + inc * KEYBOARD_PAGE_MULTIPLIER,
-            Key::Named(NamedKey::Home) => self.min,
-            Key::Named(NamedKey::End) => self.max,
-            _ => {
-                return InputEffect {
-                    dirty: Dirty::empty(),
-                    propagation: Propagation::Continue,
-                    capture: self.current_capture(),
-                };
-            }
+        let Some(raw) = self.scale.keyboard_target(current, key.logical_key()) else {
+            return self.input.pass();
         };
 
-        let (next_low, next_high) = self.propose_for_thumb(self.active_thumb, raw);
-        if next_low != self.low || next_high != self.high {
-            if let Some(cb) = &self.on_change {
-                cb(next_low, next_high);
-            }
-            if let Some(cb) = &self.on_commit {
-                cb(next_low, next_high);
-            }
-        }
-
-        InputEffect {
-            dirty: Dirty::empty(),
-            propagation: Propagation::Stop,
-            capture: self.current_capture(),
-        }
+        let next = self.propose_for_thumb(self.active_thumb, raw);
+        self.input.key_change((self.low, self.high), next)
     }
 
-    fn paint_thumb(
-        &self,
-        thumb: ActiveThumb,
-        center: [f32; 2],
-        geom: &RangeGeometry,
-        style: &RangeSliderStyle,
-        ctx: &mut Context<'_>,
-        draw: &mut Draw,
-    ) {
-        if geom.thumb_diameter <= 0.0 {
-            return;
-        }
-        let is_dragged = self.drag.is_some_and(|d| d.thumb == thumb);
-        let is_hovered = self.hovered && self.hovered_thumb == Some(thumb);
-        let (thumb_fill, thumb_border) = if self.disabled {
-            (style.disabled_thumb_color, style.disabled_fill_color)
-        } else if is_dragged {
-            (style.thumb_active_color, style.thumb_border_color)
-        } else if is_hovered {
-            (style.thumb_hover_color, style.thumb_border_color)
-        } else {
-            (style.thumb_color, style.thumb_border_color)
-        };
-        let thumb_shape = ShapeStyle::circle()
-            .fill(thumb_fill)
-            .stroke(THUMB_BORDER_WIDTH, thumb_border);
-        paint_visual_at(
-            &thumb_shape,
-            Bounds::xy(geom.thumb_diameter, geom.thumb_diameter),
-            [center[0] - geom.thumb_radius, center[1] - geom.thumb_radius],
-            ctx,
-            draw,
-        );
-    }
-}
-
-impl RangeSliderWidget {
     fn update(&mut self, view: &RangeSlider) -> Dirty {
-        self.step = view.step;
-        self.on_change = view.on_change.clone();
-        self.on_commit = view.on_commit.clone();
-
         let prev_layout = self.layout_style();
         let next_layout = view.style.unwrap_or_default();
-        let layout_changed = prev_layout.height != next_layout.height
-            || prev_layout.min_width != next_layout.min_width
-            || prev_layout.preferred_width != next_layout.preferred_width;
+        let layout_changed = !prev_layout.same_layout(&next_layout);
 
         let render_changed = self.low != view.low
             || self.high != view.high
-            || self.min != view.min
-            || self.max != view.max
+            || self.scale.min != view.scale.min
+            || self.scale.max != view.scale.max
             || self.min_gap != view.min_gap
-            || self.disabled != view.disabled
+            || self.input.disabled != view.disabled
             || self.style != view.style;
-
-        if !self.disabled && view.disabled {
-            self.drag = None;
-            self.hovered_thumb = None;
-        }
 
         self.low = view.low;
         self.high = view.high;
-        self.min = view.min;
-        self.max = view.max;
+        self.scale = view.scale;
         self.min_gap = view.min_gap;
-        self.disabled = view.disabled;
+        self.input.update(
+            view.disabled,
+            view.on_change.clone(),
+            view.on_commit.clone(),
+        );
         self.style = view.style;
 
-        let mut dirty = Dirty::empty();
-        if layout_changed {
-            dirty |= Dirty::LAYOUT | Dirty::RENDER;
-        } else if render_changed {
-            dirty |= Dirty::RENDER;
-        }
-        dirty
+        super::dirty_flags(layout_changed, layout_changed || render_changed)
     }
 }
 
@@ -800,29 +338,13 @@ impl Widget for RangeSliderWidget {
         _children: MeasureChildren<'_, ()>,
         _ctx: &mut Context<'_>,
     ) -> Measured {
-        let style = self.layout_style();
-        let height = sanitize_non_negative(style.height);
-        let min_w = sanitize_non_negative(style.min_width);
-        let pref_w = sanitize_non_negative(style.preferred_width).max(min_w);
-        sanitize_measured(
-            Bounds::xy(min_w, height),
-            Bounds::xy(pref_w, height),
-            Bounds::xy(Constraints::UNBOUNDED, height),
-        )
+        self.layout_style().measure()
     }
 }
 
 impl WidgetInput for RangeSliderWidget {
     fn input_policy(&self) -> InputPolicy {
-        InputPolicy {
-            hit: HitPolicy::OPAQUE,
-            focus: if self.disabled {
-                FocusPolicy::None
-            } else {
-                FocusPolicy::TabStop
-            },
-            ..Default::default()
-        }
+        self.input.input_policy()
     }
 
     fn cursor(
@@ -831,193 +353,80 @@ impl WidgetInput for RangeSliderWidget {
         _ray: MouseRay,
         _ctx: &mut Context<'_>,
     ) -> Option<CursorIcon> {
-        if self.disabled {
-            None
-        } else if self.drag.is_some() {
-            Some(CursorIcon::Grabbing)
-        } else {
-            Some(CursorIcon::Pointer)
-        }
+        self.input.cursor()
     }
 
     fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> bool {
-        has_positive_xy(bounds)
-            && bounds.z >= 0.0
-            && ray.intersect_xy().is_some_and(|[x, y]| {
-                (0.0..=bounds.x).contains(&x) && (0.0..=bounds.y).contains(&y)
-            })
+        rect_hit_test(bounds, ray)
     }
 
-    fn input(
-        &mut self,
-        bounds: Bounds,
-        event: &DeviceEvent,
-        ctx: &mut Context<'_>,
-    ) -> InputEffect {
-        match event.event() {
-            DeviceEventData::MouseInput {
-                event: mouse_event, ..
-            } => self.handle_mouse(bounds, event, *mouse_event, ctx),
-            DeviceEventData::Keyboard(key) => self.handle_keyboard(key),
-            _ => InputEffect::default(),
+    fn input(&mut self, bounds: Bounds, event: &DeviceEvent, _: &mut Context<'_>) -> InputEffect {
+        match self.input.action(bounds, event) {
+            SliderAction::Press(x) => {
+                let thumb = self.pick_thumb(bounds, x);
+                self.active_thumb = thumb;
+                let next = self.value_at(thumb, bounds, x);
+                self.input.begin(thumb, (self.low, self.high), next)
+            }
+            SliderAction::Drag(thumb, x) => {
+                self.input.drag_to(self.value_at(thumb, bounds, x));
+                self.input.handled(Dirty::empty())
+            }
+            SliderAction::Release(thumb, x) => {
+                let next = x.map(|x| self.value_at(thumb, bounds, x));
+                self.input.release(next)
+            }
+            SliderAction::Hover(x) => {
+                let next = x.map(|x| self.pick_thumb(bounds, x));
+                if self.input.hovered_thumb == next {
+                    return InputEffect::default();
+                }
+                self.input.hovered_thumb = next;
+                InputEffect {
+                    dirty: Dirty::RENDER,
+                    ..InputEffect::default()
+                }
+            }
+            SliderAction::Key(key) => self.handle_keyboard(key),
+            SliderAction::Done(effect) => effect,
         }
     }
 
     fn notify(&mut self, event: WidgetEvent, _ctx: &mut Context<'_>) -> Dirty {
-        match event {
-            WidgetEvent::AppLifecycle(_) => Dirty::empty(),
-            WidgetEvent::HoverChanged(presence) => {
-                let hovered = presence.is_within();
-                if self.hovered != hovered {
-                    self.hovered = hovered;
-                    if !hovered {
-                        self.hovered_thumb = None;
-                    }
-                    if !self.disabled {
-                        return Dirty::RENDER;
-                    }
-                }
-                Dirty::empty()
-            }
-            WidgetEvent::FocusChanged { presence, reason } => {
-                let prev_ring = self.focus_visible();
-                self.focus_presence = presence;
-                self.focus_reason = Some(reason);
-                if self.focus_visible() != prev_ring {
-                    Dirty::RENDER
-                } else {
-                    Dirty::empty()
-                }
-            }
-            WidgetEvent::CaptureLost => {
-                if self.drag.take().is_some() {
-                    Dirty::RENDER
-                } else {
-                    Dirty::empty()
-                }
-            }
-            WidgetEvent::PressedChanged(_) => Dirty::empty(),
-        }
+        self.input.notify(event)
     }
 }
 
 impl WidgetRender for RangeSliderWidget {
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
-        let style = self.resolve_render_style(ctx);
-        let Some(geom) = RangeGeometry::compute(bounds, &style) else {
+        let style = SliderStyle::resolve(self.style, ctx);
+        let Some(track) = SliderTrack::new(bounds, &style) else {
             return Draw::default();
         };
-
-        let mut draw = Draw::default();
-        let low_cx = geom.thumb_cx(self.fraction_of(self.low));
-        let high_cx = geom.thumb_cx(self.fraction_of(self.high));
-        let thumb_cy = bounds.y * 0.5;
-        let track_radius = geom.track_h * 0.5;
-
-        // 1. Unfilled track background.
-        let track_shape = ShapeStyle::rounded(track_radius).fill(style.track_color);
-        paint_visual_at(
-            &track_shape,
-            Bounds::xy(geom.track_w, geom.track_h),
-            [geom.track_x, geom.track_y],
+        let low = track.thumb_x(self.scale.fraction(self.low));
+        let high = track.thumb_x(self.scale.fraction(self.high));
+        let thumb = |id| Thumb {
+            x: match id {
+                ActiveThumb::Low => low,
+                ActiveThumb::High => high,
+            },
+            dragged: self.input.dragged_thumb() == Some(id),
+            hovered: self.input.hovered && self.input.hovered_thumb == Some(id),
+        };
+        // The active thumb is painted last when the two overlap.
+        let active = thumb(self.active_thumb);
+        track.paint(
+            TrackFill::Range { low, high },
+            self.input.disabled,
+            self.input.focus_visible().then_some(active.x),
+            &[thumb(self.active_thumb.toggled()), active],
             ctx,
-            &mut draw,
-        );
-
-        // 2. Active filled track span between low and high thumbs.
-        let track_end = geom.track_x + geom.track_w;
-        let fill_start = low_cx.clamp(geom.track_x, track_end);
-        let fill_end = high_cx.clamp(geom.track_x, track_end);
-        let fill_w = (fill_end - fill_start).max(0.0);
-        if fill_w > 0.0 {
-            let fill_color = if self.disabled {
-                style.disabled_fill_color
-            } else {
-                style.fill_color
-            };
-            let fill_shape = ShapeStyle::rounded(track_radius).fill(fill_color);
-            paint_visual_at(
-                &fill_shape,
-                Bounds::xy(fill_w, geom.track_h),
-                [fill_start, geom.track_y],
-                ctx,
-                &mut draw,
-            );
-        }
-
-        // 3. Keyboard focus-visible ring around the active thumb.
-        if self.focus_visible() && geom.thumb_diameter > 0.0 {
-            let ring_cx = match self.active_thumb {
-                ActiveThumb::Low => low_cx,
-                ActiveThumb::High => high_cx,
-            };
-            let ring_d = geom.thumb_diameter + 2.0 * FOCUS_RING_OUTSET;
-            let ring_shape =
-                ShapeStyle::circle().stroke(FOCUS_RING_WIDTH, style.focus_ring_color);
-            paint_visual_at(
-                &ring_shape,
-                Bounds::xy(ring_d, ring_d),
-                [ring_cx - ring_d * 0.5, thumb_cy - ring_d * 0.5],
-                ctx,
-                &mut draw,
-            );
-        }
-
-        // 4. Two circular thumbs, drawing the active thumb on top so overlapping thumbs stay clear.
-        match self.active_thumb {
-            ActiveThumb::Low => {
-                self.paint_thumb(
-                    ActiveThumb::High,
-                    [high_cx, thumb_cy],
-                    &geom,
-                    &style,
-                    ctx,
-                    &mut draw,
-                );
-                self.paint_thumb(
-                    ActiveThumb::Low,
-                    [low_cx, thumb_cy],
-                    &geom,
-                    &style,
-                    ctx,
-                    &mut draw,
-                );
-            }
-            ActiveThumb::High => {
-                self.paint_thumb(
-                    ActiveThumb::Low,
-                    [low_cx, thumb_cy],
-                    &geom,
-                    &style,
-                    ctx,
-                    &mut draw,
-                );
-                self.paint_thumb(
-                    ActiveThumb::High,
-                    [high_cx, thumb_cy],
-                    &geom,
-                    &style,
-                    ctx,
-                    &mut draw,
-                );
-            }
-        }
-
-        draw
+        )
     }
 }
 
-fn sanitize_slider_range(range: RangeInclusive<f32>) -> (f32, f32) {
-    let start = sanitize_finite(*range.start(), 0.0);
-    let end = sanitize_finite(*range.end(), start);
-    if start <= end {
-        (start, end)
-    } else {
-        (end, start)
-    }
-}
-
-fn normalize_endpoints(low: f32, high: f32, min: f32, max: f32, min_gap: f32) -> (f32, f32) {
+fn normalize_endpoints(low: f32, high: f32, scale: SliderScale, min_gap: f32) -> (f32, f32) {
+    let SliderScale { min, max, .. } = scale;
     let low = sanitize_finite(low, min).clamp(min, max);
     let high = sanitize_finite(high, max).clamp(min, max);
     let (mut lo, mut hi) = if low <= high {
@@ -1037,7 +446,7 @@ fn snap_within(raw: f32, grid_origin: f32, lo: f32, hi: f32, step: Option<f32>) 
     let lo = lo.min(hi);
     let clamped = sanitize_finite(raw, lo).clamp(lo, hi);
     match step {
-        Some(s) if s.is_finite() && s > 0.0 => {
+        Some(s) => {
             let steps = ((clamped - grid_origin) / s).round();
             let mut candidate = grid_origin + steps * s;
             if candidate > hi {
@@ -1049,99 +458,23 @@ fn snap_within(raw: f32, grid_origin: f32, lo: f32, hi: f32, step: Option<f32>) 
             }
             sanitize_finite(candidate, lo).clamp(lo, hi)
         }
-        _ => clamped,
+        None => clamped,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::Color;
+    use crate::test_support::{move_mouse, press_key, press_mouse, release_mouse, setup_ui};
     use std::sync::Mutex;
 
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
-    use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
+    use matcha_better_tree::widget::Propagation;
     use matcha_window::event::device_event::{
-        Code, DeviceEventState, KeyboardState, Location, Modifiers,
+        Code, DeviceEventData, DeviceEventState, Modifiers, NamedKey,
     };
-
-    fn setup_ui<V: View>(view: &V, bounds: Bounds) -> (StandaloneUi, FrameEnv) {
-        let env = FrameEnv::default();
-        let mut ui = StandaloneUi::new();
-        ui.update(view, env);
-        let _ = ui.poll(env);
-        ui.layout(bounds, env);
-        let _ = ui.sync_input_state(env);
-        (ui, env)
-    }
-
-    fn move_mouse(
-        device: &mut DeviceEventState,
-        ui: &mut StandaloneUi,
-        pos: [f32; 2],
-        env: FrameEnv,
-    ) {
-        let ev = device
-            .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-                event: Some(MouseInput::Moved { position: pos }),
-            }))
-            .expect("move");
-        let _ = ui.input(&ev, env);
-    }
-
-    fn press_mouse(device: &mut DeviceEventState, ui: &mut StandaloneUi, env: FrameEnv) {
-        let ev = device
-            .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-                event: Some(MouseInput::ButtonInput {
-                    state: ElementState::Pressed(0),
-                    button: PhysicalMouseButton::Left,
-                }),
-            }))
-            .expect("press");
-        let _ = ui.input(&ev, env);
-    }
-
-    fn release_mouse(device: &mut DeviceEventState, ui: &mut StandaloneUi, env: FrameEnv) {
-        let ev = device
-            .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-                event: Some(MouseInput::ButtonInput {
-                    state: ElementState::Released(0),
-                    button: PhysicalMouseButton::Left,
-                }),
-            }))
-            .expect("release");
-        let _ = ui.input(&ev, env);
-    }
-
-    fn press_key(
-        device: &mut DeviceEventState,
-        ui: &mut StandaloneUi,
-        code: Code,
-        logical_key: Key,
-        env: FrameEnv,
-    ) -> InputEffect {
-        let ev = device
-            .process(DeviceEvent::stateless(DeviceEventData::Keyboard(KeyInput {
-                physical_key: code,
-                logical_key,
-                text: None,
-                location: Location::Standard,
-                state: ElementState::Pressed(0),
-                repeat: false,
-                snapshot: KeyboardState::default(),
-            })))
-            .expect("key");
-        ui.input(&ev, env)
-    }
 
     #[test]
     fn sanitizes_inverted_range_reversed_endpoints_nan_and_min_gap() {
@@ -1149,11 +482,11 @@ mod tests {
             .step(-5.0)
             .key(12)
             .label("price-range");
-        assert_eq!(slider.min, 0.0);
-        assert_eq!(slider.max, 100.0);
+        assert_eq!(slider.scale.min, 0.0);
+        assert_eq!(slider.scale.max, 100.0);
         assert_eq!(slider.low, 20.0);
         assert_eq!(slider.high, 80.0);
-        assert_eq!(slider.step, None);
+        assert_eq!(slider.scale.step, None);
         assert_eq!(View::key(&slider), Some(12));
         assert_eq!(View::label(&slider), Some("price-range"));
         assert!(format!("{slider:?}").contains("RangeSlider"));
@@ -1340,7 +673,7 @@ mod tests {
     fn disabled_ignores_input_and_palette_derives_style() {
         let light = ControlPalette::light();
         let themed = RangeSlider::new(10.0, 90.0, 0.0..=100.0).palette(&light);
-        assert_eq!(themed.style, Some(RangeSliderStyle::from_palette(&light)));
+        assert_eq!(themed.style, Some(SliderStyle::from_palette(&light)));
 
         let changes = Arc::new(Mutex::new(Vec::<(f32, f32)>::new()));
         let changes_c = Arc::clone(&changes);

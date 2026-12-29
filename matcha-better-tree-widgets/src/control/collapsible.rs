@@ -5,34 +5,35 @@
 //! is `true`, its child content view is mounted underneath the header with configurable
 //! padding; when `open` is `false`, the content view is unmounted cleanly.
 
-use std::borrow::Cow;
 use std::fmt;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
 use matcha_better_tree::context::Context;
-use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
+use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
-    Children, CursorIcon, DeviceEvent, Dirty, Draw, HitPolicy, InputEffect, InputPolicy,
-    LayoutEffect, MeasureChildren, MouseRay, NextPoll, Paint, PollEffect, TreeContext, View,
-    Widget, WidgetEvent, WidgetInput, WidgetRender, WidgetState,
+    Children, DeviceEvent, Dirty, Draw, InputEffect, LayoutEffect, MeasureChildren, MouseRay,
+    NextPoll, PollEffect, TreeContext, View, Widget, WidgetInput, WidgetRender, WidgetState,
+    apply_widget,
 };
-use nalgebra::{Matrix4, Vector3};
-use render_interface::Vertex;
 
 use crate::function::SharedCallback;
 use crate::metrics::{
-    EdgeInsets, sanitize_limit, sanitize_measured, sanitize_non_negative, sanitize_range,
+    EdgeInsets, has_positive_xy, rect_hit_test, sanitize_measured, sanitize_non_negative,
+    sanitize_range,
 };
-use crate::model::resources::{has_positive_xy, mesh_from_triangles, solid_texture};
 use crate::model::{
-    Color, CornerRadius, FontWeight, PaintSink, ShapeStyle, TextAlign, TextEngine, TextStyle,
-    TextVisual, TextWrap, Visual,
+    Color, CornerRadius, FontWeight, PaintSink, ShapeStyle, TextEngine, TextStyle, TextVisual,
+    TextWrap, Visual,
 };
 
+use super::icon::build_chevron_paint;
+use super::label::{layout_font_changes, measure_wrapped_text};
+use super::panel;
+use super::press::{PressableState, delegate_pressable};
 use super::style::{
-    ControlPalette, FOCUS_RING_WIDTH, PressableState, control_text_style, paint_visual_at,
-    resolve_axis_fit,
+    ControlPalette, FOCUS_RING_WIDTH, control_text_style, layout_style, paint_visual_at,
+    resolve_axis_fit, resolve_style,
 };
 
 const CHEVRON_BOX_SIZE: f32 = 12.0;
@@ -153,19 +154,7 @@ impl<C: View> Collapsible<C> {
         self
     }
 
-    /// Assigns an explicit sibling reconciliation key.
-    #[must_use]
-    pub fn key(mut self, key: u64) -> Self {
-        self.key = Some(key);
-        self
-    }
-
-    /// Assigns a diagnostic label for this node.
-    #[must_use]
-    pub fn label(mut self, label: impl Into<String>) -> Self {
-        self.label = Some(label.into());
-        self
-    }
+    view_builders!(key, label);
 }
 
 impl<C: View> fmt::Debug for Collapsible<C> {
@@ -181,20 +170,11 @@ impl<C: View> fmt::Debug for Collapsible<C> {
     }
 }
 
-const CHILD_HEADER: u8 = 0;
-const CHILD_CONTENT: u8 = 1;
-
 impl<C: View> View for Collapsible<C> {
     type W = CollapsibleWidget<C>;
     type ChildData = u8;
 
-    fn label(&self) -> Option<&str> {
-        self.label.as_deref()
-    }
-
-    fn key(&self) -> Option<u64> {
-        self.key
-    }
+    view_metadata!();
 
     fn apply(
         &self,
@@ -212,14 +192,7 @@ impl<C: View> View for Collapsible<C> {
 
             widget.explicit_style = self.header.explicit_style.clone();
 
-            let mut dirty = Dirty::empty();
-            if layout_changed {
-                dirty |= Dirty::LAYOUT;
-            }
-            if render_changed {
-                dirty |= Dirty::RENDER;
-            }
-            (widget, dirty)
+            (widget, super::dirty_flags(layout_changed, render_changed))
         } else {
             (
                 Box::new(CollapsibleWidget::<C> {
@@ -229,12 +202,7 @@ impl<C: View> View for Collapsible<C> {
                 Dirty::empty(),
             )
         };
-        ctx.children(|children| {
-            children.child_with(&self.header, CHILD_HEADER);
-            if self.header.open {
-                children.child_with(&self.content, CHILD_CONTENT);
-            }
-        });
+        panel::declare(ctx, &self.header, self.header.open.then_some(&self.content));
         (widget, dirty)
     }
 }
@@ -251,19 +219,6 @@ impl<C: View> CollapsibleWidget<C> {
             || CollapsibleStyle::default().content_padding,
             |s| s.content_padding,
         )
-    }
-
-    #[must_use]
-    fn resolve_style(&self, ctx: &mut Context<'_>) -> Cow<'_, CollapsibleStyle> {
-        match &self.explicit_style {
-            Some(style) => Cow::Borrowed(style),
-            None => {
-                let palette = ctx
-                    .inherited::<ControlPalette>()
-                    .map_or_else(ControlPalette::default, |p| *p);
-                Cow::Owned(CollapsibleStyle::from_palette(&palette))
-            }
-        }
     }
 }
 
@@ -282,110 +237,19 @@ impl<C: View> Widget for CollapsibleWidget<C> {
     fn measure(
         &self,
         constraints: Constraints,
-        mut children: MeasureChildren<'_, u8>,
+        children: MeasureChildren<'_, u8>,
         ctx: &mut Context<'_>,
     ) -> Measured {
-        let [cx_min, cx_max] = sanitize_range(constraints.x);
-        let cy_max = sanitize_limit(constraints.y[1]);
-        let header_constraints = Constraints::new([cx_min, cx_max], [0.0, cy_max], constraints.z);
-        let content_padding = self.content_padding();
-
-        let mut header_m = Measured::default();
-        let mut content_m = None;
-        children.for_each(|&role, mut child| match role {
-            CHILD_HEADER => {
-                header_m = child.measure(header_constraints, ctx);
-            }
-            CHILD_CONTENT => {
-                let rem_y_max = if cy_max.is_finite() {
-                    (cy_max - header_m.preferred.y).max(0.0)
-                } else {
-                    Constraints::UNBOUNDED
-                };
-                let content_outer =
-                    Constraints::new([cx_min, cx_max], [0.0, rem_y_max], constraints.z);
-                let content_inner = content_padding.deflate_constraints(content_outer);
-                content_m = Some(
-                    content_padding.inflate_measured(child.measure(content_inner, ctx)),
-                );
-            }
-            _ => {}
-        });
-
-        let Some(cm) = content_m else {
-            return header_m;
-        };
-
-        let max_x = if header_m.max.x.is_finite() && cm.max.x.is_finite() {
-            header_m.max.x.max(cm.max.x)
-        } else {
-            Constraints::UNBOUNDED
-        };
-        let max_y = if header_m.max.y.is_finite() && cm.max.y.is_finite() {
-            header_m.max.y + cm.max.y
-        } else {
-            Constraints::UNBOUNDED
-        };
-
-        sanitize_measured(
-            Bounds::new(
-                header_m.min.x.max(cm.min.x),
-                header_m.min.y + cm.min.y,
-                header_m.min.z.max(cm.min.z),
-            ),
-            Bounds::new(
-                header_m.preferred.x.max(cm.preferred.x),
-                header_m.preferred.y + cm.preferred.y,
-                header_m.preferred.z.max(cm.preferred.z),
-            ),
-            Bounds::new(max_x, max_y, header_m.max.z.max(cm.max.z)),
-        )
+        panel::measure(self.content_padding(), constraints, children, ctx)
     }
 
     fn layout(
         &mut self,
         bounds: Bounds,
-        mut children: Children<'_, u8>,
+        children: Children<'_, u8>,
         ctx: &mut Context<'_>,
     ) -> LayoutEffect {
-        let avail_w = bounds.x.max(0.0);
-        let avail_h = bounds.y.max(0.0);
-        let z_range = [0.0, bounds.z.max(0.0)];
-        let header_constraints = Constraints::new([0.0, avail_w], [0.0, avail_h], z_range);
-        let content_padding = self.content_padding();
-
-        let mut header_h = 0.0;
-        children.for_each(|&role, mut child| match role {
-            CHILD_HEADER => {
-                let hm = child.measure(header_constraints, ctx);
-                header_h = hm.preferred.y.min(avail_h).max(0.0);
-                child.layout(
-                    Position {
-                        bounds: Bounds::new(avail_w, header_h, hm.preferred.z),
-                        affine: Matrix4::identity(),
-                    },
-                    ctx,
-                );
-            }
-            CHILD_CONTENT => {
-                let rem_h = (avail_h - header_h).max(0.0);
-                let inner = content_padding.deflate_bounds(Bounds::new(avail_w, rem_h, bounds.z));
-                let affine = Matrix4::new_translation(&Vector3::new(
-                    content_padding.left(),
-                    header_h + content_padding.top(),
-                    0.0,
-                ));
-                child.layout(
-                    Position {
-                        bounds: inner,
-                        affine,
-                    },
-                    ctx,
-                );
-            }
-            _ => {}
-        });
-        LayoutEffect::Unchanged
+        panel::layout(self.content_padding(), bounds, children, ctx)
     }
 }
 
@@ -397,7 +261,11 @@ impl<C: View> WidgetRender for CollapsibleWidget<C> {
         if !has_positive_xy(bounds) {
             return draw;
         }
-        let style = self.resolve_style(ctx);
+        let style = resolve_style(
+            self.explicit_style.as_ref(),
+            ctx,
+            CollapsibleStyle::from_palette,
+        );
         surface_shape(&style).paint(bounds, ctx, &mut PaintSink::new(&mut draw));
         draw
     }
@@ -416,23 +284,19 @@ impl View for CollapsibleHeader {
     type ChildData = ();
 
     fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
-        if let Some(mut widget) = widget {
-            let dirty = widget.update(self);
-            (widget, dirty)
-        } else {
-            (
-                Box::new(CollapsibleHeaderWidget {
-                    title: self.title.clone(),
-                    open: self.open,
-                    explicit_style: self.explicit_style.clone(),
-                    pressable: PressableState::new(self.disabled),
-                    on_toggle: self.on_toggle.clone(),
-                    title_rect: None,
-                    font_version: None,
-                }),
-                Dirty::empty(),
-            )
-        }
+        apply_widget(
+            widget,
+            || CollapsibleHeaderWidget {
+                title: self.title.clone(),
+                open: self.open,
+                explicit_style: self.explicit_style.clone(),
+                pressable: PressableState::new(self.disabled),
+                on_toggle: self.on_toggle.clone(),
+                title_rect: None,
+                font_version: None,
+            },
+            |widget| widget.update(self),
+        )
     }
 }
 
@@ -447,27 +311,6 @@ struct CollapsibleHeaderWidget {
 }
 
 impl CollapsibleHeaderWidget {
-    #[must_use]
-    fn layout_style(&self) -> Cow<'_, CollapsibleStyle> {
-        match &self.explicit_style {
-            Some(style) => Cow::Borrowed(style),
-            None => Cow::Owned(CollapsibleStyle::default()),
-        }
-    }
-
-    #[must_use]
-    fn resolve_style(&self, ctx: &mut Context<'_>) -> Cow<'_, CollapsibleStyle> {
-        match &self.explicit_style {
-            Some(style) => Cow::Borrowed(style),
-            None => {
-                let palette = ctx
-                    .inherited::<ControlPalette>()
-                    .map_or_else(ControlPalette::default, |p| *p);
-                Cow::Owned(CollapsibleStyle::from_palette(&palette))
-            }
-        }
-    }
-
     fn header_corners(&self, style: &CollapsibleStyle, inset: f32) -> CornerRadius {
         let tl = (style.radius.top_left() - inset).max(0.0);
         let tr = (style.radius.top_right() - inset).max(0.0);
@@ -483,14 +326,13 @@ impl CollapsibleHeaderWidget {
 
 impl CollapsibleHeaderWidget {
     fn update(&mut self, view: &CollapsibleHeader) -> Dirty {
-        let prev_layout = self.layout_style();
-        let next_layout = match &view.explicit_style {
-            Some(style) => Cow::Borrowed(style),
-            None => Cow::Owned(CollapsibleStyle::default()),
-        };
+        let prev_layout = layout_style(self.explicit_style.as_ref());
+        let next_layout = layout_style(view.explicit_style.as_ref());
         let layout_changed = self.title != view.title
             || prev_layout.header_padding != next_layout.header_padding
-            || !text_style_same_layout(&prev_layout.text_style, &next_layout.text_style);
+            || !prev_layout
+                .text_style
+                .same_layout_as(&next_layout.text_style);
         let render_changed = layout_changed
             || self.open != view.open
             || self.explicit_style != view.explicit_style;
@@ -500,14 +342,8 @@ impl CollapsibleHeaderWidget {
         self.explicit_style = view.explicit_style.clone();
         self.on_toggle = view.on_toggle.clone();
 
-        let mut dirty = self.pressable.set_disabled(view.disabled);
-        if layout_changed {
-            dirty |= Dirty::LAYOUT;
-        }
-        if render_changed {
-            dirty |= Dirty::RENDER;
-        }
-        dirty
+        self.pressable.set_disabled(view.disabled)
+            | super::dirty_flags(layout_changed, render_changed)
     }
 }
 
@@ -515,16 +351,11 @@ impl Widget for CollapsibleHeaderWidget {
     type V = CollapsibleHeader;
 
     fn poll(&mut self, state: WidgetState, mut pass: TreeContext<'_>) -> PollEffect {
-        if !self.title.is_empty()
-            && let Some(engine) = pass.context().resource::<TextEngine>()
-        {
-            let version = engine.version();
-            if self.font_version.is_some() && self.font_version != Some(version) {
-                self.font_version = Some(version);
-                return state.effect(Dirty::LAYOUT | Dirty::RENDER, NextPoll::Wait);
-            }
+        if self.title.is_empty() {
+            return state.default_effect();
         }
-        state.default_effect()
+        let dirty = layout_font_changes(&mut self.font_version, &pass.context());
+        state.effect(dirty, NextPoll::Wait)
     }
 
     fn measure(
@@ -533,7 +364,7 @@ impl Widget for CollapsibleHeaderWidget {
         _children: MeasureChildren<'_, ()>,
         ctx: &mut Context<'_>,
     ) -> Measured {
-        let style = self.layout_style();
+        let style = layout_style(self.explicit_style.as_ref());
         let pad = style.header_padding;
         let prefix = pad.left() + CHEVRON_BOX_SIZE + CHEVRON_GAP;
         let horizontal_overhead = prefix + pad.right();
@@ -566,27 +397,23 @@ impl Widget for CollapsibleHeaderWidget {
         _children: Children<'_, ()>,
         ctx: &mut Context<'_>,
     ) -> LayoutEffect {
-        let style = self.layout_style();
+        let style = layout_style(self.explicit_style.as_ref());
         let pad = style.header_padding;
         let title_x = pad.left() + CHEVRON_BOX_SIZE + CHEVRON_GAP;
         let avail_w = (bounds.x - title_x - pad.right()).max(0.0);
         let avail_h = (bounds.y - pad.vertical()).max(0.0);
 
-        let (next_rect, next_font_version) = if self.title.is_empty() {
-            (None, None)
+        let next_rect = if self.title.is_empty() {
+            None
         } else {
             let engine = ctx.get_or_init_resource(TextEngine::new);
-            let ver = Some(engine.version());
+            self.font_version = Some(engine.version());
             let tm = measure_wrapped_text(&engine, &self.title, &style.text_style, avail_w);
             let tw = resolve_axis_fit(avail_w, tm.min.x, tm.max.x);
             let th = resolve_axis_fit(avail_h, tm.min.y, tm.max.y);
             let ty = ((bounds.y - th) * 0.5).max(0.0);
-            (Some([title_x, ty, tw, th]), ver)
+            Some([title_x, ty, tw, th])
         };
-        drop(style);
-        if let Some(ver) = next_font_version {
-            self.font_version = Some(ver);
-        }
 
         if self.title_rect != next_rect {
             self.title_rect = next_rect;
@@ -604,39 +431,15 @@ impl WidgetInput for CollapsibleHeaderWidget {
         event: &DeviceEvent,
         _ctx: &mut Context<'_>,
     ) -> InputEffect {
-        let next_open = !self.open;
-        let on_toggle = &self.on_toggle;
         self.pressable.handle_input(
             event,
             |ray| rect_hit_test(bounds, ray),
-            || {
-                if let Some(cb) = on_toggle {
-                    cb(next_open);
-                }
-            },
+            self.on_toggle.as_ref(),
+            !self.open,
         )
     }
 
-    fn notify(&mut self, event: WidgetEvent, _ctx: &mut Context<'_>) -> Dirty {
-        self.pressable.handle_notify(event)
-    }
-
-    fn input_policy(&self) -> InputPolicy {
-        InputPolicy {
-            hit: HitPolicy::OPAQUE,
-            focus: self.pressable.focus_policy(),
-            ..Default::default()
-        }
-    }
-
-    fn cursor(
-        &self,
-        _bounds: Bounds,
-        _ray: MouseRay,
-        _ctx: &mut Context<'_>,
-    ) -> Option<CursorIcon> {
-        self.pressable.cursor()
-    }
+    delegate_pressable!(pressable);
 
     fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> bool {
         rect_hit_test(bounds, ray)
@@ -650,7 +453,11 @@ impl WidgetRender for CollapsibleHeaderWidget {
             return draw;
         }
 
-        let style = self.resolve_style(ctx);
+        let style = resolve_style(
+            self.explicit_style.as_ref(),
+            ctx,
+            CollapsibleStyle::from_palette,
+        );
         let click = self.pressable.click_state();
         let bw = if !style.border_color.is_transparent() {
             sanitize_non_negative(style.border_width)
@@ -719,126 +526,19 @@ impl WidgetRender for CollapsibleHeaderWidget {
     }
 }
 
-#[must_use]
-pub(super) fn measure_wrapped_text(
-    engine: &TextEngine,
-    text: &str,
-    style: &TextStyle,
-    max_x: f32,
-) -> Measured {
-    if text.is_empty() {
-        return Measured::exact(Bounds::default());
-    }
-    let clean_max_x = sanitize_limit(max_x);
-    let hint_w = clean_max_x.is_finite().then_some(clean_max_x);
-    let mut shaped = engine.shape_plain(text, style);
-    shaped.break_lines(hint_w, TextAlign::Start, None);
-    let [raw_w, raw_h] = shaped.size();
-    let pref_w = sanitize_non_negative(raw_w);
-    let pref_h = sanitize_non_negative(raw_h);
-    let cw = shaped.content_widths();
-    let min_x = sanitize_non_negative(cw.min).min(pref_w);
-    let max_w = sanitize_non_negative(cw.max).max(pref_w);
-    sanitize_measured(
-        Bounds::xy(min_x, pref_h),
-        Bounds::xy(pref_w, pref_h),
-        Bounds::xy(max_w, pref_h),
-    )
-}
-
-#[must_use]
-pub(super) fn text_style_same_layout(a: &TextStyle, b: &TextStyle) -> bool {
-    a.family() == b.family()
-        && a.fallback_families() == b.fallback_families()
-        && a.size().to_bits() == b.size().to_bits()
-        && a.weight() == b.weight()
-        && a.style() == b.style()
-        && a.height() == b.height()
-        && a.spacing().to_bits() == b.spacing().to_bits()
-}
-
-#[inline]
-#[must_use]
-fn rect_hit_test(bounds: Bounds, ray: MouseRay) -> bool {
-    has_positive_xy(bounds)
-        && bounds.z >= 0.0
-        && ray
-            .intersect_xy()
-            .is_some_and(|[x, y]| (0.0..=bounds.x).contains(&x) && (0.0..=bounds.y).contains(&y))
-}
-
-/// Tessellates a crisp, non-overlapping geometric chevron triangle (`▸` closed / `▾` open)
-/// inside a `box_size x box_size` square offset by `origin`.
-pub(super) fn build_chevron_paint(
-    box_size: f32,
-    origin: [f32; 2],
-    open: bool,
-    color: Color,
-    ctx: &mut Context<'_>,
-) -> Option<Paint> {
-    if !box_size.is_finite() || box_size <= 0.0 {
-        return None;
-    }
-    let cx = origin[0] + box_size * 0.5;
-    let cy = origin[1] + box_size * 0.5;
-    let r = box_size * 0.44;
-
-    // Clockwise winding in Y-down screen space; open is a +90 degree clockwise rotation of closed.
-    let pts = if open {
-        [
-            [cx + r * 0.78, cy - r * 0.45],
-            [cx, cy + r * 0.65],
-            [cx - r * 0.78, cy - r * 0.45],
-        ]
-    } else {
-        [
-            [cx - r * 0.45, cy - r * 0.78],
-            [cx + r * 0.65, cy],
-            [cx - r * 0.45, cy + r * 0.78],
-        ]
-    };
-
-    let vertices: Vec<Vertex> = pts
-        .into_iter()
-        .map(|[x, y]| Vertex {
-            position: [x, y, 0.0],
-            uv: [0.5, 0.5],
-        })
-        .collect();
-    let mesh = mesh_from_triangles(
-        vertices,
-        vec![0, 1, 2],
-        Some([
-            [origin[0], origin[1], 0.0],
-            [origin[0] + box_size, origin[1] + box_size, 0.0],
-        ]),
-        true,
-    )?;
-
-    Some(Paint {
-        mesh,
-        texture: solid_texture(color, ctx),
-        transform: Matrix4::identity(),
-        opacity: 1.0,
-        mask: None,
-        reads_backdrop: false,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{MeasureProbe, click_at, device_key_event, scene_textures, setup_ui};
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
     use matcha_better_tree::provide::Provide;
-    use matcha_better_tree::widget::Propagation;
-    use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
+    use matcha_better_tree::widget::{CursorIcon, Propagation};
     use matcha_window::event::device_event::{
-        Code, DeviceEventData, DeviceEventState, ElementState, Key, KeyInput, KeyboardState,
-        Location, Modifiers, MouseInput, NamedKey,
+        Code, DeviceEventData, DeviceEventState, ElementState, Key, Modifiers, NamedKey,
     };
 
     use crate::model::Text;
@@ -884,154 +584,6 @@ mod tests {
     impl WidgetInput for CountingPanel {}
 
     impl WidgetRender for CountingPanel {}
-
-    struct MeasureProbe<V: View> {
-        constraints: Constraints,
-        observed: Arc<Mutex<Option<Measured>>>,
-        child: V,
-    }
-
-    impl<V: View> View for MeasureProbe<V> {
-        type W = MeasureProbeWidget<V>;
-        type ChildData = ();
-
-        fn apply(
-            &self,
-            widget: Option<Box<Self::W>>,
-            ctx: TreeContext<'_>,
-        ) -> (Box<Self::W>, Dirty) {
-            let (widget, dirty) = if let Some(mut widget) = widget {
-                widget.constraints = self.constraints;
-                (widget, Dirty::LAYOUT)
-            } else {
-                (
-                    Box::new(MeasureProbeWidget::<V> {
-                        constraints: self.constraints,
-                        observed: Arc::clone(&self.observed),
-                        _marker: PhantomData,
-                    }),
-                    Dirty::empty(),
-                )
-            };
-            ctx.children(|children| children.child(&self.child));
-            (widget, dirty)
-        }
-    }
-
-    struct MeasureProbeWidget<V: View> {
-        constraints: Constraints,
-        observed: Arc<Mutex<Option<Measured>>>,
-        _marker: PhantomData<fn() -> V>,
-    }
-
-    impl<V: View> Widget for MeasureProbeWidget<V> {
-        type V = MeasureProbe<V>;
-
-        fn measure(
-            &self,
-            _: Constraints,
-            mut children: MeasureChildren<'_, ()>,
-            ctx: &mut Context<'_>,
-        ) -> Measured {
-            let mut out = Measured::default();
-            children.for_each(|_, mut child| {
-                out = child.measure(self.constraints, ctx);
-            });
-            out
-        }
-
-        fn layout(
-            &mut self,
-            bounds: Bounds,
-            mut children: Children<'_, ()>,
-            ctx: &mut Context<'_>,
-        ) -> LayoutEffect {
-            children.for_each(|_, mut child| {
-                let m = child.measure(self.constraints, ctx);
-                *self.observed.lock().expect("probe lock") = Some(m);
-                child.layout(
-                    Position {
-                        bounds,
-                        affine: Matrix4::identity(),
-                    },
-                    ctx,
-                );
-            });
-            LayoutEffect::Unchanged
-        }
-    }
-
-    impl<V: View> WidgetInput for MeasureProbeWidget<V> {}
-
-    impl<V: View> WidgetRender for MeasureProbeWidget<V> {}
-
-    fn setup_ui<V: View>(view: &V, bounds: Bounds) -> (StandaloneUi, FrameEnv) {
-        let env = FrameEnv::default();
-        let mut ui = StandaloneUi::new();
-        ui.update(view, env);
-        let _ = ui.poll(env);
-        ui.layout(bounds, env);
-        let _ = ui.sync_input_state(env);
-        (ui, env)
-    }
-
-    fn click_at(
-        device: &mut DeviceEventState,
-        ui: &mut StandaloneUi,
-        pos: [f32; 2],
-        env: FrameEnv,
-    ) {
-        for ev_data in [
-            DeviceEventData::MouseInput {
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-                event: Some(MouseInput::Moved { position: pos }),
-            },
-            DeviceEventData::MouseInput {
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-                event: Some(MouseInput::ButtonInput {
-                    state: ElementState::Pressed(0),
-                    button: PhysicalMouseButton::Left,
-                }),
-            },
-            DeviceEventData::MouseInput {
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-                event: Some(MouseInput::ButtonInput {
-                    state: ElementState::Released(0),
-                    button: PhysicalMouseButton::Left,
-                }),
-            },
-        ] {
-            let ev = device
-                .process(DeviceEvent::stateless(ev_data))
-                .expect("mouse event");
-            let _ = ui.input(&ev, env);
-        }
-    }
-
-    fn key_event(
-        device: &mut DeviceEventState,
-        code: Code,
-        logical: Key,
-        state: ElementState,
-    ) -> DeviceEvent {
-        device
-            .process(DeviceEvent::stateless(DeviceEventData::Keyboard(KeyInput {
-                physical_key: code,
-                logical_key: logical,
-                text: None,
-                location: Location::Standard,
-                state,
-                repeat: false,
-                snapshot: KeyboardState::default(),
-            })))
-            .expect("key event")
-    }
 
     #[test]
     fn collapsible_toggles_via_pointer_and_keyboard_and_mounts_content_only_when_open() {
@@ -1080,7 +632,7 @@ mod tests {
 
         // Tab focuses header and renders keyboard focus ring.
         let before_focus = ui.render(env).expect("render");
-        let tab = key_event(
+        let tab = device_key_event(
             &mut device,
             Code::Tab,
             Key::Named(NamedKey::Tab),
@@ -1091,7 +643,7 @@ mod tests {
         assert!(after_focus.phases[0].objects.len() > before_focus.phases[0].objects.len());
 
         // Enter toggles open -> false.
-        let enter = key_event(
+        let enter = device_key_event(
             &mut device,
             Code::Enter,
             Key::Named(NamedKey::Enter),
@@ -1104,14 +656,14 @@ mod tests {
         // Sync closed then Space toggles false -> true.
         ui.update(&make(false), env);
         let _ = ui.poll(env);
-        let space_down = key_event(
+        let space_down = device_key_event(
             &mut device,
             Code::Space,
             Key::Character(" ".into()),
             ElementState::Pressed(0),
         );
         let _ = ui.input(&space_down, env);
-        let space_up = key_event(
+        let space_up = device_key_event(
             &mut device,
             Code::Space,
             Key::Character(" ".into()),
@@ -1132,7 +684,7 @@ mod tests {
         let (mut ui, env) = setup_ui(&view, Bounds::xy(260.0, 120.0));
         let mut device = DeviceEventState::default();
 
-        let tab = key_event(
+        let tab = device_key_event(
             &mut device,
             Code::Tab,
             Key::Named(NamedKey::Tab),
@@ -1144,7 +696,7 @@ mod tests {
         let _ = device.process(DeviceEvent::stateless(DeviceEventData::ModifiersChanged(
             Modifiers::ALT,
         )));
-        let alt_enter = key_event(
+        let alt_enter = device_key_event(
             &mut device,
             Code::Enter,
             Key::Named(NamedKey::Enter),
@@ -1202,14 +754,6 @@ mod tests {
         assert!(cm.preferred.y > 20.0 && cm.preferred.y < 60.0);
         // Open height = header height + 100px content + 12px bottom padding.
         assert!((om.preferred.y - (cm.preferred.y + 112.0)).abs() < 1.0);
-    }
-
-    fn scene_textures(scene: &render_interface::Scene) -> Vec<render_interface::TextureId> {
-        scene
-            .phases
-            .iter()
-            .flat_map(|p| p.objects.iter().map(|o| o.texture))
-            .collect()
     }
 
     #[test]

@@ -15,7 +15,7 @@ type Wake = dyn Fn();
 type Wake = dyn Fn() + Send + Sync;
 
 #[derive(Default)]
-pub(super) struct Pending {
+pub(crate) struct Pending {
     pub nodes: HashSet<NodeId>,
     pub windows: bool,
 }
@@ -47,9 +47,12 @@ impl RedrawQueue {
     fn enqueue(&self, add: impl FnOnce(&mut Pending)) {
         let mut slot = self.pending.lock().expect("redraw queue poisoned");
         let should_wake = slot.is_none();
-        add(slot.get_or_insert_default());
+        let pending = slot.get_or_insert_default();
+        // StandaloneUi consumes only the request bit, never a set of node IDs.
+        let Some(wake) = &self.wake else { return };
+        add(pending);
         drop(slot);
-        if should_wake && let Some(wake) = &self.wake {
+        if should_wake {
             wake();
         }
     }
@@ -58,20 +61,8 @@ impl RedrawQueue {
         self.enqueue(|pending| pending.windows = true);
     }
 
-    pub(super) fn take_pending(&self) -> Pending {
-        self.pending
-            .lock()
-            .expect("redraw queue poisoned")
-            .take()
-            .unwrap_or_default()
-    }
-
-    pub(crate) fn take_requested(&self) -> bool {
-        self.pending
-            .lock()
-            .expect("redraw queue poisoned")
-            .take()
-            .is_some()
+    pub(crate) fn take_pending(&self) -> Option<Pending> {
+        self.pending.lock().expect("redraw queue poisoned").take()
     }
 }
 

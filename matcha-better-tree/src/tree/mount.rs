@@ -475,7 +475,7 @@ impl<W: Widget> AnyWidget for W {
                 tree,
                 id,
                 rec: rec.reborrow(),
-                branch: branch.downcast_mut::<<W::V as View>::ChildData>(),
+                branch: branch.downcast_mut(),
                 target: Target::Existing(&mut update),
             },
         );
@@ -499,7 +499,7 @@ impl<W: Widget> AnyWidget for W {
                 tree,
                 id,
                 rec: rec.reborrow(),
-                branch: branch.downcast_mut::<<W::V as View>::ChildData>(),
+                branch: branch.downcast_mut(),
                 target: Target::Existing(&mut update),
             },
         );
@@ -514,7 +514,7 @@ impl<W: Widget> AnyWidget for W {
         layout: &mut ChildGeometry,
         ctx: &mut Context,
     ) -> Measured {
-        let links = &branch.downcast_ref::<<W::V as View>::ChildData>().children;
+        let links = &branch.downcast_ref().children;
         Widget::measure(
             self,
             constraints,
@@ -531,7 +531,7 @@ impl<W: Widget> AnyWidget for W {
         layout: &mut ChildGeometry,
         ctx: &mut Context,
     ) -> LayoutEffect {
-        let links = &branch.downcast_ref::<<W::V as View>::ChildData>().children;
+        let links = &branch.downcast_ref().children;
         Widget::layout(self, bounds, Children::new(links, tree, layout), ctx)
     }
 }

@@ -6,7 +6,6 @@
 //! cannot occur. Keyboard navigation (`ArrowUp`, `ArrowDown`, `Home`, `End`, `Enter`, `Space`)
 //! moves across enabled headers using the active-descendant pattern.
 
-use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
 
@@ -14,29 +13,33 @@ use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
     AnyView, Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy,
-    InputEffect, InputPolicy, LayoutEffect, MeasureChildren, MouseRay, NextPoll, Paint,
-    PointerCapture, PollEffect, Presence, Propagation, TreeContext, View, Widget, WidgetEvent,
-    WidgetInput, WidgetRender, WidgetState,
+    InputEffect, InputPolicy, LayoutEffect, MeasureChildren, MouseRay, NextPoll, Paint, PollEffect,
+    Propagation, TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender, WidgetState,
+    apply_widget,
 };
 use matcha_window::event::device_event::{
-    DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
+    DeviceEventData, ElementState, Key, KeyInput, MouseInput, NamedKey,
 };
 use nalgebra::{Matrix4, Vector3};
 use render_interface::unit_quad;
 
 use crate::function::SharedCallback;
 use crate::metrics::{
-    EdgeInsets, sanitize_limit, sanitize_measured, sanitize_non_negative, sanitize_range,
+    Axis, EdgeInsets, has_positive_xy, sanitize_limit, sanitize_measured, sanitize_non_negative,
+    sanitize_range,
 };
-use crate::model::resources::{has_positive_xy, solid_texture};
+use crate::model::resources::solid_texture;
 use crate::model::{
     Color, CornerRadius, FontWeight, PaintSink, ShapeStyle, TextEngine, TextStyle, TextVisual,
     TextWrap, Visual,
 };
 
-use super::collapsible::{build_chevron_paint, measure_wrapped_text, text_style_same_layout};
+use super::header::{HeaderAction, HeaderPointer, navigation_target};
+use super::icon::build_chevron_paint;
+use super::label::{layout_font_changes, measure_wrapped_text};
 use super::style::{
     ControlPalette, FOCUS_RING_WIDTH, control_text_style, paint_visual_at, resolve_axis_fit,
+    resolve_style,
 };
 
 const CHEVRON_BOX_SIZE: f32 = 12.0;
@@ -355,19 +358,7 @@ impl Accordion {
         self
     }
 
-    /// Assigns an explicit sibling reconciliation key.
-    #[must_use]
-    pub fn key(mut self, key: u64) -> Self {
-        self.key = Some(key);
-        self
-    }
-
-    /// Assigns a diagnostic label for this node.
-    #[must_use]
-    pub fn label(mut self, label: impl Into<String>) -> Self {
-        self.label = Some(label.into());
-        self
-    }
+    view_builders!(key, label);
 }
 
 impl fmt::Debug for Accordion {
@@ -386,28 +377,20 @@ impl View for Accordion {
     type W = AccordionWidget;
     type ChildData = usize;
 
-    fn label(&self) -> Option<&str> {
-        self.label.as_deref()
-    }
-
-    fn key(&self) -> Option<u64> {
-        self.key
-    }
+    view_metadata!();
 
     fn apply(
         &self,
         widget: Option<Box<Self::W>>,
         ctx: TreeContext<'_, usize>,
     ) -> (Box<Self::W>, Dirty) {
-        let (widget, dirty) = if let Some(mut widget) = widget {
-            let dirty = widget.update(self);
-            (widget, dirty)
-        } else {
-            let titles: Vec<String> = self.sections.iter().map(|s| s.title.clone()).collect();
-            let disabled: Vec<bool> = self.sections.iter().map(|s| s.disabled).collect();
-            let initial_focus = disabled.iter().position(|&d| !d).unwrap_or(0);
-            (
-                Box::new(AccordionWidget {
+        let result = apply_widget(
+            widget,
+            || {
+                let titles: Vec<String> = self.sections.iter().map(|s| s.title.clone()).collect();
+                let disabled: Vec<bool> = self.sections.iter().map(|s| s.disabled).collect();
+                let initial_focus = disabled.iter().position(|&d| !d).unwrap_or(0);
+                AccordionWidget {
                     mode: self.mode.clone(),
                     titles,
                     disabled,
@@ -416,16 +399,13 @@ impl View for Accordion {
                     divider_ys: Vec::new(),
                     font_version: None,
                     focused_index: initial_focus,
-                    hovered_header: None,
-                    pressed_header: None,
-                    pointer_inside_pressed: false,
+                    pointer: HeaderPointer::default(),
                     space_pressed: false,
-                    focus_presence: Presence::None,
-                    focus_reason: None,
-                }),
-                Dirty::empty(),
-            )
-        };
+                    focus: None,
+                }
+            },
+            |widget| widget.update(self),
+        );
         ctx.children(|children| {
             for (index, section) in self.sections.iter().enumerate() {
                 if self.mode.is_open(index) {
@@ -433,7 +413,7 @@ impl View for Accordion {
                 }
             }
         });
-        (widget, dirty)
+        result
     }
 }
 
@@ -492,28 +472,12 @@ pub struct AccordionWidget {
     divider_ys: Vec<f32>,
     font_version: Option<(u64, u64)>,
     focused_index: usize,
-    hovered_header: Option<usize>,
-    pressed_header: Option<usize>,
-    pointer_inside_pressed: bool,
+    pointer: HeaderPointer,
     space_pressed: bool,
-    focus_presence: Presence,
-    focus_reason: Option<FocusReason>,
+    focus: Option<FocusReason>,
 }
 
 impl AccordionWidget {
-    #[must_use]
-    fn resolve_style(&self, ctx: &mut Context<'_>) -> Cow<'_, AccordionStyle> {
-        match &self.explicit_style {
-            Some(style) => Cow::Borrowed(style),
-            None => {
-                let palette = ctx
-                    .inherited::<ControlPalette>()
-                    .map_or_else(ControlPalette::default, |p| *p);
-                Cow::Owned(AccordionStyle::from_palette(&palette))
-            }
-        }
-    }
-
     #[inline]
     #[must_use]
     fn divider_height(style: &AccordionStyle) -> f32 {
@@ -539,24 +503,12 @@ impl AccordionWidget {
     #[inline]
     #[must_use]
     fn focus_visible(&self) -> bool {
-        self.has_enabled_section()
-            && self.focus_presence.is_direct()
-            && matches!(self.focus_reason, Some(FocusReason::Keyboard))
-    }
-
-    #[inline]
-    #[must_use]
-    fn current_capture(&self) -> PointerCapture {
-        if self.pressed_header.is_some() {
-            PointerCapture::Shared
-        } else {
-            PointerCapture::None
-        }
+        self.has_enabled_section() && self.focus == Some(FocusReason::Keyboard)
     }
 
     fn clamp_focus_to_enabled(&mut self) {
         if !self.is_enabled(self.focused_index)
-            && let Some(first) = self.first_enabled()
+            && let Some(first) = self.disabled.iter().position(|&disabled| !disabled)
         {
             self.focused_index = first;
         }
@@ -579,48 +531,6 @@ impl AccordionWidget {
         let pos = ray.intersect_xy()?;
         let idx = self.header_at(bounds, pos)?;
         self.is_enabled(idx).then_some(idx)
-    }
-
-    #[must_use]
-    fn first_enabled(&self) -> Option<usize> {
-        self.disabled.iter().position(|&disabled| !disabled)
-    }
-
-    #[must_use]
-    fn last_enabled(&self) -> Option<usize> {
-        self.disabled.iter().rposition(|&disabled| !disabled)
-    }
-
-    #[must_use]
-    fn next_enabled(&self, from: usize) -> Option<usize> {
-        let len = self.disabled.len();
-        if len == 0 {
-            return None;
-        }
-        let start = from.min(len - 1);
-        for offset in 1..=len {
-            let idx = (start + offset) % len;
-            if self.is_enabled(idx) {
-                return Some(idx);
-            }
-        }
-        None
-    }
-
-    #[must_use]
-    fn prev_enabled(&self, from: usize) -> Option<usize> {
-        let len = self.disabled.len();
-        if len == 0 {
-            return None;
-        }
-        let start = from.min(len - 1);
-        for offset in 1..=len {
-            let idx = (start + len - offset) % len;
-            if self.is_enabled(idx) {
-                return Some(idx);
-            }
-        }
-        None
     }
 
     fn header_corners(&self, style: &AccordionStyle, index: usize, inset: f32) -> CornerRadius {
@@ -663,209 +573,85 @@ impl AccordionWidget {
         &mut self,
         bounds: Bounds,
         event: &DeviceEvent,
-        mouse_event: Option<MouseInput>,
+        mouse: Option<MouseInput>,
     ) -> InputEffect {
-        let prev = self.visual_snapshot();
-
-        match mouse_event {
-            Some(MouseInput::Click {
-                click_state: ElementState::Pressed(_),
-                button: MouseLogicalButton::Primary,
-            }) => {
-                let Some(idx) = event
-                    .mouse_ray()
-                    .and_then(|ray| self.enabled_header_at(bounds, ray))
-                else {
-                    return InputEffect::default();
-                };
-                self.focused_index = idx;
-                self.hovered_header = Some(idx);
-                self.pressed_header = Some(idx);
-                self.pointer_inside_pressed = true;
-                InputEffect {
-                    dirty: self.dirty_since(prev),
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::Shared,
-                }
+        let mut pointer = self.pointer;
+        let (mut effect, action) = pointer.mouse(mouse, || {
+            event
+                .mouse_ray()
+                .and_then(|ray| self.enabled_header_at(bounds, ray))
+        });
+        self.pointer = pointer;
+        match action {
+            Some(HeaderAction::Press(index)) if self.focused_index != index => {
+                self.focused_index = index;
+                effect.dirty |= Dirty::RENDER;
             }
-            Some(MouseInput::Click {
-                click_state: ElementState::LongPressed(_),
-                button: MouseLogicalButton::Primary,
-            }) => {
-                if self.pressed_header.is_none() {
-                    return InputEffect::default();
-                }
-                InputEffect {
-                    dirty: Dirty::empty(),
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::Shared,
-                }
-            }
-            Some(MouseInput::Click {
-                click_state: ElementState::Released(_),
-                button: MouseLogicalButton::Primary,
-            }) => {
-                let Some(pressed) = self.pressed_header.take() else {
-                    return InputEffect::default();
-                };
-                self.pointer_inside_pressed = false;
-                let hit = event
-                    .mouse_ray()
-                    .and_then(|ray| self.enabled_header_at(bounds, ray));
-                self.hovered_header = hit;
-                let dirty = self.dirty_since(prev);
-                if hit == Some(pressed) && self.is_enabled(pressed) {
-                    self.mode.emit_toggle(pressed);
-                }
-                InputEffect {
-                    dirty,
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::None,
-                }
-            }
-            None | Some(MouseInput::Moved { .. }) => {
-                let hit = event
-                    .mouse_ray()
-                    .and_then(|ray| self.enabled_header_at(bounds, ray));
-                self.hovered_header = hit;
-                if let Some(pressed) = self.pressed_header {
-                    self.pointer_inside_pressed = hit == Some(pressed);
-                }
-                InputEffect {
-                    dirty: self.dirty_since(prev),
-                    propagation: Propagation::Continue,
-                    capture: self.current_capture(),
-                }
-            }
-            _ => InputEffect {
-                dirty: Dirty::empty(),
-                propagation: Propagation::Continue,
-                capture: self.current_capture(),
-            },
+            Some(HeaderAction::Activate(index)) => self.mode.emit_toggle(index),
+            _ => {}
         }
+        effect
     }
 
     fn handle_keyboard(&mut self, key: &KeyInput) -> InputEffect {
-        if !self.has_enabled_section() || !self.focus_presence.is_direct() {
+        if !self.has_enabled_section() || self.focus.is_none() {
             return InputEffect::default();
         }
-        if key.ctrl_held() || key.alt_held() || key.super_held() {
-            return InputEffect {
-                dirty: Dirty::empty(),
-                propagation: Propagation::Continue,
-                capture: self.current_capture(),
-            };
+        let mut effect = InputEffect {
+            capture: self.pointer.capture(),
+            ..InputEffect::default()
+        };
+        if super::has_command_modifier(key) {
+            return effect;
         }
 
         self.clamp_focus_to_enabled();
         let prev = self.visual_snapshot();
-
-        match key.logical_key() {
-            Key::Named(NamedKey::ArrowDown) if matches!(key.state(), ElementState::Pressed(_)) => {
-                if let Some(next) = self.next_enabled(self.focused_index) {
-                    self.focused_index = next;
-                }
-                return InputEffect {
-                    dirty: self.dirty_since(prev),
-                    propagation: Propagation::Stop,
-                    capture: self.current_capture(),
-                };
-            }
-            Key::Named(NamedKey::ArrowUp) if matches!(key.state(), ElementState::Pressed(_)) => {
-                if let Some(prev_idx) = self.prev_enabled(self.focused_index) {
-                    self.focused_index = prev_idx;
-                }
-                return InputEffect {
-                    dirty: self.dirty_since(prev),
-                    propagation: Propagation::Stop,
-                    capture: self.current_capture(),
-                };
-            }
-            Key::Named(NamedKey::Home) if matches!(key.state(), ElementState::Pressed(_)) => {
-                if let Some(first) = self.first_enabled() {
-                    self.focused_index = first;
-                }
-                return InputEffect {
-                    dirty: self.dirty_since(prev),
-                    propagation: Propagation::Stop,
-                    capture: self.current_capture(),
-                };
-            }
-            Key::Named(NamedKey::End) if matches!(key.state(), ElementState::Pressed(_)) => {
-                if let Some(last) = self.last_enabled() {
-                    self.focused_index = last;
-                }
-                return InputEffect {
-                    dirty: self.dirty_since(prev),
-                    propagation: Propagation::Stop,
-                    capture: self.current_capture(),
-                };
-            }
-            Key::Named(NamedKey::Enter) if matches!(key.state(), ElementState::Pressed(_)) => {
+        match (key.logical_key(), key.state()) {
+            (Key::Named(NamedKey::Enter), ElementState::Pressed(_)) => {
                 if !key.is_repeat() && self.is_enabled(self.focused_index) {
                     self.mode.emit_toggle(self.focused_index);
                 }
-                return InputEffect {
-                    dirty: Dirty::empty(),
-                    propagation: Propagation::Stop,
-                    capture: self.current_capture(),
-                };
             }
-            Key::Character(text) if text == " " => match key.state() {
-                ElementState::Pressed(_) => {
-                    if !key.is_repeat() {
-                        self.space_pressed = true;
-                        return InputEffect {
-                            dirty: self.dirty_since(prev),
-                            propagation: Propagation::Stop,
-                            capture: self.current_capture(),
-                        };
-                    } else if self.space_pressed {
-                        return InputEffect {
-                            dirty: Dirty::empty(),
-                            propagation: Propagation::Stop,
-                            capture: self.current_capture(),
-                        };
-                    }
+            (Key::Character(text), ElementState::Pressed(_))
+                if text == " " && (!key.is_repeat() || self.space_pressed) =>
+            {
+                self.space_pressed = true;
+            }
+            (Key::Character(text), ElementState::Released(_))
+                if text == " " && self.space_pressed =>
+            {
+                self.space_pressed = false;
+                if self.is_enabled(self.focused_index) {
+                    self.mode.emit_toggle(self.focused_index);
                 }
-                ElementState::Released(_) if self.space_pressed => {
-                    self.space_pressed = false;
-                    let dirty = self.dirty_since(prev);
-                    if self.is_enabled(self.focused_index) {
-                        self.mode.emit_toggle(self.focused_index);
-                    }
-                    return InputEffect {
-                        dirty,
-                        propagation: Propagation::Stop,
-                        capture: self.current_capture(),
-                    };
-                }
-                _ => {}
-            },
-            _ => {}
+            }
+            (_, ElementState::Pressed(_)) => {
+                let Some(next) = navigation_target(
+                    key.logical_key(),
+                    Axis::Vertical,
+                    self.focused_index,
+                    self.disabled.len(),
+                    |i| self.is_enabled(i),
+                ) else {
+                    return effect;
+                };
+                self.focused_index = next;
+            }
+            _ => return effect,
         }
-
-        InputEffect {
-            dirty: Dirty::empty(),
-            propagation: Propagation::Continue,
-            capture: self.current_capture(),
-        }
+        effect.propagation = Propagation::Stop;
+        effect.dirty = self.dirty_since(prev);
+        effect
     }
 
     #[inline]
-    fn visual_snapshot(&self) -> (usize, Option<usize>, Option<usize>, bool, bool, bool) {
-        (
-            self.focused_index,
-            self.hovered_header,
-            self.pressed_header,
-            self.pointer_inside_pressed,
-            self.space_pressed,
-            self.focus_visible(),
-        )
+    fn visual_snapshot(&self) -> (usize, bool, bool) {
+        (self.focused_index, self.space_pressed, self.focus_visible())
     }
 
     #[inline]
-    fn dirty_since(&self, prev: (usize, Option<usize>, Option<usize>, bool, bool, bool)) -> Dirty {
+    fn dirty_since(&self, prev: (usize, bool, bool)) -> Dirty {
         if self.visual_snapshot() != prev {
             Dirty::RENDER
         } else {
@@ -886,7 +672,7 @@ impl AccordionWidget {
                 old.divider_color.is_transparent() != new.divider_color.is_transparent()
                     || old.header_padding != new.header_padding
                     || old.content_padding != new.content_padding
-                    || !text_style_same_layout(&old.text_style, &new.text_style)
+                    || !old.text_style.same_layout_as(&new.text_style)
             }
             // Switching between inherited and explicit styles may alter divider transparency or metrics.
             _ => true,
@@ -905,26 +691,9 @@ impl AccordionWidget {
         self.explicit_style = view.explicit_style.clone();
 
         self.clamp_focus_to_enabled();
-        if let Some(pressed) = self.pressed_header
-            && !self.is_enabled(pressed)
-        {
-            self.pressed_header = None;
-            self.pointer_inside_pressed = false;
-        }
-        if let Some(hovered) = self.hovered_header
-            && !self.is_enabled(hovered)
-        {
-            self.hovered_header = None;
-        }
+        self.pointer = self.pointer.retain_enabled(|i| self.is_enabled(i));
 
-        let mut dirty = Dirty::empty();
-        if layout_changed {
-            dirty |= Dirty::LAYOUT;
-        }
-        if render_changed {
-            dirty |= Dirty::RENDER;
-        }
-        dirty
+        super::dirty_flags(layout_changed, render_changed)
     }
 }
 
@@ -932,16 +701,11 @@ impl Widget for AccordionWidget {
     type V = Accordion;
 
     fn poll(&mut self, state: WidgetState, mut pass: TreeContext<'_, usize>) -> PollEffect {
-        if self.titles.iter().any(|t| !t.is_empty())
-            && let Some(engine) = pass.context().resource::<TextEngine>()
-        {
-            let version = engine.version();
-            if self.font_version.is_some() && self.font_version != Some(version) {
-                self.font_version = Some(version);
-                return state.effect(Dirty::LAYOUT | Dirty::RENDER, NextPoll::Wait);
-            }
+        if self.titles.iter().all(|t| t.is_empty()) {
+            return state.default_effect();
         }
-        state.default_effect()
+        let dirty = layout_font_changes(&mut self.font_version, &pass.context());
+        state.effect(dirty, NextPoll::Wait)
     }
 
     fn measure(
@@ -954,7 +718,11 @@ impl Widget for AccordionWidget {
             return Measured::exact(Bounds::default());
         }
 
-        let style = self.resolve_style(ctx);
+        let style = resolve_style(
+            self.explicit_style.as_ref(),
+            ctx,
+            AccordionStyle::from_palette,
+        );
         let hpad = style.header_padding;
         let cpad = style.content_padding;
         let header_overhead_x = hpad.left() + CHEVRON_BOX_SIZE + CHEVRON_GAP + hpad.right();
@@ -1069,7 +837,11 @@ impl Widget for AccordionWidget {
         mut children: Children<'_, usize>,
         ctx: &mut Context<'_>,
     ) -> LayoutEffect {
-        let style = self.resolve_style(ctx).into_owned();
+        let style = resolve_style(
+            self.explicit_style.as_ref(),
+            ctx,
+            AccordionStyle::from_palette,
+        );
         let hpad = style.header_padding;
         let cpad = style.content_padding;
         let title_x = hpad.left() + CHEVRON_BOX_SIZE + CHEVRON_GAP;
@@ -1204,32 +976,15 @@ impl WidgetInput for AccordionWidget {
     }
 
     fn notify(&mut self, event: WidgetEvent, _ctx: &mut Context<'_>) -> Dirty {
+        let WidgetEvent::FocusChanged { presence, reason } = event else {
+            return self.pointer.notify(event);
+        };
         let prev = self.visual_snapshot();
-        match event {
-            WidgetEvent::AppLifecycle(_) => return Dirty::empty(),
-            WidgetEvent::HoverChanged(presence) => {
-                if !presence.is_direct() {
-                    self.hovered_header = None;
-                }
-            }
-            WidgetEvent::PressedChanged(_) => {}
-            WidgetEvent::FocusChanged { presence, reason } => {
-                self.focus_presence = presence;
-                self.focus_reason = if presence.is_within() {
-                    Some(reason)
-                } else {
-                    None
-                };
-                if presence.is_direct() {
-                    self.clamp_focus_to_enabled();
-                } else {
-                    self.space_pressed = false;
-                }
-            }
-            WidgetEvent::CaptureLost => {
-                self.pressed_header = None;
-                self.pointer_inside_pressed = false;
-            }
+        self.focus = presence.is_direct().then_some(reason);
+        if presence.is_direct() {
+            self.clamp_focus_to_enabled();
+        } else {
+            self.space_pressed = false;
         }
         self.dirty_since(prev)
     }
@@ -1267,7 +1022,11 @@ impl WidgetRender for AccordionWidget {
             return draw;
         }
 
-        let style = self.resolve_style(ctx);
+        let style = resolve_style(
+            self.explicit_style.as_ref(),
+            ctx,
+            AccordionStyle::from_palette,
+        );
         Self::surface_shape(&style).paint(bounds, ctx, &mut PaintSink::new(&mut draw));
 
         let bw = if !style.border_color.is_transparent() {
@@ -1310,9 +1069,9 @@ impl WidgetRender for AccordionWidget {
             let disabled = !self.is_enabled(idx);
             let is_open = self.mode.is_open(idx);
             let is_pressed = !disabled
-                && ((self.pressed_header == Some(idx) && self.pointer_inside_pressed)
+                && (self.pointer.pressed_inside(idx)
                     || (self.space_pressed && self.focused_index == idx));
-            let is_hovered = !disabled && self.hovered_header == Some(idx);
+            let is_hovered = !disabled && self.pointer.hovered == Some(idx);
 
             let fill = if is_pressed {
                 style.header_pressed_bg
@@ -1399,17 +1158,15 @@ impl WidgetRender for AccordionWidget {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::marker::PhantomData;
+    use crate::test_support::{MeasureProbe, click_at, device_key_event, scene_textures, setup_ui};
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
     use matcha_better_tree::provide::Provide;
-    use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
     use matcha_window::event::device_event::{
-        Code, DeviceEventData, DeviceEventState, ElementState, Key, KeyInput, KeyboardState,
-        Location, Modifiers, MouseInput, NamedKey,
+        Code, DeviceEventData, DeviceEventState, ElementState, Key, Modifiers, NamedKey,
     };
 
     use crate::model::Text;
@@ -1455,154 +1212,6 @@ mod tests {
     impl WidgetInput for FixedSectionBody {}
 
     impl WidgetRender for FixedSectionBody {}
-
-    struct MeasureProbe<V: View> {
-        constraints: Constraints,
-        observed: Arc<Mutex<Option<Measured>>>,
-        child: V,
-    }
-
-    impl<V: View> View for MeasureProbe<V> {
-        type W = MeasureProbeWidget<V>;
-        type ChildData = ();
-
-        fn apply(
-            &self,
-            widget: Option<Box<Self::W>>,
-            ctx: TreeContext<'_>,
-        ) -> (Box<Self::W>, Dirty) {
-            let (widget, dirty) = if let Some(mut widget) = widget {
-                widget.constraints = self.constraints;
-                (widget, Dirty::LAYOUT)
-            } else {
-                (
-                    Box::new(MeasureProbeWidget::<V> {
-                        constraints: self.constraints,
-                        observed: Arc::clone(&self.observed),
-                        _marker: PhantomData,
-                    }),
-                    Dirty::empty(),
-                )
-            };
-            ctx.children(|children| children.child(&self.child));
-            (widget, dirty)
-        }
-    }
-
-    struct MeasureProbeWidget<V: View> {
-        constraints: Constraints,
-        observed: Arc<Mutex<Option<Measured>>>,
-        _marker: PhantomData<fn() -> V>,
-    }
-
-    impl<V: View> Widget for MeasureProbeWidget<V> {
-        type V = MeasureProbe<V>;
-
-        fn measure(
-            &self,
-            _: Constraints,
-            mut children: MeasureChildren<'_, ()>,
-            ctx: &mut Context<'_>,
-        ) -> Measured {
-            let mut out = Measured::default();
-            children.for_each(|_, mut child| {
-                out = child.measure(self.constraints, ctx);
-            });
-            out
-        }
-
-        fn layout(
-            &mut self,
-            bounds: Bounds,
-            mut children: Children<'_, ()>,
-            ctx: &mut Context<'_>,
-        ) -> LayoutEffect {
-            children.for_each(|_, mut child| {
-                let m = child.measure(self.constraints, ctx);
-                *self.observed.lock().expect("probe lock") = Some(m);
-                child.layout(
-                    Position {
-                        bounds,
-                        affine: Matrix4::identity(),
-                    },
-                    ctx,
-                );
-            });
-            LayoutEffect::Unchanged
-        }
-    }
-
-    impl<V: View> WidgetInput for MeasureProbeWidget<V> {}
-
-    impl<V: View> WidgetRender for MeasureProbeWidget<V> {}
-
-    fn setup_ui<V: View>(view: &V, bounds: Bounds) -> (StandaloneUi, FrameEnv) {
-        let env = FrameEnv::default();
-        let mut ui = StandaloneUi::new();
-        ui.update(view, env);
-        let _ = ui.poll(env);
-        ui.layout(bounds, env);
-        let _ = ui.sync_input_state(env);
-        (ui, env)
-    }
-
-    fn click_at(
-        device: &mut DeviceEventState,
-        ui: &mut StandaloneUi,
-        pos: [f32; 2],
-        env: FrameEnv,
-    ) {
-        for ev_data in [
-            DeviceEventData::MouseInput {
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-                event: Some(MouseInput::Moved { position: pos }),
-            },
-            DeviceEventData::MouseInput {
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-                event: Some(MouseInput::ButtonInput {
-                    state: ElementState::Pressed(0),
-                    button: PhysicalMouseButton::Left,
-                }),
-            },
-            DeviceEventData::MouseInput {
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-                event: Some(MouseInput::ButtonInput {
-                    state: ElementState::Released(0),
-                    button: PhysicalMouseButton::Left,
-                }),
-            },
-        ] {
-            let ev = device
-                .process(DeviceEvent::stateless(ev_data))
-                .expect("mouse event");
-            let _ = ui.input(&ev, env);
-        }
-    }
-
-    fn key_event(
-        device: &mut DeviceEventState,
-        code: Code,
-        logical: Key,
-        state: ElementState,
-    ) -> DeviceEvent {
-        device
-            .process(DeviceEvent::stateless(DeviceEventData::Keyboard(KeyInput {
-                physical_key: code,
-                logical_key: logical,
-                text: None,
-                location: Location::Standard,
-                state,
-                repeat: false,
-                snapshot: KeyboardState::default(),
-            })))
-            .expect("key event")
-    }
 
     #[test]
     fn accordion_single_mode_toggles_respects_collapsible_flag_and_keys_panels() {
@@ -1692,7 +1301,7 @@ mod tests {
 
         // Tab focuses accordion on first enabled header (0) and renders focus ring.
         let before = ui.render(env).expect("render");
-        let tab = key_event(
+        let tab = device_key_event(
             &mut device,
             Code::Tab,
             Key::Named(NamedKey::Tab),
@@ -1703,7 +1312,7 @@ mod tests {
         assert!(after.phases[0].objects.len() > before.phases[0].objects.len());
 
         // ArrowDown skips disabled 1 -> focuses 2; Enter toggles 2 -> emits [0, 2].
-        let down = key_event(
+        let down = device_key_event(
             &mut device,
             Code::ArrowDown,
             Key::Named(NamedKey::ArrowDown),
@@ -1712,7 +1321,7 @@ mod tests {
         let eff_down = ui.input(&down, env);
         assert_eq!(eff_down.propagation, Propagation::Stop);
 
-        let enter = key_event(
+        let enter = device_key_event(
             &mut device,
             Code::Enter,
             Key::Named(NamedKey::Enter),
@@ -1724,21 +1333,21 @@ mod tests {
         // Sync [0, 2], Home jumps to 0, Space toggles 0 off -> emits [2].
         ui.update(&make(vec![0, 2]), env);
         let _ = ui.poll(env);
-        let home = key_event(
+        let home = device_key_event(
             &mut device,
             Code::Home,
             Key::Named(NamedKey::Home),
             ElementState::Pressed(0),
         );
         let _ = ui.input(&home, env);
-        let space_down = key_event(
+        let space_down = device_key_event(
             &mut device,
             Code::Space,
             Key::Character(" ".into()),
             ElementState::Pressed(0),
         );
         let _ = ui.input(&space_down, env);
-        let space_up = key_event(
+        let space_up = device_key_event(
             &mut device,
             Code::Space,
             Key::Character(" ".into()),
@@ -1751,7 +1360,7 @@ mod tests {
         let _ = device.process(DeviceEvent::stateless(DeviceEventData::ModifiersChanged(
             Modifiers::ALT,
         )));
-        let alt_home = key_event(
+        let alt_home = device_key_event(
             &mut device,
             Code::Home,
             Key::Named(NamedKey::Home),
@@ -1762,7 +1371,7 @@ mod tests {
         let _ = device.process(DeviceEvent::stateless(DeviceEventData::ModifiersChanged(
             Modifiers::CONTROL,
         )));
-        let ctrl_down = key_event(
+        let ctrl_down = device_key_event(
             &mut device,
             Code::ArrowDown,
             Key::Named(NamedKey::ArrowDown),
@@ -1812,14 +1421,6 @@ mod tests {
         assert!(cm.preferred.y > 40.0 && cm.preferred.y < 120.0);
         // Open: closed height + 80px content + 12px bottom padding.
         assert!((om.preferred.y - (cm.preferred.y + 92.0)).abs() < 1.0);
-    }
-
-    fn scene_textures(scene: &render_interface::Scene) -> Vec<render_interface::TextureId> {
-        scene
-            .phases
-            .iter()
-            .flat_map(|p| p.objects.iter().map(|o| o.texture))
-            .collect()
     }
 
     #[test]

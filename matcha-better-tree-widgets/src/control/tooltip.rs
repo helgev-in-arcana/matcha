@@ -15,13 +15,14 @@ use matcha_better_tree::layer::Overlay;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
     Children, Dirty, Draw, HitPolicy, InputPolicy, LayoutEffect, MeasureChildren, NextPoll,
-    PollEffect, Presence, TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender,
-    WidgetState,
+    PollEffect, TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender, WidgetState,
 };
+use web_time::Instant;
 
 use crate::layout::{AnchorPlacement, Anchored};
-use crate::metrics::{sanitize_bounds, sanitize_limit, sanitize_measured, sanitize_non_negative};
-use crate::model::resources::has_positive_xy;
+use crate::metrics::{
+    has_positive_xy, sanitize_bounds, sanitize_limit, sanitize_measured, sanitize_non_negative,
+};
 use crate::model::{
     Color, FontFamily, FontWeight, LineHeight, PaintSink, ShapeStyle, TextAlign, TextEngine,
     TextStyle, TextVisual, TextWrap, Visual,
@@ -87,8 +88,7 @@ impl Default for TooltipStyle {
 #[derive(Debug, Default)]
 struct TooltipShared {
     hovered: bool,
-    /// Encodes `Option<Instant>` via `NextPoll::WaitUntil(t)` / `NextPoll::Wait`.
-    hover_since: NextPoll,
+    hover_since: Option<Instant>,
 }
 
 #[derive(Debug, Clone)]
@@ -185,19 +185,7 @@ impl<T: View> Tooltip<T> {
         self
     }
 
-    /// Assigns an explicit sibling reconciliation key.
-    #[must_use]
-    pub fn with_key(mut self, key: u64) -> Self {
-        self.key = Some(key);
-        self
-    }
-
-    /// Assigns a diagnostic label for this node.
-    #[must_use]
-    pub fn with_label(mut self, label: impl Into<String>) -> Self {
-        self.label = Some(label.into());
-        self
-    }
+    view_builders!(with_key, with_label);
 }
 
 fn build_tooltip_overlay<T: View>(
@@ -236,13 +224,7 @@ impl<T: View> View for Tooltip<T> {
     type W = TooltipWidget<T>;
     type ChildData = ();
 
-    fn label(&self) -> Option<&str> {
-        self.label.as_deref()
-    }
-
-    fn key(&self) -> Option<u64> {
-        self.key
-    }
+    view_metadata!();
 
     fn apply(
         &self,
@@ -262,7 +244,7 @@ impl<T: View> View for Tooltip<T> {
             (
                 Box::new(TooltipWidget::<T> {
                     disabled: self.props.disabled,
-                    hover_presence: Presence::None,
+                    hovered: false,
                     shared: Arc::new(Mutex::new(TooltipShared::default())),
                     _marker: PhantomData,
                 }),
@@ -280,24 +262,20 @@ impl<T: View> View for Tooltip<T> {
 
 pub struct TooltipWidget<T: View> {
     disabled: bool,
-    hover_presence: Presence,
+    hovered: bool,
     shared: Arc<Mutex<TooltipShared>>,
     _marker: PhantomData<fn() -> T>,
 }
 
 impl<T: View> TooltipWidget<T> {
     fn sync_hover_state(&self, ctx: &mut Context<'_>) -> bool {
-        let hovered = !self.disabled && self.hover_presence.is_within();
+        let hovered = !self.disabled && self.hovered;
         let mut shared = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
         if hovered == shared.hovered {
             return false;
         }
         shared.hovered = hovered;
-        if hovered {
-            shared.hover_since = NextPoll::WaitUntil(ctx.frame_time());
-        } else {
-            shared.hover_since = NextPoll::Wait;
-        }
+        shared.hover_since = hovered.then(|| ctx.frame_time());
         true
     }
 }
@@ -336,7 +314,7 @@ impl<T: View> WidgetInput for TooltipWidget<T> {
 
     fn notify(&mut self, event: WidgetEvent, ctx: &mut Context<'_>) -> Dirty {
         if let WidgetEvent::HoverChanged(presence) = event {
-            self.hover_presence = presence;
+            self.hovered = presence.is_within();
             if self.sync_hover_state(ctx) {
                 return Dirty::RENDER;
             }
@@ -381,7 +359,7 @@ impl<T: View> View for TooltipBubble<T> {
                 let mut shared = widget.shared.lock().unwrap_or_else(PoisonError::into_inner);
                 if widget.disabled {
                     shared.hovered = false;
-                    shared.hover_since = NextPoll::Wait;
+                    shared.hover_since = None;
                 }
                 if widget.shown {
                     widget.shown = false;
@@ -428,9 +406,7 @@ impl<T: View> TooltipBubbleWidget<T> {
         if self.explicit_palette {
             return self.style;
         }
-        let palette = ctx
-            .inherited::<ControlPalette>()
-            .map_or_else(ControlPalette::default, |p| *p);
+        let palette = ControlPalette::inherited(ctx);
         apply_tooltip_palette(self.style, &palette)
     }
 }
@@ -443,17 +419,11 @@ impl<T: View> Widget for TooltipBubbleWidget<T> {
         let (shown, next_poll) = {
             let mut shared = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
             if self.disabled || !shared.hovered || self.text.is_empty() {
-                shared.hover_since = NextPoll::Wait;
+                shared.hover_since = None;
                 (false, NextPoll::Wait)
             } else {
                 let now = ctx.frame_time();
-                let start = match shared.hover_since {
-                    NextPoll::WaitUntil(t) => t,
-                    NextPoll::Wait | NextPoll::Poll => {
-                        shared.hover_since = NextPoll::WaitUntil(now);
-                        now
-                    }
-                };
+                let start = *shared.hover_since.get_or_insert(now);
                 let elapsed = now.saturating_duration_since(start);
                 if elapsed >= self.delay {
                     (true, NextPoll::Wait)
@@ -581,6 +551,7 @@ fn tooltip_text_style(style: &TooltipStyle) -> TextStyle {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::scene_textures;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use matcha_better_tree::StandaloneUi;
@@ -918,14 +889,6 @@ mod tests {
         assert_ne!(dark.text_color, light.text_color);
         assert_eq!(dark.offset, 6.0);
         assert_eq!(dark.viewport_margin, 8.0);
-    }
-
-    fn scene_textures(scene: &render_interface::Scene) -> Vec<render_interface::TextureId> {
-        scene
-            .phases
-            .iter()
-            .flat_map(|p| p.objects.iter().map(|o| o.texture))
-            .collect()
     }
 
     #[test]

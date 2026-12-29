@@ -20,7 +20,8 @@ use matcha_better_tree::widget::{
 use nalgebra::{Matrix4, Point3, Vector3};
 
 use crate::metrics::{
-    sanitize_bounds, sanitize_finite, sanitize_measured, sanitize_non_negative, sanitize_range,
+    measure_flexible_viewport, sanitize_bounds, sanitize_finite, sanitize_measured,
+    sanitize_non_negative,
 };
 
 /// Preferred placement of an [`Anchored`] child relative to its anchor's window-space bounds.
@@ -381,53 +382,23 @@ impl<V: View> Anchored<V> {
         self
     }
 
-    /// Assigns an explicit sibling reconciliation key.
-    #[must_use]
-    pub fn with_key(mut self, key: u64) -> Self {
-        self.key = Some(key);
-        self
-    }
-
-    /// Assigns a diagnostic label for this node.
-    #[must_use]
-    pub fn with_label(mut self, label: impl Into<String>) -> Self {
-        self.label = Some(label.into());
-        self
-    }
+    view_builders!(with_key, with_label);
 }
 
 impl<V: View> View for Anchored<V> {
     type W = AnchoredWidget<V>;
     type ChildData = ();
 
-    fn label(&self) -> Option<&str> {
-        self.label.as_deref()
-    }
-
-    fn key(&self) -> Option<u64> {
-        self.key
-    }
+    view_metadata!();
 
     fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
-        let (widget, dirty) = if let Some(mut widget) = widget {
-            let dirty = if widget.config != self.config {
-                widget.config = self.config;
-                Dirty::LAYOUT
-            } else {
-                Dirty::empty()
-            };
-            (widget, dirty)
-        } else {
-            (
-                Box::new(AnchoredWidget::<V> {
-                    config: self.config,
-                    _marker: std::marker::PhantomData,
-                }),
-                Dirty::empty(),
-            )
+        let next = AnchoredWidget::<V> {
+            config: self.config,
+            _marker: std::marker::PhantomData,
         };
+        let result = super::apply_settings(widget, next, |w| w.config);
         ctx.children(|children| children.child(&self.child));
-        (widget, dirty)
+        result
     }
 }
 
@@ -445,21 +416,7 @@ impl<V: View> Widget for AnchoredWidget<V> {
         _children: MeasureChildren<'_, ()>,
         _ctx: &mut Context<'_>,
     ) -> Measured {
-        let [min_x, max_x] = sanitize_range(constraints.x);
-        let [min_y, max_y] = sanitize_range(constraints.y);
-        let [min_z, max_z] = sanitize_range(constraints.z);
-        let pref_x = if max_x.is_finite() { max_x } else { min_x };
-        let pref_y = if max_y.is_finite() { max_y } else { min_y };
-        let pref_z = if max_z.is_finite() { max_z } else { min_z };
-        sanitize_measured(
-            Bounds::default(),
-            Bounds::new(pref_x, pref_y, pref_z),
-            Bounds::new(
-                Constraints::UNBOUNDED,
-                Constraints::UNBOUNDED,
-                Constraints::UNBOUNDED,
-            ),
-        )
+        measure_flexible_viewport(constraints)
     }
 
     fn layout(
@@ -548,6 +505,7 @@ impl<V: View> WidgetRender for AnchoredWidget<V> {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::probe_draw;
     use matcha_better_tree::widget::Draw;
     use matcha_better_tree::widget::{HitPolicy, InputPolicy};
     use std::sync::{Arc, Mutex};
@@ -555,12 +513,11 @@ mod tests {
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
     use matcha_better_tree::layer::Overlay;
-    use matcha_better_tree::widget::{DeviceEvent, InputEffect, Paint, Propagation};
+    use matcha_better_tree::widget::{DeviceEvent, InputEffect, Propagation};
     use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
     use matcha_window::event::device_event::{
         DeviceEventData, DeviceEventState, ElementState, MouseInput,
     };
-    use render_interface::{MeshDescriptor, MeshSource, TextureDescriptor, TextureSource};
 
     #[derive(Default)]
     struct ProbeLog {
@@ -684,19 +641,7 @@ mod tests {
 
     impl WidgetRender for PopupBox {
         fn render(&self, _bounds: Bounds, _ctx: &mut Context<'_>) -> Draw {
-            let mut draw = Draw::default();
-            draw.color.push(Paint {
-                mesh: MeshSource::new(MeshDescriptor::triangles(3, 0), |_| Ok(())),
-                texture: TextureSource::new(
-                    TextureDescriptor::fixed([1, 1], wgpu::TextureFormat::Rgba8Unorm),
-                    |_| Ok(()),
-                ),
-                transform: Matrix4::identity(),
-                opacity: 1.0,
-                mask: None,
-                reads_backdrop: false,
-            });
-            draw
+            probe_draw(1)
         }
     }
 

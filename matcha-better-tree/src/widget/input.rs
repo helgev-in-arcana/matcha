@@ -289,12 +289,28 @@ pub struct InputEffect {
     pub capture: PointerCapture,
 }
 
+impl InputEffect {
+    /// Stop this event's propagation. [PointerCapture::None] releases any capture.
+    pub const fn stop(dirty: Dirty, capture: PointerCapture) -> Self {
+        Self {
+            dirty,
+            propagation: Propagation::Stop,
+            capture,
+        }
+    }
+
+    /// Continue this event's propagation. [PointerCapture::None] releases any capture.
+    pub const fn propagate(dirty: Dirty, capture: PointerCapture) -> Self {
+        Self {
+            dirty,
+            propagation: Propagation::Continue,
+            capture,
+        }
+    }
+}
+
 impl Default for InputEffect {
     fn default() -> Self {
-        Self {
-            dirty: Dirty::empty(),
-            propagation: Propagation::Continue,
-            capture: PointerCapture::None,
-        }
+        Self::propagate(Dirty::empty(), PointerCapture::None)
     }
 }

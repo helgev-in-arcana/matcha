@@ -15,13 +15,13 @@ use matcha_better_tree::widget::{Mask, MouseRay, Paint};
 use nalgebra::{Matrix4, Vector3};
 use render_interface::{MeshSource, Vertex, unit_quad};
 
+use crate::metrics::has_positive_xy;
 use crate::metrics::sanitize_non_negative;
 
 use super::color::{Color, sanitize_unit};
 use super::paint::{Border, Brush, LinearGradient};
 use super::resources::{
-    gradient_lut_texture, has_positive_xy, mesh_from_triangles, rect_mask, solid_mask_source,
-    solid_texture,
+    gradient_lut_texture, mesh_from_triangles, rect_mask, solid_mask_source, solid_texture,
 };
 use super::visual::{PaintSink, Visual};
 

@@ -12,14 +12,16 @@ use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
     Children, Dirty, Draw, LayoutEffect, MeasureChildren, NextPoll, Paint, PollEffect, TreeContext,
-    View, Widget, WidgetInput, WidgetRender, WidgetState,
+    View, Widget, WidgetInput, WidgetRender, WidgetState, apply_widget,
 };
 use nalgebra::Matrix4;
 use render_interface::{MeshSource, Vertex};
+use web_time::Instant;
 
+use crate::metrics::has_positive_xy;
 use crate::metrics::sanitize_non_negative;
 use crate::model::Color;
-use crate::model::resources::{has_positive_xy, mesh_from_triangles, solid_texture};
+use crate::model::resources::{mesh_from_triangles, solid_texture};
 
 use super::style::ControlPalette;
 
@@ -107,9 +109,7 @@ impl SpinnerAppearance {
         match self {
             Self::Explicit(style) => (style.track_color, style.color),
             Self::Inherited { color, .. } => {
-                let palette = ctx
-                    .inherited::<ControlPalette>()
-                    .map_or_else(ControlPalette::default, |p| *p);
+                let palette = ControlPalette::inherited(ctx);
                 (palette.border, color.unwrap_or(palette.accent))
             }
         }
@@ -218,19 +218,7 @@ impl Spinner {
         self.style(SpinnerStyle::from_palette(palette))
     }
 
-    /// Assigns an explicit sibling reconciliation key.
-    #[must_use]
-    pub fn key(mut self, key: u64) -> Self {
-        self.key = Some(key);
-        self
-    }
-
-    /// Assigns a diagnostic label for this node.
-    #[must_use]
-    pub fn label(mut self, label: impl Into<String>) -> Self {
-        self.label = Some(label.into());
-        self
-    }
+    view_builders!(key, label);
 }
 
 impl Default for Spinner {
@@ -243,30 +231,20 @@ impl View for Spinner {
     type W = SpinnerWidget;
     type ChildData = ();
 
-    fn label(&self) -> Option<&str> {
-        self.label.as_deref()
-    }
-
-    fn key(&self) -> Option<u64> {
-        self.key
-    }
+    view_metadata!();
 
     fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
-        if let Some(mut widget) = widget {
-            let dirty = widget.update(self);
-            (widget, dirty)
-        } else {
-            (
-                Box::new(SpinnerWidget {
-                    appearance: self.appearance,
-                    running: self.running,
-                    angle: 0.0,
-                    last_time: NextPoll::Wait,
-                    cached_meshes: None,
-                }),
-                Dirty::empty(),
-            )
-        }
+        apply_widget(
+            widget,
+            || SpinnerWidget {
+                appearance: self.appearance,
+                running: self.running,
+                angle: 0.0,
+                last_time: None,
+                cached_meshes: None,
+            },
+            |widget| widget.update(self),
+        )
     }
 }
 
@@ -280,7 +258,7 @@ pub struct SpinnerWidget {
     appearance: SpinnerAppearance,
     running: bool,
     angle: f32,
-    last_time: NextPoll,
+    last_time: Option<Instant>,
     cached_meshes: Option<CachedRingMeshes>,
 }
 
@@ -341,19 +319,12 @@ impl SpinnerWidget {
             self.cached_meshes = None;
         }
         if self.running && !view.running {
-            self.last_time = NextPoll::Wait;
+            self.last_time = None;
         }
         self.appearance = view.appearance;
         self.running = view.running;
 
-        let mut dirty = Dirty::empty();
-        if size_changed || stroke_changed {
-            dirty |= Dirty::LAYOUT;
-        }
-        if render_changed {
-            dirty |= Dirty::RENDER;
-        }
-        dirty
+        super::dirty_flags(size_changed || stroke_changed, render_changed)
     }
 }
 
@@ -363,18 +334,16 @@ impl Widget for SpinnerWidget {
     fn poll(&mut self, state: WidgetState, mut pass: TreeContext<'_>) -> PollEffect {
         let (dirty, next_poll) = if self.running {
             let now = pass.context().frame_time();
-            let delta = match self.last_time {
-                NextPoll::WaitUntil(prev) => now.saturating_duration_since(prev).as_secs_f32(),
-                NextPoll::Wait | NextPoll::Poll => 0.0,
-            };
-            self.last_time = NextPoll::WaitUntil(now);
+            let delta = self.last_time.replace(now).map_or(0.0, |prev| {
+                now.saturating_duration_since(prev).as_secs_f32()
+            });
             if delta.is_finite() && delta > 0.0 {
                 let period = self.period_secs();
                 self.angle = (self.angle + TAU * (delta / period)).rem_euclid(TAU);
             }
             (Dirty::RENDER, NextPoll::Poll)
         } else {
-            self.last_time = NextPoll::Wait;
+            self.last_time = None;
             (Dirty::empty(), NextPoll::Wait)
         };
 
@@ -564,93 +533,11 @@ fn build_annular_mesh(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::marker::PhantomData;
-    use std::sync::{Arc, Mutex};
+    use crate::test_support::MeasureProbe;
     use std::time::Duration;
 
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
-    use matcha_better_tree::metrics::Position;
-
-    struct MeasureProbe<V: View> {
-        constraints: Constraints,
-        observed: Arc<Mutex<Option<Measured>>>,
-        child: V,
-    }
-
-    impl<V: View> View for MeasureProbe<V> {
-        type W = MeasureProbeWidget<V>;
-        type ChildData = ();
-
-        fn apply(
-            &self,
-            widget: Option<Box<Self::W>>,
-            ctx: TreeContext<'_>,
-        ) -> (Box<Self::W>, Dirty) {
-            let (widget, dirty) = if let Some(mut widget) = widget {
-                widget.constraints = self.constraints;
-                (widget, Dirty::LAYOUT)
-            } else {
-                (
-                    Box::new(MeasureProbeWidget::<V> {
-                        constraints: self.constraints,
-                        observed: Arc::clone(&self.observed),
-                        _marker: PhantomData,
-                    }),
-                    Dirty::empty(),
-                )
-            };
-            ctx.children(|children| children.child(&self.child));
-            (widget, dirty)
-        }
-    }
-
-    struct MeasureProbeWidget<V: View> {
-        constraints: Constraints,
-        observed: Arc<Mutex<Option<Measured>>>,
-        _marker: PhantomData<fn() -> V>,
-    }
-
-    impl<V: View> Widget for MeasureProbeWidget<V> {
-        type V = MeasureProbe<V>;
-
-        fn measure(
-            &self,
-            _: Constraints,
-            mut children: MeasureChildren<'_, ()>,
-            ctx: &mut Context<'_>,
-        ) -> Measured {
-            let mut out = Measured::default();
-            children.for_each(|_, mut child| {
-                out = child.measure(self.constraints, ctx);
-            });
-            out
-        }
-
-        fn layout(
-            &mut self,
-            bounds: Bounds,
-            mut children: Children<'_, ()>,
-            ctx: &mut Context<'_>,
-        ) -> LayoutEffect {
-            children.for_each(|_, mut child| {
-                let m = child.measure(self.constraints, ctx);
-                *self.observed.lock().expect("probe lock") = Some(m);
-                child.layout(
-                    Position {
-                        bounds,
-                        affine: Matrix4::identity(),
-                    },
-                    ctx,
-                );
-            });
-            LayoutEffect::Unchanged
-        }
-    }
-
-    impl<V: View> WidgetInput for MeasureProbeWidget<V> {}
-
-    impl<V: View> WidgetRender for MeasureProbeWidget<V> {}
 
     #[test]
     fn spinner_style_defaults_and_builder_methods() {
@@ -685,12 +572,10 @@ mod tests {
 
     #[test]
     fn spinner_measures_exact_square_and_is_proposal_safe() {
-        let observed = Arc::new(Mutex::new(None));
-        let probe = MeasureProbe {
-            constraints: Constraints::from_max_bounds(Bounds::xy(500.0, 900.0)),
-            observed: Arc::clone(&observed),
-            child: Spinner::new().size(28.0),
-        };
+        let probe = MeasureProbe::new(
+            Spinner::new().size(28.0),
+            Constraints::from_max_bounds(Bounds::xy(500.0, 900.0)),
+        );
 
         let env = FrameEnv::default();
         let mut ui = StandaloneUi::new();
@@ -698,7 +583,7 @@ mod tests {
         let _ = ui.poll(env);
         ui.layout(Bounds::xy(28.0, 28.0), env);
 
-        let m = observed.lock().expect("probe lock").expect("measured");
+        let m = probe.measured();
         assert_eq!(m, Measured::exact(Bounds::xy(28.0, 28.0)));
     }
 

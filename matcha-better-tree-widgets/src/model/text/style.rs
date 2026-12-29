@@ -254,6 +254,20 @@ impl Default for TextStyle {
 }
 
 impl TextStyle {
+    /// Compare inputs to text measurement. Color only affects painting, but
+    /// underline and strikethrough make trailing spaces count toward line width.
+    pub(crate) fn same_layout_as(&self, other: &Self) -> bool {
+        self.family() == other.family()
+            && self.fallback_families() == other.fallback_families()
+            && self.size() == other.size()
+            && self.weight() == other.weight()
+            && self.style() == other.style()
+            && self.height() == other.height()
+            && self.spacing() == other.spacing()
+            && self.has_underline() == other.has_underline()
+            && self.has_strikethrough() == other.has_strikethrough()
+    }
+
     /// Creates a [`TextStyle`] with default sans-serif 14px black typography.
     #[must_use]
     pub const fn new() -> Self {
@@ -627,7 +641,7 @@ impl TextContent {
     pub(crate) fn slice_prefix_with_ellipsis(&self, byte_end: usize) -> Self {
         match self {
             Self::Plain(text) => {
-                let cut = floor_char_boundary(text, byte_end);
+                let cut = text.floor_char_boundary(byte_end);
                 let mut out = String::with_capacity(cut + ELLIPSIS.len());
                 out.push_str(&text[..cut]);
                 out.push_str(ELLIPSIS);
@@ -651,7 +665,7 @@ impl TextContent {
                         out.push(span.clone());
                         remaining -= span.text.len();
                     } else {
-                        let cut = floor_char_boundary(&span.text, remaining);
+                        let cut = span.text.floor_char_boundary(remaining);
                         if cut > 0 {
                             let mut truncated = span.clone();
                             truncated.text.truncate(cut);
@@ -692,20 +706,17 @@ fn sanitize_oblique_angle(angle: Option<f32>) -> Option<f32> {
     Some(if clamped == 0.0 { 0.0 } else { clamped })
 }
 
-/// Returns the greatest valid UTF-8 character boundary in `s` that is `<= byte_index`.
-#[inline]
-#[must_use]
-fn floor_char_boundary(s: &str, byte_index: usize) -> usize {
-    let mut idx = byte_index.min(s.len());
-    while idx > 0 && !s.is_char_boundary(idx) {
-        idx -= 1;
-    }
-    idx
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn layout_ignores_color_and_the_sign_of_zero_spacing() {
+        let style = TextStyle::new();
+        assert!(style.same_layout_as(&TextStyle::new().color(Color::WHITE)));
+        assert!(style.same_layout_as(&TextStyle::new().letter_spacing(-0.0)));
+        assert!(!style.same_layout_as(&TextStyle::new().letter_spacing(1.0)));
+    }
 
     #[test]
     fn text_style_defaults_and_builders() {

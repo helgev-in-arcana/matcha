@@ -20,7 +20,8 @@ use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::Bounds;
 use matcha_better_tree::widget::{
     CursorIcon, DeviceEvent, Dirty, Draw, HitPolicy, InputEffect, InputPolicy, MouseRay,
-    PointerCapture, Propagation, TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender,
+    PointerCapture, TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender,
+    apply_widget,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, MouseInput, MouseLogicalButton,
@@ -94,23 +95,7 @@ impl<V: View> DragArea<V, ShapeStyle, EmptyVisual> {
     /// (`disabled = false`), and no cursor override.
     #[must_use]
     pub fn new(child: V) -> Self {
-        Self {
-            child,
-            hit_shape: None,
-            visual: None,
-            clip: false,
-            button: MouseLogicalButton::Primary,
-            threshold: 0.0,
-            disabled: false,
-            cursor: None,
-            dragging_cursor: None,
-            on_drag_start: None,
-            on_drag_move: None,
-            on_drag_end: None,
-            on_drag_cancel: None,
-            key: None,
-            label: None,
-        }
+        Self::from_child(child, None)
     }
 }
 
@@ -118,9 +103,13 @@ impl<V: View, M: Visual> DragArea<V, M, EmptyVisual> {
     /// Creates a `DragArea` whose pointer hit region is explicitly defined by `hit_shape`.
     #[must_use]
     pub fn with_hit_shape(child: V, hit_shape: M) -> Self {
+        Self::from_child(child, Some(hit_shape))
+    }
+
+    fn from_child(child: V, hit_shape: Option<M>) -> Self {
         Self {
             child,
-            hit_shape: Some(hit_shape),
+            hit_shape,
             visual: None,
             clip: false,
             button: MouseLogicalButton::Primary,
@@ -254,19 +243,7 @@ impl<V: View, M: Visual, R: Visual> DragArea<V, M, R> {
         self
     }
 
-    /// Assigns an explicit sibling reconciliation key.
-    #[must_use]
-    pub fn key(mut self, key: u64) -> Self {
-        self.key = Some(key);
-        self
-    }
-
-    /// Assigns a diagnostic label for this node.
-    #[must_use]
-    pub fn label(mut self, label: impl Into<String>) -> Self {
-        self.label = Some(label.into());
-        self
-    }
+    view_builders!(key, label);
 }
 
 impl<V: View + fmt::Debug, M: Visual + fmt::Debug, R: Visual> fmt::Debug for DragArea<V, M, R> {
@@ -291,25 +268,17 @@ impl<V: View, M: Visual, R: Visual> View for DragArea<V, M, R> {
     type W = DragAreaWidget<V, M, R>;
     type ChildData = ();
 
-    fn label(&self) -> Option<&str> {
-        self.label.as_deref()
-    }
-
-    fn key(&self) -> Option<u64> {
-        self.key
-    }
+    view_metadata!();
 
     fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
-        let (widget, dirty) = if let Some(mut widget) = widget {
-            let dirty = widget.update(self);
-            (widget, dirty)
-        } else {
-            let initial_state = DragState {
-                disabled: self.disabled,
-                ..DragState::default()
-            };
-            (
-                Box::new(DragAreaWidget::<V, M, R> {
+        let result = apply_widget(
+            widget,
+            || {
+                let initial_state = DragState {
+                    disabled: self.disabled,
+                    ..DragState::default()
+                };
+                DragAreaWidget::<V, M, R> {
                     hit_shape: self.hit_shape.clone(),
                     visual: VisualSlot::build(self.visual.clone(), initial_state),
                     clip: self.clip,
@@ -325,12 +294,12 @@ impl<V: View, M: Visual, R: Visual> View for DragArea<V, M, R> {
                     hovered: false,
                     phase: DragPhase::Idle,
                     _marker: PhantomData,
-                }),
-                Dirty::empty(),
-            )
-        };
+                }
+            },
+            |widget| widget.update(self),
+        );
         ctx.children(|children| children.child(&self.child));
-        (widget, dirty)
+        result
     }
 }
 
@@ -469,18 +438,10 @@ impl<V: View, M: Visual, R: Visual> DragAreaWidget<V, M, R> {
         }
         match self.phase {
             DragPhase::Dragging(_) => {
-                return InputEffect {
-                    dirty: Dirty::empty(),
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::Exclusive,
-                };
+                return InputEffect::stop(Dirty::empty(), PointerCapture::Exclusive);
             }
             DragPhase::Pending(_) => {
-                return InputEffect {
-                    dirty: Dirty::empty(),
-                    propagation: Propagation::Continue,
-                    capture: PointerCapture::Shared,
-                };
+                return InputEffect::propagate(Dirty::empty(), PointerCapture::Shared);
             }
             DragPhase::Idle => {}
         }
@@ -513,19 +474,11 @@ impl<V: View, M: Visual, R: Visual> DragAreaWidget<V, M, R> {
                     total_delta: [0.0, 0.0],
                 });
             }
-            InputEffect {
-                dirty,
-                propagation: Propagation::Stop,
-                capture: PointerCapture::Exclusive,
-            }
+            InputEffect::stop(dirty, PointerCapture::Exclusive)
         } else {
             self.phase = DragPhase::Pending(session);
             let dirty = self.visual.sync_state(self.current_state());
-            InputEffect {
-                dirty,
-                propagation: Propagation::Continue,
-                capture: PointerCapture::Shared,
-            }
+            InputEffect::propagate(dirty, PointerCapture::Shared)
         }
     }
 
@@ -534,11 +487,7 @@ impl<V: View, M: Visual, R: Visual> DragAreaWidget<V, M, R> {
             DragPhase::Idle => InputEffect::default(),
             DragPhase::Pending(_) => {
                 let dirty = self.visual.sync_state(self.current_state());
-                InputEffect {
-                    dirty,
-                    propagation: Propagation::Continue,
-                    capture: PointerCapture::None,
-                }
+                InputEffect::propagate(dirty, PointerCapture::None)
             }
             DragPhase::Dragging(session) => {
                 let dirty = self.visual.sync_state(self.current_state());
@@ -564,11 +513,7 @@ impl<V: View, M: Visual, R: Visual> DragAreaWidget<V, M, R> {
                 if let Some(cb) = &self.on_drag_end {
                     cb(drag_event);
                 }
-                InputEffect {
-                    dirty,
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::None,
-                }
+                InputEffect::stop(dirty, PointerCapture::None)
             }
         }
     }
@@ -613,18 +558,10 @@ impl<V: View, M: Visual, R: Visual> DragAreaWidget<V, M, R> {
                                 total_delta,
                             });
                         }
-                        return InputEffect {
-                            dirty,
-                            propagation: Propagation::Stop,
-                            capture: PointerCapture::Exclusive,
-                        };
+                        return InputEffect::stop(dirty, PointerCapture::Exclusive);
                     }
                 }
-                InputEffect {
-                    dirty: Dirty::empty(),
-                    propagation: Propagation::Continue,
-                    capture: PointerCapture::Shared,
-                }
+                InputEffect::propagate(Dirty::empty(), PointerCapture::Shared)
             }
             DragPhase::Dragging(mut session) => {
                 if is_move && let Some(pos) = event.mouse_position() {
@@ -646,11 +583,7 @@ impl<V: View, M: Visual, R: Visual> DragAreaWidget<V, M, R> {
                         });
                     }
                 }
-                InputEffect {
-                    dirty: Dirty::empty(),
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::Exclusive,
-                }
+                InputEffect::stop(Dirty::empty(), PointerCapture::Exclusive)
             }
         }
     }
@@ -781,8 +714,9 @@ impl<V: View, M: Visual, R: Visual> WidgetRender for DragAreaWidget<V, M, R> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{move_mouse, setup_ui};
     use matcha_better_tree::metrics::{Constraints, Measured, Position};
-    use matcha_better_tree::widget::{Children, LayoutEffect, MeasureChildren};
+    use matcha_better_tree::widget::{Children, LayoutEffect, MeasureChildren, Propagation};
     use nalgebra::Matrix4;
     use std::sync::{Arc, Mutex};
 
@@ -950,23 +884,6 @@ mod tests {
 
     impl<V: View> WidgetRender for MovableBoxWidget<V> {}
 
-    fn move_mouse(
-        device: &mut DeviceEventState,
-        ui: &mut StandaloneUi,
-        pos: [f32; 2],
-        env: FrameEnv,
-    ) {
-        let ev = device
-            .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-                event: Some(MouseInput::Moved { position: pos }),
-            }))
-            .expect("move");
-        let _ = ui.input(&ev, env);
-    }
-
     fn press_mouse(
         device: &mut DeviceEventState,
         ui: &mut StandaloneUi,
@@ -1005,16 +922,6 @@ mod tests {
             }))
             .expect("release");
         let _ = ui.input(&ev, env);
-    }
-
-    fn setup_ui<V: View>(view: &V, bounds: Bounds) -> (StandaloneUi, FrameEnv) {
-        let env = FrameEnv::default();
-        let mut ui = StandaloneUi::new();
-        ui.update(view, env);
-        let _ = ui.poll(env);
-        ui.layout(bounds, env);
-        let _ = ui.sync_input_state(env);
-        (ui, env)
     }
 
     fn assert_vec2_approx(actual: [f32; 2], expected: [f32; 2]) {

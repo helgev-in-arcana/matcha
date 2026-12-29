@@ -14,27 +14,24 @@ use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
     CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy, InputEffect,
-    InputPolicy, Mask, MeasureChildren, MouseRay, Paint, PointerCapture, Presence, Propagation,
-    TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender,
+    InputPolicy, MeasureChildren, MouseRay, Paint, PointerCapture, PollEffect, Propagation,
+    TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender, WidgetState, apply_widget,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
 };
-use nalgebra::{Matrix4, Vector3};
-use render_interface::Vertex;
 
 use crate::function::SharedCallback;
-use crate::metrics::{sanitize_finite, sanitize_measured, sanitize_non_negative};
-use crate::model::resources::{
-    has_positive_xy, mesh_from_triangles, solid_mask_source, solid_texture,
+use crate::metrics::{
+    has_positive_xy, rect_hit_test, sanitize_finite, sanitize_measured, sanitize_non_negative,
 };
-use crate::model::text::{TextContent, build_text_paint};
-use crate::model::{
-    Color, CornerRadius, ShapeStyle, TextAlign, TextEngine, TextStyle, TextWrap, Visual,
-};
+use crate::model::{Color, CornerRadius, ShapeStyle, TextAlign, TextStyle, Visual};
 
+use super::icon::icon_paint;
+use super::label::{LabelFontVersion, paint_clipped_single_line_text};
 use super::style::{
     ControlPalette, FOCUS_RING_WIDTH, control_text_style, label_text_style, paint_visual_at,
+    resolve_style,
 };
 
 const DEFAULT_COLUMN_WIDTH: f32 = 120.0;
@@ -383,63 +380,43 @@ impl Table {
         self
     }
 
-    /// Assigns an explicit sibling reconciliation key.
-    #[must_use]
-    pub fn key(mut self, key: u64) -> Self {
-        self.key = Some(key);
-        self
+    fn initial_widths(&self) -> Vec<f32> {
+        self.columns
+            .iter()
+            .map(TableColumn::resolved_initial_width)
+            .collect()
     }
 
-    /// Assigns a diagnostic label for this node.
-    #[must_use]
-    pub fn label(mut self, label: impl Into<String>) -> Self {
-        self.label = Some(label.into());
-        self
-    }
+    view_builders!(key, label);
 }
 
 impl View for Table {
     type W = TableWidget;
     type ChildData = ();
 
-    fn label(&self) -> Option<&str> {
-        self.label.as_deref()
-    }
-
-    fn key(&self) -> Option<u64> {
-        self.key
-    }
+    view_metadata!();
 
     fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
-        if let Some(mut widget) = widget {
-            let dirty = widget.update(self);
-            (widget, dirty)
-        } else {
-            let column_widths = self
-                .columns
-                .iter()
-                .map(TableColumn::resolved_initial_width)
-                .collect();
-            (
-                Box::new(TableWidget {
-                    columns: self.columns.clone(),
-                    column_widths,
-                    rows: self.rows.clone(),
-                    selected_row: self.selected_row,
-                    sort: self.sort,
-                    striped: self.striped,
-                    style: self.style.clone(),
-                    on_select_row: self.on_select_row.clone(),
-                    on_sort: self.on_sort.clone(),
-                    on_column_resize: self.on_column_resize.clone(),
-                    hover: TableHover::None,
-                    interaction: TableInteraction::Idle,
-                    focus_presence: Presence::None,
-                    focus_reason: None,
-                }),
-                Dirty::empty(),
-            )
-        }
+        apply_widget(
+            widget,
+            || TableWidget {
+                columns: self.columns.clone(),
+                column_widths: self.initial_widths(),
+                rows: self.rows.clone(),
+                selected_row: self.selected_row,
+                sort: self.sort,
+                striped: self.striped,
+                style: self.style.clone(),
+                on_select_row: self.on_select_row.clone(),
+                on_sort: self.on_sort.clone(),
+                on_column_resize: self.on_column_resize.clone(),
+                hover: TableHover::None,
+                interaction: TableInteraction::Idle,
+                focus: None,
+                font: LabelFontVersion::default(),
+            },
+            |widget| widget.update(self),
+        )
     }
 }
 
@@ -475,8 +452,8 @@ pub struct TableWidget {
     on_column_resize: Option<SharedCallback<(usize, f32)>>,
     hover: TableHover,
     interaction: TableInteraction,
-    focus_presence: Presence,
-    focus_reason: Option<FocusReason>,
+    focus: Option<FocusReason>,
+    font: LabelFontVersion,
 }
 
 const DEFAULT_BORDER_WIDTH: f32 = 1.0;
@@ -540,17 +517,29 @@ impl TableWidget {
     #[inline]
     #[must_use]
     fn focus_visible(&self) -> bool {
-        self.focus_presence.is_direct() && matches!(self.focus_reason, Some(FocusReason::Keyboard))
+        self.focus == Some(FocusReason::Keyboard)
     }
 
     #[inline]
-    #[must_use]
-    fn current_capture(&self) -> PointerCapture {
-        match self.interaction {
+    fn input_effect(&self, dirty: Dirty, propagation: Propagation) -> InputEffect {
+        let capture = match self.interaction {
             TableInteraction::Idle => PointerCapture::None,
             TableInteraction::HeaderPress { .. } => PointerCapture::Shared,
             TableInteraction::ResizeDrag { .. } => PointerCapture::Exclusive,
+        };
+        InputEffect {
+            dirty,
+            propagation,
+            capture,
         }
+    }
+
+    fn set_hover(&mut self, target: TableHover) -> Dirty {
+        if self.hover == target {
+            return Dirty::empty();
+        }
+        self.hover = target;
+        Dirty::RENDER
     }
 
     #[must_use]
@@ -634,18 +623,10 @@ impl TableWidget {
         event: &DeviceEvent,
         mouse_event: Option<MouseInput>,
     ) -> InputEffect {
-        if matches!(
-            mouse_event,
-            Some(MouseInput::Scroll { .. } | MouseInput::ScrollRaw { .. })
-        ) {
-            return InputEffect {
-                dirty: Dirty::empty(),
-                propagation: Propagation::Continue,
-                capture: self.current_capture(),
-            };
-        }
-
         match mouse_event {
+            Some(MouseInput::Scroll { .. } | MouseInput::ScrollRaw { .. }) => {
+                self.input_effect(Dirty::empty(), Propagation::Continue)
+            }
             Some(MouseInput::Click {
                 click_state: ElementState::Pressed(_),
                 button: MouseLogicalButton::Primary,
@@ -654,13 +635,7 @@ impl TableWidget {
                     return InputEffect::default();
                 };
                 let target = self.hit_target(bounds, pos);
-                let hover_dirty = if self.hover != target {
-                    self.hover = target;
-                    Dirty::RENDER
-                } else {
-                    Dirty::empty()
-                };
-
+                let mut dirty = self.set_hover(target);
                 match target {
                     TableHover::ResizeHandle(col) => {
                         let start_width = self
@@ -673,150 +648,80 @@ impl TableWidget {
                             start_x: sanitize_finite(pos[0], 0.0),
                             start_width,
                         };
-                        InputEffect {
-                            dirty: Dirty::RENDER,
-                            propagation: Propagation::Stop,
-                            capture: PointerCapture::Exclusive,
-                        }
+                        dirty |= Dirty::RENDER;
                     }
                     TableHover::Header(col) => {
-                        if self.columns.get(col).is_some_and(|c| c.sortable) {
-                            self.interaction = TableInteraction::HeaderPress { col };
-                            InputEffect {
-                                dirty: hover_dirty,
-                                propagation: Propagation::Stop,
-                                capture: PointerCapture::Shared,
-                            }
+                        self.interaction = if self.columns.get(col).is_some_and(|c| c.sortable) {
+                            TableInteraction::HeaderPress { col }
                         } else {
-                            self.interaction = TableInteraction::Idle;
-                            InputEffect {
-                                dirty: hover_dirty,
-                                propagation: Propagation::Stop,
-                                capture: PointerCapture::None,
-                            }
-                        }
+                            TableInteraction::Idle
+                        };
                     }
                     TableHover::Row(row_idx) => {
                         self.interaction = TableInteraction::Idle;
                         if let Some(cb) = &self.on_select_row {
                             cb(row_idx);
                         }
-                        InputEffect {
-                            dirty: hover_dirty,
-                            propagation: Propagation::Stop,
-                            capture: PointerCapture::None,
-                        }
                     }
-                    TableHover::None => InputEffect {
-                        dirty: hover_dirty,
-                        propagation: Propagation::Continue,
-                        capture: PointerCapture::None,
-                    },
+                    TableHover::None => {
+                        return InputEffect {
+                            dirty,
+                            ..InputEffect::default()
+                        };
+                    }
                 }
+                self.input_effect(dirty, Propagation::Stop)
             }
             Some(MouseInput::Click {
                 click_state: ElementState::Released(_),
                 button: MouseLogicalButton::Primary,
-            }) => match std::mem::replace(&mut self.interaction, TableInteraction::Idle) {
-                TableInteraction::Idle => InputEffect::default(),
-                TableInteraction::ResizeDrag {
-                    col,
-                    start_x,
-                    start_width,
-                } => {
-                    let mut dirty = Dirty::RENDER;
-                    if let Some([x, _]) = event.mouse_position()
-                        && self.apply_column_resize(col, start_x, start_width, x)
-                    {
-                        dirty |= Dirty::LAYOUT;
+            }) => {
+                let mut dirty = Dirty::RENDER;
+                match std::mem::replace(&mut self.interaction, TableInteraction::Idle) {
+                    TableInteraction::Idle => return InputEffect::default(),
+                    TableInteraction::ResizeDrag {
+                        col,
+                        start_x,
+                        start_width,
+                    } => {
+                        if let Some(pos) = event.mouse_position() {
+                            if self.apply_column_resize(col, start_x, start_width, pos[0]) {
+                                dirty |= Dirty::LAYOUT;
+                            }
+                            self.hover = self.hit_target(bounds, pos);
+                        }
                     }
-                    if let Some(pos) = event.mouse_position() {
-                        self.hover = self.hit_target(bounds, pos);
-                    }
-                    InputEffect {
-                        dirty,
-                        propagation: Propagation::Stop,
-                        capture: PointerCapture::None,
-                    }
-                }
-                TableInteraction::HeaderPress { col } => {
-                    let released_on_same = event
-                        .mouse_position()
-                        .is_some_and(|pos| self.hit_target(bounds, pos) == TableHover::Header(col));
-                    if released_on_same {
-                        self.emit_sort_for_column(col);
-                    }
-                    InputEffect {
-                        dirty: Dirty::RENDER,
-                        propagation: Propagation::Stop,
-                        capture: PointerCapture::None,
+                    TableInteraction::HeaderPress { col } => {
+                        if event.mouse_position().is_some_and(|pos| {
+                            self.hit_target(bounds, pos) == TableHover::Header(col)
+                        }) {
+                            self.emit_sort_for_column(col);
+                        }
                     }
                 }
-            },
+                self.input_effect(dirty, Propagation::Stop)
+            }
             None | Some(MouseInput::Moved { .. }) => match self.interaction {
                 TableInteraction::ResizeDrag {
                     col,
                     start_x,
                     start_width,
                 } => {
-                    let mut dirty = Dirty::empty();
-                    if let Some([x, _]) = event.mouse_position()
-                        && self.apply_column_resize(col, start_x, start_width, x)
-                    {
-                        dirty |= Dirty::LAYOUT | Dirty::RENDER;
-                    }
-                    InputEffect {
-                        dirty,
-                        propagation: Propagation::Stop,
-                        capture: PointerCapture::Exclusive,
-                    }
+                    let resized = event.mouse_position().is_some_and(|[x, _]| {
+                        self.apply_column_resize(col, start_x, start_width, x)
+                    });
+                    self.input_effect(super::dirty_flags(resized, resized), Propagation::Stop)
                 }
-                TableInteraction::HeaderPress { .. } => {
-                    let next_hover = event
+                TableInteraction::HeaderPress { .. } | TableInteraction::Idle => {
+                    let target = event
                         .mouse_position()
                         .map_or(TableHover::None, |pos| self.hit_target(bounds, pos));
-                    let dirty = if self.hover != next_hover {
-                        self.hover = next_hover;
-                        Dirty::RENDER
-                    } else {
-                        Dirty::empty()
-                    };
-                    InputEffect {
-                        dirty,
-                        propagation: Propagation::Continue,
-                        capture: PointerCapture::Shared,
-                    }
-                }
-                TableInteraction::Idle => {
-                    let next_hover = event
-                        .mouse_position()
-                        .map_or(TableHover::None, |pos| self.hit_target(bounds, pos));
-                    let dirty = if self.hover != next_hover {
-                        self.hover = next_hover;
-                        Dirty::RENDER
-                    } else {
-                        Dirty::empty()
-                    };
-                    InputEffect {
-                        dirty,
-                        propagation: Propagation::Continue,
-                        capture: PointerCapture::None,
-                    }
+                    let dirty = self.set_hover(target);
+                    self.input_effect(dirty, Propagation::Continue)
                 }
             },
-            _ => match self.interaction {
-                TableInteraction::ResizeDrag { .. } => InputEffect {
-                    dirty: Dirty::empty(),
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::Exclusive,
-                },
-                TableInteraction::HeaderPress { .. } => InputEffect {
-                    dirty: Dirty::empty(),
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::Shared,
-                },
-                TableInteraction::Idle => InputEffect::default(),
-            },
+            _ if matches!(self.interaction, TableInteraction::Idle) => InputEffect::default(),
+            _ => self.input_effect(Dirty::empty(), Propagation::Stop),
         }
     }
 
@@ -847,47 +752,24 @@ impl TableWidget {
     }
 
     fn handle_keyboard(&self, key: &KeyInput) -> InputEffect {
-        if !self.focus_presence.is_direct() || !matches!(key.state(), ElementState::Pressed(_)) {
+        if self.focus.is_none() || !matches!(key.state(), ElementState::Pressed(_)) {
             return InputEffect::default();
         }
-        if key.ctrl_held() || key.alt_held() || key.super_held() {
-            return InputEffect {
-                dirty: Dirty::empty(),
-                propagation: Propagation::Continue,
-                capture: self.current_capture(),
-            };
+        if super::has_command_modifier(key) {
+            return self.input_effect(Dirty::empty(), Propagation::Continue);
         }
 
-        let row_count = self.rows.len();
+        let last = self.rows.len().checked_sub(1);
+        let current = self.selected_row.filter(|&i| i < self.rows.len());
         let next_row = match key.logical_key() {
             Key::Named(NamedKey::ArrowDown) => {
-                if row_count == 0 {
-                    None
-                } else {
-                    Some(match self.selected_row {
-                        Some(idx) if idx < row_count => (idx + 1).min(row_count - 1),
-                        _ => 0,
-                    })
-                }
+                last.map(|end| current.map_or(0, |i| (i + 1).min(end)))
             }
-            Key::Named(NamedKey::ArrowUp) => {
-                if row_count == 0 {
-                    None
-                } else {
-                    Some(match self.selected_row {
-                        Some(idx) if idx < row_count => idx.saturating_sub(1),
-                        _ => row_count - 1,
-                    })
-                }
-            }
-            Key::Named(NamedKey::Home) => (row_count > 0).then_some(0),
-            Key::Named(NamedKey::End) => row_count.checked_sub(1),
+            Key::Named(NamedKey::ArrowUp) => current.map(|i| i.saturating_sub(1)).or(last),
+            Key::Named(NamedKey::Home) => last.map(|_| 0),
+            Key::Named(NamedKey::End) => last,
             _ => {
-                return InputEffect {
-                    dirty: Dirty::empty(),
-                    propagation: Propagation::Continue,
-                    capture: self.current_capture(),
-                };
+                return self.input_effect(Dirty::empty(), Propagation::Continue);
             }
         };
 
@@ -898,77 +780,71 @@ impl TableWidget {
             cb(target);
         }
 
-        InputEffect {
-            dirty: Dirty::empty(),
-            propagation: Propagation::Stop,
-            capture: self.current_capture(),
-        }
+        self.input_effect(Dirty::empty(), Propagation::Stop)
     }
-}
 
-impl TableWidget {
+    // Retain user-resized widths while column count and declared widths are stable.
+    fn update_widths(&mut self, view: &Table) -> bool {
+        if self.columns.len() != view.columns.len() {
+            self.column_widths = view.initial_widths();
+            return true;
+        }
+        let mut changed = false;
+        for ((old, new), width) in self
+            .columns
+            .iter()
+            .zip(&view.columns)
+            .zip(&mut self.column_widths)
+        {
+            let min = new.sanitized_min_width();
+            let next = if old.width == new.width {
+                width.max(min)
+            } else {
+                new.resolved_initial_width()
+            };
+            changed |= *width != next || old.sanitized_min_width() != min;
+            *width = next;
+        }
+        changed
+    }
+
     fn update(&mut self, view: &Table) -> Dirty {
         self.on_select_row = view.on_select_row.clone();
         self.on_sort = view.on_sort.clone();
         self.on_column_resize = view.on_column_resize.clone();
 
-        let prev_widths = self.column_widths.clone();
-        let mut next_widths = Vec::with_capacity(view.columns.len());
-        let same_column_count = self.columns.len() == view.columns.len();
-        for (idx, col) in view.columns.iter().enumerate() {
-            let min_w = col.sanitized_min_width();
-            let resolved = if same_column_count
-                && let (Some(prev_col), Some(&prev_w)) = (self.columns.get(idx), prev_widths.get(idx))
-                && prev_col.width == col.width
-            {
-                prev_w.max(min_w)
-            } else {
-                col.resolved_initial_width()
-            };
-            next_widths.push(resolved);
-        }
-
-        let layout_changed = self.columns.len() != view.columns.len()
+        let rows_changed = self.rows != view.rows;
+        let layout_changed = self.update_widths(view)
             || self.rows.len() != view.rows.len()
-            || self.column_widths != next_widths
-            || self
-                .columns
-                .iter()
-                .zip(&view.columns)
-                .any(|(a, b)| a.sanitized_min_width() != b.sanitized_min_width())
             || style_header_height(self.style.as_ref()) != style_header_height(view.style.as_ref())
             || style_row_height(self.style.as_ref()) != style_row_height(view.style.as_ref())
             || style_border_width(self.style.as_ref()) != style_border_width(view.style.as_ref());
 
         let render_changed = layout_changed
             || self.columns != view.columns
-            || self.rows != view.rows
+            || rows_changed
             || self.selected_row != view.selected_row
             || self.sort != view.sort
             || self.striped != view.striped
             || self.style != view.style;
 
-        self.columns = view.columns.clone();
-        self.column_widths = next_widths;
-        self.rows = view.rows.clone();
+        self.columns.clone_from(&view.columns);
+        if rows_changed {
+            self.rows.clone_from(&view.rows);
+        }
         self.selected_row = view.selected_row;
         self.sort = view.sort;
         self.striped = view.striped;
         self.style = view.style.clone();
 
         // Clamp retained interaction/hover targets if schema or row count shrank.
-        match self.interaction {
-            TableInteraction::Idle => {}
-            TableInteraction::HeaderPress { col } if col >= self.columns.len() => {
-                self.interaction = TableInteraction::Idle;
-            }
-            TableInteraction::ResizeDrag { col, .. } if col >= self.columns.len() => {
-                self.interaction = TableInteraction::Idle;
-            }
-            _ => {}
+        if let TableInteraction::HeaderPress { col } | TableInteraction::ResizeDrag { col, .. } =
+            self.interaction
+            && col >= self.columns.len()
+        {
+            self.interaction = TableInteraction::Idle;
         }
         match self.hover {
-            TableHover::None => {}
             TableHover::Header(col) | TableHover::ResizeHandle(col)
                 if col >= self.columns.len() =>
             {
@@ -980,18 +856,16 @@ impl TableWidget {
             _ => {}
         }
 
-        let mut dirty = Dirty::empty();
-        if layout_changed {
-            dirty |= Dirty::LAYOUT | Dirty::RENDER;
-        } else if render_changed {
-            dirty |= Dirty::RENDER;
-        }
-        dirty
+        super::dirty_flags(layout_changed, render_changed)
     }
 }
 
 impl Widget for TableWidget {
     type V = Table;
+
+    fn poll(&mut self, state: WidgetState, pass: TreeContext<'_>) -> PollEffect {
+        self.font.poll_cells(state, pass)
+    }
 
     fn measure(
         &self,
@@ -1048,11 +922,7 @@ impl WidgetInput for TableWidget {
     }
 
     fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> bool {
-        has_positive_xy(bounds)
-            && bounds.z >= 0.0
-            && ray.intersect_xy().is_some_and(|[x, y]| {
-                (0.0..=bounds.x).contains(&x) && (0.0..=bounds.y).contains(&y)
-            })
+        rect_hit_test(bounds, ray)
     }
 
     fn input(
@@ -1073,21 +943,12 @@ impl WidgetInput for TableWidget {
     fn notify(&mut self, event: WidgetEvent, _ctx: &mut Context<'_>) -> Dirty {
         match event {
             WidgetEvent::AppLifecycle(_) => Dirty::empty(),
-            WidgetEvent::HoverChanged(presence) => {
-                if !presence.is_within() && self.hover != TableHover::None {
-                    self.hover = TableHover::None;
-                    return Dirty::RENDER;
-                }
-                Dirty::empty()
+            WidgetEvent::HoverChanged(presence) if !presence.is_within() => {
+                self.set_hover(TableHover::None)
             }
             WidgetEvent::FocusChanged { presence, reason } => {
                 let prev = self.focus_visible();
-                self.focus_presence = presence;
-                self.focus_reason = if presence.is_within() {
-                    Some(reason)
-                } else {
-                    None
-                };
+                self.focus = presence.is_direct().then_some(reason);
                 if self.focus_visible() != prev {
                     Dirty::RENDER
                 } else {
@@ -1102,7 +963,7 @@ impl WidgetInput for TableWidget {
                     Dirty::empty()
                 }
             }
-            WidgetEvent::PressedChanged(_) => Dirty::empty(),
+            WidgetEvent::HoverChanged(_) | WidgetEvent::PressedChanged(_) => Dirty::empty(),
         }
     }
 }
@@ -1114,17 +975,7 @@ impl WidgetRender for TableWidget {
             return draw;
         }
 
-        let inherited_style;
-        let style = match &self.style {
-            Some(style) => style,
-            None => {
-                let palette = ctx
-                    .inherited::<ControlPalette>()
-                    .map_or_else(ControlPalette::default, |p| *p);
-                inherited_style = TableStyle::from_palette(&palette);
-                &inherited_style
-            }
-        };
+        let style = resolve_style(self.style.as_ref(), ctx, TableStyle::from_palette);
 
         let border = self.border_width();
         let inner_w = (bounds.x - border * 2.0).max(0.0);
@@ -1183,6 +1034,7 @@ impl WidgetRender for TableWidget {
                     let text_w = (col_w - 2.0 * pad_x - sort_reserve).max(0.0);
                     if text_w > 0.0 {
                         paint_clipped_single_line_text(
+                            &self.font,
                             &col.header,
                             &style.header_text_style,
                             col.align,
@@ -1282,6 +1134,7 @@ impl WidgetRender for TableWidget {
                         let text_w = (col_w - 2.0 * pad_x).max(0.0);
                         if text_w > 0.0 {
                             paint_clipped_single_line_text(
+                                &self.font,
                                 cell_text,
                                 &style.cell_text_style,
                                 col.align,
@@ -1370,54 +1223,6 @@ impl WidgetRender for TableWidget {
     }
 }
 
-/// Shapes, ellipsizes, vertically centers, and clips a single line of text to `rect` (`[x, y, w, h]`).
-fn paint_clipped_single_line_text(
-    text: &str,
-    style: &TextStyle,
-    align: TextAlign,
-    rect: [f32; 4],
-    ctx: &mut Context<'_>,
-    out: &mut Draw,
-) {
-    let [x, y, w, h] = rect;
-    if text.is_empty() || !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0 {
-        return;
-    }
-
-    let engine = ctx.get_or_init_resource(TextEngine::new);
-    let content = TextContent::Plain(text.to_owned());
-    let layout = if let Some(ellipsized) = engine.shape_ellipsized(
-        &content,
-        style,
-        w,
-        TextWrap::NoWrap,
-        align,
-        Some(1),
-        Some(h),
-    ) {
-        ellipsized
-    } else {
-        let mut layout = engine.shape_content(&content, style, TextWrap::NoWrap);
-        layout.break_lines(Some(w), align, Some(1));
-        layout
-    };
-
-    let Some(mut paint) = build_text_paint(&layout, 1.0, ctx) else {
-        return;
-    };
-    let text_h = layout.size()[1];
-    let offset_y = y + ((h - text_h) * 0.5).max(0.0);
-    let translation = Matrix4::new_translation(&Vector3::new(x, offset_y, 0.0));
-    paint.transform = translation * paint.transform;
-    paint.mask = Some(Mask {
-        mesh: render_interface::unit_quad(),
-        mask: solid_mask_source(),
-        transform: Matrix4::new_translation(&Vector3::new(x, y, 0.0))
-            * Matrix4::new_nonuniform_scaling(&Vector3::new(w, h, 1.0)),
-    });
-    out.color.push(paint);
-}
-
 /// Tessellates a crisp clockwise triangle (`▲` for `Ascending`, `▼` for `Descending`) centered at `center`.
 fn build_sort_triangle_paint(
     center: [f32; 2],
@@ -1444,41 +1249,26 @@ fn build_sort_triangle_paint(
             [cx, cy + hh],
         ],
     };
-    let vertices: Vec<Vertex> = pts
-        .into_iter()
-        .map(|[x, y]| Vertex {
-            position: [x, y, 0.0],
-            uv: [0.5, 0.5],
-        })
-        .collect();
-    let mesh = mesh_from_triangles(
-        vertices,
+    icon_paint(
+        &pts,
         vec![0, 1, 2],
-        Some([[cx - hw, cy - hh, 0.0], [cx + hw, cy + hh, 0.0]]),
-        true,
-    )?;
-    Some(Paint {
-        mesh,
-        texture: solid_texture(color, ctx),
-        transform: Matrix4::identity(),
-        opacity: 1.0,
-        mask: None,
-        reads_backdrop: false,
-    })
+        [[cx - hw, cy - hh], [cx + hw, cy + hh]],
+        color,
+        ctx,
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use matcha_better_tree::widget::{Children, LayoutEffect};
+    use crate::test_support::{MeasureProbe, click_at, key_event, setup_ui};
     use std::sync::Mutex;
 
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
     use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
     use matcha_window::event::device_event::{
-        Code, DeviceEventData, DeviceEventState, ElementState, Key, KeyInput, KeyboardState,
-        Location, Modifiers, MouseInput, NamedKey,
+        DeviceEventData, DeviceEventState, ElementState, Key, Modifiers, MouseInput, NamedKey,
     };
 
     use crate::function::KeyArea;
@@ -1512,16 +1302,6 @@ mod tests {
         ]
     }
 
-    fn setup_ui<V: View>(view: &V, bounds: Bounds) -> (StandaloneUi, FrameEnv) {
-        let env = FrameEnv::default();
-        let mut ui = StandaloneUi::new();
-        ui.update(view, env);
-        let _ = ui.poll(env);
-        ui.layout(bounds, env);
-        let _ = ui.sync_input_state(env);
-        (ui, env)
-    }
-
     fn send_mouse(
         device: &mut DeviceEventState,
         ui: &mut StandaloneUi,
@@ -1532,56 +1312,6 @@ mod tests {
             .process(DeviceEvent::stateless(ev_data))
             .expect("mouse event");
         let _ = ui.input(&ev, env);
-    }
-
-    fn click_at(
-        device: &mut DeviceEventState,
-        ui: &mut StandaloneUi,
-        pos: [f32; 2],
-        env: FrameEnv,
-    ) {
-        for ev_data in [
-            DeviceEventData::MouseInput {
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-                event: Some(MouseInput::Moved { position: pos }),
-            },
-            DeviceEventData::MouseInput {
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-                event: Some(MouseInput::ButtonInput {
-                    state: ElementState::Pressed(0),
-                    button: PhysicalMouseButton::Left,
-                }),
-            },
-            DeviceEventData::MouseInput {
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-                event: Some(MouseInput::ButtonInput {
-                    state: ElementState::Released(0),
-                    button: PhysicalMouseButton::Left,
-                }),
-            },
-        ] {
-            send_mouse(device, ui, ev_data, env);
-        }
-    }
-
-    fn key_event(logical_key: Key, state: ElementState, modifiers: Modifiers) -> DeviceEvent {
-        let mut snapshot = KeyboardState::new();
-        snapshot.modifiers_changed(modifiers);
-        DeviceEvent::stateless(DeviceEventData::Keyboard(KeyInput {
-            physical_key: Code::Unidentified,
-            logical_key,
-            text: None,
-            location: Location::Standard,
-            state,
-            repeat: false,
-            snapshot,
-        }))
     }
 
     #[test]
@@ -1828,99 +1558,19 @@ mod tests {
 
     #[test]
     fn table_measures_natural_height_without_clamping_to_viewport() {
-        use matcha_better_tree::metrics::Position;
-
-        struct MeasureProbe<V: View> {
-            child: V,
-            constraints: Constraints,
-            out: Arc<Mutex<Option<Measured>>>,
-        }
-        struct MeasureProbeWidget<V: View> {
-            constraints: Constraints,
-            out: Arc<Mutex<Option<Measured>>>,
-            _marker: std::marker::PhantomData<fn() -> V>,
-        }
-        impl<V: View> View for MeasureProbe<V> {
-            type W = MeasureProbeWidget<V>;
-            type ChildData = ();
-            fn apply(
-                &self,
-                widget: Option<Box<Self::W>>,
-                ctx: TreeContext<'_>,
-            ) -> (Box<Self::W>, Dirty) {
-                let (widget, dirty) = if let Some(mut widget) = widget {
-                    widget.constraints = self.constraints;
-                    (widget, Dirty::LAYOUT)
-                } else {
-                    (
-                        Box::new(MeasureProbeWidget {
-                            constraints: self.constraints,
-                            out: Arc::clone(&self.out),
-                            _marker: std::marker::PhantomData,
-                        }),
-                        Dirty::empty(),
-                    )
-                };
-                ctx.children(|children| children.child(&self.child));
-                (widget, dirty)
-            }
-        }
-        impl<V: View> Widget for MeasureProbeWidget<V> {
-            type V = MeasureProbe<V>;
-
-            fn measure(
-                &self,
-                constraints: Constraints,
-                mut children: MeasureChildren<'_, ()>,
-                ctx: &mut Context<'_>,
-            ) -> Measured {
-                let mut res = Measured::default();
-                children.for_each(|_, mut c| {
-                    res = c.measure(constraints, ctx);
-                });
-                res
-            }
-
-            fn layout(
-                &mut self,
-                bounds: Bounds,
-                mut children: Children<'_, ()>,
-                ctx: &mut Context<'_>,
-            ) -> LayoutEffect {
-                children.for_each(|_, mut c| {
-                    let m = c.measure(self.constraints, ctx);
-                    *self.out.lock().expect("lock") = Some(m);
-                    c.layout(
-                        Position {
-                            bounds,
-                            affine: Matrix4::identity(),
-                        },
-                        ctx,
-                    );
-                });
-                LayoutEffect::Unchanged
-            }
-        }
-
-        impl<V: View> WidgetInput for MeasureProbeWidget<V> {}
-
-        impl<V: View> WidgetRender for MeasureProbeWidget<V> {}
-
         let rows: Vec<TableRow> = (0..20)
             .map(|i| TableRow::with_id(i, vec![format!("Row {i}"), "Value".into(), "42".into()]))
             .collect();
         let style = TableStyle::default();
         let expected_h = style.border_width * 2.0 + style.header_height + 20.0 * style.row_height;
 
-        let out = Arc::new(Mutex::new(None));
-        let probe = MeasureProbe {
-            child: Table::new(sample_columns(), rows).style(style),
-            constraints: Constraints::new([0.0, 400.0], [0.0, 200.0], [0.0, 0.0]),
-            out: Arc::clone(&out),
-        };
-        let (_ui, _env) = setup_ui(&probe, Bounds::xy(400.0, 200.0));
-
-        let measured = out.lock().expect("lock").expect("measured table");
+        let bounds = Bounds::xy(400.0, 200.0);
+        let probe = MeasureProbe::new(
+            Table::new(sample_columns(), rows).style(style),
+            Constraints::from_max_bounds(bounds),
+        );
+        let (_ui, _env) = setup_ui(&probe, bounds);
+        let measured = probe.measured();
         assert!((measured.min.y - expected_h).abs() < 1e-3);
         assert!((measured.preferred.y - expected_h).abs() < 1e-3);
         assert!((measured.max.y - expected_h).abs() < 1e-3);

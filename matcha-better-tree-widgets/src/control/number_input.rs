@@ -7,7 +7,6 @@
 //! (such as `"-"` or `"12."`) is allowed freely while focused, then parsed, clamped, and
 //! committed on `Enter` or focus loss (rolling back to the current valid value if invalid).
 
-use std::borrow::Cow;
 use std::fmt;
 use std::ops::RangeInclusive;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -16,8 +15,8 @@ use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, HitPolicy, InputEffect, InputPolicy,
-    LayoutEffect, MeasureChildren, MouseRay, PointerCapture, Propagation, TreeContext, View,
-    Widget, WidgetEvent, WidgetInput, WidgetRender,
+    LayoutEffect, MeasureChildren, MouseRay, PointerCapture, TreeContext, View, Widget,
+    WidgetEvent, WidgetInput, WidgetRender,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -26,13 +25,13 @@ use nalgebra::{Matrix4, Vector3};
 
 use crate::function::{FocusChange, SharedCallback, TextInput, TextSelection, TextState};
 use crate::metrics::{
-    EdgeInsets, sanitize_finite, sanitize_limit, sanitize_measured, sanitize_non_negative,
-    sanitize_range,
+    EdgeInsets, has_positive_xy, sanitize_finite, sanitize_limit, sanitize_measured,
+    sanitize_non_negative, sanitize_range,
 };
-use crate::model::resources::has_positive_xy;
 use crate::model::{Color, CornerRadius, PaintSink, ShapeStyle, TextStyle, Visual};
 
-use super::style::{ControlPalette, control_text_style, paint_visual_at};
+use super::input_chrome::{InputChrome, InputPresence};
+use super::style::{Appearance, ControlPalette, control_text_style, paint_visual_at};
 
 const DEFAULT_STEP: f64 = 1.0;
 const SCRUB_PIXELS_PER_STEP: f32 = 4.0;
@@ -89,6 +88,23 @@ pub struct NumberInputStyle {
 }
 
 impl NumberInputStyle {
+    #[must_use]
+    fn chrome(&self, disabled: bool, invalid: bool) -> InputChrome {
+        InputChrome {
+            background: self.background,
+            disabled_background: self.disabled_background,
+            border_color: self.border_color,
+            hover_border_color: self.hover_border_color,
+            focused_border_color: self.focused_border_color,
+            error_border_color: self.error_border_color,
+            border_width: self.border_width,
+            focused_border_width: self.focused_border_width,
+            radius: self.radius,
+            disabled,
+            invalid,
+        }
+    }
+
     /// Constructs a [`NumberInputStyle`] derived from `palette`.
     #[must_use]
     pub fn from_palette(palette: &ControlPalette) -> Self {
@@ -123,35 +139,6 @@ impl Default for NumberInputStyle {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
-enum NumberInputAppearance {
-    Inherited,
-    Explicit(Box<NumberInputStyle>),
-}
-
-impl NumberInputAppearance {
-    #[must_use]
-    fn layout_style(&self) -> Cow<'_, NumberInputStyle> {
-        match self {
-            Self::Inherited => Cow::Owned(NumberInputStyle::default()),
-            Self::Explicit(style) => Cow::Borrowed(style.as_ref()),
-        }
-    }
-
-    #[must_use]
-    fn resolve(&self, ctx: &mut Context<'_>) -> Cow<'_, NumberInputStyle> {
-        match self {
-            Self::Inherited => {
-                let palette = ctx
-                    .inherited::<ControlPalette>()
-                    .map_or_else(ControlPalette::default, |p| *p);
-                Cow::Owned(NumberInputStyle::from_palette(&palette))
-            }
-            Self::Explicit(style) => Cow::Borrowed(style.as_ref()),
-        }
-    }
-}
-
 /// Controlled numeric input [`View`] with inline text editing, `−` / `+` steppers, and
 /// optional left-edge horizontal drag-scrubbing.
 #[derive(Clone)]
@@ -165,7 +152,7 @@ pub struct NumberInput {
     invalid: bool,
     disabled: bool,
     read_only: bool,
-    appearance: NumberInputAppearance,
+    appearance: Appearance<NumberInputStyle>,
     on_change: Option<SharedCallback<f64>>,
     on_commit: Option<SharedCallback<f64>>,
     key: Option<u64>,
@@ -214,7 +201,7 @@ impl NumberInput {
             invalid: false,
             disabled: false,
             read_only: false,
-            appearance: NumberInputAppearance::Inherited,
+            appearance: Appearance::Inherited,
             on_change: None,
             on_commit: None,
             key: None,
@@ -288,7 +275,7 @@ impl NumberInput {
     /// Replaces the [`NumberInputStyle`].
     #[must_use]
     pub fn style(mut self, style: NumberInputStyle) -> Self {
-        self.appearance = NumberInputAppearance::Explicit(Box::new(style));
+        self.appearance = Appearance::Explicit(Arc::new(style));
         self
     }
 
@@ -314,24 +301,12 @@ impl NumberInput {
         self
     }
 
-    /// Assigns an explicit sibling reconciliation key.
-    #[must_use]
-    pub fn key(mut self, key: u64) -> Self {
-        self.key = Some(key);
-        self
-    }
-
-    /// Assigns a diagnostic label for this node.
-    #[must_use]
-    pub fn label(mut self, label: impl Into<String>) -> Self {
-        self.label = Some(label.into());
-        self
-    }
+    view_builders!(key, label);
 
     #[must_use]
     fn configure_input_style(&self, input: TextInput) -> TextInput {
         match &self.appearance {
-            NumberInputAppearance::Inherited => {
+            Appearance::Inherited => {
                 let base = NumberInputStyle::default();
                 let text_style = if self.disabled {
                     base.text_style.color(base.disabled_text_color)
@@ -343,7 +318,7 @@ impl NumberInput {
                     .selection_color(base.selection_color)
                     .caret_color(base.caret_color)
                     .color_resolver(Some(|ctx, disabled, colors| {
-                        let palette = ctx.inherited::<ControlPalette>().copied().unwrap_or_default();
+                        let palette = ControlPalette::inherited(ctx);
                         let style = NumberInputStyle::from_palette(&palette);
                         colors.text = if disabled {
                             style.disabled_text_color
@@ -354,7 +329,7 @@ impl NumberInput {
                         colors.caret = style.caret_color;
                     }))
             }
-            NumberInputAppearance::Explicit(style) => {
+            Appearance::Explicit(style) => {
                 let text_style = if self.disabled {
                     style.text_style.clone().color(style.disabled_text_color)
                 } else {
@@ -404,13 +379,7 @@ impl View for NumberInput {
     type W = NumberInputWidget;
     type ChildData = ();
 
-    fn label(&self) -> Option<&str> {
-        self.label.as_deref()
-    }
-
-    fn key(&self) -> Option<u64> {
-        self.key
-    }
+    view_metadata!();
 
     fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
         let (widget, dirty) = match widget {
@@ -536,75 +505,6 @@ impl PointerInteraction {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct InputChrome {
-    background: Color,
-    disabled_background: Color,
-    border_color: Color,
-    hover_border_color: Color,
-    focused_border_color: Color,
-    error_border_color: Color,
-    border_width: f32,
-    focused_border_width: f32,
-    radius: CornerRadius,
-    disabled: bool,
-    invalid: bool,
-}
-
-impl InputChrome {
-    #[must_use]
-    fn from_style(style: &NumberInputStyle, disabled: bool, invalid: bool) -> Self {
-        Self {
-            background: style.background,
-            disabled_background: style.disabled_background,
-            border_color: style.border_color,
-            hover_border_color: style.hover_border_color,
-            focused_border_color: style.focused_border_color,
-            error_border_color: style.error_border_color,
-            border_width: sanitize_non_negative(style.border_width),
-            focused_border_width: sanitize_non_negative(style.focused_border_width),
-            radius: style.radius,
-            disabled,
-            invalid,
-        }
-    }
-
-    #[must_use]
-    fn active_border_width(&self, focused: bool) -> f32 {
-        if !self.disabled && focused {
-            self.focused_border_width
-        } else {
-            self.border_width
-        }
-    }
-
-    #[must_use]
-    fn resolve_box_shape(&self, hovered: bool, focused: bool) -> ShapeStyle {
-        let bg = if self.disabled {
-            self.disabled_background
-        } else {
-            self.background
-        };
-        let border_color = if self.disabled {
-            self.border_color
-        } else if self.invalid {
-            self.error_border_color
-        } else if focused {
-            self.focused_border_color
-        } else if hovered {
-            self.hover_border_color
-        } else {
-            self.border_color
-        };
-        let border_width = self.active_border_width(focused);
-        let mut shape = ShapeStyle::rounded_corners(self.radius).fill(bg);
-        if border_width > 0.0 {
-            shape = shape.stroke(border_width, border_color);
-        }
-        shape
-    }
-}
-
 #[derive(Debug, Clone, Copy)]
 struct NumberGeometry {
     scrub_w: f32,
@@ -685,13 +585,12 @@ impl NumberGeometry {
 pub struct NumberInputWidget {
     bridge: Arc<Mutex<NumberBridge>>,
     text_state: TextState,
-    appearance: NumberInputAppearance,
+    appearance: Appearance<NumberInputStyle>,
     scrubbable: bool,
     invalid: bool,
     disabled: bool,
     read_only: bool,
-    hovered: bool,
-    focused: bool,
+    presence: InputPresence,
     hovered_region: Option<ChromeRegion>,
     interaction: PointerInteraction,
 }
@@ -722,8 +621,7 @@ impl NumberInputWidget {
             invalid: view.invalid,
             disabled: view.disabled,
             read_only: view.read_only,
-            hovered: false,
-            focused: false,
+            presence: InputPresence::default(),
             hovered_region: None,
             interaction: PointerInteraction::Idle,
         }
@@ -770,13 +668,7 @@ impl NumberInputWidget {
         self.disabled = view.disabled;
         self.read_only = view.read_only;
 
-        let mut dirty = Dirty::empty();
-        if layout_changed {
-            dirty |= Dirty::LAYOUT | Dirty::RENDER;
-        } else if render_changed {
-            dirty |= Dirty::RENDER;
-        }
-        dirty
+        super::dirty_flags(layout_changed, layout_changed || render_changed)
     }
 
     #[must_use]
@@ -874,11 +766,7 @@ impl NumberInputWidget {
                             changed: false,
                         };
                         self.hovered_region = Some(ChromeRegion::Scrub);
-                        InputEffect {
-                            dirty: Dirty::RENDER,
-                            propagation: Propagation::Stop,
-                            capture: PointerCapture::Exclusive,
-                        }
+                        InputEffect::stop(Dirty::RENDER, PointerCapture::Exclusive)
                     }
                     Some(region @ (ChromeRegion::Decrement | ChromeRegion::Increment)) => {
                         self.interaction = PointerInteraction::Stepper {
@@ -886,11 +774,7 @@ impl NumberInputWidget {
                             inside: true,
                         };
                         self.hovered_region = Some(region);
-                        InputEffect {
-                            dirty: Dirty::RENDER,
-                            propagation: Propagation::Stop,
-                            capture: PointerCapture::Exclusive,
-                        }
+                        InputEffect::stop(Dirty::RENDER, PointerCapture::Exclusive)
                     }
                     None => InputEffect::default(),
                 }
@@ -917,11 +801,7 @@ impl NumberInputWidget {
                                 self.apply_step_and_commit(dir);
                             }
                         }
-                        InputEffect {
-                            dirty: Dirty::RENDER,
-                            propagation: Propagation::Stop,
-                            capture: PointerCapture::None,
-                        }
+                        InputEffect::stop(Dirty::RENDER, PointerCapture::None)
                     }
                     PointerInteraction::Scrub {
                         start_x,
@@ -945,11 +825,7 @@ impl NumberInputWidget {
                                 cb(last_emitted);
                             }
                         }
-                        InputEffect {
-                            dirty: Dirty::RENDER,
-                            propagation: Propagation::Stop,
-                            capture: PointerCapture::None,
-                        }
+                        InputEffect::stop(Dirty::RENDER, PointerCapture::None)
                     }
                 }
             }
@@ -973,11 +849,7 @@ impl NumberInputWidget {
                             if let Some(cb) = on_change {
                                 cb(next);
                             }
-                            return InputEffect {
-                                dirty: Dirty::RENDER,
-                                propagation: Propagation::Stop,
-                                capture: PointerCapture::Exclusive,
-                            };
+                            return InputEffect::stop(Dirty::RENDER, PointerCapture::Exclusive);
                         }
                         self.interaction = PointerInteraction::Scrub {
                             start_x,
@@ -986,11 +858,7 @@ impl NumberInputWidget {
                             changed,
                         };
                     }
-                    InputEffect {
-                        dirty: Dirty::empty(),
-                        propagation: Propagation::Stop,
-                        capture: PointerCapture::Exclusive,
-                    }
+                    InputEffect::stop(Dirty::empty(), PointerCapture::Exclusive)
                 }
                 PointerInteraction::Stepper { region, inside } => {
                     let now_inside = event
@@ -1000,18 +868,15 @@ impl NumberInputWidget {
                         region,
                         inside: now_inside,
                     };
-                    InputEffect {
-                        dirty: if now_inside != inside {
-                            Dirty::RENDER
-                        } else {
-                            Dirty::empty()
-                        },
-                        propagation: Propagation::Stop,
-                        capture: PointerCapture::Exclusive,
-                    }
+                    let dirty = if now_inside != inside {
+                        Dirty::RENDER
+                    } else {
+                        Dirty::empty()
+                    };
+                    InputEffect::stop(dirty, PointerCapture::Exclusive)
                 }
                 PointerInteraction::Idle => {
-                    let next_region = if self.hovered && self.is_editable() {
+                    let next_region = if self.presence.hovered && self.is_editable() {
                         event.mouse_position().and_then(|pos| geom.region_at(pos))
                     } else {
                         None
@@ -1022,55 +887,37 @@ impl NumberInputWidget {
                     } else {
                         Dirty::empty()
                     };
-                    InputEffect {
-                        dirty,
-                        propagation: Propagation::Continue,
-                        capture: PointerCapture::None,
-                    }
+                    InputEffect::propagate(dirty, PointerCapture::None)
                 }
             },
-            _ if self.interaction.is_active() => InputEffect {
-                dirty: Dirty::empty(),
-                propagation: Propagation::Stop,
-                capture: self.interaction.capture(),
-            },
+            _ if self.interaction.is_active() => {
+                InputEffect::stop(Dirty::empty(), self.interaction.capture())
+            }
             _ => InputEffect::default(),
         }
     }
 
     fn handle_preview_keyboard(&mut self, key: &KeyInput) -> InputEffect {
-        if !self.focused || !self.is_editable() {
+        if !self.presence.focused || !self.is_editable() {
             return InputEffect::default();
         }
         if !matches!(key.state(), ElementState::Pressed(_)) {
             return InputEffect::default();
         }
-        if key.ctrl_held() || key.alt_held() || key.super_held() {
-            return InputEffect {
-                dirty: Dirty::empty(),
-                propagation: Propagation::Continue,
-                capture: self.interaction.capture(),
-            };
+        if super::has_command_modifier(key) {
+            return InputEffect::propagate(Dirty::empty(), self.interaction.capture());
         }
 
         let direction = match key.logical_key() {
             Key::Named(NamedKey::ArrowUp) => 1.0,
             Key::Named(NamedKey::ArrowDown) => -1.0,
             _ => {
-                return InputEffect {
-                    dirty: Dirty::empty(),
-                    propagation: Propagation::Continue,
-                    capture: self.interaction.capture(),
-                };
+                return InputEffect::propagate(Dirty::empty(), self.interaction.capture());
             }
         };
 
         self.apply_step_and_commit(direction);
-        InputEffect {
-            dirty: Dirty::RENDER,
-            propagation: Propagation::Stop,
-            capture: self.interaction.capture(),
-        }
+        InputEffect::stop(Dirty::RENDER, self.interaction.capture())
     }
 
     fn region_highlight_color(
@@ -1256,61 +1103,37 @@ impl WidgetInput for NumberInputWidget {
     }
 
     fn notify(&mut self, event: WidgetEvent, _ctx: &mut Context<'_>) -> Dirty {
+        let mut dirty = self.presence.notify(event, self.disabled);
         match event {
-            WidgetEvent::AppLifecycle(_) => Dirty::empty(),
-            WidgetEvent::HoverChanged(presence) => {
-                let next = presence.is_within();
-                let mut dirty = Dirty::empty();
-                if self.hovered != next {
-                    self.hovered = next;
-                    if !self.disabled {
-                        dirty |= Dirty::RENDER;
-                    }
-                }
-                if !self.hovered && self.hovered_region.take().is_some() {
+            WidgetEvent::HoverChanged(_) if !self.presence.hovered => {
+                if self.hovered_region.take().is_some() {
                     dirty |= Dirty::RENDER;
                 }
-                dirty
             }
-            WidgetEvent::FocusChanged { presence, .. } => {
-                let next = presence.is_within();
-                if self.focused != next {
-                    self.focused = next;
-                    if !self.disabled {
-                        return Dirty::RENDER;
-                    }
-                }
-                Dirty::empty()
+            WidgetEvent::CaptureLost if self.interaction.is_active() => {
+                self.interaction = PointerInteraction::Idle;
+                dirty |= Dirty::RENDER;
             }
-            WidgetEvent::CaptureLost => {
-                if self.interaction.is_active() {
-                    self.interaction = PointerInteraction::Idle;
-                    Dirty::RENDER
-                } else {
-                    Dirty::empty()
-                }
-            }
-            WidgetEvent::PressedChanged(_) => Dirty::empty(),
+            _ => {}
         }
+        dirty
     }
 }
 
 impl WidgetRender for NumberInputWidget {
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         let mut draw = Draw::default();
-        let style = self.appearance.resolve(ctx);
-        let chrome = InputChrome::from_style(&style, self.disabled, self.invalid);
-        chrome.resolve_box_shape(self.hovered, self.focused).paint(
-            bounds,
-            ctx,
-            &mut PaintSink::new(&mut draw),
-        );
+        let style = self.appearance.resolve(ctx, NumberInputStyle::from_palette);
+        let chrome = style.chrome(self.disabled, self.invalid);
+        chrome
+            .shape(self.presence)
+            .paint(bounds, ctx, &mut PaintSink::new(&mut draw));
 
         let Some(geom) = NumberGeometry::compute(bounds, &style, self.scrubbable) else {
             return draw;
         };
 
-        let inset = chrome.active_border_width(self.focused);
+        let inset = chrome.active_border_width(self.presence.focused);
         let inner_h = (geom.height - 2.0 * inset).max(0.0);
         let clamped_r = chrome.radius.clamped(bounds.x, bounds.y);
         let icon_color = if self.disabled {
@@ -1552,123 +1375,13 @@ fn format_number(value: f64, precision: Option<usize>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
-
-    use matcha_better_tree::StandaloneUi;
-    use matcha_better_tree::env::FrameEnv;
-    use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
-    use matcha_window::event::device_event::{
-        Code, DeviceEventState, KeyboardState, Location, Modifiers,
+    use crate::test_support::{
+        click_at, first_phase_textures, move_mouse, press_key_with_text, press_mouse,
+        release_mouse, setup_text_input,
     };
 
-    use crate::model::{GenericFamily, TextEngine};
-
-    fn test_ui() -> StandaloneUi {
-        let mut ui = StandaloneUi::new();
-        let font_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../matcha-web/src/assets/NotoSansJP-VF.ttf");
-        let engine = if let Ok(bytes) = std::fs::read(&font_path) {
-            let engine = TextEngine::empty();
-            let count = engine.register_font_bytes(bytes);
-            assert!(count > 0);
-            assert!(engine.set_generic_family(GenericFamily::SansSerif, "Noto Sans JP"));
-            engine
-        } else {
-            TextEngine::new()
-        };
-        ui.resources_mut().insert_resource(engine);
-        ui
-    }
-
-    fn setup_ui<V: View>(view: &V, bounds: Bounds) -> (StandaloneUi, FrameEnv) {
-        let env = FrameEnv::default();
-        let mut ui = test_ui();
-        ui.update(view, env);
-        let _ = ui.poll(env);
-        ui.layout(bounds, env);
-        let _ = ui.sync_input_state(env);
-        (ui, env)
-    }
-
-    fn move_mouse(
-        device: &mut DeviceEventState,
-        ui: &mut StandaloneUi,
-        pos: [f32; 2],
-        env: FrameEnv,
-    ) {
-        let ev = device
-            .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-                event: Some(MouseInput::Moved { position: pos }),
-            }))
-            .expect("move");
-        let _ = ui.input(&ev, env);
-    }
-
-    fn press_mouse(device: &mut DeviceEventState, ui: &mut StandaloneUi, env: FrameEnv) {
-        let ev = device
-            .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-                event: Some(MouseInput::ButtonInput {
-                    state: ElementState::Pressed(0),
-                    button: PhysicalMouseButton::Left,
-                }),
-            }))
-            .expect("press");
-        let _ = ui.input(&ev, env);
-    }
-
-    fn release_mouse(device: &mut DeviceEventState, ui: &mut StandaloneUi, env: FrameEnv) {
-        let ev = device
-            .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-                event: Some(MouseInput::ButtonInput {
-                    state: ElementState::Released(0),
-                    button: PhysicalMouseButton::Left,
-                }),
-            }))
-            .expect("release");
-        let _ = ui.input(&ev, env);
-    }
-
-    fn click_at(
-        device: &mut DeviceEventState,
-        ui: &mut StandaloneUi,
-        pos: [f32; 2],
-        env: FrameEnv,
-    ) {
-        move_mouse(device, ui, pos, env);
-        press_mouse(device, ui, env);
-        release_mouse(device, ui, env);
-    }
-
-    fn press_key(
-        device: &mut DeviceEventState,
-        ui: &mut StandaloneUi,
-        code: Code,
-        logical_key: Key,
-        text: Option<&str>,
-        env: FrameEnv,
-    ) -> InputEffect {
-        let ev = device
-            .process(DeviceEvent::stateless(DeviceEventData::Keyboard(KeyInput {
-                physical_key: code,
-                logical_key,
-                text: text.map(str::to_owned),
-                location: Location::Standard,
-                state: ElementState::Pressed(0),
-                repeat: false,
-                snapshot: KeyboardState::default(),
-            })))
-            .expect("key");
-        ui.input(&ev, env)
-    }
+    use matcha_better_tree::widget::Propagation;
+    use matcha_window::event::device_event::{Code, DeviceEventState, Modifiers};
 
     #[test]
     fn formatting_clamping_sanitization_and_palette() {
@@ -1692,7 +1405,7 @@ mod tests {
         assert_eq!(input_view.step, 1.0);
         assert_eq!(
             input_view.appearance,
-            NumberInputAppearance::Explicit(Box::new(NumberInputStyle::from_palette(&light)))
+            Appearance::Explicit(Arc::new(NumberInputStyle::from_palette(&light)))
         );
         assert_eq!(View::key(&input_view), Some(3));
         assert_eq!(View::label(&input_view), Some("qty"));
@@ -1710,17 +1423,32 @@ mod tests {
         };
         let view = make("initial");
         let bounds = Bounds::xy(200.0, 32.0);
-        let (mut a, env) = setup_ui(&view, bounds);
-        let (mut b, _) = setup_ui(&view, bounds);
+        let (mut a, env) = setup_text_input(&view, bounds);
+        let (mut b, _) = setup_text_input(&view, bounds);
         a.update(&make("a"), env);
         let _ = a.poll(env);
         a.layout(bounds, env);
 
         for (ui, code, digit) in [(&mut a, Code::Digit2, "2"), (&mut b, Code::Digit3, "3")] {
             let device = &mut DeviceEventState::default();
-            let _ = press_key(device, ui, Code::Tab, Key::Named(NamedKey::Tab), None, env);
-            let _ = press_key(device, ui, code, Key::Character(digit.into()), Some(digit), env);
-            let _ = press_key(device, ui, Code::Enter, Key::Named(NamedKey::Enter), None, env);
+            let _ =
+                press_key_with_text(device, ui, Code::Tab, Key::Named(NamedKey::Tab), None, env);
+            let _ = press_key_with_text(
+                device,
+                ui,
+                code,
+                Key::Character(digit.into()),
+                Some(digit),
+                env,
+            );
+            let _ = press_key_with_text(
+                device,
+                ui,
+                Code::Enter,
+                Key::Named(NamedKey::Enter),
+                None,
+                env,
+            );
         }
         assert_eq!(receiver.try_iter().collect::<Vec<_>>(), [("a", 52.0), ("initial", 53.0)]);
     }
@@ -1739,7 +1467,7 @@ mod tests {
             .on_change(move |v| changes_c.lock().expect("changes").push(v))
             .on_commit(move |v| commits_c.lock().expect("commits").push(v));
 
-        let (mut ui, env) = setup_ui(&view, Bounds::xy(200.0, 32.0));
+        let (mut ui, env) = setup_text_input(&view, Bounds::xy(200.0, 32.0));
         let mut device = DeviceEventState::default();
 
         // Hover over increment (+) sets Pointer cursor; clicking increments 10 -> 12.
@@ -1779,11 +1507,11 @@ mod tests {
             .on_change(move |v| changes_c.lock().expect("changes").push(v))
             .on_commit(move |v| commits_c.lock().expect("commits").push(v));
 
-        let (mut ui, env) = setup_ui(&view, Bounds::xy(200.0, 32.0));
+        let (mut ui, env) = setup_text_input(&view, Bounds::xy(200.0, 32.0));
         let mut device = DeviceEventState::default();
 
         // Tab focuses the embedded TextInput.
-        let _ = press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::Tab,
@@ -1793,7 +1521,7 @@ mod tests {
         );
 
         // ArrowUp increments 5.0 -> 7.5 and commits immediately.
-        let up_eff = press_key(
+        let up_eff = press_key_with_text(
             &mut device,
             &mut ui,
             Code::ArrowUp,
@@ -1811,7 +1539,7 @@ mod tests {
         let _ = device.process(DeviceEvent::stateless(DeviceEventData::ModifiersChanged(
             Modifiers::ALT,
         )));
-        let _ = press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::ArrowUp,
@@ -1820,7 +1548,7 @@ mod tests {
             env,
         );
         assert_eq!(*changes.lock().expect("changes"), vec![7.5]);
-        let alt_shortcut_eff = press_key(
+        let alt_shortcut_eff = press_key_with_text(
             &mut device,
             &mut ui,
             Code::Digit1,
@@ -1842,7 +1570,7 @@ mod tests {
         let _ = device.process(DeviceEvent::stateless(DeviceEventData::ModifiersChanged(
             primary_mod,
         )));
-        let _ = press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::KeyA,
@@ -1853,7 +1581,7 @@ mod tests {
         let _ = device.process(DeviceEvent::stateless(DeviceEventData::ModifiersChanged(
             Modifiers::empty(),
         )));
-        let _ = press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::Minus,
@@ -1870,7 +1598,7 @@ mod tests {
             (Code::Period, "."),
             (Code::Digit5, "5"),
         ] {
-            let _ = press_key(
+            let _ = press_key_with_text(
                 &mut device,
                 &mut ui,
                 code,
@@ -1879,7 +1607,7 @@ mod tests {
                 env,
             );
         }
-        let _ = press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::Enter,
@@ -1894,7 +1622,7 @@ mod tests {
         let _ = device.process(DeviceEvent::stateless(DeviceEventData::ModifiersChanged(
             primary_mod,
         )));
-        let _ = press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::KeyA,
@@ -1905,7 +1633,7 @@ mod tests {
         let _ = device.process(DeviceEvent::stateless(DeviceEventData::ModifiersChanged(
             Modifiers::empty(),
         )));
-        let _ = press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::KeyX,
@@ -1913,7 +1641,7 @@ mod tests {
             Some("x"),
             env,
         );
-        let _ = press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::Enter,
@@ -1937,11 +1665,11 @@ mod tests {
             .on_change(move |v| changes_c.lock().expect("changes").push(v))
             .on_commit(move |v| commits_c.lock().expect("commits").push(v));
 
-        let (mut ui, env) = setup_ui(&view, Bounds::xy(200.0, 32.0));
+        let (mut ui, env) = setup_text_input(&view, Bounds::xy(200.0, 32.0));
         let mut device = DeviceEventState::default();
 
         // Focus via Tab, select all, type "250" (exceeds max=100), then click outside to blur.
-        let _ = press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::Tab,
@@ -1958,7 +1686,7 @@ mod tests {
         let _ = device.process(DeviceEvent::stateless(DeviceEventData::ModifiersChanged(
             primary_mod,
         )));
-        let _ = press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::KeyA,
@@ -1970,7 +1698,7 @@ mod tests {
             Modifiers::empty(),
         )));
         for (code, ch) in [(Code::Digit2, "2"), (Code::Digit5, "5"), (Code::Digit0, "0")] {
-            let _ = press_key(
+            let _ = press_key_with_text(
                 &mut device,
                 &mut ui,
                 code,
@@ -1991,7 +1719,7 @@ mod tests {
         let valid = NumberInput::new(10.0);
         let invalid = NumberInput::new(10.0).invalid(true);
 
-        let (mut ui, env) = setup_ui(&valid, Bounds::xy(200.0, 32.0));
+        let (mut ui, env) = setup_text_input(&valid, Bounds::xy(200.0, 32.0));
         let valid_scene = ui.render(env).expect("render");
         let valid_border = valid_scene.phases[0].objects[1].texture;
 
@@ -2010,14 +1738,14 @@ mod tests {
         let ro = NumberInput::new(10.0)
             .read_only(true)
             .on_change(move |v| changes_c.lock().expect("changes").push(v));
-        let (mut ui_ro, env_ro) = setup_ui(&ro, Bounds::xy(200.0, 32.0));
+        let (mut ui_ro, env_ro) = setup_text_input(&ro, Bounds::xy(200.0, 32.0));
         let mut device = DeviceEventState::default();
         click_at(&mut device, &mut ui_ro, [186.0, 16.0], env_ro);
         assert!(changes.lock().expect("changes").is_empty());
 
         // Disabled suppresses cursor override and ignores clicks.
         let dis = NumberInput::new(10.0).disabled(true);
-        let (mut ui_d, env_d) = setup_ui(&dis, Bounds::xy(200.0, 32.0));
+        let (mut ui_d, env_d) = setup_text_input(&dis, Bounds::xy(200.0, 32.0));
         move_mouse(&mut device, &mut ui_d, [186.0, 16.0], env_d);
         assert_eq!(ui_d.cursor_icon(), CursorIcon::Default);
     }
@@ -2030,27 +1758,19 @@ mod tests {
         let light = ControlPalette::light();
 
         let make_inherited = || NumberInput::new(42.0).range(0.0..=100.0);
-        let (mut ui, env) = setup_ui(
+        let (mut ui, env) = setup_text_input(
             &Provide::new(dark, make_inherited()),
             Bounds::xy(200.0, 32.0),
         );
         let dark_scene = ui.render(env).expect("render dark");
-        let dark_textures: Vec<_> = dark_scene.phases[0]
-            .objects
-            .iter()
-            .map(|o| o.texture)
-            .collect();
+        let dark_textures = first_phase_textures(&dark_scene);
         assert!(dark_textures.len() >= 4);
 
         // Toggle Dark -> Light: box fill, border, dividers/icons, and inner TextInput all update.
         ui.update(&Provide::new(light, make_inherited()), env);
         let _ = ui.poll(env);
         let light_scene = ui.render(env).expect("render light");
-        let light_textures: Vec<_> = light_scene.phases[0]
-            .objects
-            .iter()
-            .map(|o| o.texture)
-            .collect();
+        let light_textures = first_phase_textures(&light_scene);
         assert_ne!(light_textures[0], dark_textures[0], "box fill must update");
         assert_ne!(light_textures[1], dark_textures[1], "box border must update");
         assert_ne!(
@@ -2062,22 +1782,14 @@ mod tests {
         // Explicit `.style(...)` overrides ancestor `Provide<ControlPalette>`.
         let explicit_style = NumberInputStyle::from_palette(&dark);
         let make_explicit = || NumberInput::new(42.0).style(explicit_style.clone());
-        let (mut ov_ui, ov_env) = setup_ui(
+        let (mut ov_ui, ov_env) = setup_text_input(
             &Provide::new(light, make_explicit()),
             Bounds::xy(200.0, 32.0),
         );
-        let ov_under_light: Vec<_> = ov_ui.render(ov_env).expect("ov1").phases[0]
-            .objects
-            .iter()
-            .map(|o| o.texture)
-            .collect();
+        let ov_under_light = first_phase_textures(&ov_ui.render(ov_env).expect("ov1"));
         ov_ui.update(&Provide::new(dark, make_explicit()), ov_env);
         let _ = ov_ui.poll(ov_env);
-        let ov_under_dark: Vec<_> = ov_ui.render(ov_env).expect("ov2").phases[0]
-            .objects
-            .iter()
-            .map(|o| o.texture)
-            .collect();
+        let ov_under_dark = first_phase_textures(&ov_ui.render(ov_env).expect("ov2"));
         assert_eq!(
             ov_under_light, ov_under_dark,
             "explicit .style() must override ancestor Provide<ControlPalette>"

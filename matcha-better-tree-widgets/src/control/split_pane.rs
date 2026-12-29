@@ -14,8 +14,8 @@ use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy,
-    InputEffect, InputPolicy, LayoutEffect, MeasureChildren, MouseRay, PointerCapture, Presence,
-    Propagation, TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender,
+    InputEffect, InputPolicy, LayoutEffect, MeasureChildren, MouseRay, PointerCapture, TreeContext,
+    View, Widget, WidgetEvent, WidgetInput, WidgetRender, apply_widget,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -24,9 +24,9 @@ use nalgebra::{Matrix4, Vector3};
 
 use crate::function::SharedCallback;
 use crate::metrics::{
-    Axis, AxisMeasured, sanitize_finite, sanitize_limit, sanitize_non_negative, sanitize_range,
+    Axis, AxisMeasured, has_positive_xy, sanitize_finite, sanitize_limit, sanitize_non_negative,
+    sanitize_range,
 };
-use crate::model::resources::has_positive_xy;
 use crate::model::{Color, ShapeStyle};
 
 use super::style::{ControlPalette, FOCUS_RING_WIDTH, paint_visual_at};
@@ -209,44 +209,24 @@ impl<A: View, B: View> SplitPane<A, B> {
         self
     }
 
-    /// Assigns an explicit sibling reconciliation key.
-    #[must_use]
-    pub fn key(mut self, key: u64) -> Self {
-        self.key = Some(key);
-        self
-    }
-
-    /// Assigns a diagnostic label for this node.
-    #[must_use]
-    pub fn label(mut self, label: impl Into<String>) -> Self {
-        self.label = Some(label.into());
-        self
-    }
+    view_builders!(key, label);
 }
 
 impl<A: View, B: View> View for SplitPane<A, B> {
     type W = SplitPaneWidget<A, B>;
     type ChildData = ();
 
-    fn label(&self) -> Option<&str> {
-        self.label.as_deref()
-    }
-
-    fn key(&self) -> Option<u64> {
-        self.key
-    }
+    view_metadata!();
 
     fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
-        let (widget, dirty) = if let Some(mut widget) = widget {
-            let dirty = widget.update(self);
-            (widget, dirty)
-        } else {
-            let (ratio, controlled_ratio) = match self.ratio {
-                RatioMode::Initial(r) => (r, None),
-                RatioMode::Controlled(r) => (r, Some(r)),
-            };
-            (
-                Box::new(SplitPaneWidget {
+        let result = apply_widget(
+            widget,
+            || {
+                let (ratio, controlled_ratio) = match self.ratio {
+                    RatioMode::Initial(r) => (r, None),
+                    RatioMode::Controlled(r) => (r, Some(r)),
+                };
+                SplitPaneWidget {
                     axis: self.axis,
                     ratio,
                     controlled_ratio,
@@ -255,19 +235,18 @@ impl<A: View, B: View> View for SplitPane<A, B> {
                     style: self.style,
                     on_ratio_change: self.on_ratio_change.clone(),
                     divider_hovered: false,
-                    focus_presence: Presence::None,
-                    focus_reason: None,
+                    focus: None,
                     drag: None,
                     _views: PhantomData,
-                }),
-                Dirty::empty(),
-            )
-        };
+                }
+            },
+            |widget| widget.update(self),
+        );
         ctx.children(|children| {
             children.child(&self.first);
             children.child(&self.second);
         });
-        (widget, dirty)
+        result
     }
 }
 
@@ -372,8 +351,7 @@ pub struct SplitPaneWidget<A: View, B: View> {
     style: Option<SplitPaneStyle>,
     on_ratio_change: Option<SharedCallback<f32>>,
     divider_hovered: bool,
-    focus_presence: Presence,
-    focus_reason: Option<FocusReason>,
+    focus: Option<FocusReason>,
     drag: Option<DividerDrag>,
     _views: PhantomData<fn() -> (A, B)>,
 }
@@ -390,9 +368,7 @@ impl<A: View, B: View> SplitPaneWidget<A, B> {
         match self.style {
             Some(style) => style,
             None => {
-                let palette = ctx
-                    .inherited::<ControlPalette>()
-                    .map_or_else(ControlPalette::default, |p| *p);
+                let palette = ControlPalette::inherited(ctx);
                 SplitPaneStyle::from_palette(&palette)
             }
         }
@@ -404,8 +380,7 @@ impl<A: View, B: View> SplitPaneWidget<A, B> {
 
     #[must_use]
     fn focus_visible(&self) -> bool {
-        self.focus_presence.is_direct()
-            && matches!(self.focus_reason, Some(FocusReason::Keyboard))
+        self.focus == Some(FocusReason::Keyboard)
     }
 
     #[must_use]
@@ -488,11 +463,7 @@ impl<A: View, B: View> SplitPaneWidget<A, B> {
                     grab_offset,
                     last_emitted: self.effective_ratio(),
                 });
-                InputEffect {
-                    dirty: Dirty::RENDER,
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::Exclusive,
-                }
+                InputEffect::stop(Dirty::RENDER, PointerCapture::Exclusive)
             }
             Some(MouseInput::Click {
                 click_state: ElementState::Released(_),
@@ -513,11 +484,7 @@ impl<A: View, B: View> SplitPaneWidget<A, B> {
                         self.apply_proposed_ratio(next_ratio, Some(drag.last_emitted));
                     dirty |= change_dirty;
                 }
-                InputEffect {
-                    dirty,
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::None,
-                }
+                InputEffect::stop(dirty, PointerCapture::None)
             }
             None | Some(MouseInput::Moved { .. }) => {
                 let Some(drag) = self.drag else {
@@ -538,31 +505,21 @@ impl<A: View, B: View> SplitPaneWidget<A, B> {
                         active.last_emitted = next_ratio;
                     }
                 }
-                InputEffect {
-                    dirty,
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::Exclusive,
-                }
+                InputEffect::stop(dirty, PointerCapture::Exclusive)
             }
-            _ if self.drag.is_some() => InputEffect {
-                dirty: Dirty::empty(),
-                propagation: Propagation::Stop,
-                capture: PointerCapture::Exclusive,
-            },
+            _ if self.drag.is_some() => {
+                InputEffect::stop(Dirty::empty(), PointerCapture::Exclusive)
+            }
             _ => InputEffect::default(),
         }
     }
 
     fn handle_keyboard(&mut self, bounds: Bounds, key: &KeyInput) -> InputEffect {
-        if !self.focus_presence.is_direct() || !matches!(key.state(), ElementState::Pressed(_)) {
+        if self.focus.is_none() || !matches!(key.state(), ElementState::Pressed(_)) {
             return InputEffect::default();
         }
-        if key.ctrl_held() || key.alt_held() || key.super_held() {
-            return InputEffect {
-                dirty: Dirty::empty(),
-                propagation: Propagation::Continue,
-                capture: self.current_capture(),
-            };
+        if super::has_command_modifier(key) {
+            return InputEffect::propagate(Dirty::empty(), self.current_capture());
         }
 
         let current = self.effective_ratio();
@@ -574,11 +531,7 @@ impl<A: View, B: View> SplitPaneWidget<A, B> {
             (_, Key::Named(NamedKey::Home)) => 0.0,
             (_, Key::Named(NamedKey::End)) => 1.0,
             _ => {
-                return InputEffect {
-                    dirty: Dirty::empty(),
-                    propagation: Propagation::Continue,
-                    capture: self.current_capture(),
-                };
+                return InputEffect::propagate(Dirty::empty(), self.current_capture());
             }
         };
 
@@ -589,11 +542,7 @@ impl<A: View, B: View> SplitPaneWidget<A, B> {
         };
         let (dirty, _) = self.apply_proposed_ratio(next_ratio, None);
 
-        InputEffect {
-            dirty,
-            propagation: Propagation::Stop,
-            capture: self.current_capture(),
-        }
+        InputEffect::stop(dirty, self.current_capture())
     }
 }
 
@@ -628,13 +577,7 @@ impl<A: View, B: View> SplitPaneWidget<A, B> {
         self.min_second = view.min_second;
         self.style = view.style;
 
-        let mut dirty = Dirty::empty();
-        if layout_changed {
-            dirty |= Dirty::LAYOUT | Dirty::RENDER;
-        } else if render_changed {
-            dirty |= Dirty::RENDER;
-        }
-        dirty
+        super::dirty_flags(layout_changed, layout_changed || render_changed)
     }
 }
 
@@ -815,8 +758,7 @@ impl<A: View, B: View> WidgetInput for SplitPaneWidget<A, B> {
             }
             WidgetEvent::FocusChanged { presence, reason } => {
                 let prev_ring = self.focus_visible();
-                self.focus_presence = presence;
-                self.focus_reason = Some(reason);
+                self.focus = presence.is_direct().then_some(reason);
                 if self.focus_visible() != prev_ring {
                     Dirty::RENDER
                 } else {
@@ -945,95 +887,18 @@ fn resolve_first_extent(usable: f32, ratio: f32, min_first: f32, min_second: f32
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{
+        MeasureProbe, move_mouse, press_key, press_mouse, release_mouse, setup_ui,
+    };
+    use matcha_better_tree::widget::Propagation;
     use std::sync::Mutex;
 
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
-    use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
-    use matcha_window::event::device_event::{
-        Code, DeviceEventState, KeyboardState, Location, Modifiers,
-    };
+    use matcha_window::event::device_event::{Code, DeviceEventState, Modifiers};
 
     use crate::layout::{Empty, SizedBox};
     use crate::metrics::Length;
-
-    fn setup_ui<V: View>(view: &V, bounds: Bounds) -> (StandaloneUi, FrameEnv) {
-        let env = FrameEnv::default();
-        let mut ui = StandaloneUi::new();
-        ui.update(view, env);
-        let _ = ui.poll(env);
-        ui.layout(bounds, env);
-        let _ = ui.sync_input_state(env);
-        (ui, env)
-    }
-
-    fn move_mouse(
-        device: &mut DeviceEventState,
-        ui: &mut StandaloneUi,
-        pos: [f32; 2],
-        env: FrameEnv,
-    ) {
-        let ev = device
-            .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-                event: Some(MouseInput::Moved { position: pos }),
-            }))
-            .expect("move");
-        let _ = ui.input(&ev, env);
-    }
-
-    fn press_mouse(device: &mut DeviceEventState, ui: &mut StandaloneUi, env: FrameEnv) {
-        let ev = device
-            .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-                event: Some(MouseInput::ButtonInput {
-                    state: ElementState::Pressed(0),
-                    button: PhysicalMouseButton::Left,
-                }),
-            }))
-            .expect("press");
-        let _ = ui.input(&ev, env);
-    }
-
-    fn release_mouse(device: &mut DeviceEventState, ui: &mut StandaloneUi, env: FrameEnv) {
-        let ev = device
-            .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-                event: Some(MouseInput::ButtonInput {
-                    state: ElementState::Released(0),
-                    button: PhysicalMouseButton::Left,
-                }),
-            }))
-            .expect("release");
-        let _ = ui.input(&ev, env);
-    }
-
-    fn press_key(
-        device: &mut DeviceEventState,
-        ui: &mut StandaloneUi,
-        code: Code,
-        logical_key: Key,
-        env: FrameEnv,
-    ) -> InputEffect {
-        let ev = device
-            .process(DeviceEvent::stateless(DeviceEventData::Keyboard(KeyInput {
-                physical_key: code,
-                logical_key,
-                text: None,
-                location: Location::Standard,
-                state: ElementState::Pressed(0),
-                repeat: false,
-                snapshot: KeyboardState::default(),
-            })))
-            .expect("key");
-        ui.input(&ev, env)
-    }
 
     #[test]
     fn geometry_clamps_mins_and_falls_back_proportionally_when_narrow() {
@@ -1173,87 +1038,6 @@ mod tests {
         assert!((recorded[0] - 0.55).abs() < 1e-4);
     }
 
-    struct MeasureProbe<V: View> {
-        constraints: Constraints,
-        observed: Arc<Mutex<Option<Measured>>>,
-        child: V,
-    }
-
-    impl<V: View> View for MeasureProbe<V> {
-        type W = MeasureProbeWidget<V>;
-        type ChildData = ();
-
-        fn apply(
-            &self,
-            widget: Option<Box<Self::W>>,
-            ctx: TreeContext<'_>,
-        ) -> (Box<Self::W>, Dirty) {
-            let (widget, dirty) = if let Some(mut widget) = widget {
-                widget.constraints = self.constraints;
-                widget.observed = Arc::clone(&self.observed);
-                (widget, Dirty::LAYOUT)
-            } else {
-                (
-                    Box::new(MeasureProbeWidget::<V> {
-                        constraints: self.constraints,
-                        observed: Arc::clone(&self.observed),
-                        _marker: PhantomData,
-                    }),
-                    Dirty::empty(),
-                )
-            };
-            ctx.children(|children| children.child(&self.child));
-            (widget, dirty)
-        }
-    }
-
-    struct MeasureProbeWidget<V: View> {
-        constraints: Constraints,
-        observed: Arc<Mutex<Option<Measured>>>,
-        _marker: PhantomData<fn() -> V>,
-    }
-
-    impl<V: View> Widget for MeasureProbeWidget<V> {
-        type V = MeasureProbe<V>;
-
-        fn measure(
-            &self,
-            _: Constraints,
-            mut children: MeasureChildren<'_, ()>,
-            ctx: &mut Context<'_>,
-        ) -> Measured {
-            let mut out = Measured::default();
-            children.for_each(|_, mut child| {
-                out = child.measure(self.constraints, ctx);
-            });
-            out
-        }
-
-        fn layout(
-            &mut self,
-            bounds: Bounds,
-            mut children: Children<'_, ()>,
-            ctx: &mut Context<'_>,
-        ) -> LayoutEffect {
-            children.for_each(|_, mut child| {
-                let m = child.measure(self.constraints, ctx);
-                *self.observed.lock().expect("probe lock") = Some(m);
-                child.layout(
-                    Position {
-                        bounds,
-                        affine: Matrix4::identity(),
-                    },
-                    ctx,
-                );
-            });
-            LayoutEffect::Unchanged
-        }
-    }
-
-    impl<V: View> WidgetInput for MeasureProbeWidget<V> {}
-
-    impl<V: View> WidgetRender for MeasureProbeWidget<V> {}
-
     #[test]
     fn measure_does_not_inflate_to_finite_incoming_constraints() {
         let make_pane = || {
@@ -1270,37 +1054,20 @@ mod tests {
         let env = FrameEnv::default();
         let mut ui = StandaloneUi::new();
 
-        let observed_unbounded = Arc::new(Mutex::new(None));
-        let probe_unbounded = MeasureProbe {
-            constraints: Constraints::new(
-                [0.0, Constraints::UNBOUNDED],
-                [0.0, Constraints::UNBOUNDED],
-                [0.0, Constraints::UNBOUNDED],
-            ),
-            observed: Arc::clone(&observed_unbounded),
-            child: make_pane(),
-        };
+        let probe_unbounded = MeasureProbe::new(make_pane(), Constraints::unbounded());
         ui.update(&probe_unbounded, env);
         let _ = ui.poll(env);
         ui.layout(Bounds::xy(400.0, 200.0), env);
-        let m_unbounded = observed_unbounded
-            .lock()
-            .expect("probe")
-            .expect("unbounded measured");
+        let m_unbounded = probe_unbounded.measured();
 
-        let observed_finite = Arc::new(Mutex::new(None));
-        let probe_finite = MeasureProbe {
-            constraints: Constraints::new([0.0, 1000.0], [0.0, 800.0], [0.0, 100.0]),
-            observed: Arc::clone(&observed_finite),
-            child: make_pane(),
-        };
+        let probe_finite = MeasureProbe::new(
+            make_pane(),
+            Constraints::new([0.0, 1000.0], [0.0, 800.0], [0.0, 100.0]),
+        );
         ui.update(&probe_finite, env);
         let _ = ui.poll(env);
         ui.layout(Bounds::xy(1000.0, 800.0), env);
-        let m_finite = observed_finite
-            .lock()
-            .expect("probe")
-            .expect("finite measured");
+        let m_finite = probe_finite.measured();
 
         // Natural size = (100 + 120 + 6 = 226) x max(80, 60) = 80; must NEVER inflate to 1000x800!
         assert_eq!(m_unbounded.preferred.x, 226.0);

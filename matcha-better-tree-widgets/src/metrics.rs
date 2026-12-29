@@ -12,15 +12,36 @@ pub use geometry::{
     AxisMeasured, loosen_xy, sanitize_bounds, sanitize_finite, sanitize_limit, sanitize_measured,
     sanitize_non_negative, sanitize_range,
 };
-pub use length::Length;
-pub use space::{
-    Alignment, Axis, AxisAlign, CrossAlign, EdgeInsets, MainAlign, MainDistribution,
+pub(crate) use geometry::{
+    has_positive_xy, measure_flexible_viewport, measure_viewport, rect_hit_test,
 };
+pub use length::Length;
+pub(crate) use space::deflate_range;
+pub use space::{Alignment, Axis, AxisAlign, CrossAlign, EdgeInsets, MainAlign, MainDistribution};
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
+
+    #[test]
+    fn viewport_helpers_share_preferred_size_but_accept_different_ranges() {
+        let inf = Constraints::UNBOUNDED;
+        let offer = Constraints::new([2.0, 50.0], [3.0, inf], [4.0, f32::NAN]);
+        let preferred = Bounds::new(50.0, 3.0, 4.0);
+        assert_eq!(
+            measure_viewport(offer),
+            Measured::new(
+                Bounds::new(2.0, 3.0, 4.0),
+                preferred,
+                Bounds::new(50.0, inf, 4.0)
+            )
+        );
+        assert_eq!(
+            measure_flexible_viewport(offer),
+            Measured::new(Bounds::default(), preferred, Bounds::new(inf, inf, inf))
+        );
+    }
 
     #[test]
     fn sanitize_helpers_handle_nan_negative_and_infinities() {

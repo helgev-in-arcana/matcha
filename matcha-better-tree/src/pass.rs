@@ -55,13 +55,9 @@ fn portal_roots<'a>(
     anchor: Option<Position>,
     inherited: &'a InheritedScope,
 ) -> impl Iterator<Item = LayerRoot> + 'a {
-    portal
-        .body()
-        .branch()
-        .child_ids()
-        .map(move |node| LayerRoot {
-            node,
-            anchor,
-            inherited: inherited.clone(),
-        })
+    portal.child_ids().map(move |node| LayerRoot {
+        node,
+        anchor,
+        inherited: inherited.clone(),
+    })
 }

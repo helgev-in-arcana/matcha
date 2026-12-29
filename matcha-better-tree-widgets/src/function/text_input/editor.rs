@@ -6,9 +6,9 @@
 
 use std::ops::Range;
 
-use crate::model::{TextAffinity, TextCursor, TextLayout, TextSpan, TextStyle};
+use crate::model::{TextAffinity, TextCursor, TextLayout, TextSpan};
 
-use super::state::{TextSelection, clamp_selection_boundary, floor_char_boundary};
+use super::state::{TextSelection, clamp_selection_boundary};
 
 /// Minimum vertical delta in logical pixels that distinguishes two visual lines when checking
 /// whether [`TextLayout::move_cursor_up`] or [`TextLayout::move_cursor_down`] crossed a line.
@@ -39,13 +39,7 @@ impl TextEditBuffer {
     #[must_use]
     pub(super) fn new(text: String) -> Self {
         let end = text.len();
-        Self {
-            text,
-            selection: TextSelection::collapsed(end),
-            affinity: TextAffinity::Downstream,
-            preedit: None,
-            desired_x: None,
-        }
+        Self::with_selection(text, TextSelection::collapsed(end))
     }
 
     /// Creates an editing buffer with `text` and `selection` clamped to valid UTF-8 boundaries.
@@ -76,7 +70,7 @@ impl TextEditBuffer {
     }
 
     /// Returns the active caret's visual line-wrap [`TextAffinity`].
-    #[allow(dead_code)]
+    #[cfg(test)]
     #[inline]
     #[must_use]
     pub(super) fn affinity(&self) -> TextAffinity {
@@ -111,25 +105,20 @@ impl TextEditBuffer {
         &self.text[self.selection.range()]
     }
 
-    /// Synchronizes externally supplied text and optional selection into this buffer.
-    ///
-    /// Clears `preedit` only when the text actually changed, and resets `desired_x` and `affinity`
-    /// whenever either text or selection actually changed. Returns `true` if either text or
-    /// selection changed.
+    /// Missing text means the shared selection changed on the current text.
+    /// Preserve composition unless the text itself changed.
     pub(super) fn replace_external(
         &mut self,
-        text: String,
+        text: Option<String>,
         selection: Option<TextSelection>,
     ) -> bool {
-        let text_changed = self.text != text;
-        if text_changed {
+        let replacement = text.filter(|text| *text != self.text);
+        let text_changed = replacement.is_some();
+        if let Some(text) = replacement {
             self.text = text;
             self.preedit = None;
         }
-        let target_selection = match selection {
-            Some(sel) => sel.clamped(&self.text),
-            None => self.selection.clamped(&self.text),
-        };
+        let target_selection = selection.unwrap_or(self.selection).clamped(&self.text);
         let selection_changed = self.selection != target_selection;
         if selection_changed {
             self.selection = target_selection;
@@ -169,75 +158,30 @@ impl TextEditBuffer {
     /// Deletes the active selection, or one logical character/combining cluster (`\r\n` as one
     /// unit) before the caret when collapsed. Returns `true` if text changed.
     pub(super) fn backspace(&mut self) -> bool {
-        self.desired_x = None;
-        if !self.selection.is_collapsed() {
-            return self.delete_active_selection();
-        }
-        let focus = self.selection.focus;
-        if focus == 0 {
-            return false;
-        }
-        let start = prev_cluster_boundary(&self.text, focus);
-        self.delete_range(start..focus)
+        self.delete_to(prev_cluster_boundary)
     }
 
     /// Deletes the active selection, or one logical character/combining cluster (`\r\n` as one
     /// unit) after the caret when collapsed. Returns `true` if text changed.
     pub(super) fn delete_forward(&mut self) -> bool {
-        self.desired_x = None;
-        if !self.selection.is_collapsed() {
-            return self.delete_active_selection();
-        }
-        let focus = self.selection.focus;
-        if focus >= self.text.len() {
-            return false;
-        }
-        let end = next_cluster_boundary(&self.text, focus);
-        self.delete_range(focus..end)
+        self.delete_to(next_cluster_boundary)
     }
 
     /// Deletes the active selection, or from the previous word boundary to the caret.
     /// Returns `true` if text changed.
     pub(super) fn delete_word_backward(&mut self) -> bool {
-        self.desired_x = None;
-        if !self.selection.is_collapsed() {
-            return self.delete_active_selection();
-        }
-        let focus = self.selection.focus;
-        if focus == 0 {
-            return false;
-        }
-        let start = prev_word_boundary(&self.text, focus);
-        self.delete_range(start..focus)
+        self.delete_to(prev_word_boundary)
     }
 
     /// Deletes the active selection, or from the caret to the next word boundary.
     /// Returns `true` if text changed.
     pub(super) fn delete_word_forward(&mut self) -> bool {
-        self.desired_x = None;
-        if !self.selection.is_collapsed() {
-            return self.delete_active_selection();
-        }
-        let focus = self.selection.focus;
-        if focus >= self.text.len() {
-            return false;
-        }
-        let end = next_word_boundary(&self.text, focus);
-        self.delete_range(focus..end)
+        self.delete_to(next_word_boundary)
     }
 
-    /// Removes and returns the selected text, or `None` when the selection is collapsed.
-    pub(super) fn cut(&mut self) -> Option<String> {
-        if self.selection.is_collapsed() {
-            return None;
-        }
-        let range = self.selection.range();
-        let start = range.start;
-        let removed: String = self.text.drain(range).collect();
-        self.selection = TextSelection::collapsed(start);
-        self.affinity = TextAffinity::Downstream;
-        self.desired_x = None;
-        Some(removed)
+    /// Removes only the selection, after the clipboard has accepted its contents.
+    pub(super) fn delete_selection(&mut self) -> bool {
+        self.delete_range(self.selection.range())
     }
 
     /// Moves the caret to `cursor` (clamped to a valid UTF-8 boundary), optionally extending the
@@ -248,92 +192,60 @@ impl TextEditBuffer {
         self.apply_cursor(cursor, extend)
     }
 
-    /// Moves the caret one cluster left, or collapses a non-empty selection to its visually
-    /// left-most endpoint when `extend` is `false`. Clears `desired_x` and returns `true` if
-    /// selection or affinity changed.
-    pub(super) fn move_left(&mut self, layout: Option<&TextLayout>, extend: bool) -> bool {
-        self.desired_x = None;
-        if !extend && !self.selection.is_collapsed() {
-            let start = self.selection.start();
-            let end = self.selection.end();
-            let target = match layout {
-                Some(layout) if !layout.is_empty() => {
-                    let start_rect =
-                        layout.caret_rect(TextCursor::new(start, TextAffinity::Downstream), 0.0);
-                    let end_rect =
-                        layout.caret_rect(TextCursor::new(end, TextAffinity::Downstream), 0.0);
-                    if (start_rect.y - end_rect.y).abs() <= LINE_Y_EPSILON
-                        && end_rect.x < start_rect.x
-                    {
-                        end
-                    } else {
-                        start
-                    }
-                }
-                _ => start,
-            };
-            return self.apply_cursor(TextCursor::new(target, TextAffinity::Downstream), false);
+    /// Order endpoints visually on one line, and by byte offset across lines.
+    fn selection_edges(&self, layout: Option<&TextLayout>) -> (usize, usize) {
+        let start = self.selection.start();
+        let end = self.selection.end();
+        if let Some(layout) = layout.filter(|l| !l.is_empty()) {
+            let a = layout.caret_rect(TextCursor::new(start, TextAffinity::Downstream), 0.0);
+            let b = layout.caret_rect(TextCursor::new(end, TextAffinity::Downstream), 0.0);
+            if (a.y - b.y).abs() <= LINE_Y_EPSILON && b.x < a.x {
+                return (end, start);
+            }
         }
-        let next = match layout {
-            Some(layout) if !layout.is_empty() => layout.move_cursor_left(self.cursor()),
-            _ => TextCursor::new(
-                prev_cluster_boundary(&self.text, self.selection.focus),
-                TextAffinity::Downstream,
-            ),
-        };
-        self.apply_cursor(next, extend)
+        (start, end)
     }
 
-    /// Moves the caret one cluster right, or collapses a non-empty selection to its visually
-    /// right-most endpoint when `extend` is `false`. Clears `desired_x` and returns `true` if
-    /// selection or affinity changed.
-    pub(super) fn move_right(&mut self, layout: Option<&TextLayout>, extend: bool) -> bool {
-        self.desired_x = None;
-        if !extend && !self.selection.is_collapsed() {
-            let start = self.selection.start();
-            let end = self.selection.end();
-            let target = match layout {
-                Some(layout) if !layout.is_empty() => {
-                    let start_rect =
-                        layout.caret_rect(TextCursor::new(start, TextAffinity::Downstream), 0.0);
-                    let end_rect =
-                        layout.caret_rect(TextCursor::new(end, TextAffinity::Downstream), 0.0);
-                    if (start_rect.y - end_rect.y).abs() <= LINE_Y_EPSILON
-                        && start_rect.x > end_rect.x
-                    {
-                        start
-                    } else {
-                        end
-                    }
-                }
-                _ => end,
-            };
-            return self.apply_cursor(TextCursor::new(target, TextAffinity::Downstream), false);
-        }
-        let next = match layout {
-            Some(layout) if !layout.is_empty() => layout.move_cursor_right(self.cursor()),
-            _ => TextCursor::new(
-                next_cluster_boundary(&self.text, self.selection.focus),
-                TextAffinity::Downstream,
-            ),
+    /// Moves left, collapsing an unextended selection to its visual left edge.
+    pub(super) fn move_left(&mut self, layout: Option<&TextLayout>, extend: bool) -> bool {
+        let next = if !extend && !self.selection.is_collapsed() {
+            let (left, _) = self.selection_edges(layout);
+            TextCursor::new(left, TextAffinity::Downstream)
+        } else if let Some(layout) = layout.filter(|l| !l.is_empty()) {
+            layout.move_cursor_left(self.cursor())
+        } else {
+            let prev = prev_cluster_boundary(&self.text, self.selection.focus);
+            TextCursor::new(prev, TextAffinity::Downstream)
         };
-        self.apply_cursor(next, extend)
+        self.set_cursor(next, extend)
+    }
+
+    /// Moves right, collapsing an unextended selection to its visual right edge.
+    pub(super) fn move_right(&mut self, layout: Option<&TextLayout>, extend: bool) -> bool {
+        let next = if !extend && !self.selection.is_collapsed() {
+            let (_, right) = self.selection_edges(layout);
+            TextCursor::new(right, TextAffinity::Downstream)
+        } else if let Some(layout) = layout.filter(|l| !l.is_empty()) {
+            layout.move_cursor_right(self.cursor())
+        } else {
+            let next = next_cluster_boundary(&self.text, self.selection.focus);
+            TextCursor::new(next, TextAffinity::Downstream)
+        };
+        self.set_cursor(next, extend)
     }
 
     /// Moves the caret to the previous word boundary. Clears `desired_x` and returns `true` if
     /// selection or affinity changed.
     pub(super) fn move_word_left(&mut self, extend: bool) -> bool {
-        self.desired_x = None;
         let target = prev_word_boundary(&self.text, self.selection.focus);
-        self.apply_cursor(TextCursor::new(target, TextAffinity::Downstream), extend)
+        self.set_cursor(TextCursor::new(target, TextAffinity::Downstream), extend)
     }
 
     /// Moves the caret to the next word boundary. Clears `desired_x` and returns `true` if
     /// selection or affinity changed.
     pub(super) fn move_word_right(&mut self, extend: bool) -> bool {
-        self.desired_x = None;
         let target = next_word_boundary(&self.text, self.selection.focus);
-        self.apply_cursor(TextCursor::new(target, TextAffinity::Downstream), extend)
+        self.set_cursor(TextCursor::new(target, TextAffinity::Downstream), extend)
     }
 
     /// Moves the caret up one visual line while preserving `desired_x`.
@@ -383,38 +295,34 @@ impl TextEditBuffer {
 
     /// Moves the caret to the start of its current visual line. Clears `desired_x`.
     pub(super) fn move_line_start(&mut self, layout: &TextLayout, extend: bool) -> bool {
-        self.desired_x = None;
         let next = if layout.is_empty() {
             let (start, _) = logical_line_bounds(&self.text, self.selection.focus);
             TextCursor::new(start, TextAffinity::Downstream)
         } else {
             layout.move_cursor_line_start(self.cursor())
         };
-        self.apply_cursor(next, extend)
+        self.set_cursor(next, extend)
     }
 
     /// Moves the caret to the end of its current visual line. Clears `desired_x`.
     pub(super) fn move_line_end(&mut self, layout: &TextLayout, extend: bool) -> bool {
-        self.desired_x = None;
         let next = if layout.is_empty() {
             let (_, end) = logical_line_bounds(&self.text, self.selection.focus);
             TextCursor::new(end, TextAffinity::Downstream)
         } else {
             layout.move_cursor_line_end(self.cursor())
         };
-        self.apply_cursor(next, extend)
+        self.set_cursor(next, extend)
     }
 
     /// Moves the caret to byte `0` (start of document). Clears `desired_x`.
     pub(super) fn move_doc_start(&mut self, extend: bool) -> bool {
-        self.desired_x = None;
-        self.apply_cursor(TextCursor::new(0, TextAffinity::Downstream), extend)
+        self.set_cursor(TextCursor::new(0, TextAffinity::Downstream), extend)
     }
 
     /// Moves the caret to `self.text.len()` (end of document). Clears `desired_x`.
     pub(super) fn move_doc_end(&mut self, extend: bool) -> bool {
-        self.desired_x = None;
-        self.apply_cursor(
+        self.set_cursor(
             TextCursor::new(self.text.len(), TextAffinity::Downstream),
             extend,
         )
@@ -431,7 +339,7 @@ impl TextEditBuffer {
 
     /// Selects the word (or contiguous whitespace/punctuation run) around `byte_idx` using
     /// [`TextAffinity::Downstream`] for double-click selection. Clears `desired_x`.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(super) fn select_word_at(&mut self, byte_idx: usize) -> bool {
         self.select_word_at_cursor(TextCursor::new(byte_idx, TextAffinity::Downstream))
     }
@@ -444,7 +352,7 @@ impl TextEditBuffer {
         if self.text.is_empty() {
             return self.apply_selection(TextSelection::collapsed(0), TextAffinity::Downstream);
         }
-        let mut idx = floor_char_boundary(&self.text, cursor.index());
+        let mut idx = self.text.floor_char_boundary(cursor.index());
         if idx == self.text.len() || (cursor.affinity() == TextAffinity::Upstream && idx > 0) {
             idx = prev_char_boundary(&self.text, idx);
         }
@@ -495,8 +403,8 @@ impl TextEditBuffer {
             None
         } else {
             let clamped_cursor = cursor.map(|(a, b)| {
-                let ca = floor_char_boundary(&text, a);
-                let cb = floor_char_boundary(&text, b);
+                let ca = text.floor_char_boundary(a);
+                let cb = text.floor_char_boundary(b);
                 (ca.min(cb), ca.max(cb))
             });
             Some(ImePreedit {
@@ -534,7 +442,7 @@ impl TextEditBuffer {
     ///
     /// Returns `None` when not composing so callers can use the faster plain-text shaping path.
     #[must_use]
-    pub(super) fn display_spans(&self, _base_style: &TextStyle) -> Option<Vec<TextSpan>> {
+    pub(super) fn display_spans(&self) -> Option<Vec<TextSpan>> {
         let preedit = self.preedit.as_ref()?;
         let range = self.selection.range();
         let prefix = &self.text[..range.start];
@@ -579,9 +487,13 @@ impl TextEditBuffer {
         }
     }
 
-    fn delete_active_selection(&mut self) -> bool {
-        let range = self.selection.range();
-        self.delete_range(range)
+    fn delete_to(&mut self, boundary: impl FnOnce(&str, usize) -> usize) -> bool {
+        self.desired_x = None;
+        let mut selection = self.selection;
+        if selection.is_collapsed() {
+            selection.focus = boundary(&self.text, selection.focus);
+        }
+        self.delete_range(selection.range())
     }
 
     fn delete_range(&mut self, range: Range<usize>) -> bool {
@@ -651,7 +563,7 @@ fn is_extending_mark(c: char) -> bool {
 #[inline]
 #[must_use]
 fn prev_char_boundary(s: &str, byte_idx: usize) -> usize {
-    let idx = floor_char_boundary(s, byte_idx);
+    let idx = s.floor_char_boundary(byte_idx);
     s[..idx].char_indices().next_back().map_or(0, |(pos, _)| pos)
 }
 
@@ -659,7 +571,7 @@ fn prev_char_boundary(s: &str, byte_idx: usize) -> usize {
 /// backing up across any trailing combining marks to their base scalar value.
 #[must_use]
 fn prev_cluster_boundary(s: &str, byte_idx: usize) -> usize {
-    let idx = floor_char_boundary(s, byte_idx);
+    let idx = s.floor_char_boundary(byte_idx);
     if idx == 0 {
         return 0;
     }
@@ -678,7 +590,7 @@ fn prev_cluster_boundary(s: &str, byte_idx: usize) -> usize {
 /// including any immediately following combining marks.
 #[must_use]
 fn next_cluster_boundary(s: &str, byte_idx: usize) -> usize {
-    let idx = floor_char_boundary(s, byte_idx);
+    let idx = s.floor_char_boundary(byte_idx);
     if idx >= s.len() {
         return s.len();
     }
@@ -698,25 +610,6 @@ fn next_cluster_boundary(s: &str, byte_idx: usize) -> usize {
         }
     }
     end
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum WordClass {
-    Whitespace,
-    Word,
-    Punctuation,
-}
-
-#[inline]
-#[must_use]
-fn classify_word_char(c: char) -> WordClass {
-    if c.is_whitespace() {
-        WordClass::Whitespace
-    } else if c.is_alphanumeric() || c == '_' || is_extending_mark(c) {
-        WordClass::Word
-    } else {
-        WordClass::Punctuation
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -741,72 +634,32 @@ fn classify_select_char(c: char) -> SelectClass {
     }
 }
 
-/// Finds the start of the previous word/punctuation token before `byte_idx` (skipping preceding
-/// whitespace first).
-#[must_use]
-fn prev_word_boundary(s: &str, byte_idx: usize) -> usize {
-    let idx = floor_char_boundary(s, byte_idx);
-    if idx == 0 {
-        return 0;
-    }
-    let mut iter = s[..idx].char_indices().rev().peekable();
-    let mut pos = idx;
-    while let Some(&(i, c)) = iter.peek() {
-        if classify_word_char(c) == WordClass::Whitespace {
-            pos = i;
-            iter.next();
-        } else {
+/// Word navigation skips whitespace (including newlines), then consumes one
+/// contiguous run of either word characters or punctuation in the given direction.
+fn word_step_bytes(chars: impl Iterator<Item = char>) -> usize {
+    let mut token = None;
+    let mut bytes = 0;
+    for ch in chars {
+        let class = classify_select_char(ch);
+        if token.is_some_and(|previous| previous != class) {
             break;
         }
-    }
-    if let Some(&(first_i, first_c)) = iter.peek() {
-        let target = classify_word_char(first_c);
-        pos = first_i;
-        iter.next();
-        while let Some(&(i, c)) = iter.peek() {
-            if classify_word_char(c) == target {
-                pos = i;
-                iter.next();
-            } else {
-                break;
-            }
+        if matches!(class, SelectClass::Word | SelectClass::Punctuation) {
+            token = Some(class);
         }
+        bytes += ch.len_utf8();
     }
-    pos
+    bytes
 }
 
-/// Finds the end of the next word/punctuation token after `byte_idx` (skipping leading whitespace
-/// first).
-#[must_use]
+fn prev_word_boundary(s: &str, byte_idx: usize) -> usize {
+    let idx = s.floor_char_boundary(byte_idx);
+    idx - word_step_bytes(s[..idx].chars().rev())
+}
+
 fn next_word_boundary(s: &str, byte_idx: usize) -> usize {
-    let idx = floor_char_boundary(s, byte_idx);
-    if idx >= s.len() {
-        return s.len();
-    }
-    let mut iter = s[idx..].char_indices().peekable();
-    let mut rel_end = 0usize;
-    while let Some(&(i, c)) = iter.peek() {
-        if classify_word_char(c) == WordClass::Whitespace {
-            rel_end = i + c.len_utf8();
-            iter.next();
-        } else {
-            break;
-        }
-    }
-    if let Some(&(first_i, first_c)) = iter.peek() {
-        let target = classify_word_char(first_c);
-        rel_end = first_i + first_c.len_utf8();
-        iter.next();
-        while let Some(&(i, c)) = iter.peek() {
-            if classify_word_char(c) == target {
-                rel_end = i + c.len_utf8();
-                iter.next();
-            } else {
-                break;
-            }
-        }
-    }
-    idx + rel_end
+    let idx = s.floor_char_boundary(byte_idx);
+    idx + word_step_bytes(s[idx..].chars())
 }
 
 /// Computes `(start, end)` byte offsets of the logical line containing `byte_idx`, excluding any
@@ -816,7 +669,7 @@ fn logical_line_bounds(s: &str, byte_idx: usize) -> (usize, usize) {
     if s.is_empty() {
         return (0, 0);
     }
-    let idx = floor_char_boundary(s, byte_idx);
+    let idx = s.floor_char_boundary(byte_idx);
     let start = s[..idx].rfind('\n').map_or(0, |pos| pos + 1);
     let raw_end = s[idx..].find('\n').map_or(s.len(), |rel| idx + rel);
     let end = if raw_end > start && s.as_bytes()[raw_end - 1] == b'\r' {
@@ -829,26 +682,10 @@ fn logical_line_bounds(s: &str, byte_idx: usize) -> (usize, usize) {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-    use std::sync::Arc;
-
-    use crate::model::{GenericFamily, TextAlign, TextEngine};
+    use crate::model::{TextAlign, TextEngine, TextStyle};
+    use crate::test_support::test_engine;
 
     use super::*;
-
-    fn engine_with_font() -> TextEngine {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../matcha-web/src/assets/NotoSansJP-VF.ttf");
-        if let Ok(bytes) = std::fs::read(&path) {
-            let engine = TextEngine::empty();
-            let faces = engine.register_font_bytes(Arc::<[u8]>::from(bytes));
-            assert!(faces >= 1);
-            assert!(engine.set_generic_family(GenericFamily::SansSerif, "Noto Sans JP"));
-            engine
-        } else {
-            TextEngine::new()
-        }
-    }
 
     fn build_layout(engine: &TextEngine, text: &str, max_width: Option<f32>) -> TextLayout {
         let style = TextStyle::new().font_size(16.0);
@@ -875,16 +712,20 @@ mod tests {
 
         // replace_external with identical text & None selection is a no-op and preserves preedit.
         assert!(buf.set_preedit("ん".to_owned(), Some((0, 3))));
-        assert!(!buf.replace_external("あいう".to_owned(), None));
+        assert!(!buf.replace_external(Some("あいう".to_owned()), None));
         assert!(buf.is_composing());
 
         // replace_external with same text and new selection updates selection without clearing preedit.
-        assert!(buf.replace_external("あいう".to_owned(), Some(TextSelection::new(3, 9))));
+        assert!(buf.replace_external(Some("あいう".to_owned()), Some(TextSelection::new(3, 9))));
         assert_eq!(buf.selection(), TextSelection::new(3, 9));
         assert!(buf.is_composing());
 
+        assert!(buf.replace_external(None, Some(TextSelection::collapsed(0))));
+        assert!(buf.is_composing());
+        assert!(buf.replace_external(None, Some(TextSelection::new(3, 9))));
+
         // replace_external with new text clears preedit and clamps selection.
-        assert!(buf.replace_external("え".to_owned(), None));
+        assert!(buf.replace_external(Some("え".to_owned()), None));
         assert_eq!(buf.text(), "え");
         assert_eq!(buf.selection(), TextSelection::new(3, 3));
         assert!(!buf.is_composing());
@@ -952,15 +793,17 @@ mod tests {
         assert_eq!(buf.text(), "");
         assert!(!buf.delete_forward());
 
-        // Selection deletion and cut().
+        // Cut reads the selected text before deleting it.
         let mut buf = TextEditBuffer::with_selection(
             "hello world".to_owned(),
             TextSelection::new(11, 6),
         );
-        assert_eq!(buf.cut(), Some("world".to_owned()));
+        assert_eq!(buf.selected_text(), "world");
+        assert!(buf.delete_selection());
         assert_eq!(buf.text(), "hello ");
         assert_eq!(buf.selection(), TextSelection::collapsed(6));
-        assert_eq!(buf.cut(), None);
+        assert_eq!(buf.selected_text(), "");
+        assert!(!buf.delete_selection());
     }
 
     #[test]
@@ -1009,7 +852,7 @@ mod tests {
 
     #[test]
     fn horizontal_navigation_collapses_selection_and_uses_layout() {
-        let engine = engine_with_font();
+        let engine = test_engine();
         let text = "Hello 日本";
         let layout = build_layout(&engine, text, None);
 
@@ -1039,7 +882,7 @@ mod tests {
 
     #[test]
     fn vertical_navigation_preserves_desired_x_and_clamps_first_and_last_lines() {
-        let engine = engine_with_font();
+        let engine = test_engine();
         let text = "Hello world!\n\nHello world!";
         let layout = build_layout(&engine, text, None);
         assert_eq!(layout.line_count(), 3);
@@ -1086,7 +929,7 @@ mod tests {
 
     #[test]
     fn line_start_end_doc_start_end_and_click_selections() {
-        let engine = engine_with_font();
+        let engine = test_engine();
         let text = "first line\r\nsecond line\nthird";
         let layout = build_layout(&engine, text, None);
 
@@ -1129,14 +972,13 @@ mod tests {
 
     #[test]
     fn ime_preedit_display_spans_ranges_caret_and_commit() {
-        let base_style = TextStyle::new().font_size(16.0);
         let mut buf = TextEditBuffer::with_selection(
             "Hello world".to_owned(),
             TextSelection::new(6, 11), // "world" selected
         );
 
         // Not composing -> display_spans is None, preedit_display_ranges is None, caret matches buffer cursor.
-        assert!(buf.display_spans(&base_style).is_none());
+        assert!(buf.display_spans().is_none());
         assert!(buf.preedit_display_ranges().is_none());
         assert_eq!(buf.display_caret_cursor(), buf.cursor());
 
@@ -1154,7 +996,7 @@ mod tests {
 
         // Display spans embed preedit underlined at selection.start(), replacing selected "world".
         let spans = buf
-            .display_spans(&base_style)
+            .display_spans()
             .expect("composing buffer must return display spans");
         assert_eq!(spans.len(), 2); // prefix "Hello " + preedit "にほん" (suffix is empty)
         assert_eq!(spans[0].text(), "Hello ");
@@ -1173,7 +1015,7 @@ mod tests {
         let mut mid = TextEditBuffer::with_selection("AB".to_owned(), TextSelection::collapsed(1));
         assert!(mid.set_preedit("あ".to_owned(), None));
         let mid_spans = mid
-            .display_spans(&base_style)
+            .display_spans()
             .expect("composing buffer must return display spans");
         assert_eq!(mid_spans.len(), 3);
         assert_eq!(mid_spans[0].text(), "A");
@@ -1226,12 +1068,12 @@ mod tests {
         buf.affinity = TextAffinity::Upstream;
 
         // Identical echo preserves desired_x and affinity.
-        assert!(!buf.replace_external("hello".to_owned(), Some(TextSelection::collapsed(5))));
+        assert!(!buf.replace_external(Some("hello".to_owned()), Some(TextSelection::collapsed(5))));
         assert_eq!(buf.desired_x, Some(80.0));
         assert_eq!(buf.affinity(), TextAffinity::Upstream);
 
         // External selection change resets desired_x and affinity even when text is unchanged.
-        assert!(buf.replace_external("hello".to_owned(), Some(TextSelection::collapsed(2))));
+        assert!(buf.replace_external(Some("hello".to_owned()), Some(TextSelection::collapsed(2))));
         assert_eq!(buf.selection(), TextSelection::collapsed(2));
         assert!(buf.desired_x.is_none());
         assert_eq!(buf.affinity(), TextAffinity::Downstream);

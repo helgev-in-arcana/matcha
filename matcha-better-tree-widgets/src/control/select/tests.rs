@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::{click_at, key_event, mouse_event, move_mouse, scene_textures};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -12,10 +13,10 @@ use matcha_better_tree::widget::{
     MeasureChildren, NextPoll, PointerCapture, Propagation, TreeContext, View, Widget, WidgetInput,
     WidgetRender,
 };
-use matcha_window::event::device_event::mouse_input::{PhysicalMouseButton, ScrollDelta};
+use matcha_window::event::device_event::mouse_input::ScrollDelta;
 use matcha_window::event::device_event::{
-    Code, DeviceEventData, DeviceEventState, ElementState, Key, KeyInput, KeyboardState, Location,
-    Modifiers, MouseInput, MouseLogicalButton, NamedKey,
+    DeviceEventData, DeviceEventState, ElementState, Key, Modifiers, MouseInput,
+    MouseLogicalButton, NamedKey,
 };
 use nalgebra::{Matrix4, Vector3};
 
@@ -197,40 +198,6 @@ fn settle_frame(ui: &mut StandaloneUi, viewport: Bounds, env: FrameEnv) -> PollS
     summary
 }
 
-fn click_at(device: &mut DeviceEventState, ui: &mut StandaloneUi, pos: [f32; 2], env: FrameEnv) {
-    for ev_data in [
-        DeviceEventData::MouseInput {
-            dragging_from_primary: None,
-            dragging_from_secondary: None,
-            dragging_from_middle: None,
-            event: Some(MouseInput::Moved { position: pos }),
-        },
-        DeviceEventData::MouseInput {
-            dragging_from_primary: None,
-            dragging_from_secondary: None,
-            dragging_from_middle: None,
-            event: Some(MouseInput::ButtonInput {
-                state: ElementState::Pressed(0),
-                button: PhysicalMouseButton::Left,
-            }),
-        },
-        DeviceEventData::MouseInput {
-            dragging_from_primary: None,
-            dragging_from_secondary: None,
-            dragging_from_middle: None,
-            event: Some(MouseInput::ButtonInput {
-                state: ElementState::Released(0),
-                button: PhysicalMouseButton::Left,
-            }),
-        },
-    ] {
-        let ev = device
-            .process(DeviceEvent::stateless(ev_data))
-            .expect("mouse event");
-        let _ = ui.input(&ev, env);
-    }
-}
-
 fn scroll_at(
     device: &mut DeviceEventState,
     ui: &mut StandaloneUi,
@@ -238,41 +205,15 @@ fn scroll_at(
     delta: [f32; 2],
     env: FrameEnv,
 ) {
-    let move_ev = device
-        .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
-            dragging_from_primary: None,
-            dragging_from_secondary: None,
-            dragging_from_middle: None,
-            event: Some(MouseInput::Moved { position: pos }),
-        }))
-        .expect("move");
-    let _ = ui.input(&move_ev, env);
-
-    let scroll_ev = device
-        .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
-            dragging_from_primary: None,
-            dragging_from_secondary: None,
-            dragging_from_middle: None,
-            event: Some(MouseInput::ScrollRaw {
-                delta: ScrollDelta::PixelDelta(delta),
-            }),
-        }))
-        .expect("scroll");
-    let _ = ui.input(&scroll_ev, env);
-}
-
-fn key_event(logical_key: Key, state: ElementState, mods: Modifiers) -> DeviceEvent {
-    let mut snapshot = KeyboardState::new();
-    snapshot.modifiers_changed(mods);
-    DeviceEvent::stateless(DeviceEventData::Keyboard(KeyInput {
-        physical_key: Code::Unidentified,
-        logical_key,
-        text: None,
-        location: Location::Standard,
-        state,
-        repeat: false,
-        snapshot,
-    }))
+    move_mouse(device, ui, pos, env);
+    let _ = mouse_event(
+        device,
+        ui,
+        MouseInput::ScrollRaw {
+            delta: ScrollDelta::PixelDelta(delta),
+        },
+        env,
+    );
 }
 
 fn press_key(
@@ -289,17 +230,7 @@ fn press_key(
 }
 
 #[test]
-fn select_option_and_style_defaults_match_contract() {
-    let from_str: SelectOption = "Alpha".into();
-    assert_eq!(from_str, SelectOption::new("Alpha"));
-    assert!(!from_str.disabled);
-
-    let from_string: SelectOption = String::from("Beta").into();
-    assert_eq!(from_string, SelectOption::new("Beta"));
-
-    let disabled = SelectOption::new("Gamma").disabled(true);
-    assert!(disabled.disabled);
-
+fn select_style_defaults_match_contract() {
     let dark = SelectStyle::from_palette(&ControlPalette::dark());
     let light = SelectStyle::from_palette(&ControlPalette::light());
     assert_eq!(SelectStyle::default(), dark);
@@ -374,9 +305,9 @@ fn click_opens_anchors_width_survives_rebuild_and_selects_enabled_option() {
         SelectTestScene::new(
             [100.0, 80.0],
             Select::new([
-                SelectOption::new("One"),
-                SelectOption::new("Two (disabled)").disabled(true),
-                SelectOption::new("Three"),
+                ChoiceOption::new("One"),
+                ChoiceOption::new("Two (disabled)").disabled(true),
+                ChoiceOption::new("Three"),
             ])
             .selected(selected)
             .on_change(move |idx| chosen_c.lock().expect("lock").push(idx)),
@@ -488,10 +419,10 @@ fn keyboard_navigation_escape_and_command_modifier_passthrough() {
     let view = KeyArea::new(SelectTestScene::new(
         [100.0, 80.0],
         Select::new([
-            SelectOption::new("First"),
-            SelectOption::new("Skipped").disabled(true),
-            SelectOption::new("Third"),
-            SelectOption::new("Fourth"),
+            ChoiceOption::new("First"),
+            ChoiceOption::new("Skipped").disabled(true),
+            ChoiceOption::new("Third"),
+            ChoiceOption::new("Fourth"),
         ])
         .on_change(move |idx| chosen_c.lock().expect("lock").push(idx)),
     ))
@@ -916,14 +847,6 @@ fn disabling_select_while_open_closes_silently_without_stealing_focus() {
         env,
     );
     assert_eq!(other_clicks.load(Ordering::Relaxed), 1);
-}
-
-fn scene_textures(scene: &render_interface::Scene) -> Vec<render_interface::TextureId> {
-    scene
-        .phases
-        .iter()
-        .flat_map(|p| p.objects.iter().map(|o| o.texture))
-        .collect()
 }
 
 #[test]

@@ -4,7 +4,6 @@
 //! [`Layer::Overlay`](matcha_better_tree::layer::Layer::Overlay) whenever `open` is `true`,
 //! and unmounts cleanly with zero overlay overhead when `open` is `false`.
 
-use std::f32::consts::FRAC_1_SQRT_2;
 use std::fmt;
 use std::marker::PhantomData;
 use std::sync::Arc;
@@ -14,24 +13,24 @@ use matcha_better_tree::layer::Overlay;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusScope, HitPolicy,
-    InputEffect, InputPolicy, LayoutEffect, MeasureChildren, MouseRay, NextPoll, Paint,
-    PointerCapture, PollEffect, Propagation, TreeContext, View, Widget, WidgetEvent, WidgetInput,
-    WidgetRender, WidgetState,
+    InputEffect, InputPolicy, LayoutEffect, MeasureChildren, MouseRay, NextPoll, PointerCapture,
+    PollEffect, TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender, WidgetState,
+    apply_widget,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
 };
 use nalgebra::{Matrix4, Vector3};
-use render_interface::Vertex;
 
 use crate::function::SharedCallback;
-use crate::metrics::{sanitize_limit, sanitize_measured, sanitize_non_negative, sanitize_range};
-use crate::model::resources::{has_positive_xy, mesh_from_triangles, solid_texture};
+use crate::metrics::{has_positive_xy, measure_viewport, sanitize_limit, sanitize_non_negative};
 use crate::model::{
     Color, FontFamily, FontWeight, LineHeight, PaintSink, ShapeStyle, TextAlign, TextEngine,
     TextStyle, TextVisual, TextWrap, Visual,
 };
 
+use super::icon::build_cross_paint;
+use super::label::layout_font_changes;
 use super::style::{ControlPalette, paint_visual_at};
 
 const CLOSE_BUTTON_SIZE: f32 = 26.0;
@@ -246,19 +245,7 @@ impl<C: View> Dialog<C> {
         self
     }
 
-    /// Assigns an explicit sibling reconciliation key.
-    #[must_use]
-    pub fn with_key(mut self, key: u64) -> Self {
-        self.key = Some(key);
-        self
-    }
-
-    /// Assigns a diagnostic label for this node.
-    #[must_use]
-    pub fn with_label(mut self, label: impl Into<String>) -> Self {
-        self.label = Some(label.into());
-        self
-    }
+    view_builders!(with_key, with_label);
 }
 
 impl<C: View> fmt::Debug for Dialog<C> {
@@ -282,13 +269,7 @@ impl<C: View> View for Dialog<C> {
     type W = DialogHostWidget<C>;
     type ChildData = ();
 
-    fn label(&self) -> Option<&str> {
-        self.label.as_deref()
-    }
-
-    fn key(&self) -> Option<u64> {
-        self.key
-    }
+    view_metadata!();
 
     fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
         let widget = widget.unwrap_or_else(|| Box::new(DialogHostWidget::<C>(PhantomData)));
@@ -347,14 +328,12 @@ impl<C: View> View for DialogSurface<C> {
         widget: Option<Box<Self::W>>,
         mut ctx: TreeContext<'_>,
     ) -> (Box<Self::W>, Dirty) {
-        let (widget, dirty) = if let Some(mut widget) = widget {
-            let dirty = widget.update(self);
-            (widget, dirty)
-        } else {
-            ctx.context().request_focus_within();
-            let props = &self.props;
-            (
-                Box::new(DialogSurfaceWidget::<C> {
+        let result = apply_widget(
+            widget,
+            || {
+                ctx.context().request_focus_within();
+                let props = &self.props;
+                DialogSurfaceWidget::<C> {
                     title: props.title.clone(),
                     description: props.description.clone(),
                     style: props.style,
@@ -367,12 +346,12 @@ impl<C: View> View for DialogSurface<C> {
                     close_hovered: false,
                     press: DialogPress::None,
                     _marker: PhantomData,
-                }),
-                Dirty::empty(),
-            )
-        };
+                }
+            },
+            |widget| widget.update(self),
+        );
         ctx.children(|children| children.child(&self.content));
-        (widget, dirty)
+        result
     }
 }
 
@@ -413,6 +392,15 @@ enum DialogPress {
     },
 }
 
+impl DialogPress {
+    fn capture(self) -> PointerCapture {
+        match self {
+            Self::None => PointerCapture::None,
+            Self::Backdrop | Self::Close { .. } => PointerCapture::Shared,
+        }
+    }
+}
+
 struct DialogSurfaceWidget<C: View> {
     title: Option<String>,
     description: Option<String>,
@@ -434,9 +422,7 @@ impl<C: View> DialogSurfaceWidget<C> {
         if self.explicit_palette {
             return self.style;
         }
-        let palette = ctx
-            .inherited::<ControlPalette>()
-            .map_or_else(ControlPalette::default, |p| *p);
+        let palette = ControlPalette::inherited(ctx);
         apply_dialog_palette(self.style, &palette)
     }
     #[inline]
@@ -512,40 +498,20 @@ impl<C: View> DialogSurfaceWidget<C> {
                         pointer_inside: true,
                     };
                     self.close_hovered = true;
-                    return InputEffect {
-                        dirty: self.dirty_close(prev_highlight),
-                        propagation: Propagation::Stop,
-                        capture: PointerCapture::Shared,
-                    };
+                    return InputEffect::stop(
+                        self.dirty_close(prev_highlight),
+                        PointerCapture::Shared,
+                    );
                 }
                 if ray.is_some_and(|r| !self.hit_panel(r)) {
                     self.press = DialogPress::Backdrop;
-                    return InputEffect {
-                        dirty: self.dirty_close(prev_highlight),
-                        propagation: Propagation::Stop,
-                        capture: PointerCapture::Shared,
-                    };
+                    return InputEffect::stop(
+                        self.dirty_close(prev_highlight),
+                        PointerCapture::Shared,
+                    );
                 }
                 self.press = DialogPress::None;
-                InputEffect {
-                    dirty: self.dirty_close(prev_highlight),
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::None,
-                }
-            }
-            Some(MouseInput::Click {
-                click_state: ElementState::LongPressed(_),
-                button: MouseLogicalButton::Primary,
-            }) => {
-                let capture = match self.press {
-                    DialogPress::None => PointerCapture::None,
-                    DialogPress::Backdrop | DialogPress::Close { .. } => PointerCapture::Shared,
-                };
-                InputEffect {
-                    dirty: Dirty::empty(),
-                    propagation: Propagation::Stop,
-                    capture,
-                }
+                InputEffect::stop(self.dirty_close(prev_highlight), PointerCapture::None)
             }
             Some(MouseInput::Click {
                 click_state: ElementState::Released(_),
@@ -568,20 +534,11 @@ impl<C: View> DialogSurfaceWidget<C> {
                     DialogPress::None | DialogPress::Backdrop | DialogPress::Close { .. } => {}
                 }
 
-                InputEffect {
-                    dirty,
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::None,
-                }
+                InputEffect::stop(dirty, PointerCapture::None)
             }
-            Some(MouseInput::Click { .. } | MouseInput::Scroll { .. }) => InputEffect {
-                dirty: Dirty::empty(),
-                propagation: Propagation::Stop,
-                capture: match self.press {
-                    DialogPress::None => PointerCapture::None,
-                    DialogPress::Backdrop | DialogPress::Close { .. } => PointerCapture::Shared,
-                },
-            },
+            Some(MouseInput::Click { .. } | MouseInput::Scroll { .. }) => {
+                InputEffect::stop(Dirty::empty(), self.press.capture())
+            }
             _ => {
                 if matches!(mouse_event, None | Some(MouseInput::Moved { .. })) {
                     let over_close = ray.is_some_and(|r| self.hit_close_button(r));
@@ -590,15 +547,7 @@ impl<C: View> DialogSurfaceWidget<C> {
                         *pointer_inside = over_close;
                     }
                 }
-                let capture = match self.press {
-                    DialogPress::None => PointerCapture::None,
-                    DialogPress::Backdrop | DialogPress::Close { .. } => PointerCapture::Shared,
-                };
-                InputEffect {
-                    dirty: self.dirty_close(prev_highlight),
-                    propagation: Propagation::Continue,
-                    capture,
-                }
+                InputEffect::propagate(self.dirty_close(prev_highlight), self.press.capture())
             }
         }
     }
@@ -608,7 +557,7 @@ impl<C: View> DialogSurfaceWidget<C> {
             return InputEffect::default();
         }
         // Let modified global shortcuts pass through untouched.
-        if key.ctrl_held() || key.alt_held() || key.super_held() {
+        if super::has_command_modifier(key) {
             return InputEffect::default();
         }
         if matches!(key.logical_key(), Key::Named(NamedKey::Escape))
@@ -617,11 +566,7 @@ impl<C: View> DialogSurfaceWidget<C> {
             if !key.is_repeat() {
                 self.trigger_dismiss();
             }
-            return InputEffect {
-                dirty: Dirty::empty(),
-                propagation: Propagation::Stop,
-                capture: PointerCapture::None,
-            };
+            return InputEffect::stop(Dirty::empty(), PointerCapture::None);
         }
         InputEffect::default()
     }
@@ -669,14 +614,7 @@ impl<C: View> DialogSurfaceWidget<C> {
             }
         }
 
-        let mut dirty = Dirty::empty();
-        if layout_changed {
-            dirty |= Dirty::LAYOUT;
-        }
-        if render_changed {
-            dirty |= Dirty::RENDER;
-        }
-        dirty
+        super::dirty_flags(layout_changed, render_changed)
     }
 }
 
@@ -684,16 +622,11 @@ impl<C: View> Widget for DialogSurfaceWidget<C> {
     type V = DialogSurface<C>;
 
     fn poll(&mut self, state: WidgetState, mut pass: TreeContext<'_>) -> PollEffect {
-        if self.has_header_text()
-            && let Some(engine) = pass.context().resource::<TextEngine>()
-        {
-            let version = engine.version();
-            if self.font_version.is_some() && self.font_version != Some(version) {
-                self.font_version = Some(version);
-                return state.effect(Dirty::LAYOUT | Dirty::RENDER, NextPoll::Wait);
-            }
+        if !self.has_header_text() {
+            return state.default_effect();
         }
-        state.default_effect()
+        let dirty = layout_font_changes(&mut self.font_version, &pass.context());
+        state.effect(dirty, NextPoll::Wait)
     }
 
     fn measure(
@@ -702,17 +635,7 @@ impl<C: View> Widget for DialogSurfaceWidget<C> {
         _children: MeasureChildren<'_, ()>,
         _ctx: &mut Context<'_>,
     ) -> Measured {
-        let [x_min, x_max] = sanitize_range(constraints.x);
-        let [y_min, y_max] = sanitize_range(constraints.y);
-        let [z_min, z_max] = sanitize_range(constraints.z);
-        let pref_x = if x_max.is_finite() { x_max } else { x_min };
-        let pref_y = if y_max.is_finite() { y_max } else { y_min };
-        let pref_z = if z_max.is_finite() { z_max } else { z_min };
-        sanitize_measured(
-            Bounds::new(x_min, y_min, z_min),
-            Bounds::new(pref_x, pref_y, pref_z),
-            Bounds::new(x_max, y_max, z_max),
-        )
+        measure_viewport(constraints)
     }
 
     fn layout(
@@ -1078,97 +1001,20 @@ fn measure_wrapped_height(engine: &TextEngine, text: &str, style: &TextStyle, wi
     layout.size()[1]
 }
 
-/// Tessellates a crisp, non-overlapping 12-vertex `×` cross centered at `center`.
-fn build_cross_paint(
-    center: [f32; 2],
-    arm_half_len: f32,
-    half_stroke: f32,
-    color: Color,
-    ctx: &mut Context<'_>,
-) -> Option<Paint> {
-    if !arm_half_len.is_finite()
-        || !half_stroke.is_finite()
-        || arm_half_len <= 0.0
-        || half_stroke <= 0.0
-    {
-        return None;
-    }
-    let h = half_stroke.min(arm_half_len * 0.45);
-    let r = arm_half_len.max(h * 1.5);
-
-    let local_pts = [
-        [-h, -h],
-        [h, -h],
-        [h, h],
-        [-h, h],
-        [-h, -r],
-        [h, -r],
-        [r, -h],
-        [r, h],
-        [h, r],
-        [-h, r],
-        [-r, h],
-        [-r, -h],
-    ];
-
-    let mut min_x = f32::INFINITY;
-    let mut min_y = f32::INFINITY;
-    let mut max_x = f32::NEG_INFINITY;
-    let mut max_y = f32::NEG_INFINITY;
-
-    let vertices: Vec<Vertex> = local_pts
-        .into_iter()
-        .map(|[lx, ly]| {
-            let x = center[0] + (lx - ly) * FRAC_1_SQRT_2;
-            let y = center[1] + (lx + ly) * FRAC_1_SQRT_2;
-            min_x = min_x.min(x);
-            min_y = min_y.min(y);
-            max_x = max_x.max(x);
-            max_y = max_y.max(y);
-            Vertex {
-                position: [x, y, 0.0],
-                uv: [0.5, 0.5],
-            }
-        })
-        .collect();
-
-    let indices = vec![
-        0, 1, 2, 0, 2, 3,
-        4, 5, 1, 4, 1, 0,
-        1, 6, 7, 1, 7, 2,
-        3, 2, 8, 3, 8, 9,
-        11, 0, 3, 11, 3, 10,
-    ];
-
-    let mesh = mesh_from_triangles(
-        vertices,
-        indices,
-        Some([[min_x, min_y, 0.0], [max_x, max_y, 0.0]]),
-        true,
-    )?;
-
-    Some(Paint {
-        mesh,
-        texture: solid_texture(color, ctx),
-        transform: Matrix4::identity(),
-        opacity: 1.0,
-        mask: None,
-        reads_backdrop: false,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{
+        click_effect as click_at, key_event, mouse_event, scene_textures, tap_key,
+    };
+    use matcha_better_tree::widget::Propagation;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
     use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
-    use matcha_window::event::device_event::{
-        Code, DeviceEventState, KeyboardState, Location, Modifiers,
-    };
+    use matcha_window::event::device_event::{DeviceEventState, Modifiers};
 
     use crate::control::Button;
     use crate::layout::{Empty, Stack, Transform, column, row};
@@ -1372,64 +1218,6 @@ mod tests {
         ui.layout(bounds, env);
         let _ = ui.sync_input_state(env);
         (ui, env)
-    }
-
-    fn mouse_event(
-        device: &mut DeviceEventState,
-        ui: &mut StandaloneUi,
-        sub: MouseInput,
-        env: FrameEnv,
-    ) -> InputEffect {
-        let ev = device
-            .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-                event: Some(sub),
-            }))
-            .expect("mouse event");
-        ui.input(&ev, env)
-    }
-
-    fn click_at(
-        device: &mut DeviceEventState,
-        ui: &mut StandaloneUi,
-        pos: [f32; 2],
-        env: FrameEnv,
-    ) -> InputEffect {
-        let _ = mouse_event(device, ui, MouseInput::Moved { position: pos }, env);
-        let _ = mouse_event(
-            device,
-            ui,
-            MouseInput::ButtonInput {
-                state: ElementState::Pressed(0),
-                button: PhysicalMouseButton::Left,
-            },
-            env,
-        );
-        mouse_event(
-            device,
-            ui,
-            MouseInput::ButtonInput {
-                state: ElementState::Released(0),
-                button: PhysicalMouseButton::Left,
-            },
-            env,
-        )
-    }
-
-    fn key_event(logical_key: Key, state: ElementState, modifiers: Modifiers) -> DeviceEvent {
-        let mut snapshot = KeyboardState::new();
-        snapshot.modifiers_changed(modifiers);
-        DeviceEvent::stateless(DeviceEventData::Keyboard(KeyInput {
-            physical_key: Code::Unidentified,
-            logical_key,
-            text: None,
-            location: Location::Standard,
-            state,
-            repeat: false,
-            snapshot,
-        }))
     }
 
     #[test]
@@ -1878,19 +1666,6 @@ mod tests {
         }
     }
 
-    fn press_key(
-        ui: &mut StandaloneUi,
-        logical_key: Key,
-        modifiers: Modifiers,
-        env: FrameEnv,
-    ) -> InputEffect {
-        let down = key_event(logical_key.clone(), ElementState::Pressed(1), modifiers);
-        let eff = ui.input(&down, env);
-        let up = key_event(logical_key, ElementState::Released(1), modifiers);
-        let _ = ui.input(&up, env);
-        eff
-    }
-
     fn update_and_sync<V: View>(ui: &mut StandaloneUi, view: &V, bounds: Bounds, env: FrameEnv) {
         ui.update(view, env);
         let _ = ui.poll(env);
@@ -1934,7 +1709,7 @@ mod tests {
         let (mut ui, env) = setup_ui(&root, VIEWPORT);
 
         // Initial focus lands on the first TabStop ("First") via `request_focus_within()`.
-        let _ = press_key(
+        let _ = tap_key(
             &mut ui,
             Key::Named(NamedKey::Enter),
             Modifiers::empty(),
@@ -1943,8 +1718,8 @@ mod tests {
         assert_eq!(first_clicks.load(Ordering::Relaxed), 1);
 
         // Tab -> "Second"
-        let _ = press_key(&mut ui, Key::Named(NamedKey::Tab), Modifiers::empty(), env);
-        let _ = press_key(
+        let _ = tap_key(&mut ui, Key::Named(NamedKey::Tab), Modifiers::empty(), env);
+        let _ = tap_key(
             &mut ui,
             Key::Named(NamedKey::Enter),
             Modifiers::empty(),
@@ -1953,8 +1728,8 @@ mod tests {
         assert_eq!(second_clicks.load(Ordering::Relaxed), 1);
 
         // Tab wraps back to "First" (never escapes to "Background")
-        let _ = press_key(&mut ui, Key::Named(NamedKey::Tab), Modifiers::empty(), env);
-        let _ = press_key(
+        let _ = tap_key(&mut ui, Key::Named(NamedKey::Tab), Modifiers::empty(), env);
+        let _ = tap_key(
             &mut ui,
             Key::Named(NamedKey::Enter),
             Modifiers::empty(),
@@ -1963,8 +1738,8 @@ mod tests {
         assert_eq!(first_clicks.load(Ordering::Relaxed), 2);
 
         // Shift+Tab wraps backwards to "Second"
-        let _ = press_key(&mut ui, Key::Named(NamedKey::Tab), Modifiers::SHIFT, env);
-        let _ = press_key(
+        let _ = tap_key(&mut ui, Key::Named(NamedKey::Tab), Modifiers::SHIFT, env);
+        let _ = tap_key(
             &mut ui,
             Key::Named(NamedKey::Enter),
             Modifiers::empty(),
@@ -1995,19 +1770,19 @@ mod tests {
             }));
 
         let (mut empty_ui, env) = setup_ui(&empty_root, VIEWPORT);
-        let _ = press_key(
+        let _ = tap_key(
             &mut empty_ui,
             Key::Named(NamedKey::Tab),
             Modifiers::empty(),
             env,
         );
-        let _ = press_key(
+        let _ = tap_key(
             &mut empty_ui,
             Key::Named(NamedKey::Tab),
             Modifiers::SHIFT,
             env,
         );
-        let _ = press_key(
+        let _ = tap_key(
             &mut empty_ui,
             Key::Named(NamedKey::Enter),
             Modifiers::empty(),
@@ -2015,7 +1790,7 @@ mod tests {
         );
         assert_eq!(bg_empty_clicks.load(Ordering::Relaxed), 0);
 
-        let esc_res = press_key(
+        let esc_res = tap_key(
             &mut empty_ui,
             Key::Named(NamedKey::Escape),
             Modifiers::empty(),
@@ -2068,7 +1843,7 @@ mod tests {
 
         // 1. Close via Escape -> restores focus to trigger.
         update_and_sync(&mut ui, &build(true), VIEWPORT, env);
-        let _ = press_key(
+        let _ = tap_key(
             &mut ui,
             Key::Named(NamedKey::Enter),
             Modifiers::empty(),
@@ -2076,7 +1851,7 @@ mod tests {
         );
         assert_eq!(inside_clicks.load(Ordering::Relaxed), 1);
 
-        let _ = press_key(
+        let _ = tap_key(
             &mut ui,
             Key::Named(NamedKey::Escape),
             Modifiers::empty(),
@@ -2085,7 +1860,7 @@ mod tests {
         assert_eq!(dismissals.load(Ordering::Relaxed), 1);
         update_and_sync(&mut ui, &build(false), VIEWPORT, env);
 
-        let _ = press_key(
+        let _ = tap_key(
             &mut ui,
             Key::Named(NamedKey::Enter),
             Modifiers::empty(),
@@ -2122,7 +1897,7 @@ mod tests {
         assert_eq!(dismissals.load(Ordering::Relaxed), 2);
         update_and_sync(&mut ui, &build_with_known_close(false), VIEWPORT, env);
 
-        let _ = press_key(
+        let _ = tap_key(
             &mut ui,
             Key::Named(NamedKey::Enter),
             Modifiers::empty(),
@@ -2136,7 +1911,7 @@ mod tests {
         assert_eq!(dismissals.load(Ordering::Relaxed), 3);
         update_and_sync(&mut ui, &build(false), VIEWPORT, env);
 
-        let _ = press_key(
+        let _ = tap_key(
             &mut ui,
             Key::Named(NamedKey::Enter),
             Modifiers::empty(),
@@ -2195,7 +1970,7 @@ mod tests {
 
         // Open outer dialog -> focuses "Inner Trigger".
         update_and_sync(&mut ui, &build(true, false), VIEWPORT, env);
-        let _ = press_key(
+        let _ = tap_key(
             &mut ui,
             Key::Named(NamedKey::Enter),
             Modifiers::empty(),
@@ -2205,7 +1980,7 @@ mod tests {
 
         // Open nested dialog -> focuses "Inner Confirm".
         update_and_sync(&mut ui, &build(true, true), VIEWPORT, env);
-        let _ = press_key(
+        let _ = tap_key(
             &mut ui,
             Key::Named(NamedKey::Enter),
             Modifiers::empty(),
@@ -2215,7 +1990,7 @@ mod tests {
 
         // Close nested dialog -> restores focus to "Inner Trigger" inside outer dialog.
         update_and_sync(&mut ui, &build(true, false), VIEWPORT, env);
-        let _ = press_key(
+        let _ = tap_key(
             &mut ui,
             Key::Named(NamedKey::Enter),
             Modifiers::empty(),
@@ -2226,21 +2001,13 @@ mod tests {
 
         // Close outer dialog -> restores focus to "Outside Trigger".
         update_and_sync(&mut ui, &build(false, false), VIEWPORT, env);
-        let _ = press_key(
+        let _ = tap_key(
             &mut ui,
             Key::Named(NamedKey::Enter),
             Modifiers::empty(),
             env,
         );
         assert_eq!(outer_trigger_clicks.load(Ordering::Relaxed), 2);
-    }
-
-    fn scene_textures(scene: &render_interface::Scene) -> Vec<render_interface::TextureId> {
-        scene
-            .phases
-            .iter()
-            .flat_map(|p| p.objects.iter().map(|o| o.texture))
-            .collect()
     }
 
     #[test]

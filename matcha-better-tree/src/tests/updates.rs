@@ -1,5 +1,23 @@
 use super::*;
 
+#[test]
+fn apply_widget_creates_once_and_updates_the_same_box() {
+    let (widget, dirty) = apply_widget(None, || 1, |_| panic!("unexpected update"));
+    assert_eq!(dirty, Dirty::empty());
+    let original = std::ptr::from_ref(&*widget);
+    let (widget, dirty) = apply_widget(
+        Some(widget),
+        || panic!("unexpected creation"),
+        |value| {
+            *value += 1;
+            Dirty::RENDER
+        },
+    );
+    assert_eq!(original, std::ptr::from_ref(&*widget));
+    assert_eq!(*widget, 2);
+    assert_eq!(dirty, Dirty::RENDER);
+}
+
 #[derive(Default)]
 struct Calls {
     builds: usize,
@@ -438,8 +456,6 @@ fn reordering_keyed_children_repositions_them_without_relaying_out_children() {
         .tree
         .node_ref(parent)
         .unwrap()
-        .body()
-        .branch()
         .child_ids()
         .collect::<Vec<_>>();
     view.children.swap(0, 1);
@@ -449,8 +465,6 @@ fn reordering_keyed_children_repositions_them_without_relaying_out_children() {
         ui.tree
             .node_ref(parent)
             .unwrap()
-            .body()
-            .branch()
             .child_ids()
             .collect::<Vec<_>>(),
         [previous[1], previous[0]]
@@ -747,14 +761,7 @@ fn retiring_sibling_stays_anchored_before_type_replaced_successor() {
         ]),
         env,
     );
-    let children: Vec<_> = ui
-        .tree
-        .node_ref(root)
-        .unwrap()
-        .body()
-        .branch()
-        .child_ids()
-        .collect();
+    let children: Vec<_> = ui.tree.node_ref(root).unwrap().child_ids().collect();
     assert_eq!(children.len(), 3);
     assert_eq!(children[0], retiring_id);
     assert!(ui.tree.node_ref(retiring_id).unwrap().is_exiting());
@@ -843,14 +850,7 @@ fn unkeyed_siblings_follow_type_order_and_cannot_revive_a_retiring_instance() {
     let second = child_at(&ui.tree, root, 2);
 
     declare(&mut ui, vec![container(), probe(&b), probe(&a)]);
-    let children = |tree: &Tree| {
-        tree.node_ref(root)
-            .unwrap()
-            .body()
-            .branch()
-            .child_ids()
-            .collect::<Vec<_>>()
-    };
+    let children = |tree: &Tree| tree.node_ref(root).unwrap().child_ids().collect::<Vec<_>>();
     assert_eq!(children(&ui.tree), [container_id, first, second]);
 
     declare(&mut ui, vec![container(), probe(&b)]);
@@ -859,4 +859,53 @@ fn unkeyed_siblings_follow_type_order_and_cannot_revive_a_retiring_instance() {
     assert_ne!(fresh, second);
     assert_eq!(children(&ui.tree), [container_id, first, fresh, second]);
     assert!(ui.tree.node_ref(second).unwrap().is_exiting());
+}
+
+#[test]
+fn wide_shuffle_matches_explicit_keys_and_unkeyed_occurrences_across_exits() {
+    const COUNT: usize = 256;
+    let mut ui = StandaloneUi::new();
+    let env = FrameEnv::default();
+    let keyed = |i| Box::new(NodeView::new(i as u64, 1.0, vec![])) as Box<dyn AnyView>;
+    let unkeyed = || Box::new(ProbeView(Arc::default())) as Box<dyn AnyView>;
+    let mut children: Vec<_> = (0..COUNT).map(keyed).collect();
+    children.extend([unkeyed(), unkeyed(), unkeyed()]);
+    let mut host = DynHost(children);
+    ui.update(&host, env);
+    let _ = ui.poll(env);
+    let root = ui.tree.root().expect("host");
+    let ids = |ui: &StandaloneUi| {
+        ui.tree
+            .node_ref(root)
+            .expect("host")
+            .child_ids()
+            .collect::<Vec<_>>()
+    };
+    let original = ids(&ui);
+
+    // Omit one of each kind, then redeclare both before the next poll.
+    host.0.pop();
+    host.0.remove(1);
+    ui.update(&host, env);
+    host.0.insert(1, keyed(1));
+    host.0[..COUNT].reverse();
+    host.0.push(unkeyed());
+    ui.update(&host, env);
+
+    let next = ids(&ui);
+    assert!(next[..COUNT].iter().eq(original[..COUNT].iter().rev()));
+    assert_eq!(next[COUNT..COUNT + 2], original[COUNT..COUNT + 2]);
+    assert_ne!(next[COUNT + 2], original[COUNT + 2]);
+    assert_eq!(next[COUNT + 3..], original[COUNT + 2..]);
+    let _ = ui.poll(env);
+    assert_eq!(ids(&ui), next[..COUNT + 3]);
+}
+
+#[test]
+#[cfg(debug_assertions)]
+#[should_panic(expected = "explicit key Key(7) is used by more than one sibling")]
+fn duplicate_explicit_key_is_rejected_during_declaration() {
+    let child = NodeView::new(7, 1.0, vec![]);
+    let view = NodeView::new(0, 0.0, vec![child.clone(), child]);
+    StandaloneUi::new().update(&view, FrameEnv::default());
 }

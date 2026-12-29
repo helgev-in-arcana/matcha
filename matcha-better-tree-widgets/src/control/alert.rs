@@ -5,37 +5,31 @@
 //! title, a wrapping body message, and an optional interactive top-right `×` dismiss
 //! button.
 
-use std::f32::consts::FRAC_1_SQRT_2;
 use std::fmt;
 use std::sync::Arc;
 
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
-    Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy,
-    InputEffect, InputPolicy, LayoutEffect, Mask, MeasureChildren, MouseRay, Paint, PointerCapture,
-    Presence, Propagation, TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender,
+    Children, CursorIcon, DeviceEvent, Dirty, Draw, InputEffect, InputPolicy, LayoutEffect,
+    MeasureChildren, MouseRay, Paint, TreeContext, View, Widget, WidgetEvent, WidgetInput,
+    WidgetRender, apply_widget,
 };
-use matcha_window::event::device_event::{
-    DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
-};
+use matcha_window::event::device_event::NamedKey;
 use nalgebra::{Matrix4, Vector3};
-use render_interface::Vertex;
 
 use crate::function::SharedCallback;
 use crate::metrics::{
-    EdgeInsets, sanitize_limit, sanitize_measured, sanitize_non_negative, sanitize_range,
+    EdgeInsets, deflate_range, has_positive_xy, sanitize_measured, sanitize_non_negative,
 };
-use crate::model::resources::{has_positive_xy, mesh_from_triangles, solid_texture};
-use crate::model::text::TextContent;
-use crate::model::{
-    Color, CornerRadius, PaintSink, ShapeStyle, TextAlign, TextEngine, TextStyle, TextVisual,
-    TextWrap, Visual,
-};
+use crate::model::{Color, CornerRadius, PaintSink, ShapeStyle, TextStyle, Visual};
 
-use super::style::build_mitered_polyline_paint;
+use super::icon::{build_cross_paint, build_mitered_polyline_paint};
+use super::label::{LabelWidget, StyledText};
+use super::press::CloseButton;
 use super::style::{
     ControlPalette, FOCUS_RING_WIDTH, control_text_style, label_text_style, paint_visual_at,
+    paint_visual_at_masked,
 };
 
 const TITLE_SLOT_KEY: u64 = 1;
@@ -160,9 +154,7 @@ impl AlertAppearance {
     fn resolve_render(&self, ctx: &mut Context<'_>) -> AlertStyle {
         match self {
             Self::Inherited(variant) => {
-                let palette = ctx
-                    .inherited::<ControlPalette>()
-                    .map_or_else(ControlPalette::default, |p| *p);
+                let palette = ControlPalette::inherited(ctx);
                 AlertStyle::from_palette(&palette, *variant)
             }
             Self::Palette { palette, variant } => AlertStyle::from_palette(palette, *variant),
@@ -228,33 +220,6 @@ enum AlertTextStyle {
     Explicit(TextStyle),
 }
 
-impl AlertTextStyle {
-    #[must_use]
-    fn layout_style(&self) -> TextStyle {
-        match self {
-            Self::Inherited(AlertTextRole::Title) => label_text_style(Color::WHITE),
-            Self::Inherited(AlertTextRole::Message) => control_text_style(Color::WHITE),
-            Self::Explicit(style) => style.clone(),
-        }
-    }
-
-    #[must_use]
-    fn resolve_render(&self, ctx: &mut Context<'_>) -> TextStyle {
-        match self {
-            Self::Inherited(role) => {
-                let palette = ctx
-                    .inherited::<ControlPalette>()
-                    .map_or_else(ControlPalette::default, |p| *p);
-                match role {
-                    AlertTextRole::Title => label_text_style(palette.text),
-                    AlertTextRole::Message => control_text_style(palette.text),
-                }
-            }
-            Self::Explicit(style) => style.clone(),
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq)]
 struct AlertText {
     content: String,
@@ -262,96 +227,43 @@ struct AlertText {
     key: u64,
 }
 
+impl StyledText for AlertText {
+    fn content(&self) -> &str {
+        &self.content
+    }
+
+    fn layout_style(&self) -> TextStyle {
+        match &self.style {
+            AlertTextStyle::Inherited(AlertTextRole::Title) => label_text_style(Color::WHITE),
+            AlertTextStyle::Inherited(AlertTextRole::Message) => control_text_style(Color::WHITE),
+            AlertTextStyle::Explicit(style) => style.clone(),
+        }
+    }
+
+    fn resolve_render(&self, ctx: &mut Context<'_>) -> TextStyle {
+        match &self.style {
+            AlertTextStyle::Inherited(role) => {
+                let palette = ControlPalette::inherited(ctx);
+                match role {
+                    AlertTextRole::Title => label_text_style(palette.text),
+                    AlertTextRole::Message => control_text_style(palette.text),
+                }
+            }
+            AlertTextStyle::Explicit(style) => style.clone(),
+        }
+    }
+}
+
 impl View for AlertText {
-    type W = AlertTextWidget;
+    type W = LabelWidget<Self>;
     type ChildData = ();
 
     fn key(&self) -> Option<u64> {
         Some(self.key)
     }
 
-    fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
-        if let Some(mut widget) = widget {
-            let prev_layout = widget.style.layout_style().color(Color::TRANSPARENT);
-            let next_layout = self.style.layout_style().color(Color::TRANSPARENT);
-            let layout_changed = widget.content != self.content || prev_layout != next_layout;
-            let render_changed = layout_changed || widget.style != self.style;
-
-            widget.content = self.content.clone();
-            widget.style = self.style.clone();
-
-            let mut dirty = Dirty::empty();
-            if layout_changed {
-                dirty |= Dirty::LAYOUT;
-            }
-            if render_changed {
-                dirty |= Dirty::RENDER;
-            }
-            (widget, dirty)
-        } else {
-            (
-                Box::new(AlertTextWidget {
-                    content: self.content.clone(),
-                    style: self.style.clone(),
-                }),
-                Dirty::empty(),
-            )
-        }
-    }
-}
-
-struct AlertTextWidget {
-    content: String,
-    style: AlertTextStyle,
-}
-
-impl Widget for AlertTextWidget {
-    type V = AlertText;
-
-    fn measure(
-        &self,
-        constraints: Constraints,
-        _children: MeasureChildren<'_, ()>,
-        ctx: &mut Context<'_>,
-    ) -> Measured {
-        if self.content.is_empty() {
-            return Measured::exact(Bounds::xy(0.0, 0.0));
-        }
-        let engine = ctx.get_or_init_resource(TextEngine::new);
-        let content = TextContent::Plain(self.content.clone());
-        let style = self.style.layout_style();
-        let mut shaped = engine.shape_content(&content, &style, TextWrap::Wrap);
-        let max_x = sanitize_limit(constraints.max_x());
-        let hint_w = max_x.is_finite().then_some(max_x);
-        shaped.break_lines(hint_w, TextAlign::Start, None);
-        let [raw_w, raw_h] = shaped.size();
-        let pref_w = sanitize_non_negative(raw_w);
-        let pref_h = sanitize_non_negative(raw_h);
-        let cw = shaped.content_widths();
-        let min_x = sanitize_non_negative(cw.min).min(pref_w);
-        let max_x = sanitize_non_negative(cw.max).max(pref_w);
-        sanitize_measured(
-            Bounds::xy(min_x, pref_h),
-            Bounds::xy(pref_w, pref_h),
-            Bounds::xy(max_x, pref_h),
-        )
-    }
-}
-
-impl WidgetInput for AlertTextWidget {}
-
-impl WidgetRender for AlertTextWidget {
-    fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
-        let mut draw = Draw::default();
-        if !has_positive_xy(bounds) || self.content.is_empty() {
-            return draw;
-        }
-        let style = self.style.resolve_render(ctx);
-        TextVisual::new(self.content.as_str())
-            .style(style)
-            .wrap(TextWrap::Wrap)
-            .paint(bounds, ctx, &mut PaintSink::new(&mut draw));
-        draw
+    fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        LabelWidget::apply(self, widget, ctx)
     }
 }
 
@@ -449,19 +361,7 @@ impl Alert {
         self
     }
 
-    /// Assigns an explicit sibling reconciliation key.
-    #[must_use]
-    pub fn key(mut self, key: u64) -> Self {
-        self.key = Some(key);
-        self
-    }
-
-    /// Assigns a diagnostic label for this node.
-    #[must_use]
-    pub fn label(mut self, label: impl Into<String>) -> Self {
-        self.label = Some(label.into());
-        self
-    }
+    view_builders!(key, label);
 
     fn sync_text_styles(&mut self) {
         if let Some(title) = self.title.as_mut() {
@@ -489,68 +389,35 @@ impl View for Alert {
     type W = AlertWidget;
     type ChildData = ();
 
-    fn label(&self) -> Option<&str> {
-        self.label.as_deref()
-    }
-
-    fn key(&self) -> Option<u64> {
-        self.key
-    }
+    view_metadata!();
 
     fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
-        let (widget, dirty) = if let Some(mut widget) = widget {
-            let dirty = widget.update(self);
-            (widget, dirty)
-        } else {
-            (
-                Box::new(AlertWidget {
-                    appearance: self.appearance.clone(),
-                    has_title: self.title.is_some(),
-                    on_dismiss: self.on_dismiss.clone(),
-                    close_hovered: false,
-                    press_count: None,
-                    pointer_inside_close_while_pressed: false,
-                    focus_presence: Presence::None,
-                    focus_reason: None,
-                    space_pressed: false,
-                }),
-                Dirty::empty(),
-            )
-        };
+        let result = apply_widget(
+            widget,
+            || AlertWidget {
+                appearance: self.appearance.clone(),
+                has_title: self.title.is_some(),
+                close: CloseButton::new(self.on_dismiss.clone()),
+            },
+            |widget| widget.update(self),
+        );
         ctx.children(|children| {
             if let Some(title) = &self.title {
                 children.child(title);
             }
             children.child(&self.message);
         });
-        (widget, dirty)
+        result
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct AlertVisualState {
-    close_highlighted: bool,
-    focus_visible: bool,
 }
 
 pub struct AlertWidget {
     appearance: AlertAppearance,
     has_title: bool,
-    on_dismiss: Option<SharedCallback<()>>,
-    close_hovered: bool,
-    press_count: Option<u32>,
-    pointer_inside_close_while_pressed: bool,
-    focus_presence: Presence,
-    focus_reason: Option<FocusReason>,
-    space_pressed: bool,
+    close: CloseButton,
 }
 
 impl AlertWidget {
-    #[must_use]
-    fn is_dismissible(&self) -> bool {
-        self.on_dismiss.is_some()
-    }
-
     #[must_use]
     fn accent_bar_width(&self) -> f32 {
         self.appearance.accent_bar_width()
@@ -564,37 +431,11 @@ impl AlertWidget {
     #[must_use]
     fn content_right(&self) -> f32 {
         self.appearance.padding().right()
-            + if self.is_dismissible() {
+            + if self.close.visible() {
                 CLOSE_GAP + CLOSE_BUTTON_SIZE
             } else {
                 0.0
             }
-    }
-
-    #[must_use]
-    fn visual_state(&self) -> AlertVisualState {
-        if !self.is_dismissible() {
-            return AlertVisualState {
-                close_highlighted: false,
-                focus_visible: false,
-            };
-        }
-        let close_pressed = self.space_pressed
-            || (self.press_count.is_some() && self.pointer_inside_close_while_pressed);
-        let focus_visible = self.focus_presence.is_within()
-            && matches!(self.focus_reason, Some(FocusReason::Keyboard));
-        AlertVisualState {
-            close_highlighted: self.close_hovered || close_pressed,
-            focus_visible,
-        }
-    }
-
-    fn dirty_since(&self, prev: AlertVisualState) -> Dirty {
-        if self.visual_state() != prev {
-            Dirty::RENDER
-        } else {
-            Dirty::empty()
-        }
     }
 
     #[must_use]
@@ -612,7 +453,7 @@ impl AlertWidget {
 
     #[must_use]
     fn hit_close_button(&self, bounds: Bounds, ray: MouseRay) -> bool {
-        if !self.is_dismissible() || !has_positive_xy(bounds) || bounds.z < 0.0 {
+        if !self.close.visible() || !has_positive_xy(bounds) || bounds.z < 0.0 {
             return false;
         }
         let [cx, cy, cw, ch] = self.close_button_rect(bounds);
@@ -624,157 +465,9 @@ impl AlertWidget {
         })
     }
 
-    fn handle_mouse(
-        &mut self,
-        bounds: Bounds,
-        event: &DeviceEvent,
-        mouse_event: Option<MouseInput>,
-    ) -> InputEffect {
-        let prev = self.visual_state();
-        match mouse_event {
-            Some(MouseInput::Click {
-                click_state: ElementState::Pressed(count),
-                button: MouseLogicalButton::Primary,
-            }) => {
-                if !event
-                    .mouse_ray()
-                    .is_some_and(|ray| self.hit_close_button(bounds, ray))
-                {
-                    return InputEffect::default();
-                }
-                self.press_count = Some(count);
-                self.pointer_inside_close_while_pressed = true;
-                self.close_hovered = true;
-                InputEffect {
-                    dirty: self.dirty_since(prev),
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::Shared,
-                }
-            }
-            Some(MouseInput::Click {
-                click_state: ElementState::LongPressed(_),
-                button: MouseLogicalButton::Primary,
-            }) => {
-                if self.press_count.is_none() {
-                    return InputEffect::default();
-                }
-                InputEffect {
-                    dirty: Dirty::empty(),
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::Shared,
-                }
-            }
-            Some(MouseInput::Click {
-                click_state: ElementState::Released(_),
-                button: MouseLogicalButton::Primary,
-            }) => {
-                if self.press_count.take().is_none() {
-                    return InputEffect::default();
-                }
-                let hit = event
-                    .mouse_ray()
-                    .is_some_and(|ray| self.hit_close_button(bounds, ray));
-                self.pointer_inside_close_while_pressed = false;
-                self.close_hovered = hit;
-                let dirty = self.dirty_since(prev);
-                if hit && let Some(cb) = &self.on_dismiss {
-                    cb(());
-                }
-                InputEffect {
-                    dirty,
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::None,
-                }
-            }
-            _ => {
-                if matches!(mouse_event, None | Some(MouseInput::Moved { .. })) {
-                    let over = event
-                        .mouse_ray()
-                        .is_some_and(|ray| self.hit_close_button(bounds, ray));
-                    self.close_hovered = over;
-                    if self.press_count.is_some() {
-                        self.pointer_inside_close_while_pressed = over;
-                    }
-                }
-                let capture = if self.press_count.is_some() {
-                    PointerCapture::Shared
-                } else {
-                    PointerCapture::None
-                };
-                InputEffect {
-                    dirty: self.dirty_since(prev),
-                    propagation: Propagation::Continue,
-                    capture,
-                }
-            }
-        }
-    }
-
-    fn handle_keyboard(&mut self, key: &KeyInput) -> InputEffect {
-        if !self.is_dismissible() || !self.focus_presence.is_direct() {
-            return InputEffect::default();
-        }
-        // Always let modified global shortcuts pass through.
-        if key.ctrl_held() || key.alt_held() || key.super_held() {
-            return InputEffect::default();
-        }
-        let prev = self.visual_state();
-        match key.logical_key() {
-            Key::Named(NamedKey::Enter) => {
-                if matches!(key.state(), ElementState::Pressed(_)) {
-                    if !key.is_repeat()
-                        && let Some(cb) = &self.on_dismiss
-                    {
-                        cb(());
-                    }
-                    return InputEffect {
-                        dirty: Dirty::empty(),
-                        propagation: Propagation::Stop,
-                        capture: PointerCapture::None,
-                    };
-                }
-            }
-            Key::Character(text) if text == " " => match key.state() {
-                ElementState::Pressed(_) => {
-                    if !key.is_repeat() {
-                        self.space_pressed = true;
-                        return InputEffect {
-                            dirty: self.dirty_since(prev),
-                            propagation: Propagation::Stop,
-                            capture: PointerCapture::None,
-                        };
-                    } else if self.space_pressed {
-                        return InputEffect {
-                            dirty: Dirty::empty(),
-                            propagation: Propagation::Stop,
-                            capture: PointerCapture::None,
-                        };
-                    }
-                }
-                ElementState::Released(_) if self.space_pressed => {
-                    self.space_pressed = false;
-                    let dirty = self.dirty_since(prev);
-                    if let Some(cb) = &self.on_dismiss {
-                        cb(());
-                    }
-                    return InputEffect {
-                        dirty,
-                        propagation: Propagation::Stop,
-                        capture: PointerCapture::None,
-                    };
-                }
-                _ => {}
-            },
-            _ => {}
-        }
-        InputEffect::default()
-    }
-}
-
-impl AlertWidget {
     fn update(&mut self, view: &Alert) -> Dirty {
         let next_has_title = view.title.is_some();
-        let was_dismissible = self.is_dismissible();
+        let was_dismissible = self.close.visible();
         let now_dismissible = view.on_dismiss.is_some();
 
         let layout_changed = self.appearance.padding() != view.appearance.padding()
@@ -785,23 +478,9 @@ impl AlertWidget {
 
         self.appearance = view.appearance.clone();
         self.has_title = next_has_title;
-        self.on_dismiss = view.on_dismiss.clone();
+        self.close.update(view.on_dismiss.clone());
 
-        if was_dismissible && !now_dismissible {
-            self.close_hovered = false;
-            self.press_count = None;
-            self.pointer_inside_close_while_pressed = false;
-            self.space_pressed = false;
-        }
-
-        let mut dirty = Dirty::empty();
-        if layout_changed {
-            dirty |= Dirty::LAYOUT;
-        }
-        if render_changed {
-            dirty |= Dirty::RENDER;
-        }
-        dirty
+        super::dirty_flags(layout_changed, render_changed)
     }
 }
 
@@ -816,17 +495,10 @@ impl Widget for AlertWidget {
     ) -> Measured {
         let pad = self.appearance.padding();
         let horizontal_chrome = self.content_left() + self.content_right();
-        let [cx_min, cx_max] = sanitize_range(constraints.x);
-        let text_x_min = (cx_min - horizontal_chrome).max(0.0);
-        let text_x_max = if cx_max.is_finite() {
-            (cx_max - horizontal_chrome).max(0.0)
-        } else {
-            Constraints::UNBOUNDED
-        };
         // Proposal-based layout safety: measure text under UNBOUNDED height so wrapped text
         // always reports its true intrinsic height regardless of parent finite Y constraints.
         let text_constraints = Constraints::new(
-            [text_x_min.min(text_x_max), text_x_max],
+            deflate_range(constraints.x, horizontal_chrome),
             [0.0, Constraints::UNBOUNDED],
             constraints.z,
         );
@@ -868,7 +540,7 @@ impl Widget for AlertWidget {
                 )
             };
 
-        let min_content_h = ICON_SIZE.max(if self.is_dismissible() {
+        let min_content_h = ICON_SIZE.max(if self.close.visible() {
             CLOSE_BUTTON_SIZE
         } else {
             0.0
@@ -933,61 +605,18 @@ impl WidgetInput for AlertWidget {
         event: &DeviceEvent,
         _ctx: &mut Context<'_>,
     ) -> InputEffect {
-        if !self.is_dismissible() {
-            return InputEffect::default();
-        }
-        match event.event() {
-            DeviceEventData::MouseInput {
-                event: mouse_event, ..
-            } => self.handle_mouse(bounds, event, *mouse_event),
-            DeviceEventData::Keyboard(key) => self.handle_keyboard(key),
-            _ => InputEffect::default(),
-        }
+        let hit = event
+            .mouse_ray()
+            .is_some_and(|ray| self.hit_close_button(bounds, ray));
+        self.close.input(event, hit, &[NamedKey::Enter])
     }
 
     fn notify(&mut self, event: WidgetEvent, _ctx: &mut Context<'_>) -> Dirty {
-        let prev = self.visual_state();
-        match event {
-            WidgetEvent::AppLifecycle(_) => return Dirty::empty(),
-            WidgetEvent::HoverChanged(presence) => {
-                if !presence.is_within() {
-                    self.close_hovered = false;
-                }
-            }
-            WidgetEvent::PressedChanged(_) => {}
-            WidgetEvent::FocusChanged { presence, reason } => {
-                self.focus_presence = presence;
-                self.focus_reason = if presence.is_within() {
-                    Some(reason)
-                } else {
-                    None
-                };
-                if !presence.is_direct() {
-                    self.space_pressed = false;
-                }
-            }
-            WidgetEvent::CaptureLost => {
-                self.press_count = None;
-                self.pointer_inside_close_while_pressed = false;
-            }
-        }
-        self.dirty_since(prev)
+        self.close.notify(event)
     }
 
     fn input_policy(&self) -> InputPolicy {
-        InputPolicy {
-            hit: if self.is_dismissible() {
-                HitPolicy::OPAQUE
-            } else {
-                HitPolicy::PASSTHROUGH
-            },
-            focus: if self.is_dismissible() {
-                FocusPolicy::TabStop
-            } else {
-                FocusPolicy::None
-            },
-            ..Default::default()
-        }
+        self.close.input_policy()
     }
 
     fn cursor(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> Option<CursorIcon> {
@@ -1024,7 +653,7 @@ impl WidgetRender for AlertWidget {
         if accent_w > 0.0 && !style.accent_color.is_transparent() {
             let clip = container_shape.clip_mask(bounds, ctx);
             let stripe = ShapeStyle::rect().fill(style.accent_color);
-            paint_masked_visual_at(
+            paint_visual_at_masked(
                 &stripe,
                 Bounds::xy(accent_w, bounds.y),
                 [0.0, 0.0],
@@ -1061,10 +690,10 @@ impl WidgetRender for AlertWidget {
         }
 
         // Optional top-right dismiss button.
-        if self.is_dismissible() {
+        if self.close.visible() {
             let [cx, cy, cw, ch] = self.close_button_rect(bounds);
             if cw > 0.0 && ch > 0.0 {
-                let visual = self.visual_state();
+                let visual = self.close.visual();
                 if visual.close_highlighted || visual.focus_visible {
                     let mut btn_shape = ShapeStyle::rounded(4.0);
                     if visual.close_highlighted && !style.close_hover_bg.is_transparent() {
@@ -1091,32 +720,6 @@ impl WidgetRender for AlertWidget {
 
         draw
     }
-}
-
-fn paint_masked_visual_at(
-    visual: &impl Visual,
-    size: Bounds,
-    offset: [f32; 2],
-    mask: Option<&Mask>,
-    ctx: &mut Context<'_>,
-    out: &mut Draw,
-) {
-    let mut sub = Draw::default();
-    visual.paint(size, ctx, &mut PaintSink::new(&mut sub));
-    let translation = if offset[0] != 0.0 || offset[1] != 0.0 {
-        Some(Matrix4::new_translation(&Vector3::new(offset[0], offset[1], 0.0)))
-    } else {
-        None
-    };
-    for paint in &mut sub.color {
-        if let Some(t) = translation {
-            paint.transform = t * paint.transform;
-        }
-        if let Some(m) = mask {
-            paint.mask = Some(m.clone());
-        }
-    }
-    out.color.extend(sub.color);
 }
 
 fn paint_status_icon(
@@ -1205,235 +808,18 @@ fn build_checkmark_paint(
     build_mitered_polyline_paint([p0, p1, p2], half_w, origin, size, color, ctx)
 }
 
-/// Tessellates a crisp, strictly non-overlapping 12-vertex `×` cross centered at `center`.
-fn build_cross_paint(
-    center: [f32; 2],
-    arm_half_len: f32,
-    half_stroke: f32,
-    color: Color,
-    ctx: &mut Context<'_>,
-) -> Option<Paint> {
-    if !arm_half_len.is_finite()
-        || !half_stroke.is_finite()
-        || arm_half_len <= 0.0
-        || half_stroke <= 0.0
-    {
-        return None;
-    }
-    let h = half_stroke.min(arm_half_len * 0.45);
-    let r = arm_half_len.max(h * 1.5);
-
-    let local_pts = [
-        [-h, -h],
-        [h, -h],
-        [h, h],
-        [-h, h],
-        [-h, -r],
-        [h, -r],
-        [r, -h],
-        [r, h],
-        [h, r],
-        [-h, r],
-        [-r, h],
-        [-r, -h],
-    ];
-
-    let mut min_x = f32::INFINITY;
-    let mut min_y = f32::INFINITY;
-    let mut max_x = f32::NEG_INFINITY;
-    let mut max_y = f32::NEG_INFINITY;
-
-    let vertices: Vec<Vertex> = local_pts
-        .into_iter()
-        .map(|[lx, ly]| {
-            let x = center[0] + (lx - ly) * FRAC_1_SQRT_2;
-            let y = center[1] + (lx + ly) * FRAC_1_SQRT_2;
-            min_x = min_x.min(x);
-            min_y = min_y.min(y);
-            max_x = max_x.max(x);
-            max_y = max_y.max(y);
-            Vertex {
-                position: [x, y, 0.0],
-                uv: [0.5, 0.5],
-            }
-        })
-        .collect();
-
-    let indices = vec![
-        0, 1, 2, 0, 2, 3,
-        4, 5, 1, 4, 1, 0,
-        1, 6, 7, 1, 7, 2,
-        3, 2, 8, 3, 8, 9,
-        11, 0, 3, 11, 3, 10,
-    ];
-
-    let mesh = mesh_from_triangles(
-        vertices,
-        indices,
-        Some([[min_x, min_y, 0.0], [max_x, max_y, 0.0]]),
-        true,
-    )?;
-
-    Some(Paint {
-        mesh,
-        texture: solid_texture(color, ctx),
-        transform: Matrix4::identity(),
-        opacity: 1.0,
-        mask: None,
-        reads_backdrop: false,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::marker::PhantomData;
+    use crate::test_support::{MeasureProbe, click_at, key_event, setup_ui};
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
-    use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
     use matcha_window::event::device_event::{
-        Code, DeviceEventData, DeviceEventState, ElementState, Key, KeyInput, KeyboardState,
-        Location, Modifiers, MouseInput, NamedKey,
+        DeviceEventState, ElementState, Key, Modifiers, NamedKey,
     };
-
-    struct MeasureProbe<V: View> {
-        constraints: Constraints,
-        observed: Arc<Mutex<Option<Measured>>>,
-        child: V,
-    }
-
-    impl<V: View> View for MeasureProbe<V> {
-        type W = MeasureProbeWidget<V>;
-        type ChildData = ();
-
-        fn apply(
-            &self,
-            widget: Option<Box<Self::W>>,
-            ctx: TreeContext<'_>,
-        ) -> (Box<Self::W>, Dirty) {
-            let (widget, dirty) = if let Some(mut widget) = widget {
-                widget.constraints = self.constraints;
-                (widget, Dirty::LAYOUT)
-            } else {
-                (
-                    Box::new(MeasureProbeWidget::<V> {
-                        constraints: self.constraints,
-                        observed: Arc::clone(&self.observed),
-                        _marker: PhantomData,
-                    }),
-                    Dirty::empty(),
-                )
-            };
-            ctx.children(|children| children.child(&self.child));
-            (widget, dirty)
-        }
-    }
-
-    struct MeasureProbeWidget<V: View> {
-        constraints: Constraints,
-        observed: Arc<Mutex<Option<Measured>>>,
-        _marker: PhantomData<fn() -> V>,
-    }
-
-    impl<V: View> Widget for MeasureProbeWidget<V> {
-        type V = MeasureProbe<V>;
-
-        fn measure(
-            &self,
-            _: Constraints,
-            mut children: MeasureChildren<'_, ()>,
-            ctx: &mut Context<'_>,
-        ) -> Measured {
-            let mut out = Measured::default();
-            children.for_each(|_, mut child| {
-                out = child.measure(self.constraints, ctx);
-            });
-            out
-        }
-
-        fn layout(
-            &mut self,
-            bounds: Bounds,
-            mut children: Children<'_, ()>,
-            ctx: &mut Context<'_>,
-        ) -> LayoutEffect {
-            children.for_each(|_, mut child| {
-                let m = child.measure(self.constraints, ctx);
-                *self.observed.lock().expect("probe lock") = Some(m);
-                child.layout(
-                    Position {
-                        bounds,
-                        affine: Matrix4::identity(),
-                    },
-                    ctx,
-                );
-            });
-            LayoutEffect::Unchanged
-        }
-    }
-
-    impl<V: View> WidgetInput for MeasureProbeWidget<V> {}
-
-    impl<V: View> WidgetRender for MeasureProbeWidget<V> {}
-
-    fn setup_ui<V: View>(view: &V, bounds: Bounds) -> (StandaloneUi, FrameEnv) {
-        let env = FrameEnv::default();
-        let mut ui = StandaloneUi::new();
-        ui.update(view, env);
-        let _ = ui.poll(env);
-        ui.layout(bounds, env);
-        let _ = ui.sync_input_state(env);
-        (ui, env)
-    }
-
-    fn click_at(
-        device: &mut DeviceEventState,
-        ui: &mut StandaloneUi,
-        pos: [f32; 2],
-        env: FrameEnv,
-    ) {
-        let moved = device
-            .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-                event: Some(MouseInput::Moved { position: pos }),
-            }))
-            .expect("move event");
-        let _ = ui.input(&moved, env);
-
-        for state in [ElementState::Pressed(0), ElementState::Released(0)] {
-            let ev = device
-                .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
-                    dragging_from_primary: None,
-                    dragging_from_secondary: None,
-                    dragging_from_middle: None,
-                    event: Some(MouseInput::ButtonInput {
-                        state,
-                        button: PhysicalMouseButton::Left,
-                    }),
-                }))
-                .expect("click event");
-            let _ = ui.input(&ev, env);
-        }
-    }
-
-    fn key_event(logical_key: Key, state: ElementState, mods: Modifiers) -> DeviceEvent {
-        let mut snapshot = KeyboardState::new();
-        snapshot.modifiers_changed(mods);
-        DeviceEvent::stateless(DeviceEventData::Keyboard(KeyInput {
-            physical_key: Code::Unidentified,
-            logical_key,
-            text: None,
-            location: Location::Standard,
-            state,
-            repeat: false,
-            snapshot,
-        }))
-    }
 
     #[test]
     fn alert_variants_and_palette_commute_and_preserve_metadata() {

@@ -130,6 +130,13 @@ impl<'a, P> Children<'a, P> {
         self.inner.is_empty()
     }
 
+    /// Borrow the participating children for a shared measurement routine.
+    /// The measurements contribute to this layout's cache dependencies.
+    /// Once the borrow ends, the same children can be placed with [Self::for_each].
+    pub fn as_measure(&mut self) -> &mut MeasureChildren<'a, P> {
+        &mut self.inner
+    }
+
     /// Overlay all participating children at the origin with the same bounds,
     /// including any exiting children.
     pub fn layout_passthrough(mut self, bounds: Bounds, ctx: &mut Context) -> LayoutEffect {

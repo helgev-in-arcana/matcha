@@ -6,7 +6,6 @@
 //! errors never remounts the wrapped control or drops its focus or internal state. Clicking the
 //! label delegates keyboard focus directly to the wrapped control via [`FocusPolicy::Delegate`].
 
-use std::borrow::Cow;
 use std::fmt;
 use std::marker::PhantomData;
 use std::sync::Arc;
@@ -14,19 +13,17 @@ use std::sync::Arc;
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
-    Children, Dirty, Draw, FocusPolicy, HitPolicy, InputPolicy, LayoutEffect, MeasureChildren,
-    MouseRay, PollEffect, TreeContext, View, Widget, WidgetInput, WidgetRender, WidgetState,
+    Children, Dirty, FocusPolicy, HitPolicy, InputPolicy, LayoutEffect, MeasureChildren, MouseRay,
+    TreeContext, View, Widget, WidgetInput, WidgetRender,
 };
 use nalgebra::{Matrix4, Vector3};
 
 use crate::metrics::{sanitize_limit, sanitize_measured, sanitize_non_negative, sanitize_range};
 use crate::model::text::TextContent;
-use crate::model::{
-    Color, PaintSink, TextAlign, TextSpan, TextStyle, TextVisual, TextWrap, Visual,
-};
+use crate::model::{Color, TextAlign, TextSpan, TextStyle, TextVisual, TextWrap};
 
-use super::style::LabelFontVersion;
-use super::style::{ControlPalette, caption_text_style, label_text_style};
+use super::label::{ControlLabel, LabelFontVersion, LabelWidget, label_dirty};
+use super::style::{Appearance, ControlPalette, caption_text_style, label_text_style};
 
 const FIELD_LABEL_KEY: u64 = 1;
 const FIELD_CONTROL_KEY: u64 = 2;
@@ -67,35 +64,6 @@ impl Default for FieldStyle {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
-enum FieldAppearance {
-    Inherited,
-    Explicit(Arc<FieldStyle>),
-}
-
-impl FieldAppearance {
-    #[must_use]
-    fn layout_style(&self) -> Cow<'_, FieldStyle> {
-        match self {
-            Self::Inherited => Cow::Owned(FieldStyle::default()),
-            Self::Explicit(style) => Cow::Borrowed(style.as_ref()),
-        }
-    }
-
-    #[must_use]
-    fn resolve(&self, ctx: &mut Context<'_>) -> Cow<'_, FieldStyle> {
-        match self {
-            Self::Inherited => {
-                let palette = ctx
-                    .inherited::<ControlPalette>()
-                    .map_or_else(ControlPalette::default, |p| *p);
-                Cow::Owned(FieldStyle::from_palette(&palette))
-            }
-            Self::Explicit(style) => Cow::Borrowed(style.as_ref()),
-        }
-    }
-}
-
 /// Generic form-field wrapper pairing an optional label, a keyed control `V`, and an
 /// optional helper or validation error caption.
 #[derive(Clone)]
@@ -104,7 +72,7 @@ pub struct Field<V: View> {
     field_label: Option<FieldTextSlot>,
     required: bool,
     caption: Option<FieldTextSlot>,
-    appearance: FieldAppearance,
+    appearance: Appearance<FieldStyle>,
     key: Option<u64>,
     label: Option<String>,
 }
@@ -132,7 +100,7 @@ impl<V: View> Field<V> {
             field_label: None,
             required: false,
             caption: None,
-            appearance: FieldAppearance::Inherited,
+            appearance: Appearance::Inherited,
             key: None,
             label: None,
         }
@@ -199,7 +167,7 @@ impl<V: View> Field<V> {
     /// Replaces the [`FieldStyle`].
     #[must_use]
     pub fn style(mut self, style: FieldStyle) -> Self {
-        self.appearance = FieldAppearance::Explicit(Arc::new(style));
+        self.appearance = Appearance::Explicit(Arc::new(style));
         for slot in self.field_label.iter_mut().chain(&mut self.caption) {
             slot.appearance = self.appearance.clone();
         }
@@ -212,32 +180,14 @@ impl<V: View> Field<V> {
         self.style(FieldStyle::from_palette(palette))
     }
 
-    /// Assigns an explicit sibling reconciliation key.
-    #[must_use]
-    pub fn key(mut self, key: u64) -> Self {
-        self.key = Some(key);
-        self
-    }
-
-    /// Assigns a diagnostic label for this node.
-    #[must_use]
-    pub fn label(mut self, label: impl Into<String>) -> Self {
-        self.label = Some(label.into());
-        self
-    }
+    view_builders!(key, label);
 }
 
 impl<V: View> View for Field<V> {
     type W = FieldWidget<V>;
     type ChildData = ();
 
-    fn label(&self) -> Option<&str> {
-        self.label.as_deref()
-    }
-
-    fn key(&self) -> Option<u64> {
-        self.key
-    }
+    view_metadata!();
 
     fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
         let (widget, dirty) = if let Some(mut widget) = widget {
@@ -572,11 +522,11 @@ impl FieldTextKind {
 #[derive(Debug, Clone, PartialEq)]
 struct FieldTextSlot {
     kind: FieldTextKind,
-    appearance: FieldAppearance,
+    appearance: Appearance<FieldStyle>,
 }
 
 impl View for FieldTextSlot {
-    type W = FieldTextSlotWidget;
+    type W = LabelWidget<Self>;
     type ChildData = ();
 
     fn key(&self) -> Option<u64> {
@@ -586,61 +536,27 @@ impl View for FieldTextSlot {
         })
     }
 
-    fn apply(
-        &self,
-        widget: Option<Box<Self::W>>,
-        mut ctx: TreeContext<'_>,
-    ) -> (Box<Self::W>, Dirty) {
-        if let Some(mut widget) = widget {
-            let font_changed = widget.font_version.changed(&ctx.context());
-            let kind_changed = widget.kind != self.kind;
-            let appearance_changed = widget.appearance != self.appearance;
-            let layout_style_changed =
-                widget.appearance.layout_style() != self.appearance.layout_style();
-            if kind_changed {
-                widget.kind = self.kind.clone();
-            }
-            widget.appearance = self.appearance.clone();
+    fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        LabelWidget::apply(self, widget, ctx)
+    }
+}
 
-            let dirty = if font_changed || kind_changed || layout_style_changed {
-                Dirty::LAYOUT | Dirty::RENDER
-            } else if appearance_changed {
-                Dirty::RENDER
-            } else {
-                Dirty::empty()
-            };
-            (widget, dirty)
-        } else {
-            let font_version = LabelFontVersion::new(&ctx.context());
-            (
-                Box::new(FieldTextSlotWidget {
-                    kind: self.kind.clone(),
-                    appearance: self.appearance.clone(),
-                    font_version,
-                }),
-                Dirty::empty(),
-            )
+impl ControlLabel for FieldTextSlot {
+    fn update_label(&mut self, next: &Self) -> Dirty {
+        let kind_changed = self.kind != next.kind;
+        let appearance_changed = self.appearance != next.appearance;
+        let layout_changed = self.appearance.layout_style() != next.appearance.layout_style();
+        if kind_changed {
+            self.kind = next.kind.clone();
         }
-    }
-}
-
-struct FieldTextSlotWidget {
-    kind: FieldTextKind,
-    appearance: FieldAppearance,
-    font_version: LabelFontVersion,
-}
-
-impl Widget for FieldTextSlotWidget {
-    type V = FieldTextSlot;
-
-    fn poll(&mut self, state: WidgetState, mut pass: TreeContext<'_>) -> PollEffect {
-        self.font_version.poll(state, &pass.context())
+        self.appearance = next.appearance.clone();
+        label_dirty(kind_changed || layout_changed, appearance_changed)
     }
 
-    fn measure(
+    fn measure_label(
         &self,
         constraints: Constraints,
-        _children: MeasureChildren<'_, ()>,
+        font: &LabelFontVersion,
         ctx: &mut Context<'_>,
     ) -> Measured {
         let style = self.appearance.layout_style();
@@ -648,34 +564,15 @@ impl Widget for FieldTextSlotWidget {
         if content.is_empty() {
             return Measured::exact(Bounds::xy(0.0, 0.0));
         }
-        let engine = self.font_version.for_measure(ctx);
-        let mut shaped = engine.shape_content(&content, text_style, TextWrap::Wrap);
-        let max_x = sanitize_limit(constraints.max_x());
-        let hint_w = max_x.is_finite().then_some(max_x);
-        shaped.break_lines(hint_w, TextAlign::Start, None);
-        let [raw_w, raw_h] = shaped.size();
-        let pref_w = sanitize_non_negative(raw_w);
-        let pref_h = sanitize_non_negative(raw_h);
-        let cw = shaped.content_widths();
-        let min_x = sanitize_non_negative(cw.min).min(pref_w);
-        let max_w = sanitize_non_negative(cw.max).max(pref_w);
-        sanitize_measured(
-            Bounds::xy(min_x, pref_h),
-            Bounds::xy(pref_w, pref_h),
-            Bounds::xy(max_w, pref_h),
-        )
+        let engine = font.engine(ctx);
+        engine
+            .shape_content(&content, text_style, TextWrap::Wrap)
+            .measure_wrapped(constraints.max_x(), TextAlign::Start, None)
     }
-}
 
-impl WidgetInput for FieldTextSlotWidget {}
-
-impl WidgetRender for FieldTextSlotWidget {
-    fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
-        let style = self.appearance.resolve(ctx);
-        let visual = self.kind.build_visual(&style);
-        let mut draw = Draw::default();
-        visual.paint(bounds, ctx, &mut PaintSink::new(&mut draw));
-        draw
+    fn visual(&self, ctx: &mut Context<'_>) -> TextVisual {
+        let style = self.appearance.resolve(ctx, FieldStyle::from_palette);
+        self.kind.build_visual(&style)
     }
 }
 
@@ -732,67 +629,14 @@ fn add_limits(a: f32, b: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
+    use crate::test_support::{
+        click_at, first_phase_textures, press_key_with_text, setup_text_input,
+    };
     use std::sync::{Arc, Mutex};
 
-    use matcha_better_tree::StandaloneUi;
-    use matcha_better_tree::env::FrameEnv;
-    use matcha_window::event::device_event::{
-        Code, DeviceEvent, DeviceEventData, DeviceEventState, ElementState, Key, KeyInput,
-        KeyboardState, Location, NamedKey,
-    };
+    use matcha_window::event::device_event::{Code, DeviceEventState, Key, NamedKey};
 
     use super::super::text_field::TextField;
-    use crate::model::{GenericFamily, TextEngine};
-
-    fn test_ui() -> StandaloneUi {
-        let mut ui = StandaloneUi::new();
-        let font_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../matcha-web/src/assets/NotoSansJP-VF.ttf");
-        let engine = if let Ok(bytes) = std::fs::read(&font_path) {
-            let engine = TextEngine::empty();
-            let count = engine.register_font_bytes(bytes);
-            assert!(count > 0);
-            assert!(engine.set_generic_family(GenericFamily::SansSerif, "Noto Sans JP"));
-            engine
-        } else {
-            TextEngine::new()
-        };
-        ui.resources_mut().insert_resource(engine);
-        ui
-    }
-
-    fn setup_ui<V: View>(view: &V, bounds: Bounds) -> (StandaloneUi, FrameEnv) {
-        let env = FrameEnv::default();
-        let mut ui = test_ui();
-        ui.update(view, env);
-        let _ = ui.poll(env);
-        ui.layout(bounds, env);
-        let _ = ui.sync_input_state(env);
-        (ui, env)
-    }
-
-    fn press_key(
-        device: &mut DeviceEventState,
-        ui: &mut StandaloneUi,
-        code: Code,
-        logical_key: Key,
-        text: Option<&str>,
-        env: FrameEnv,
-    ) {
-        let ev = device
-            .process(DeviceEvent::stateless(DeviceEventData::Keyboard(KeyInput {
-                physical_key: code,
-                logical_key,
-                text: text.map(str::to_owned),
-                location: Location::Standard,
-                state: ElementState::Pressed(0),
-                repeat: false,
-                snapshot: KeyboardState::default(),
-            })))
-            .expect("key");
-        let _ = ui.input(&ev, env);
-    }
 
     #[test]
     fn field_style_and_required_label_and_error_priority() {
@@ -852,11 +696,11 @@ mod tests {
         let initial = Field::labeled("Email", TextField::new().initial_value("abc"))
             .helper_text("We will never share your email.");
 
-        let (mut ui, env) = setup_ui(&initial, Bounds::xy(260.0, 120.0));
+        let (mut ui, env) = setup_text_input(&initial, Bounds::xy(260.0, 120.0));
         let mut device = DeviceEventState::default();
 
         // Tab focuses the inner TextInput.
-        press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::Tab,
@@ -865,7 +709,7 @@ mod tests {
             env,
         );
         // Type 'd' into uncontrolled buffer -> "abcd".
-        press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::KeyD,
@@ -893,7 +737,7 @@ mod tests {
         let _ = ui.sync_input_state(env);
 
         // Continue typing without re-focusing: proves focus and buffer ("abcd") survived!
-        press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::KeyE,
@@ -916,7 +760,7 @@ mod tests {
         ui.layout(Bounds::xy(260.0, 120.0), env);
         let _ = ui.sync_input_state(env);
 
-        press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::KeyF,
@@ -930,7 +774,7 @@ mod tests {
     #[test]
     fn builder_updates_text_slots_and_layout_keeps_natural_height() {
         let base = Field::labeled("Name", TextField::new().value("Ada")).required(false);
-        let (mut ui, env) = setup_ui(&base, Bounds::xy(300.0, 400.0));
+        let (mut ui, env) = setup_text_input(&base, Bounds::xy(300.0, 400.0));
         let initial_scene = ui.render(env).expect("initial render");
         let initial_count = initial_scene.phases[0].objects.len();
 
@@ -963,55 +807,9 @@ mod tests {
         use crate::model::Text;
         let field = Field::labeled("Summary", Text::new("Read-only value").key(1))
             .helper_text("Cannot be edited");
-        let (mut ui, env) = setup_ui(&field, Bounds::xy(240.0, 100.0));
+        let (mut ui, env) = setup_text_input(&field, Bounds::xy(240.0, 100.0));
         let scene = ui.render(env).expect("render text control");
         assert!(scene.phases[0].objects.len() >= 3);
-    }
-
-    fn click_at(
-        device: &mut DeviceEventState,
-        ui: &mut StandaloneUi,
-        pos: [f32; 2],
-        env: FrameEnv,
-    ) {
-        use matcha_window::event::device_event::MouseInput;
-        use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
-
-        let mv = device
-            .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-                event: Some(MouseInput::Moved { position: pos }),
-            }))
-            .expect("move");
-        let _ = ui.input(&mv, env);
-
-        let down = device
-            .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-                event: Some(MouseInput::ButtonInput {
-                    state: ElementState::Pressed(0),
-                    button: PhysicalMouseButton::Left,
-                }),
-            }))
-            .expect("down");
-        let _ = ui.input(&down, env);
-
-        let up = device
-            .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-                event: Some(MouseInput::ButtonInput {
-                    state: ElementState::Released(0),
-                    button: PhysicalMouseButton::Left,
-                }),
-            }))
-            .expect("up");
-        let _ = ui.input(&up, env);
     }
 
     #[test]
@@ -1031,14 +829,14 @@ mod tests {
         .focus_policy(FocusPolicy::None)
         .on_focus_change(move |fc| events_c.lock().expect("events").push(fc));
 
-        let (mut ui, env) = setup_ui(&view, Bounds::xy(260.0, 160.0));
+        let (mut ui, env) = setup_text_input(&view, Bounds::xy(260.0, 160.0));
         let mut device = DeviceEventState::default();
 
         // Clicking the top label rect focuses the inner TextInput.
         click_at(&mut device, &mut ui, [12.0, 6.0], env);
         assert_eq!(events.lock().expect("events").len(), 1);
         assert_eq!(events.lock().expect("events")[0].presence, Presence::Descendant);
-        press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::KeyA,
@@ -1056,7 +854,7 @@ mod tests {
             "clicking label while already focused must produce zero blur flicker (got {:?})",
             *events.lock().expect("events")
         );
-        press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::KeyB,
@@ -1069,7 +867,7 @@ mod tests {
         // Blur via empty space below control, then verify clicking the wrapped TextField directly
         // still works normally (HitPolicy::OPAQUE does not clip children).
         click_at(&mut device, &mut ui, [12.0, 145.0], env);
-        press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::KeyX,
@@ -1082,7 +880,7 @@ mod tests {
         // Fresh DeviceEventState avoids synthetic sub-millisecond multi-click word selection.
         let mut click_device = DeviceEventState::default();
         click_at(&mut click_device, &mut ui, [40.0, 36.0], env);
-        press_key(
+        let _ = press_key_with_text(
             &mut click_device,
             &mut ui,
             Code::KeyC,
@@ -1119,7 +917,7 @@ mod tests {
         };
 
         let view_helper = build_scene(None);
-        let (mut ui, env) = setup_ui(&view_helper, Bounds::xy(260.0, 160.0));
+        let (mut ui, env) = setup_text_input(&view_helper, Bounds::xy(260.0, 160.0));
         let scene = ui.render(env).expect("render helper");
         let caption_y = scene.phases[0]
             .objects
@@ -1137,7 +935,7 @@ mod tests {
             1,
             "helper caption click must pass through Field without hitting Field"
         );
-        press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::KeyX,
@@ -1160,7 +958,7 @@ mod tests {
             2,
             "error caption click must pass through Field without hitting Field"
         );
-        press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::KeyY,
@@ -1177,7 +975,7 @@ mod tests {
             3,
             "empty space click must pass through Field without hitting Field"
         );
-        press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::KeyZ,
@@ -1194,7 +992,7 @@ mod tests {
             3,
             "label click must be absorbed by Field and not pass to background"
         );
-        press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::KeyK,
@@ -1214,7 +1012,7 @@ mod tests {
                 }),
             )
             .child(Field::new(TextField::new()).helper_text("No label here"));
-        let (mut ui_u, env_u) = setup_ui(&unlabeled, Bounds::xy(260.0, 160.0));
+        let (mut ui_u, env_u) = setup_text_input(&unlabeled, Bounds::xy(260.0, 160.0));
         click_at(&mut device, &mut ui_u, [12.0, 145.0], env_u);
         assert_eq!(unlabeled_clicks.load(Ordering::SeqCst), 1);
     }
@@ -1235,11 +1033,11 @@ mod tests {
         .focus_policy(FocusPolicy::None)
         .on_focus_change(move |fc| events_c.lock().expect("events").push(fc));
 
-        let (mut ui, env) = setup_ui(&view, Bounds::xy(260.0, 120.0));
+        let (mut ui, env) = setup_text_input(&view, Bounds::xy(260.0, 120.0));
         let mut device = DeviceEventState::default();
 
         click_at(&mut device, &mut ui, [12.0, 6.0], env);
-        press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::KeyA,
@@ -1266,16 +1064,12 @@ mod tests {
                 .required(true)
                 .helper_text("We never spam")
         };
-        let (mut ui, env) = setup_ui(
+        let (mut ui, env) = setup_text_input(
             &Provide::new(dark, make_inherited()),
             Bounds::xy(280.0, 120.0),
         );
         let dark_scene = ui.render(env).expect("render dark");
-        let dark_textures: Vec<_> = dark_scene.phases[0]
-            .objects
-            .iter()
-            .map(|o| o.texture)
-            .collect();
+        let dark_textures = first_phase_textures(&dark_scene);
         // Label + TextField (fill, border, text) + helper caption => at least 5 objects.
         assert!(dark_textures.len() >= 5);
 
@@ -1283,11 +1077,7 @@ mod tests {
         ui.update(&Provide::new(light, make_inherited()), env);
         let _ = ui.poll(env);
         let light_scene = ui.render(env).expect("render light");
-        let light_textures: Vec<_> = light_scene.phases[0]
-            .objects
-            .iter()
-            .map(|o| o.texture)
-            .collect();
+        let light_textures = first_phase_textures(&light_scene);
         assert_eq!(light_textures.len(), dark_textures.len());
         assert_ne!(light_textures[0], dark_textures[0], "field label must update");
         assert_ne!(
@@ -1303,22 +1093,14 @@ mod tests {
                 .helper_text("We never spam")
                 .palette(&dark)
         };
-        let (mut ov_ui, ov_env) = setup_ui(
+        let (mut ov_ui, ov_env) = setup_text_input(
             &Provide::new(light, make_explicit()),
             Bounds::xy(280.0, 120.0),
         );
-        let ov_under_light: Vec<_> = ov_ui.render(ov_env).expect("ov1").phases[0]
-            .objects
-            .iter()
-            .map(|o| o.texture)
-            .collect();
+        let ov_under_light = first_phase_textures(&ov_ui.render(ov_env).expect("ov1"));
         ov_ui.update(&Provide::new(dark, make_explicit()), ov_env);
         let _ = ov_ui.poll(ov_env);
-        let ov_under_dark: Vec<_> = ov_ui.render(ov_env).expect("ov2").phases[0]
-            .objects
-            .iter()
-            .map(|o| o.texture)
-            .collect();
+        let ov_under_dark = first_phase_textures(&ov_ui.render(ov_env).expect("ov2"));
         assert_eq!(
             ov_under_light, ov_under_dark,
             "explicit .palette() on Field must override ancestor Provide<ControlPalette>"

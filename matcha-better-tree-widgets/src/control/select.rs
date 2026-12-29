@@ -1,4 +1,4 @@
-//! Dropdown single-selection control ([`Select`], [`SelectOption`], and [`SelectStyle`]).
+//! Dropdown single-selection control ([`Select`], [`ChoiceOption`], and [`SelectStyle`]).
 //!
 //! `Select` combines a controlled `selected: Option<usize>` value with an uncontrolled
 //! dropdown `open` state so callers never need per-select open-flag boilerplate in their
@@ -26,6 +26,7 @@ use crate::layout::{AnchorPlacement, Anchored};
 use crate::metrics::sanitize_non_negative;
 use crate::model::Color;
 
+use super::ChoiceOption;
 use super::style::ControlPalette;
 
 use menu::SelectMenu;
@@ -33,45 +34,6 @@ use popup::SelectPopupBackdrop;
 use state::PopupState;
 
 const MENU_VIEWPORT_MARGIN: f32 = 8.0;
-
-/// Single selectable option inside a [`Select`] dropdown.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SelectOption {
-    /// Visible label displayed in the dropdown menu and trigger when selected.
-    pub label: String,
-    /// Disables pointer and keyboard selection for this individual option.
-    pub disabled: bool,
-}
-
-impl SelectOption {
-    /// Creates an enabled [`SelectOption`] with `label`.
-    #[must_use]
-    pub fn new(label: impl Into<String>) -> Self {
-        Self {
-            label: label.into(),
-            disabled: false,
-        }
-    }
-
-    /// Sets whether this option is individually disabled.
-    #[must_use]
-    pub const fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = disabled;
-        self
-    }
-}
-
-impl From<&str> for SelectOption {
-    fn from(label: &str) -> Self {
-        Self::new(label)
-    }
-}
-
-impl From<String> for SelectOption {
-    fn from(label: String) -> Self {
-        Self::new(label)
-    }
-}
 
 /// Complete visual and layout styling descriptor for [`Select`].
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -226,7 +188,7 @@ pub(super) fn apply_select_palette(base: SelectStyle, palette: &ControlPalette) 
 /// restores keyboard focus to the trigger.
 #[derive(Clone)]
 pub struct Select {
-    options: Arc<[SelectOption]>,
+    options: Arc<[ChoiceOption]>,
     selected: Option<usize>,
     placeholder: String,
     disabled: bool,
@@ -259,6 +221,7 @@ impl fmt::Debug for Select {
 
 impl Select {
     /// Creates a `Select` control populated with `options`.
+    /// Accepts strings or [ChoiceOption] values. Use [ChoiceOption::disabled] to disable an item.
     ///
     /// Defaults to `selected = None`, `placeholder = "Select..."`, `disabled = false`,
     /// `invalid = false`, `placement = AnchorPlacement::BottomStart`, and
@@ -267,7 +230,7 @@ impl Select {
     pub fn new<I, O>(options: I) -> Self
     where
         I: IntoIterator<Item = O>,
-        O: Into<SelectOption>,
+        O: Into<ChoiceOption>,
     {
         Self {
             options: options.into_iter().map(Into::into).collect(),
@@ -343,19 +306,7 @@ impl Select {
         self
     }
 
-    /// Assigns an explicit sibling reconciliation key.
-    #[must_use]
-    pub fn with_key(mut self, key: u64) -> Self {
-        self.key = Some(key);
-        self
-    }
-
-    /// Assigns a diagnostic label for this node.
-    #[must_use]
-    pub fn with_label(mut self, label: impl Into<String>) -> Self {
-        self.label = Some(label.into());
-        self
-    }
+    view_builders!(with_key, with_label);
 
     fn overlay(&self, popup: &PopupState) -> Overlay<SelectPopupBackdrop> {
         let menu = SelectMenu::new(

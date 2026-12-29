@@ -10,27 +10,20 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 
 use matcha_better_tree::context::Context;
-use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
+use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
-    Children, CursorIcon, DeviceEvent, Dirty, Draw, HitPolicy, InputEffect, InputPolicy,
-    LayoutEffect, MeasureChildren, MouseRay, PollEffect, TreeContext, View, Widget, WidgetEvent,
-    WidgetInput, WidgetRender, WidgetState,
+    Children, DeviceEvent, Dirty, Draw, InputEffect, LayoutEffect, MeasureChildren, MouseRay,
+    TreeContext, View, Widget, WidgetInput, WidgetRender, apply_widget,
 };
-use nalgebra::{Matrix4, Vector3};
 
 use crate::function::SharedCallback;
-use crate::metrics::{EdgeInsets, sanitize_bounds, sanitize_non_negative};
-use crate::model::text::TextContent;
-use crate::model::{
-    Color, CornerRadius, FontWeight, PaintSink, ShapeStyle, Text, TextAlign,
-    TextVisual, TextWrap, Visual,
-};
+use crate::layout::measure_padded;
+use crate::metrics::{EdgeInsets, sanitize_non_negative};
+use crate::model::{Color, CornerRadius, PaintSink, ShapeStyle, Text, Visual};
 
-use super::style::LabelFontVersion;
-use super::style::{
-    ControlPalette, FOCUS_RING_WIDTH, PressableState, control_text_style, paint_visual_at,
-    resolve_axis_fit,
-};
+use super::button_content::{ButtonContent, ButtonLabel, ButtonLabelProps, layout_button_content};
+use super::press::{PressableState, delegate_pressable};
+use super::style::{ControlPalette, FOCUS_RING_WIDTH, paint_visual_at};
 
 /// Semantic emphasis variant for [`Button`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -198,9 +191,7 @@ impl ButtonAppearance {
     fn resolve_with_ctx(self, ctx: &mut Context<'_>) -> (ButtonStyle, Option<LinkUnderline>) {
         match self {
             Self::Inherited(variant) => {
-                let palette = ctx
-                    .inherited::<ControlPalette>()
-                    .map_or_else(ControlPalette::default, |p| *p);
+                let palette = ControlPalette::inherited(ctx);
                 (
                     ButtonStyle::from_palette(&palette, variant),
                     link_underline_for(palette, variant),
@@ -236,16 +227,10 @@ fn link_underline_for(palette: ControlPalette, variant: ButtonVariant) -> Option
 /// takes a zero-argument callback compatible with [`crate::function::EventSenderExt::emit`].
 #[derive(Clone)]
 pub struct Button<V: View> {
-    content: ButtonContent<V>,
+    content: ButtonContent<V, ButtonProps>,
     on_click: Option<SharedCallback<()>>,
     key: Option<u64>,
     label: Option<String>,
-}
-
-#[derive(Debug, Clone)]
-enum ButtonContent<V> {
-    Label(ThemedButtonLabel),
-    Custom(V, ButtonProps),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -271,6 +256,15 @@ impl ButtonProps {
     }
 }
 
+impl ButtonLabelProps for ButtonProps {
+    const DEBUG_NAME: &'static str = "ThemedButtonLabel";
+
+    fn label_color(&self, ctx: &mut Context<'_>) -> Color {
+        let (style, _) = self.appearance.resolve_with_ctx(ctx);
+        self.foreground(&style)
+    }
+}
+
 impl Button<Text> {
     /// Creates a labeled text button styled with [`ButtonVariant::Secondary`] and the
     /// nearest inherited [`ControlPalette`] (defaulting to [`ControlPalette::dark`]).
@@ -280,7 +274,7 @@ impl Button<Text> {
     #[must_use]
     pub fn new(label: impl Into<String>) -> Self {
         Self {
-            content: ButtonContent::Label(ThemedButtonLabel {
+            content: ButtonContent::Label(ButtonLabel {
                 text: label.into(),
                 props: ButtonProps::new(),
             }),
@@ -308,7 +302,7 @@ impl<V: View> Button<V> {
     /// Selects a semantic [`ButtonVariant`], preserving any previously chosen palette.
     #[must_use]
     pub fn variant(mut self, variant: ButtonVariant) -> Self {
-        let props = self.props_mut();
+        let props = self.content.props_mut();
         props.appearance = match props.appearance {
             ButtonAppearance::Inherited(_) | ButtonAppearance::Custom(_) => {
                 ButtonAppearance::Inherited(variant)
@@ -323,7 +317,7 @@ impl<V: View> Button<V> {
     /// Applies `palette`, preserving any previously chosen [`ButtonVariant`].
     #[must_use]
     pub fn palette(mut self, palette: &ControlPalette) -> Self {
-        let props = self.props_mut();
+        let props = self.content.props_mut();
         let variant = match props.appearance {
             ButtonAppearance::Inherited(variant) | ButtonAppearance::Palette { variant, .. } => {
                 variant
@@ -340,14 +334,14 @@ impl<V: View> Button<V> {
     /// Overrides the full [`ButtonStyle`] explicitly.
     #[must_use]
     pub fn style(mut self, style: ButtonStyle) -> Self {
-        self.props_mut().appearance = ButtonAppearance::Custom(style);
+        self.content.props_mut().appearance = ButtonAppearance::Custom(style);
         self
     }
 
     /// Disables pointer clicks, keyboard activation, focusability, and hover states.
     #[must_use]
     pub fn disabled(mut self, disabled: bool) -> Self {
-        self.props_mut().disabled = disabled;
+        self.content.props_mut().disabled = disabled;
         self
     }
 
@@ -358,33 +352,7 @@ impl<V: View> Button<V> {
         self
     }
 
-    /// Assigns an explicit sibling reconciliation key.
-    #[must_use]
-    pub fn key(mut self, key: u64) -> Self {
-        self.key = Some(key);
-        self
-    }
-
-    /// Assigns a diagnostic label for this node.
-    #[must_use]
-    pub fn label(mut self, label: impl Into<String>) -> Self {
-        self.label = Some(label.into());
-        self
-    }
-
-    fn props(&self) -> &ButtonProps {
-        match &self.content {
-            ButtonContent::Label(label) => &label.props,
-            ButtonContent::Custom(_, props) => props,
-        }
-    }
-
-    fn props_mut(&mut self) -> &mut ButtonProps {
-        match &mut self.content {
-            ButtonContent::Label(label) => &mut label.props,
-            ButtonContent::Custom(_, props) => props,
-        }
-    }
+    view_builders!(key, label);
 }
 
 impl<V: View + fmt::Debug> fmt::Debug for Button<V> {
@@ -402,140 +370,31 @@ impl<V: View> View for Button<V> {
     type W = ButtonWidget<V>;
     type ChildData = ();
 
-    fn label(&self) -> Option<&str> {
-        self.label.as_deref()
-    }
-
-    fn key(&self) -> Option<u64> {
-        self.key
-    }
+    view_metadata!();
 
     fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
-        let props = self.props();
-        let (widget, dirty) = if let Some(mut widget) = widget {
-            let layout_changed =
-                widget.appearance.resolve().padding != props.appearance.resolve().padding;
-            let render_changed = widget.appearance != props.appearance;
-            widget.appearance = props.appearance;
-            widget.on_click = self.on_click.clone();
+        let props = self.content.props();
+        let result = apply_widget(
+            widget,
+            || ButtonWidget::<V> {
+                appearance: props.appearance,
+                pressable: PressableState::new(props.disabled),
+                on_click: self.on_click.clone(),
+                _marker: PhantomData,
+            },
+            |widget| {
+                let layout_changed =
+                    widget.appearance.resolve().padding != props.appearance.resolve().padding;
+                let render_changed = widget.appearance != props.appearance;
+                widget.appearance = props.appearance;
+                widget.on_click = self.on_click.clone();
 
-            let mut dirty = widget.pressable.set_disabled(props.disabled);
-            if layout_changed {
-                dirty |= Dirty::LAYOUT;
-            }
-            if render_changed {
-                dirty |= Dirty::RENDER;
-            }
-            (widget, dirty)
-        } else {
-            (
-                Box::new(ButtonWidget::<V> {
-                    appearance: props.appearance,
-                    pressable: PressableState::new(props.disabled),
-                    on_click: self.on_click.clone(),
-                    _marker: PhantomData,
-                }),
-                Dirty::empty(),
-            )
-        };
-        ctx.children(|children| match &self.content {
-            ButtonContent::Label(label) => children.child(label),
-            ButtonContent::Custom(child, _) => children.child(child),
-        });
-        (widget, dirty)
-    }
-}
-
-#[derive(Debug, Clone, PartialEq)]
-struct ThemedButtonLabel {
-    text: String,
-    props: ButtonProps,
-}
-
-impl View for ThemedButtonLabel {
-    type W = ThemedButtonLabelWidget;
-    type ChildData = ();
-
-    fn apply(
-        &self,
-        widget: Option<Box<Self::W>>,
-        mut ctx: TreeContext<'_>,
-    ) -> (Box<Self::W>, Dirty) {
-        if let Some(mut widget) = widget {
-            let font_changed = widget.font_version.changed(&ctx.context());
-            let text_changed = widget.text != self.text;
-            let visual_changed = widget.props != self.props;
-            widget.text.clone_from(&self.text);
-            if visual_changed {
-                widget.props.clone_from(&self.props);
-            }
-
-            let dirty = if font_changed || text_changed {
-                Dirty::LAYOUT | Dirty::RENDER
-            } else if visual_changed {
-                Dirty::RENDER
-            } else {
-                Dirty::empty()
-            };
-            (widget, dirty)
-        } else {
-            let font_version = LabelFontVersion::new(&ctx.context());
-            (
-                Box::new(ThemedButtonLabelWidget {
-                    text: self.text.clone(),
-                    props: self.props.clone(),
-                    font_version,
-                }),
-                Dirty::empty(),
-            )
-        }
-    }
-}
-
-struct ThemedButtonLabelWidget {
-    text: String,
-    props: ButtonProps,
-    font_version: LabelFontVersion,
-}
-
-impl Widget for ThemedButtonLabelWidget {
-    type V = ThemedButtonLabel;
-
-    fn poll(&mut self, state: WidgetState, mut pass: TreeContext<'_>) -> PollEffect {
-        self.font_version.poll(state, &pass.context())
-    }
-
-    fn measure(
-        &self,
-        _constraints: Constraints,
-        _children: MeasureChildren<'_, ()>,
-        ctx: &mut Context<'_>,
-    ) -> Measured {
-        if self.text.is_empty() {
-            return Measured::exact(Bounds::xy(0.0, 0.0));
-        }
-        let engine = self.font_version.for_measure(ctx);
-        let style = control_text_style(Color::WHITE).font_weight(FontWeight::MEDIUM);
-        let content = TextContent::Plain(self.text.clone());
-        let mut shaped = engine.shape_content(&content, &style, TextWrap::NoWrap);
-        shaped.break_lines(None, TextAlign::Start, None);
-        let [w, h] = shaped.size();
-        Measured::exact(sanitize_bounds(Bounds::xy(w, h)))
-    }
-}
-
-impl WidgetInput for ThemedButtonLabelWidget {}
-
-impl WidgetRender for ThemedButtonLabelWidget {
-    fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
-        let (style, _) = self.props.appearance.resolve_with_ctx(ctx);
-        let fg = self.props.foreground(&style);
-        let visual = TextVisual::new(self.text.clone())
-            .style(control_text_style(fg).font_weight(FontWeight::MEDIUM))
-            .wrap(TextWrap::NoWrap);
-        let mut draw = Draw::default();
-        visual.paint(bounds, ctx, &mut PaintSink::new(&mut draw));
-        draw
+                widget.pressable.set_disabled(props.disabled)
+                    | super::dirty_flags(layout_changed, render_changed)
+            },
+        );
+        self.content.declare(ctx);
+        result
     }
 }
 
@@ -591,76 +450,32 @@ impl<V: View> Widget for ButtonWidget<V> {
         ctx: &mut Context<'_>,
     ) -> Measured {
         let padding = self.appearance.resolve().padding;
-        let inner = padding.deflate_constraints(constraints);
-        padding.inflate_measured(children.measure_passthrough(inner, ctx))
+        measure_padded(padding, constraints, children, ctx)
     }
 
     fn layout(
         &mut self,
         bounds: Bounds,
-        mut children: Children<'_, ()>,
+        children: Children<'_, ()>,
         ctx: &mut Context<'_>,
     ) -> LayoutEffect {
         let padding = self.appearance.resolve().padding;
-        let inner = padding.deflate_bounds(bounds);
-        let child_constraints = Constraints::new(
-            [0.0, inner.x],
-            [0.0, inner.y],
-            [0.0, inner.z],
-        );
-        children.for_each(|_, mut child| {
-            let cm = child.measure(child_constraints, ctx);
-            let cw = resolve_axis_fit(inner.x, cm.min.x, cm.max.x);
-            let ch = resolve_axis_fit(inner.y, cm.min.y, cm.max.y);
-            let ox = padding.left() + (inner.x - cw) * 0.5;
-            let oy = padding.top() + (inner.y - ch) * 0.5;
-            child.layout(
-                Position {
-                    bounds: Bounds::new(cw, ch, cm.preferred.z),
-                    affine: Matrix4::new_translation(&Vector3::new(ox, oy, 0.0)),
-                },
-                ctx,
-            );
-        });
-        LayoutEffect::Unchanged
+        layout_button_content(padding, bounds, children, ctx)
     }
 }
 
 impl<V: View> WidgetInput for ButtonWidget<V> {
     fn input(&mut self, bounds: Bounds, event: &DeviceEvent, ctx: &mut Context<'_>) -> InputEffect {
         let shape = ShapeStyle::rounded_corners(self.appearance.resolve().radius);
-        let on_click = &self.on_click;
         self.pressable.handle_input(
             event,
             |ray| shape.hit_test(bounds, ray, ctx),
-            || {
-                if let Some(cb) = on_click {
-                    cb(());
-                }
-            },
+            self.on_click.as_ref(),
+            (),
         )
     }
 
-    fn notify(&mut self, event: WidgetEvent, _ctx: &mut Context<'_>) -> Dirty {
-        self.pressable.handle_notify(event)
-    }
-
-    fn input_policy(&self) -> InputPolicy {
-        InputPolicy {
-            hit: HitPolicy::OPAQUE,
-            focus: self.pressable.focus_policy(),
-            ..Default::default()
-        }
-    }
-
-    fn cursor(
-        &self,
-        _bounds: Bounds,
-        _ray: MouseRay,
-        _ctx: &mut Context<'_>,
-    ) -> Option<CursorIcon> {
-        self.pressable.cursor()
-    }
+    delegate_pressable!(pressable);
 
     fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context<'_>) -> bool {
         ShapeStyle::rounded_corners(self.appearance.resolve().radius).hit_test(bounds, ray, ctx)
@@ -707,78 +522,14 @@ impl<V: View> WidgetRender for ButtonWidget<V> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{
+        click_at, first_phase_textures, plain_key_event, setup_ui, setup_with_font,
+    };
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use matcha_better_tree::StandaloneUi;
-    use matcha_better_tree::env::FrameEnv;
-    use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
     use matcha_window::event::device_event::{
-        Code, DeviceEventData, DeviceEventState, ElementState, Key, KeyInput, KeyboardState,
-        Location, Modifiers, MouseInput, NamedKey,
+        DeviceEventData, DeviceEventState, ElementState, Key, MouseInput, NamedKey,
     };
-
-    fn setup_ui<V: View>(view: &V, bounds: Bounds) -> (StandaloneUi, FrameEnv) {
-        let env = FrameEnv::default();
-        let mut ui = StandaloneUi::new();
-        ui.update(view, env);
-        let _ = ui.poll(env);
-        ui.layout(bounds, env);
-        let _ = ui.sync_input_state(env);
-        (ui, env)
-    }
-
-    fn click_at(
-        device: &mut DeviceEventState,
-        ui: &mut StandaloneUi,
-        pos: [f32; 2],
-        env: FrameEnv,
-    ) {
-        for ev_data in [
-            DeviceEventData::MouseInput {
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-                event: Some(MouseInput::Moved { position: pos }),
-            },
-            DeviceEventData::MouseInput {
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-                event: Some(MouseInput::ButtonInput {
-                    state: ElementState::Pressed(0),
-                    button: PhysicalMouseButton::Left,
-                }),
-            },
-            DeviceEventData::MouseInput {
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-                event: Some(MouseInput::ButtonInput {
-                    state: ElementState::Released(0),
-                    button: PhysicalMouseButton::Left,
-                }),
-            },
-        ] {
-            let ev = device
-                .process(DeviceEvent::stateless(ev_data))
-                .expect("mouse event");
-            let _ = ui.input(&ev, env);
-        }
-    }
-
-    fn key_event(logical_key: Key, state: ElementState) -> DeviceEvent {
-        let mut snapshot = KeyboardState::new();
-        snapshot.modifiers_changed(Modifiers::empty());
-        DeviceEvent::stateless(DeviceEventData::Keyboard(KeyInput {
-            physical_key: Code::Unidentified,
-            logical_key,
-            text: None,
-            location: Location::Standard,
-            state,
-            repeat: false,
-            snapshot,
-        }))
-    }
 
     fn assert_label(button: &Button<Text>, text: &str, color: Color) {
         let ButtonContent::Label(label) = &button.content else {
@@ -810,21 +561,21 @@ mod tests {
         let objects_before = scene_before.phases[0].objects.len();
 
         // Tab focuses the button (focus_visible = true) -> adds focus ring stroke paint.
-        let tab = key_event(Key::Named(NamedKey::Tab), ElementState::Pressed(1));
+        let tab = plain_key_event(Key::Named(NamedKey::Tab), ElementState::Pressed(1));
         let _ = ui.input(&tab, env);
         let scene_focused = ui.render(env).expect("render focused");
         assert_eq!(scene_focused.phases[0].objects.len(), objects_before + 1);
 
         // Enter activates immediately.
-        let enter = key_event(Key::Named(NamedKey::Enter), ElementState::Pressed(1));
+        let enter = plain_key_event(Key::Named(NamedKey::Enter), ElementState::Pressed(1));
         let _ = ui.input(&enter, env);
         assert_eq!(count.load(Ordering::Relaxed), 1);
 
         // Space press then release activates once.
-        let space_down = key_event(Key::Character(" ".into()), ElementState::Pressed(1));
+        let space_down = plain_key_event(Key::Character(" ".into()), ElementState::Pressed(1));
         let _ = ui.input(&space_down, env);
         assert_eq!(count.load(Ordering::Relaxed), 1);
-        let space_up = key_event(Key::Character(" ".into()), ElementState::Released(1));
+        let space_up = plain_key_event(Key::Character(" ".into()), ElementState::Released(1));
         let _ = ui.input(&space_up, env);
         assert_eq!(count.load(Ordering::Relaxed), 2);
 
@@ -848,18 +599,25 @@ mod tests {
         let (mut ui, env) = setup_ui(&btn, Bounds::xy(100.0, 32.0));
         let mut device = DeviceEventState::default();
         click_at(&mut device, &mut ui, [50.0, 16.0], env);
-        let tab = key_event(Key::Named(NamedKey::Tab), ElementState::Pressed(1));
+        let tab = plain_key_event(Key::Named(NamedKey::Tab), ElementState::Pressed(1));
         let _ = ui.input(&tab, env);
-        let enter = key_event(Key::Named(NamedKey::Enter), ElementState::Pressed(1));
+        let enter = plain_key_event(Key::Named(NamedKey::Enter), ElementState::Pressed(1));
         let _ = ui.input(&enter, env);
         assert_eq!(count.load(Ordering::Relaxed), 0);
 
         let light = ControlPalette::light();
-        let a = Button::new("Ok").palette(&light).variant(ButtonVariant::Primary);
-        let b = Button::new("Ok").variant(ButtonVariant::Primary).palette(&light);
-        assert_eq!(a.props().appearance.resolve(), b.props().appearance.resolve());
+        let a = Button::new("Ok")
+            .palette(&light)
+            .variant(ButtonVariant::Primary);
+        let b = Button::new("Ok")
+            .variant(ButtonVariant::Primary)
+            .palette(&light);
         assert_eq!(
-            a.props().appearance.resolve(),
+            a.content.props().appearance.resolve(),
+            b.content.props().appearance.resolve()
+        );
+        assert_eq!(
+            a.content.props().appearance.resolve(),
             ButtonStyle::from_palette(&light, ButtonVariant::Primary)
         );
 
@@ -950,7 +708,7 @@ mod tests {
 
         // Tab focus (while unfocused) adds focus ring alongside underline.
         let before_focus = hovered.phases[0].objects.len();
-        let tab = key_event(Key::Named(NamedKey::Tab), ElementState::Pressed(1));
+        let tab = plain_key_event(Key::Named(NamedKey::Tab), ElementState::Pressed(1));
         let _ = ui.input(&tab, env);
         let focused = ui.render(env).expect("render focused link");
         assert_eq!(focused.phases[0].objects.len(), before_focus + 1);
@@ -962,53 +720,23 @@ mod tests {
 
     #[test]
     fn button_inherits_provided_control_palette_and_respects_explicit_override() {
-        use std::path::Path;
-
         use matcha_better_tree::provide::Provide;
 
-        use crate::model::{GenericFamily, TextEngine};
-
-        let setup_with_font = |view: &Provide<ControlPalette, Button<Text>>| {
-            let env = FrameEnv::default();
-            let mut ui = StandaloneUi::new();
-            let font_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../matcha-web/src/assets/NotoSansJP-VF.ttf");
-            let engine = if let Ok(bytes) = std::fs::read(&font_path) {
-                let engine = TextEngine::empty();
-                assert!(engine.register_font_bytes(bytes) > 0);
-                assert!(engine.set_generic_family(GenericFamily::SansSerif, "Noto Sans JP"));
-                engine
-            } else {
-                TextEngine::new()
-            };
-            ui.resources_mut().insert_resource(engine);
-            ui.update(view, env);
-            let _ = ui.poll(env);
-            ui.layout(Bounds::xy(120.0, 36.0), env);
-            (ui, env)
-        };
+        let bounds = Bounds::xy(120.0, 36.0);
 
         let dark = ControlPalette::dark();
         let light = ControlPalette::light();
 
         // Inherited Secondary button (even after `.variant(...)`) follows Provide Dark <-> Light.
         let make_inherited = || Button::new("Save").variant(ButtonVariant::Secondary);
-        let (mut ui, env) = setup_with_font(&Provide::new(dark, make_inherited()));
-        let dark_textures: Vec<_> = ui.render(env).expect("dark").phases[0]
-            .objects
-            .iter()
-            .map(|o| o.texture)
-            .collect();
+        let (mut ui, env) = setup_with_font(&Provide::new(dark, make_inherited()), bounds);
+        let dark_textures = first_phase_textures(&ui.render(env).expect("dark"));
         // Fill + border + text label = 3 objects.
         assert_eq!(dark_textures.len(), 3);
 
         ui.update(&Provide::new(light, make_inherited()), env);
         let _ = ui.poll(env);
-        let light_textures: Vec<_> = ui.render(env).expect("light").phases[0]
-            .objects
-            .iter()
-            .map(|o| o.texture)
-            .collect();
+        let light_textures = first_phase_textures(&ui.render(env).expect("light"));
         assert_eq!(light_textures.len(), 3);
         assert_ne!(light_textures[0], dark_textures[0], "button fill must update");
         assert_ne!(light_textures[1], dark_textures[1], "button border must update");
@@ -1016,19 +744,11 @@ mod tests {
 
         // Explicit `.palette(&dark)` overrides ancestor `Provide(light)`.
         let make_explicit = || Button::new("Save").palette(&dark);
-        let (mut ov_ui, ov_env) = setup_with_font(&Provide::new(light, make_explicit()));
-        let ov_1: Vec<_> = ov_ui.render(ov_env).expect("ov1").phases[0]
-            .objects
-            .iter()
-            .map(|o| o.texture)
-            .collect();
+        let (mut ov_ui, ov_env) = setup_with_font(&Provide::new(light, make_explicit()), bounds);
+        let ov_1 = first_phase_textures(&ov_ui.render(ov_env).expect("ov1"));
         ov_ui.update(&Provide::new(dark, make_explicit()), ov_env);
         let _ = ov_ui.poll(ov_env);
-        let ov_2: Vec<_> = ov_ui.render(ov_env).expect("ov2").phases[0]
-            .objects
-            .iter()
-            .map(|o| o.texture)
-            .collect();
+        let ov_2 = first_phase_textures(&ov_ui.render(ov_env).expect("ov2"));
         assert_eq!(
             ov_1, ov_2,
             "explicit .palette() must override ancestor Provide<ControlPalette>"

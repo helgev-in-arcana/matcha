@@ -3,11 +3,12 @@
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
-    AnyView, Children, Dirty, LayoutEffect, MeasureChildren, TreeContext, View, Widget,
-    WidgetInput, WidgetRender,
+    Children, Dirty, LayoutEffect, MeasureChildren, TreeContext, View, Widget, WidgetInput,
+    WidgetRender,
 };
 use nalgebra::{Matrix4, Vector3};
 
+use super::{LayoutChild, declare_children};
 use crate::metrics::{Alignment, loosen_xy, sanitize_bounds, sanitize_finite, sanitize_measured};
 
 /// Placement mode for an individual child inside [`Stack`].
@@ -72,16 +73,10 @@ impl StackItem {
     }
 }
 
-struct StackChild {
-    view: Box<dyn AnyView>,
-    item: StackItem,
-    z_index: i32,
-}
-
 /// Declarative container overlaying children in declaration / `z_index` order.
 pub struct Stack {
     alignment: Alignment,
-    children: Vec<StackChild>,
+    children: Vec<LayoutChild<StackItem>>,
     key: Option<u64>,
     label: Option<String>,
 }
@@ -145,40 +140,18 @@ impl Stack {
     /// Appends a child with explicit [`StackItem`] metadata and stacking `z_index`.
     #[must_use]
     pub fn child_with_z(mut self, view: impl View, item: StackItem, z_index: i32) -> Self {
-        self.children.push(StackChild {
-            view: Box::new(view),
-            item,
-            z_index,
-        });
+        self.children.push(LayoutChild::new(view, item, z_index));
         self
     }
 
-    /// Assigns an explicit sibling reconciliation key.
-    #[must_use]
-    pub fn key(mut self, key: u64) -> Self {
-        self.key = Some(key);
-        self
-    }
-
-    /// Assigns a debug/inspection label.
-    #[must_use]
-    pub fn label(mut self, label: impl Into<String>) -> Self {
-        self.label = Some(label.into());
-        self
-    }
+    view_builders!(key, label);
 }
 
 impl View for Stack {
     type W = StackWidget;
     type ChildData = StackItem;
 
-    fn label(&self) -> Option<&str> {
-        self.label.as_deref()
-    }
-
-    fn key(&self) -> Option<u64> {
-        self.key
-    }
+    view_metadata!();
 
     fn apply(
         &self,
@@ -202,11 +175,7 @@ impl View for Stack {
                 Dirty::empty(),
             )
         };
-        ctx.children(|children| {
-            for child in &self.children {
-                children.child_with_z_index(&*child.view, child.item, child.z_index);
-            }
-        });
+        declare_children(ctx, &self.children);
         (widget, dirty)
     }
 }
@@ -330,301 +299,52 @@ impl WidgetRender for StackWidget {}
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, Mutex};
+    use crate::test_support::{
+        BoxLeaf, measure_and_render, opaque_object_xy as object_xy, run_layout_and_render,
+    };
 
     use matcha_better_tree::StandaloneUi;
-    use matcha_better_tree::context::Context;
     use matcha_better_tree::env::FrameEnv;
     use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
-    use matcha_better_tree::widget::{
-        Children, Dirty, Draw, LayoutEffect, MeasureChildren, Paint, TreeContext, View, Widget,
-    };
-    use nalgebra::Matrix4;
-    use render_interface::{
-        MeshDescriptor, MeshSource, TextureDescriptor, TextureExtent, TextureSource,
-    };
+    use matcha_better_tree::widget::View;
 
     use super::*;
 
-    #[derive(Clone, Default)]
-    struct LeafLog {
-        measures: Vec<Constraints>,
-        layouts: Vec<Bounds>,
-    }
-
-    #[derive(Clone)]
-    struct StackLeaf {
-        key: u64,
-        min: Bounds,
-        preferred: Bounds,
-        max: Bounds,
-        clamp_to_constraints: bool,
-        log: Arc<Mutex<LeafLog>>,
-    }
-
-    impl StackLeaf {
-        fn fixed(key: u64, w: f32, h: f32) -> (Self, Arc<Mutex<LeafLog>>) {
-            let log = Arc::new(Mutex::new(LeafLog::default()));
-            (
-                Self {
-                    key,
-                    min: Bounds::xy(w, h),
-                    preferred: Bounds::xy(w, h),
-                    max: Bounds::xy(w, h),
-                    clamp_to_constraints: false,
-                    log: Arc::clone(&log),
-                },
-                log,
-            )
-        }
-
-        fn flexible(key: u64, w: f32, h: f32) -> (Self, Arc<Mutex<LeafLog>>) {
-            let log = Arc::new(Mutex::new(LeafLog::default()));
-            (
-                Self {
-                    key,
-                    min: Bounds::default(),
-                    preferred: Bounds::xy(w, h),
-                    max: Bounds::xy(Constraints::UNBOUNDED, Constraints::UNBOUNDED),
-                    clamp_to_constraints: true,
-                    log: Arc::clone(&log),
-                },
-                log,
-            )
-        }
-    }
-
-    struct StackLeafWidget {
-        view: StackLeaf,
-    }
-
-    impl View for StackLeaf {
-        type W = StackLeafWidget;
-        type ChildData = ();
-
-        fn key(&self) -> Option<u64> {
-            Some(self.key)
-        }
-
-        fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
-            if let Some(mut widget) = widget {
-                let changed = widget.view.min != self.min
-                    || widget.view.preferred != self.preferred
-                    || widget.view.max != self.max
-                    || widget.view.clamp_to_constraints != self.clamp_to_constraints;
-                widget.view = self.clone();
-                let dirty = if changed {
-                    Dirty::LAYOUT | Dirty::RENDER
-                } else {
-                    Dirty::empty()
-                };
-                (widget, dirty)
-            } else {
-                (
-                    Box::new(StackLeafWidget { view: self.clone() }),
-                    Dirty::empty(),
-                )
-            }
-        }
-    }
-
-    impl Widget for StackLeafWidget {
-        type V = StackLeaf;
-
-        fn measure(
-            &self,
-            c: Constraints,
-            _children: MeasureChildren<'_>,
-            _ctx: &mut Context,
-        ) -> Measured {
-            self.view.log.lock().expect("lock").measures.push(c);
-            if self.view.clamp_to_constraints {
-                let p = c.clamp(self.view.preferred);
-                return Measured::new(c.clamp(self.view.min), p, self.view.max);
-            }
-            Measured::new(self.view.min, self.view.preferred, self.view.max)
-        }
-
-        fn layout(&mut self, bounds: Bounds, _children: Children<'_>, _ctx: &mut Context) -> LayoutEffect {
-            self.view.log.lock().expect("lock").layouts.push(bounds);
-            LayoutEffect::Unchanged
-        }
-    }
-
-    impl WidgetInput for StackLeafWidget {}
-
-    impl WidgetRender for StackLeafWidget {
-        fn render(&self, _bounds: Bounds, _ctx: &mut Context) -> Draw {
-            let tag = u32::try_from(self.view.key).expect("small test key").max(1);
-            Draw {
-                color: [Paint {
-                    mesh: MeshSource::new(MeshDescriptor::triangles(3, 0), |_| Ok(())),
-                    texture: TextureSource::new(
-                        TextureDescriptor::fixed([tag, 1], wgpu::TextureFormat::Rgba8Unorm),
-                        |_| Ok(()),
-                    ),
-                    transform: Matrix4::identity(),
-                    opacity: 1.0,
-                    mask: None,
-                    reads_backdrop: false,
-                }]
-                .into_iter()
-                .collect(),
-                mask: None,
-            }
-        }
-    }
-
-    struct MeasureProbeParent {
-        constraints: Constraints,
-        child: Stack,
-        measured_out: Arc<Mutex<Option<Measured>>>,
-    }
-
-    struct MeasureProbeWidget {
-        constraints: Constraints,
-        measured_out: Arc<Mutex<Option<Measured>>>,
-    }
-
-    impl View for MeasureProbeParent {
-        type W = MeasureProbeWidget;
-        type ChildData = ();
-
-        fn apply(
-            &self,
-            widget: Option<Box<Self::W>>,
-            ctx: TreeContext<'_>,
-        ) -> (Box<Self::W>, Dirty) {
-            let (widget, dirty) = if let Some(mut widget) = widget {
-                widget.constraints = self.constraints;
-                widget.measured_out = Arc::clone(&self.measured_out);
-                (widget, Dirty::LAYOUT)
-            } else {
-                (
-                    Box::new(MeasureProbeWidget {
-                        constraints: self.constraints,
-                        measured_out: Arc::clone(&self.measured_out),
-                    }),
-                    Dirty::empty(),
-                )
-            };
-            ctx.children(|children| children.child(&self.child));
-            (widget, dirty)
-        }
-    }
-
-    impl Widget for MeasureProbeWidget {
-        type V = MeasureProbeParent;
-
-        fn measure(
-            &self,
-            _c: Constraints,
-            mut children: MeasureChildren<'_>,
-            ctx: &mut Context,
-        ) -> Measured {
-            let mut result = None;
-            children.for_each(|_, mut child| {
-                result = Some(child.measure(self.constraints, ctx));
-            });
-            let measured = result.unwrap_or_default();
-            *self.measured_out.lock().expect("lock") = Some(measured);
-            measured
-        }
-
-        fn layout(
-            &mut self,
-            bounds: Bounds,
-            mut children: Children<'_>,
-            ctx: &mut Context,
-        ) -> LayoutEffect {
-            children.for_each(|_, mut child| {
-                let measured = child.measure(self.constraints, ctx);
-                *self.measured_out.lock().expect("lock") = Some(measured);
-                child.layout(
-                    Position {
-                        bounds,
-                        affine: Matrix4::identity(),
-                    },
-                    ctx,
-                );
-            });
-            LayoutEffect::Unchanged
-        }
-    }
-
-    impl WidgetInput for MeasureProbeWidget {}
-
-    impl WidgetRender for MeasureProbeWidget {}
-
-    fn run_layout_and_render(view: &impl View, bounds: Bounds) -> render_interface::Scene {
-        let mut ui = StandaloneUi::new();
-        let env = FrameEnv::default().with_viewport_size([bounds.x, bounds.y]);
-        ui.update(view, env);
-        let _ = ui.poll(env);
-        ui.layout(bounds, env);
-        ui.render(env).expect("render succeeds")
-    }
-
-    fn object_xy(scene: &render_interface::Scene, index: usize) -> (f32, f32, u64) {
-        let obj = &scene.phases[0].objects[index];
-        assert!((obj.opacity - 1.0).abs() < 1e-6);
-        let TextureExtent::Fixed([tag, _]) = scene
-            .resources
-            .texture(obj.texture)
-            .expect("texture registered in scene")
-            .descriptor()
-            .size
-        else {
-            panic!("expected fixed texture extent");
-        };
-        (obj.transform[(0, 3)], obj.transform[(1, 3)], u64::from(tag))
-    }
-
     #[test]
     fn empty_and_positioned_only_stack_measure_zero() {
-        let (pos_leaf, _) = StackLeaf::fixed(1, 200.0, 200.0);
+        let (pos_leaf, _) = BoxLeaf::fixed(1, 200.0, 200.0);
 
-        let out_empty = Arc::new(Mutex::new(None));
-        run_layout_and_render(
-            &MeasureProbeParent {
-                constraints: Constraints::new([50.0, 300.0], [50.0, 300.0], [0.0, 0.0]),
-                child: Stack::new().key(1).label("empty"),
-                measured_out: Arc::clone(&out_empty),
-            },
+        let (measured_empty, _) = measure_and_render(
+            Stack::new().key(1).label("empty"),
+            Constraints::new([50.0, 300.0], [50.0, 300.0], [0.0, 0.0]),
             Bounds::xy(300.0, 300.0),
         );
-        assert_eq!(*out_empty.lock().expect("lock"), Some(Measured::exact(Bounds::default())));
+        assert_eq!(measured_empty, Measured::exact(Bounds::default()));
 
         // Positioned children do not inflate Stack's intrinsic measured size.
-        let out_pos = Arc::new(Mutex::new(None));
-        run_layout_and_render(
-            &MeasureProbeParent {
-                constraints: Constraints::new([50.0, 300.0], [50.0, 300.0], [0.0, 0.0]),
-                child: Stack::new().positioned(pos_leaf, Some(10.0), Some(10.0), None, None),
-                measured_out: Arc::clone(&out_pos),
-            },
+        let (measured_pos, _) = measure_and_render(
+            Stack::new().positioned(pos_leaf, Some(10.0), Some(10.0), None, None),
+            Constraints::new([50.0, 300.0], [50.0, 300.0], [0.0, 0.0]),
             Bounds::xy(300.0, 300.0),
         );
-        assert_eq!(*out_pos.lock().expect("lock"), Some(Measured::exact(Bounds::default())));
+        assert_eq!(measured_pos, Measured::exact(Bounds::default()));
     }
 
     #[test]
     fn stack_measure_loosens_xy_and_aggregates_aligned_children_only() {
-        let (a, log_a) = StackLeaf::fixed(1, 40.0, 20.0);
-        let (b, _) = StackLeaf::fixed(2, 25.0, 60.0);
-        let (pos, log_pos) = StackLeaf::fixed(3, 500.0, 500.0);
+        let (a, log_a) = BoxLeaf::fixed(1, 40.0, 20.0);
+        let (b, _) = BoxLeaf::fixed(2, 25.0, 60.0);
+        let (pos, log_pos) = BoxLeaf::fixed(3, 500.0, 500.0);
 
-        let out = Arc::new(Mutex::new(None));
-        let view = MeasureProbeParent {
-            constraints: Constraints::new([100.0, 300.0], [80.0, 200.0], [0.0, 10.0]),
-            child: Stack::new()
+        let (measured, _) = measure_and_render(
+            Stack::new()
                 .child(a)
                 .aligned(b, Alignment::BOTTOM_RIGHT)
                 .positioned(pos, Some(0.0), Some(0.0), None, None),
-            measured_out: Arc::clone(&out),
-        };
-        run_layout_and_render(&view, Bounds::new(300.0, 200.0, 10.0));
-        assert_eq!(*out.lock().expect("lock"), Some(Measured::exact(Bounds::xy(40.0, 60.0))));
+            Constraints::new([100.0, 300.0], [80.0, 200.0], [0.0, 10.0]),
+            Bounds::new(300.0, 200.0, 10.0),
+        );
+        assert_eq!(measured, Measured::exact(Bounds::xy(40.0, 60.0)));
         // First measure was from Stack::measure with loosen_xy.
         assert_eq!(
             log_a.lock().expect("lock").measures[0],
@@ -635,10 +355,23 @@ mod tests {
     }
 
     #[test]
+    fn stack_preserves_a_positive_depth_minimum_when_loosening_xy() {
+        let (leaf, log) = BoxLeaf::flexible(1, 40.0, 20.0);
+        let (measured, _) = measure_and_render(
+            Stack::new().child(leaf),
+            Constraints::new([80.0, 200.0], [80.0, 100.0], [4.0, 10.0]),
+            Bounds::new(200.0, 100.0, 10.0),
+        );
+        assert_eq!(log.lock().expect("log").measures[0].z, [4.0, 10.0]);
+        assert_eq!(measured.preferred, Bounds::new(40.0, 20.0, 4.0));
+        assert_eq!([measured.min.z, measured.max.z], [4.0, 4.0]);
+    }
+
+    #[test]
     fn stack_aligned_placements_respect_default_and_per_child_alignment() {
-        let (a, _) = StackLeaf::fixed(1, 20.0, 10.0);
-        let (b, _) = StackLeaf::fixed(2, 40.0, 20.0);
-        let (c, _) = StackLeaf::fixed(3, 10.0, 10.0);
+        let (a, _) = BoxLeaf::fixed(1, 20.0, 10.0);
+        let (b, _) = BoxLeaf::fixed(2, 40.0, 20.0);
+        let (c, _) = BoxLeaf::fixed(3, 10.0, 10.0);
 
         let view = Stack::new()
             .alignment(Alignment::CENTER)
@@ -654,11 +387,11 @@ mod tests {
 
     #[test]
     fn stack_positioned_combinations_cover_all_axis_anchor_pairs() {
-        let (both_pinned, log_both) = StackLeaf::flexible(1, 10.0, 10.0);
-        let (start_only, log_start) = StackLeaf::fixed(2, 30.0, 20.0);
-        let (end_only, log_end) = StackLeaf::fixed(3, 30.0, 20.0);
-        let (neither, log_neither) = StackLeaf::fixed(4, 25.0, 15.0);
-        let (negative_overhang, _) = StackLeaf::fixed(5, 16.0, 16.0);
+        let (both_pinned, log_both) = BoxLeaf::flexible(1, 10.0, 10.0);
+        let (start_only, log_start) = BoxLeaf::fixed(2, 30.0, 20.0);
+        let (end_only, log_end) = BoxLeaf::fixed(3, 30.0, 20.0);
+        let (neither, log_neither) = BoxLeaf::fixed(4, 25.0, 15.0);
+        let (negative_overhang, _) = BoxLeaf::fixed(5, 16.0, 16.0);
 
         let view = Stack::new()
             .positioned(both_pinned, Some(10.0), Some(20.0), Some(15.0), Some(25.0))
@@ -694,9 +427,9 @@ mod tests {
 
     #[test]
     fn stack_z_index_orders_render_while_preserving_ties_and_sanitizing_non_finite() {
-        let (a, _) = StackLeaf::fixed(1, 10.0, 10.0);
-        let (b, _) = StackLeaf::fixed(2, 10.0, 10.0);
-        let (c, _) = StackLeaf::fixed(3, 10.0, 10.0);
+        let (a, _) = BoxLeaf::fixed(1, 10.0, 10.0);
+        let (b, _) = BoxLeaf::fixed(2, 10.0, 10.0);
+        let (c, _) = BoxLeaf::fixed(3, 10.0, 10.0);
 
         let nan_item = StackItem::positioned(Some(f32::NAN), Some(f32::INFINITY), None, None);
         assert_eq!(
@@ -723,7 +456,7 @@ mod tests {
 
     #[test]
     fn stack_key_label_z_propagation_and_update_invalidation() {
-        let (a, log_a) = StackLeaf::flexible(1, 20.0, 20.0);
+        let (a, log_a) = BoxLeaf::flexible(1, 20.0, 20.0);
         let view = Stack::new().key(99).label("overlay").child(a.clone());
         assert_eq!(View::key(&view), Some(99));
         assert_eq!(View::label(&view), Some("overlay"));

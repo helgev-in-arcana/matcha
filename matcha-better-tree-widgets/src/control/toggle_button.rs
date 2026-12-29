@@ -10,26 +10,20 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 
 use matcha_better_tree::context::Context;
-use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
+use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
-    Children, CursorIcon, DeviceEvent, Dirty, Draw, HitPolicy, InputEffect, InputPolicy,
-    LayoutEffect, MeasureChildren, MouseRay, PollEffect, TreeContext, View, Widget, WidgetEvent,
-    WidgetInput, WidgetRender, WidgetState,
+    Children, DeviceEvent, Dirty, Draw, InputEffect, LayoutEffect, MeasureChildren, MouseRay,
+    TreeContext, View, Widget, WidgetInput, WidgetRender, apply_widget,
 };
-use nalgebra::{Matrix4, Vector3};
 
 use crate::function::SharedCallback;
-use crate::metrics::{EdgeInsets, sanitize_bounds, sanitize_non_negative};
-use crate::model::text::TextContent;
-use crate::model::{
-    Color, CornerRadius, FontWeight, PaintSink, ShapeStyle, Text, TextAlign,
-    TextVisual, TextWrap, Visual,
-};
+use crate::layout::measure_padded;
+use crate::metrics::{EdgeInsets, sanitize_non_negative};
+use crate::model::{Color, CornerRadius, PaintSink, ShapeStyle, Text, Visual};
 
-use super::style::LabelFontVersion;
-use super::style::{
-    ControlPalette, FOCUS_RING_WIDTH, PressableState, control_text_style, resolve_axis_fit,
-};
+use super::button_content::{ButtonContent, ButtonLabel, ButtonLabelProps, layout_button_content};
+use super::press::{PressableState, delegate_pressable};
+use super::style::{Appearance, ControlPalette, FOCUS_RING_WIDTH};
 
 /// Complete visual and spacing styling descriptor for [`ToggleButton`].
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -105,55 +99,20 @@ impl Default for ToggleButtonStyle {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
-enum ToggleButtonAppearance {
-    Inherited,
-    Explicit(Box<ToggleButtonStyle>),
-}
-
-impl ToggleButtonAppearance {
-    #[must_use]
-    fn layout_style(&self) -> ToggleButtonStyle {
-        match self {
-            Self::Inherited => ToggleButtonStyle::default(),
-            Self::Explicit(style) => **style,
-        }
-    }
-
-    #[must_use]
-    fn resolve(&self, ctx: &mut Context<'_>) -> ToggleButtonStyle {
-        match self {
-            Self::Inherited => {
-                let palette = ctx
-                    .inherited::<ControlPalette>()
-                    .map_or_else(ControlPalette::default, |p| *p);
-                ToggleButtonStyle::from_palette(&palette)
-            }
-            Self::Explicit(style) => **style,
-        }
-    }
-}
-
 /// Interactive controlled ON/OFF toggle button supporting labeled text ([`ToggleButton::new`])
 /// or custom child content ([`ToggleButton::with_child`]).
 #[derive(Clone)]
 pub struct ToggleButton<V: View> {
-    content: ToggleButtonContent<V>,
+    content: ButtonContent<V, ToggleButtonProps>,
     on_change: Option<SharedCallback<bool>>,
     key: Option<u64>,
     label: Option<String>,
 }
 
-#[derive(Debug, Clone)]
-enum ToggleButtonContent<V> {
-    Label(ThemedToggleLabel),
-    Custom(V, ToggleButtonProps),
-}
-
 #[derive(Debug, Clone, PartialEq)]
 struct ToggleButtonProps {
     pressed: bool,
-    appearance: ToggleButtonAppearance,
+    appearance: Appearance<ToggleButtonStyle>,
     disabled: bool,
 }
 
@@ -161,7 +120,7 @@ impl ToggleButtonProps {
     fn new(pressed: bool) -> Self {
         Self {
             pressed,
-            appearance: ToggleButtonAppearance::Inherited,
+            appearance: Appearance::Inherited,
             disabled: false,
         }
     }
@@ -177,6 +136,17 @@ impl ToggleButtonProps {
     }
 }
 
+impl ButtonLabelProps for ToggleButtonProps {
+    const DEBUG_NAME: &'static str = "ThemedToggleLabel";
+
+    fn label_color(&self, ctx: &mut Context<'_>) -> Color {
+        let style = self
+            .appearance
+            .resolve(ctx, ToggleButtonStyle::from_palette);
+        self.foreground(&style)
+    }
+}
+
 impl ToggleButton<Text> {
     /// Creates a labeled toggle button in the given `pressed` state using the nearest inherited
     /// [`ControlPalette`] (defaulting to [`ControlPalette::dark`]).
@@ -186,7 +156,7 @@ impl ToggleButton<Text> {
     #[must_use]
     pub fn new(label: impl Into<String>, pressed: bool) -> Self {
         Self {
-            content: ToggleButtonContent::Label(ThemedToggleLabel {
+            content: ButtonContent::Label(ButtonLabel {
                 text: label.into(),
                 props: ToggleButtonProps::new(pressed),
             }),
@@ -204,7 +174,7 @@ impl<V: View> ToggleButton<V> {
     #[must_use]
     pub fn with_child(child: V, pressed: bool) -> Self {
         Self {
-            content: ToggleButtonContent::Custom(child, ToggleButtonProps::new(pressed)),
+            content: ButtonContent::Custom(child, ToggleButtonProps::new(pressed)),
             on_change: None,
             key: None,
             label: None,
@@ -214,7 +184,7 @@ impl<V: View> ToggleButton<V> {
     /// Overrides the full [`ToggleButtonStyle`] explicitly.
     #[must_use]
     pub fn style(mut self, style: ToggleButtonStyle) -> Self {
-        self.props_mut().appearance = ToggleButtonAppearance::Explicit(Box::new(style));
+        self.content.props_mut().appearance = Appearance::Explicit(Arc::new(style));
         self
     }
 
@@ -227,7 +197,7 @@ impl<V: View> ToggleButton<V> {
     /// Disables pointer clicks, keyboard activation, focusability, and hover states.
     #[must_use]
     pub fn disabled(mut self, disabled: bool) -> Self {
-        self.props_mut().disabled = disabled;
+        self.content.props_mut().disabled = disabled;
         self
     }
 
@@ -238,33 +208,7 @@ impl<V: View> ToggleButton<V> {
         self
     }
 
-    /// Assigns an explicit sibling reconciliation key.
-    #[must_use]
-    pub fn key(mut self, key: u64) -> Self {
-        self.key = Some(key);
-        self
-    }
-
-    /// Assigns a diagnostic label for this node.
-    #[must_use]
-    pub fn label(mut self, label: impl Into<String>) -> Self {
-        self.label = Some(label.into());
-        self
-    }
-
-    fn props(&self) -> &ToggleButtonProps {
-        match &self.content {
-            ToggleButtonContent::Label(label) => &label.props,
-            ToggleButtonContent::Custom(_, props) => props,
-        }
-    }
-
-    fn props_mut(&mut self) -> &mut ToggleButtonProps {
-        match &mut self.content {
-            ToggleButtonContent::Label(label) => &mut label.props,
-            ToggleButtonContent::Custom(_, props) => props,
-        }
-    }
+    view_builders!(key, label);
 }
 
 impl<V: View + fmt::Debug> fmt::Debug for ToggleButton<V> {
@@ -282,150 +226,40 @@ impl<V: View> View for ToggleButton<V> {
     type W = ToggleButtonWidget<V>;
     type ChildData = ();
 
-    fn label(&self) -> Option<&str> {
-        self.label.as_deref()
-    }
-
-    fn key(&self) -> Option<u64> {
-        self.key
-    }
+    view_metadata!();
 
     fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
-        let (widget, dirty) = if let Some(mut widget) = widget {
-            let props = self.props();
-            let layout_changed =
-                widget.appearance.layout_style().padding != props.appearance.layout_style().padding;
-            let render_changed =
-                widget.appearance != props.appearance || widget.pressed != props.pressed;
-            widget.pressed = props.pressed;
-            widget.appearance = props.appearance.clone();
-            widget.on_change = self.on_change.clone();
+        let props = self.content.props();
+        let result = apply_widget(
+            widget,
+            || ToggleButtonWidget::<V> {
+                pressed: props.pressed,
+                appearance: props.appearance.clone(),
+                pressable: PressableState::new(props.disabled),
+                on_change: self.on_change.clone(),
+                _marker: PhantomData,
+            },
+            |widget| {
+                let layout_changed = widget.appearance.layout_style().padding
+                    != props.appearance.layout_style().padding;
+                let render_changed =
+                    widget.appearance != props.appearance || widget.pressed != props.pressed;
+                widget.pressed = props.pressed;
+                widget.appearance = props.appearance.clone();
+                widget.on_change = self.on_change.clone();
 
-            let mut dirty = widget.pressable.set_disabled(props.disabled);
-            if layout_changed {
-                dirty |= Dirty::LAYOUT;
-            }
-            if render_changed {
-                dirty |= Dirty::RENDER;
-            }
-            (widget, dirty)
-        } else {
-            let props = self.props();
-            (
-                Box::new(ToggleButtonWidget::<V> {
-                    pressed: props.pressed,
-                    appearance: props.appearance.clone(),
-                    pressable: PressableState::new(props.disabled),
-                    on_change: self.on_change.clone(),
-                    _marker: PhantomData,
-                }),
-                Dirty::empty(),
-            )
-        };
-        ctx.children(|children| match &self.content {
-            ToggleButtonContent::Label(label) => children.child(label),
-            ToggleButtonContent::Custom(child, _) => children.child(child),
-        });
-        (widget, dirty)
-    }
-}
-
-#[derive(Debug, Clone, PartialEq)]
-struct ThemedToggleLabel {
-    text: String,
-    props: ToggleButtonProps,
-}
-
-impl View for ThemedToggleLabel {
-    type W = ThemedToggleLabelWidget;
-    type ChildData = ();
-
-    fn apply(
-        &self,
-        widget: Option<Box<Self::W>>,
-        mut ctx: TreeContext<'_>,
-    ) -> (Box<Self::W>, Dirty) {
-        if let Some(mut widget) = widget {
-            let font_changed = widget.font_version.changed(&ctx.context());
-            let text_changed = widget.text != self.text;
-            let visual_changed = widget.props != self.props;
-            widget.text.clone_from(&self.text);
-            if visual_changed {
-                widget.props.clone_from(&self.props);
-            }
-
-            let dirty = if font_changed || text_changed {
-                Dirty::LAYOUT | Dirty::RENDER
-            } else if visual_changed {
-                Dirty::RENDER
-            } else {
-                Dirty::empty()
-            };
-            (widget, dirty)
-        } else {
-            let font_version = LabelFontVersion::new(&ctx.context());
-            (
-                Box::new(ThemedToggleLabelWidget {
-                    text: self.text.clone(),
-                    props: self.props.clone(),
-                    font_version,
-                }),
-                Dirty::empty(),
-            )
-        }
-    }
-}
-
-struct ThemedToggleLabelWidget {
-    text: String,
-    props: ToggleButtonProps,
-    font_version: LabelFontVersion,
-}
-
-impl Widget for ThemedToggleLabelWidget {
-    type V = ThemedToggleLabel;
-
-    fn poll(&mut self, state: WidgetState, mut pass: TreeContext<'_>) -> PollEffect {
-        self.font_version.poll(state, &pass.context())
-    }
-
-    fn measure(
-        &self,
-        _constraints: Constraints,
-        _children: MeasureChildren<'_, ()>,
-        ctx: &mut Context<'_>,
-    ) -> Measured {
-        if self.text.is_empty() {
-            return Measured::exact(Bounds::xy(0.0, 0.0));
-        }
-        let engine = self.font_version.for_measure(ctx);
-        let style = control_text_style(Color::WHITE).font_weight(FontWeight::MEDIUM);
-        let content = TextContent::Plain(self.text.clone());
-        let mut shaped = engine.shape_content(&content, &style, TextWrap::NoWrap);
-        shaped.break_lines(None, TextAlign::Start, None);
-        let [w, h] = shaped.size();
-        Measured::exact(sanitize_bounds(Bounds::xy(w, h)))
-    }
-}
-
-impl WidgetInput for ThemedToggleLabelWidget {}
-
-impl WidgetRender for ThemedToggleLabelWidget {
-    fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
-        let style = self.props.appearance.resolve(ctx);
-        let fg = self.props.foreground(&style);
-        let visual = TextVisual::new(self.text.clone())
-            .style(control_text_style(fg).font_weight(FontWeight::MEDIUM))
-            .wrap(TextWrap::NoWrap);
-        let mut draw = Draw::default();
-        visual.paint(bounds, ctx, &mut PaintSink::new(&mut draw));
-        draw
+                widget.pressable.set_disabled(props.disabled)
+                    | super::dirty_flags(layout_changed, render_changed)
+            },
+        );
+        self.content.declare(ctx);
+        result
     }
 }
 
 pub struct ToggleButtonWidget<V: View> {
     pressed: bool,
-    appearance: ToggleButtonAppearance,
+    appearance: Appearance<ToggleButtonStyle>,
     pressable: PressableState,
     on_change: Option<SharedCallback<bool>>,
     _marker: PhantomData<fn() -> V>,
@@ -490,74 +324,32 @@ impl<V: View> Widget for ToggleButtonWidget<V> {
         ctx: &mut Context<'_>,
     ) -> Measured {
         let padding = self.appearance.layout_style().padding;
-        let inner = padding.deflate_constraints(constraints);
-        padding.inflate_measured(children.measure_passthrough(inner, ctx))
+        measure_padded(padding, constraints, children, ctx)
     }
 
     fn layout(
         &mut self,
         bounds: Bounds,
-        mut children: Children<'_, ()>,
+        children: Children<'_, ()>,
         ctx: &mut Context<'_>,
     ) -> LayoutEffect {
         let padding = self.appearance.layout_style().padding;
-        let inner = padding.deflate_bounds(bounds);
-        let child_constraints =
-            Constraints::new([0.0, inner.x], [0.0, inner.y], [0.0, inner.z]);
-        children.for_each(|_, mut child| {
-            let cm = child.measure(child_constraints, ctx);
-            let cw = resolve_axis_fit(inner.x, cm.min.x, cm.max.x);
-            let ch = resolve_axis_fit(inner.y, cm.min.y, cm.max.y);
-            let ox = padding.left() + (inner.x - cw) * 0.5;
-            let oy = padding.top() + (inner.y - ch) * 0.5;
-            child.layout(
-                Position {
-                    bounds: Bounds::new(cw, ch, cm.preferred.z),
-                    affine: Matrix4::new_translation(&Vector3::new(ox, oy, 0.0)),
-                },
-                ctx,
-            );
-        });
-        LayoutEffect::Unchanged
+        layout_button_content(padding, bounds, children, ctx)
     }
 }
 
 impl<V: View> WidgetInput for ToggleButtonWidget<V> {
     fn input(&mut self, bounds: Bounds, event: &DeviceEvent, ctx: &mut Context<'_>) -> InputEffect {
         let shape = ShapeStyle::rounded_corners(self.appearance.layout_style().radius);
-        let next = !self.pressed;
-        let on_change = &self.on_change;
         self.pressable.handle_input(
             event,
             |ray| shape.hit_test(bounds, ray, ctx),
-            || {
-                if let Some(cb) = on_change {
-                    cb(next);
-                }
-            },
+            self.on_change.as_ref(),
+            !self.pressed,
         )
     }
 
-    fn notify(&mut self, event: WidgetEvent, _ctx: &mut Context<'_>) -> Dirty {
-        self.pressable.handle_notify(event)
-    }
-
-    fn input_policy(&self) -> InputPolicy {
-        InputPolicy {
-            hit: HitPolicy::OPAQUE,
-            focus: self.pressable.focus_policy(),
-            ..Default::default()
-        }
-    }
-
-    fn cursor(
-        &self,
-        _bounds: Bounds,
-        _ray: MouseRay,
-        _ctx: &mut Context<'_>,
-    ) -> Option<CursorIcon> {
-        self.pressable.cursor()
-    }
+    delegate_pressable!(pressable);
 
     fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context<'_>) -> bool {
         ShapeStyle::rounded_corners(self.appearance.layout_style().radius)
@@ -568,8 +360,10 @@ impl<V: View> WidgetInput for ToggleButtonWidget<V> {
 impl<V: View> WidgetRender for ToggleButtonWidget<V> {
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         let mut draw = Draw::default();
-        let style = self.appearance.resolve(ctx);
-        self.resolved_shape(style)
+        let style = self
+            .appearance
+            .resolve(ctx, ToggleButtonStyle::from_palette);
+        self.resolved_shape(*style)
             .paint(bounds, ctx, &mut PaintSink::new(&mut draw));
         draw
     }
@@ -578,81 +372,17 @@ impl<V: View> WidgetRender for ToggleButtonWidget<V> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{
+        click_at, first_phase_textures, key_event, setup_ui, setup_with_font,
+    };
     use std::sync::Mutex;
 
-    use matcha_better_tree::StandaloneUi;
-    use matcha_better_tree::env::FrameEnv;
-    use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
     use matcha_window::event::device_event::{
-        Code, DeviceEventData, DeviceEventState, ElementState, Key, KeyInput, KeyboardState,
-        Location, Modifiers, MouseInput, NamedKey,
+        DeviceEventState, ElementState, Key, Modifiers, NamedKey,
     };
 
-    fn setup_ui<V: View>(view: &V, bounds: Bounds) -> (StandaloneUi, FrameEnv) {
-        let env = FrameEnv::default();
-        let mut ui = StandaloneUi::new();
-        ui.update(view, env);
-        let _ = ui.poll(env);
-        ui.layout(bounds, env);
-        let _ = ui.sync_input_state(env);
-        (ui, env)
-    }
-
-    fn click_at(
-        device: &mut DeviceEventState,
-        ui: &mut StandaloneUi,
-        pos: [f32; 2],
-        env: FrameEnv,
-    ) {
-        for ev_data in [
-            DeviceEventData::MouseInput {
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-                event: Some(MouseInput::Moved { position: pos }),
-            },
-            DeviceEventData::MouseInput {
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-                event: Some(MouseInput::ButtonInput {
-                    state: ElementState::Pressed(0),
-                    button: PhysicalMouseButton::Left,
-                }),
-            },
-            DeviceEventData::MouseInput {
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-                event: Some(MouseInput::ButtonInput {
-                    state: ElementState::Released(0),
-                    button: PhysicalMouseButton::Left,
-                }),
-            },
-        ] {
-            let ev = device
-                .process(DeviceEvent::stateless(ev_data))
-                .expect("mouse event");
-            let _ = ui.input(&ev, env);
-        }
-    }
-
-    fn key_event(logical_key: Key, state: ElementState, mods: Modifiers) -> DeviceEvent {
-        let mut snapshot = KeyboardState::new();
-        snapshot.modifiers_changed(mods);
-        DeviceEvent::stateless(DeviceEventData::Keyboard(KeyInput {
-            physical_key: Code::Unidentified,
-            logical_key,
-            text: None,
-            location: Location::Standard,
-            state,
-            repeat: false,
-            snapshot,
-        }))
-    }
-
     fn assert_label(button: &ToggleButton<Text>, text: &str, color: Color) {
-        let ToggleButtonContent::Label(label) = &button.content else {
+        let ButtonContent::Label(label) = &button.content else {
             panic!("expected a built-in label");
         };
         assert_eq!(label.text, text);
@@ -785,7 +515,7 @@ mod tests {
             .on_change(move |v| custom_c.lock().expect("lock").push(v));
         assert!(matches!(
             &custom.content,
-            ToggleButtonContent::Custom(child, _) if child == &custom_child
+            ButtonContent::Custom(child, _) if child == &custom_child
         ));
 
         let (mut c_ui, c_env) = setup_ui(&custom, Bounds::xy(80.0, 32.0));
@@ -795,70 +525,32 @@ mod tests {
 
     #[test]
     fn toggle_button_inherits_provided_control_palette_and_respects_explicit_override() {
-        use std::path::Path;
-
         use matcha_better_tree::provide::Provide;
 
-        use crate::model::{GenericFamily, TextEngine};
-
-        let setup_with_font = |view: &Provide<ControlPalette, ToggleButton<Text>>| {
-            let env = FrameEnv::default();
-            let mut ui = StandaloneUi::new();
-            let font_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../matcha-web/src/assets/NotoSansJP-VF.ttf");
-            let engine = if let Ok(bytes) = std::fs::read(&font_path) {
-                let engine = TextEngine::empty();
-                assert!(engine.register_font_bytes(bytes) > 0);
-                assert!(engine.set_generic_family(GenericFamily::SansSerif, "Noto Sans JP"));
-                engine
-            } else {
-                TextEngine::new()
-            };
-            ui.resources_mut().insert_resource(engine);
-            ui.update(view, env);
-            let _ = ui.poll(env);
-            ui.layout(Bounds::xy(100.0, 32.0), env);
-            (ui, env)
-        };
+        let bounds = Bounds::xy(100.0, 32.0);
 
         let dark = ControlPalette::dark();
         let light = ControlPalette::light();
 
         let make_inherited = || ToggleButton::new("Bold", false);
-        let (mut ui, env) = setup_with_font(&Provide::new(dark, make_inherited()));
-        let dark_textures: Vec<_> = ui.render(env).expect("dark").phases[0]
-            .objects
-            .iter()
-            .map(|o| o.texture)
-            .collect();
+        let (mut ui, env) = setup_with_font(&Provide::new(dark, make_inherited()), bounds);
+        let dark_textures = first_phase_textures(&ui.render(env).expect("dark"));
         assert_eq!(dark_textures.len(), 3);
 
         ui.update(&Provide::new(light, make_inherited()), env);
         let _ = ui.poll(env);
-        let light_textures: Vec<_> = ui.render(env).expect("light").phases[0]
-            .objects
-            .iter()
-            .map(|o| o.texture)
-            .collect();
+        let light_textures = first_phase_textures(&ui.render(env).expect("light"));
         assert_eq!(light_textures.len(), 3);
         assert_ne!(light_textures[0], dark_textures[0], "fill must update");
         assert_ne!(light_textures[1], dark_textures[1], "border must update");
         assert_ne!(light_textures[2], dark_textures[2], "label must update");
 
         let make_explicit = || ToggleButton::new("Bold", false).palette(&dark);
-        let (mut ov_ui, ov_env) = setup_with_font(&Provide::new(light, make_explicit()));
-        let ov_1: Vec<_> = ov_ui.render(ov_env).expect("ov1").phases[0]
-            .objects
-            .iter()
-            .map(|o| o.texture)
-            .collect();
+        let (mut ov_ui, ov_env) = setup_with_font(&Provide::new(light, make_explicit()), bounds);
+        let ov_1 = first_phase_textures(&ov_ui.render(ov_env).expect("ov1"));
         ov_ui.update(&Provide::new(dark, make_explicit()), ov_env);
         let _ = ov_ui.poll(ov_env);
-        let ov_2: Vec<_> = ov_ui.render(ov_env).expect("ov2").phases[0]
-            .objects
-            .iter()
-            .map(|o| o.texture)
-            .collect();
+        let ov_2 = first_phase_textures(&ov_ui.render(ov_env).expect("ov2"));
         assert_eq!(ov_1, ov_2, "explicit .palette() must override Provide");
     }
 }

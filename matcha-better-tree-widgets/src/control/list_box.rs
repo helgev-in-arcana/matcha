@@ -4,7 +4,7 @@
 //! `ListBox` renders a vertical list of selectable rows (each with a primary label and optional
 //! secondary caption) inside a styled container designed to work standalone or inside a
 //! [`ScrollArea`](super::ScrollArea). Selection mode is enforced internally via a single
-//! `ListSelection` state enum so single-select ([`ListBox::single`]) and multi-select
+//! `Selection` state enum so single-select ([`ListBox::single`]) and multi-select
 //! ([`ListBox::multi`]) states and callbacks can never conflict.
 
 use std::fmt;
@@ -13,29 +13,22 @@ use std::sync::Arc;
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
-    Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy,
-    InputEffect, InputPolicy, LayoutEffect, MeasureChildren, MouseRay, PointerCapture, Presence,
-    Propagation, TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender,
-};
-use matcha_window::event::device_event::{
-    DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
+    Children, CursorIcon, DeviceEvent, Dirty, Draw, InputEffect, InputPolicy, LayoutEffect,
+    MeasureChildren, MouseRay, TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender,
 };
 use nalgebra::{Matrix4, Vector3};
 
-use crate::function::SharedCallback;
 use crate::metrics::{
-    EdgeInsets, sanitize_limit, sanitize_measured, sanitize_non_negative, sanitize_range,
+    EdgeInsets, has_positive_xy, rect_hit_test, sanitize_measured, sanitize_non_negative,
+    sanitize_range,
 };
-use crate::model::resources::has_positive_xy;
-use crate::model::text::TextContent;
-use crate::model::{
-    Color, CornerRadius, PaintSink, ShapeStyle, TextAlign, TextEngine, TextStyle, TextVisual,
-    TextWrap, Visual,
-};
+use crate::model::{Color, CornerRadius, ShapeStyle, TextStyle};
 
+use super::choice::{ChoiceItem, ChoiceKind, ChoiceState, ItemRect, Selection};
+use super::label::{LabelWidget, StyledText};
 use super::style::{
     ControlPalette, FOCUS_RING_WIDTH, caption_text_style, control_text_style, paint_visual_at,
-    resolve_axis_fit,
+    resolve_axis_fit, resolve_style,
 };
 
 const SECONDARY_LINE_GAP: f32 = 2.0;
@@ -145,68 +138,6 @@ impl Default for ListBoxStyle {
     }
 }
 
-#[derive(Clone)]
-enum ListSelection {
-    Single {
-        selected: Option<usize>,
-        on_select: Option<SharedCallback<usize>>,
-    },
-    Multi {
-        selected: Vec<usize>,
-        on_change: Option<SharedCallback<Vec<usize>>>,
-    },
-}
-
-impl ListSelection {
-    #[must_use]
-    fn is_selected(&self, index: usize) -> bool {
-        match self {
-            Self::Single { selected, .. } => *selected == Some(index),
-            Self::Multi { selected, .. } => selected.binary_search(&index).is_ok(),
-        }
-    }
-
-    #[must_use]
-    fn first_selected(&self) -> Option<usize> {
-        match self {
-            Self::Single { selected, .. } => *selected,
-            Self::Multi { selected, .. } => selected.first().copied(),
-        }
-    }
-
-    #[must_use]
-    fn value_eq(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Single { selected: a, .. }, Self::Single { selected: b, .. }) => a == b,
-            (Self::Multi { selected: a, .. }, Self::Multi { selected: b, .. }) => a == b,
-            _ => false,
-        }
-    }
-}
-
-impl fmt::Debug for ListSelection {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Single {
-                selected,
-                on_select,
-            } => f
-                .debug_struct("Single")
-                .field("selected", selected)
-                .field("has_on_select", &on_select.is_some())
-                .finish(),
-            Self::Multi {
-                selected,
-                on_change,
-            } => f
-                .debug_struct("Multi")
-                .field("selected", selected)
-                .field("has_on_change", &on_change.is_some())
-                .finish(),
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ListBoxTextRole {
     secondary: bool,
@@ -220,28 +151,34 @@ enum ListBoxTextStyle {
     Explicit(TextStyle),
 }
 
-impl ListBoxTextStyle {
-    #[must_use]
+#[derive(Debug, Clone, PartialEq)]
+struct ListBoxText {
+    content: String,
+    style: ListBoxTextStyle,
+}
+
+impl StyledText for ListBoxText {
+    fn content(&self) -> &str {
+        &self.content
+    }
+
     fn layout_style(&self) -> TextStyle {
-        match self {
-            Self::Inherited(role) => {
+        match &self.style {
+            ListBoxTextStyle::Inherited(role) => {
                 if role.secondary {
                     caption_text_style(Color::WHITE)
                 } else {
                     control_text_style(Color::WHITE)
                 }
             }
-            Self::Explicit(style) => style.clone(),
+            ListBoxTextStyle::Explicit(style) => style.clone(),
         }
     }
 
-    #[must_use]
     fn resolve_render(&self, ctx: &mut Context<'_>) -> TextStyle {
-        match self {
-            Self::Inherited(role) => {
-                let palette = ctx
-                    .inherited::<ControlPalette>()
-                    .map_or_else(ControlPalette::default, |p| *p);
+        match &self.style {
+            ListBoxTextStyle::Inherited(role) => {
+                let palette = ControlPalette::inherited(ctx);
                 let style = ListBoxStyle::from_palette(&palette);
                 if role.secondary {
                     resolve_secondary_style(&style, role.disabled, role.selected)
@@ -249,103 +186,17 @@ impl ListBoxTextStyle {
                     resolve_primary_style(&style, role.disabled, role.selected)
                 }
             }
-            Self::Explicit(style) => style.clone(),
+            ListBoxTextStyle::Explicit(style) => style.clone(),
         }
     }
-}
-
-#[derive(Debug, Clone, PartialEq)]
-struct ListBoxText {
-    content: String,
-    style: ListBoxTextStyle,
 }
 
 impl View for ListBoxText {
-    type W = ListBoxTextWidget;
+    type W = LabelWidget<Self>;
     type ChildData = ();
 
-    fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
-        if let Some(mut widget) = widget {
-            let prev_layout = widget.style.layout_style().color(Color::TRANSPARENT);
-            let next_layout = self.style.layout_style().color(Color::TRANSPARENT);
-            let layout_changed = widget.content != self.content || prev_layout != next_layout;
-            let render_changed = layout_changed || widget.style != self.style;
-
-            widget.content = self.content.clone();
-            widget.style = self.style.clone();
-
-            let mut dirty = Dirty::empty();
-            if layout_changed {
-                dirty |= Dirty::LAYOUT;
-            }
-            if render_changed {
-                dirty |= Dirty::RENDER;
-            }
-            (widget, dirty)
-        } else {
-            (
-                Box::new(ListBoxTextWidget {
-                    content: self.content.clone(),
-                    style: self.style.clone(),
-                }),
-                Dirty::empty(),
-            )
-        }
-    }
-}
-
-struct ListBoxTextWidget {
-    content: String,
-    style: ListBoxTextStyle,
-}
-
-impl Widget for ListBoxTextWidget {
-    type V = ListBoxText;
-
-    fn measure(
-        &self,
-        constraints: Constraints,
-        _children: MeasureChildren<'_, ()>,
-        ctx: &mut Context<'_>,
-    ) -> Measured {
-        if self.content.is_empty() {
-            return Measured::exact(Bounds::xy(0.0, 0.0));
-        }
-        let engine = ctx.get_or_init_resource(TextEngine::new);
-        let content = TextContent::Plain(self.content.clone());
-        let style = self.style.layout_style();
-        let mut shaped = engine.shape_content(&content, &style, TextWrap::Wrap);
-        let max_x = sanitize_limit(constraints.max_x());
-        let hint_w = max_x.is_finite().then_some(max_x);
-        shaped.break_lines(hint_w, TextAlign::Start, None);
-        let [raw_w, raw_h] = shaped.size();
-        let pref_w = sanitize_non_negative(raw_w);
-        let pref_h = sanitize_non_negative(raw_h);
-        let cw = shaped.content_widths();
-        let min_x = sanitize_non_negative(cw.min).min(pref_w);
-        let max_x = sanitize_non_negative(cw.max).max(pref_w);
-        sanitize_measured(
-            Bounds::xy(min_x, pref_h),
-            Bounds::xy(pref_w, pref_h),
-            Bounds::xy(max_x, pref_h),
-        )
-    }
-}
-
-impl WidgetInput for ListBoxTextWidget {}
-
-impl WidgetRender for ListBoxTextWidget {
-    fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
-        let mut draw = Draw::default();
-        if !has_positive_xy(bounds) || self.content.is_empty() {
-            return draw;
-        }
-        let style = self.style.resolve_render(ctx);
-        TextVisual::new(self.content.as_str())
-            .style(style)
-            .wrap(TextWrap::Wrap)
-            .paint(bounds, ctx, &mut PaintSink::new(&mut draw));
-        draw
+    fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        LabelWidget::apply(self, widget, ctx)
     }
 }
 
@@ -365,7 +216,7 @@ struct ListBoxEntry {
 #[derive(Clone)]
 pub struct ListBox {
     entries: Vec<ListBoxEntry>,
-    selection: ListSelection,
+    selection: Selection,
     disabled: bool,
     style: Option<ListBoxStyle>,
     key: Option<u64>,
@@ -377,7 +228,7 @@ impl ListBox {
     #[must_use]
     pub fn single(items: impl Into<Vec<ListBoxItem>>, selected: Option<usize>) -> Self {
         let items = items.into();
-        let selection = ListSelection::Single {
+        let selection = Selection::Single {
             selected,
             on_select: None,
         };
@@ -399,14 +250,14 @@ impl ListBox {
             .collect();
         normalized.sort_unstable();
         normalized.dedup();
-        let selection = ListSelection::Multi {
+        let selection = Selection::Multi {
             selected: normalized,
             on_change: None,
         };
         Self::from_parts(items, selection)
     }
 
-    fn from_parts(items: Vec<ListBoxItem>, selection: ListSelection) -> Self {
+    fn from_parts(items: Vec<ListBoxItem>, selection: Selection) -> Self {
         let entries = items
             .into_iter()
             .enumerate()
@@ -447,7 +298,7 @@ impl ListBox {
     /// via [`ListBox::single`]. Ignored on [`ListBox::multi`].
     #[must_use]
     pub fn on_select(mut self, handler: impl Fn(usize) + utils::MaybeSendSync + 'static) -> Self {
-        if let ListSelection::Single { on_select, .. } = &mut self.selection {
+        if let Selection::Single { on_select, .. } = &mut self.selection {
             *on_select = Some(Arc::new(handler));
         }
         self
@@ -460,7 +311,7 @@ impl ListBox {
         mut self,
         handler: impl Fn(Vec<usize>) + utils::MaybeSendSync + 'static,
     ) -> Self {
-        if let ListSelection::Multi { on_change, .. } = &mut self.selection {
+        if let Selection::Multi { on_change, .. } = &mut self.selection {
             *on_change = Some(Arc::new(handler));
         }
         self
@@ -488,19 +339,7 @@ impl ListBox {
         self.style(ListBoxStyle::from_palette(palette))
     }
 
-    /// Assigns an explicit sibling reconciliation key.
-    #[must_use]
-    pub fn key(mut self, key: u64) -> Self {
-        self.key = Some(key);
-        self
-    }
-
-    /// Assigns a diagnostic label for this node.
-    #[must_use]
-    pub fn label(mut self, label: impl Into<String>) -> Self {
-        self.label = Some(label.into());
-        self
-    }
+    view_builders!(key, label);
 
     fn sync_text_styles(&mut self) {
         for (idx, entry) in self.entries.iter_mut().enumerate() {
@@ -581,45 +420,47 @@ impl View for ListBox {
     type W = ListBoxWidget;
     type ChildData = ();
 
-    fn label(&self) -> Option<&str> {
-        self.label.as_deref()
-    }
-
-    fn key(&self) -> Option<u64> {
-        self.key
-    }
+    view_metadata!();
 
     fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        let items: Vec<_> = self
+            .entries
+            .iter()
+            .map(|e| ChoiceItem {
+                disabled: e.disabled,
+                data: RowData {
+                    has_secondary: e.secondary.is_some(),
+                },
+            })
+            .collect();
+        let selection = self.selection.clone();
         let (widget, dirty) = if let Some(mut widget) = widget {
-            let dirty = widget.update(self);
+            let layout_changed = widget.choice.items().len() != items.len()
+                || widget
+                    .choice
+                    .items()
+                    .iter()
+                    .zip(&items)
+                    .any(|(a, b)| a.data.has_secondary != b.data.has_secondary)
+                || style_padding(widget.style.as_ref()) != style_padding(self.style.as_ref())
+                || style_row_padding(widget.style.as_ref())
+                    != style_row_padding(self.style.as_ref())
+                || style_row_gap(widget.style.as_ref()) != style_row_gap(self.style.as_ref());
+            let redraw = widget.choice.update(items, selection, self.disabled);
+            let dirty = super::dirty_flags(
+                layout_changed,
+                layout_changed || redraw || widget.style != self.style,
+            );
+
+            widget.style = self.style.clone();
             (widget, dirty)
         } else {
-            let items: Vec<ListItemMeta> = self
-                .entries
-                .iter()
-                .map(|e| ListItemMeta {
-                    disabled: e.disabled,
-                    has_secondary: e.secondary.is_some(),
-                })
-                .collect();
-            let active_index = self
-                .selection
-                .first_selected()
-                .filter(|&i| items.get(i).is_some_and(|m| !m.disabled));
             (
                 Box::new(ListBoxWidget {
-                    items,
-                    selection: self.selection.clone(),
-                    disabled: self.disabled,
+                    choice: ChoiceState::new(items, selection, self.disabled),
+
                     style: self.style.clone(),
                     row_rects: Vec::new(),
-                    hovered_index: None,
-                    pressed_index: None,
-                    active_index,
-                    focus_presence: Presence::None,
-                    focus_reason: None,
-                    keyboard_navigated: false,
-                    space_pressed: false,
                 }),
                 Dirty::empty(),
             )
@@ -636,48 +477,16 @@ impl View for ListBox {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct ListItemMeta {
-    disabled: bool,
+#[derive(PartialEq)]
+struct RowData {
     has_secondary: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct RowRect {
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-}
-
-impl RowRect {
-    #[inline]
-    #[must_use]
-    fn contains(self, pos: [f32; 2]) -> bool {
-        self.w > 0.0
-            && self.h > 0.0
-            && pos[0].is_finite()
-            && pos[1].is_finite()
-            && pos[0] >= self.x
-            && pos[0] <= self.x + self.w
-            && pos[1] >= self.y
-            && pos[1] <= self.y + self.h
-    }
-}
-
 pub struct ListBoxWidget {
-    items: Vec<ListItemMeta>,
-    selection: ListSelection,
-    disabled: bool,
+    choice: ChoiceState<RowData>,
+
     style: Option<ListBoxStyle>,
-    row_rects: Vec<RowRect>,
-    hovered_index: Option<usize>,
-    pressed_index: Option<usize>,
-    active_index: Option<usize>,
-    focus_presence: Presence,
-    focus_reason: Option<FocusReason>,
-    keyboard_navigated: bool,
-    space_pressed: bool,
+    row_rects: Vec<ItemRect>,
 }
 
 #[inline]
@@ -715,447 +524,6 @@ impl ListBoxWidget {
     #[must_use]
     fn row_gap(&self) -> f32 {
         style_row_gap(self.style.as_ref())
-    }
-
-    #[inline]
-    #[must_use]
-    fn is_item_enabled(&self, index: usize) -> bool {
-        !self.disabled && self.items.get(index).is_some_and(|m| !m.disabled)
-    }
-
-    #[inline]
-    #[must_use]
-    fn has_enabled_item(&self) -> bool {
-        !self.disabled && self.items.iter().any(|m| !m.disabled)
-    }
-
-    #[must_use]
-    fn first_enabled(&self) -> Option<usize> {
-        if self.disabled {
-            return None;
-        }
-        self.items.iter().position(|m| !m.disabled)
-    }
-
-    #[must_use]
-    fn last_enabled(&self) -> Option<usize> {
-        if self.disabled {
-            return None;
-        }
-        self.items.iter().rposition(|m| !m.disabled)
-    }
-
-    #[must_use]
-    fn next_enabled_clamped(&self, from: Option<usize>) -> Option<usize> {
-        let len = self.items.len();
-        if self.disabled || len == 0 {
-            return None;
-        }
-        let Some(start) = from.filter(|&i| i < len) else {
-            return self.first_enabled();
-        };
-        for idx in (start + 1)..len {
-            if self.is_item_enabled(idx) {
-                return Some(idx);
-            }
-        }
-        self.is_item_enabled(start)
-            .then_some(start)
-            .or_else(|| self.last_enabled())
-    }
-
-    #[must_use]
-    fn prev_enabled_clamped(&self, from: Option<usize>) -> Option<usize> {
-        let len = self.items.len();
-        if self.disabled || len == 0 {
-            return None;
-        }
-        let Some(start) = from.filter(|&i| i < len) else {
-            return self.last_enabled();
-        };
-        for idx in (0..start).rev() {
-            if self.is_item_enabled(idx) {
-                return Some(idx);
-            }
-        }
-        self.is_item_enabled(start)
-            .then_some(start)
-            .or_else(|| self.first_enabled())
-    }
-
-    #[must_use]
-    fn effective_active_index(&self) -> Option<usize> {
-        self.active_index
-            .filter(|&i| self.is_item_enabled(i))
-            .or_else(|| {
-                self.selection
-                    .first_selected()
-                    .filter(|&i| self.is_item_enabled(i))
-            })
-            .or_else(|| self.first_enabled())
-    }
-
-    #[inline]
-    #[must_use]
-    fn show_active_ring(&self) -> bool {
-        self.has_enabled_item()
-            && self.focus_presence.is_direct()
-            && (matches!(self.focus_reason, Some(FocusReason::Keyboard)) || self.keyboard_navigated)
-    }
-
-    #[must_use]
-    fn enabled_row_at_point(&self, pos: [f32; 2]) -> Option<usize> {
-        self.row_rects
-            .iter()
-            .position(|rect| rect.contains(pos))
-            .filter(|&i| self.is_item_enabled(i))
-    }
-
-    fn activate_row(&self, index: usize) {
-        if !self.is_item_enabled(index) {
-            return;
-        }
-        match &self.selection {
-            ListSelection::Single {
-                selected,
-                on_select,
-            } => {
-                if *selected != Some(index)
-                    && let Some(cb) = on_select
-                {
-                    cb(index);
-                }
-            }
-            ListSelection::Multi {
-                selected,
-                on_change,
-            } => {
-                if let Some(cb) = on_change {
-                    let next = toggled_multi_selection(selected, index, self.items.len());
-                    cb(next);
-                }
-            }
-        }
-    }
-
-    fn navigate_to(&mut self, target: usize, prev_active: Option<usize>) -> InputEffect {
-        let prev_ring = self.show_active_ring();
-        let active_changed = self.active_index != Some(target);
-        self.active_index = Some(target);
-        self.keyboard_navigated = true;
-
-        if let ListSelection::Single {
-            selected,
-            on_select,
-        } = &self.selection
-            && (*selected != Some(target) || prev_active != Some(target))
-            && let Some(cb) = on_select
-        {
-            cb(target);
-        }
-
-        let dirty = if active_changed || self.show_active_ring() != prev_ring {
-            Dirty::RENDER
-        } else {
-            Dirty::empty()
-        };
-        InputEffect {
-            dirty,
-            propagation: Propagation::Stop,
-            capture: PointerCapture::None,
-        }
-    }
-
-    fn handle_mouse(
-        &mut self,
-        event: &DeviceEvent,
-        mouse_event: Option<MouseInput>,
-    ) -> InputEffect {
-        if self.disabled {
-            return InputEffect::default();
-        }
-        if matches!(
-            mouse_event,
-            Some(MouseInput::Scroll { .. } | MouseInput::ScrollRaw { .. })
-        ) {
-            return InputEffect {
-                dirty: Dirty::empty(),
-                propagation: Propagation::Continue,
-                capture: if self.pressed_index.is_some() {
-                    PointerCapture::Shared
-                } else {
-                    PointerCapture::None
-                },
-            };
-        }
-
-        match mouse_event {
-            Some(MouseInput::Click {
-                click_state: ElementState::Pressed(_),
-                button: MouseLogicalButton::Primary,
-            }) => {
-                let Some(pos) = event.mouse_position() else {
-                    return InputEffect::default();
-                };
-                let Some(idx) = self.enabled_row_at_point(pos) else {
-                    return InputEffect::default();
-                };
-                self.hovered_index = Some(idx);
-                self.pressed_index = Some(idx);
-                self.active_index = Some(idx);
-                InputEffect {
-                    dirty: Dirty::RENDER,
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::Shared,
-                }
-            }
-            Some(MouseInput::Click {
-                click_state: ElementState::LongPressed(_),
-                button: MouseLogicalButton::Primary,
-            }) => {
-                if self.pressed_index.is_none() {
-                    return InputEffect::default();
-                }
-                InputEffect {
-                    dirty: Dirty::empty(),
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::Shared,
-                }
-            }
-            Some(MouseInput::Click {
-                click_state: ElementState::Released(_),
-                button: MouseLogicalButton::Primary,
-            }) => {
-                let Some(pressed) = self.pressed_index.take() else {
-                    return InputEffect::default();
-                };
-                let hovered = event
-                    .mouse_position()
-                    .and_then(|pos| self.enabled_row_at_point(pos));
-                self.hovered_index = hovered;
-                if hovered == Some(pressed) && self.is_item_enabled(pressed) {
-                    self.active_index = Some(pressed);
-                    self.activate_row(pressed);
-                }
-                InputEffect {
-                    dirty: Dirty::RENDER,
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::None,
-                }
-            }
-            None | Some(MouseInput::Moved { .. }) => {
-                let next_hover = event
-                    .mouse_position()
-                    .and_then(|pos| self.enabled_row_at_point(pos));
-                let dirty = if self.hovered_index != next_hover {
-                    self.hovered_index = next_hover;
-                    Dirty::RENDER
-                } else {
-                    Dirty::empty()
-                };
-                InputEffect {
-                    dirty,
-                    propagation: Propagation::Continue,
-                    capture: if self.pressed_index.is_some() {
-                        PointerCapture::Shared
-                    } else {
-                        PointerCapture::None
-                    },
-                }
-            }
-            _ if self.pressed_index.is_some() => InputEffect {
-                dirty: Dirty::empty(),
-                propagation: Propagation::Continue,
-                capture: PointerCapture::Shared,
-            },
-            _ => InputEffect::default(),
-        }
-    }
-
-    fn handle_keyboard(&mut self, key: &KeyInput) -> InputEffect {
-        if !self.has_enabled_item() || !self.focus_presence.is_direct() {
-            return InputEffect::default();
-        }
-        if key.ctrl_held() || key.alt_held() || key.super_held() {
-            return InputEffect::default();
-        }
-
-        match key.logical_key() {
-            Key::Named(NamedKey::ArrowUp) if matches!(key.state(), ElementState::Pressed(_)) => {
-                let prev = self.effective_active_index();
-                if let Some(target) = self.prev_enabled_clamped(prev) {
-                    return self.navigate_to(target, prev);
-                }
-                InputEffect {
-                    dirty: Dirty::empty(),
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::None,
-                }
-            }
-            Key::Named(NamedKey::ArrowDown) if matches!(key.state(), ElementState::Pressed(_)) => {
-                let prev = self.effective_active_index();
-                if let Some(target) = self.next_enabled_clamped(prev) {
-                    return self.navigate_to(target, prev);
-                }
-                InputEffect {
-                    dirty: Dirty::empty(),
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::None,
-                }
-            }
-            Key::Named(NamedKey::Home) if matches!(key.state(), ElementState::Pressed(_)) => {
-                let prev = self.effective_active_index();
-                if let Some(target) = self.first_enabled() {
-                    return self.navigate_to(target, prev);
-                }
-                InputEffect {
-                    dirty: Dirty::empty(),
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::None,
-                }
-            }
-            Key::Named(NamedKey::End) if matches!(key.state(), ElementState::Pressed(_)) => {
-                let prev = self.effective_active_index();
-                if let Some(target) = self.last_enabled() {
-                    return self.navigate_to(target, prev);
-                }
-                InputEffect {
-                    dirty: Dirty::empty(),
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::None,
-                }
-            }
-            Key::Named(NamedKey::Enter) if matches!(key.state(), ElementState::Pressed(_)) => {
-                if !key.is_repeat()
-                    && let Some(target) = self.effective_active_index()
-                {
-                    let prev_active = self.active_index;
-                    self.active_index = Some(target);
-                    self.activate_row(target);
-                    let dirty = if prev_active != self.active_index {
-                        Dirty::RENDER
-                    } else {
-                        Dirty::empty()
-                    };
-                    return InputEffect {
-                        dirty,
-                        propagation: Propagation::Stop,
-                        capture: PointerCapture::None,
-                    };
-                }
-                InputEffect {
-                    dirty: Dirty::empty(),
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::None,
-                }
-            }
-            Key::Character(text) if text == " " => match key.state() {
-                ElementState::Pressed(_) => {
-                    if !key.is_repeat() {
-                        self.space_pressed = true;
-                        return InputEffect {
-                            dirty: Dirty::RENDER,
-                            propagation: Propagation::Stop,
-                            capture: PointerCapture::None,
-                        };
-                    } else if self.space_pressed {
-                        return InputEffect {
-                            dirty: Dirty::empty(),
-                            propagation: Propagation::Stop,
-                            capture: PointerCapture::None,
-                        };
-                    }
-                    InputEffect::default()
-                }
-                ElementState::Released(_) if self.space_pressed => {
-                    self.space_pressed = false;
-                    if let Some(target) = self.effective_active_index() {
-                        self.active_index = Some(target);
-                        self.activate_row(target);
-                    }
-                    InputEffect {
-                        dirty: Dirty::RENDER,
-                        propagation: Propagation::Stop,
-                        capture: PointerCapture::None,
-                    }
-                }
-                _ => InputEffect::default(),
-            },
-            _ => InputEffect::default(),
-        }
-    }
-}
-
-impl ListBoxWidget {
-    fn update(&mut self, view: &ListBox) -> Dirty {
-        let next_items: Vec<ListItemMeta> = view
-            .entries
-            .iter()
-            .map(|e| ListItemMeta {
-                disabled: e.disabled,
-                has_secondary: e.secondary.is_some(),
-            })
-            .collect();
-
-        let layout_changed = self.items.len() != next_items.len()
-            || self
-                .items
-                .iter()
-                .zip(&next_items)
-                .any(|(a, b)| a.has_secondary != b.has_secondary)
-            || style_padding(self.style.as_ref()) != style_padding(view.style.as_ref())
-            || style_row_padding(self.style.as_ref()) != style_row_padding(view.style.as_ref())
-            || style_row_gap(self.style.as_ref()) != style_row_gap(view.style.as_ref());
-
-        let selection_changed = !self.selection.value_eq(&view.selection);
-        let render_changed = selection_changed
-            || self.disabled != view.disabled
-            || self.items != next_items
-            || self.style != view.style;
-
-        self.items = next_items;
-        self.selection = view.selection.clone();
-        self.disabled = view.disabled;
-        self.style = view.style.clone();
-
-        if selection_changed && matches!(self.selection, ListSelection::Single { .. }) {
-            self.active_index = self
-                .selection
-                .first_selected()
-                .filter(|&i| self.is_item_enabled(i));
-        } else if self
-            .active_index
-            .is_some_and(|i| !self.is_item_enabled(i))
-        {
-            self.active_index = None;
-        }
-
-        if self.disabled {
-            self.hovered_index = None;
-            self.pressed_index = None;
-            self.space_pressed = false;
-        } else {
-            if self
-                .hovered_index
-                .is_some_and(|i| !self.is_item_enabled(i))
-            {
-                self.hovered_index = None;
-            }
-            if self
-                .pressed_index
-                .is_some_and(|i| !self.is_item_enabled(i))
-            {
-                self.pressed_index = None;
-            }
-        }
-
-        let mut dirty = Dirty::empty();
-        if layout_changed {
-            dirty |= Dirty::LAYOUT | Dirty::RENDER;
-        } else if render_changed {
-            dirty |= Dirty::RENDER;
-        }
-        dirty
     }
 }
 
@@ -1225,7 +593,12 @@ impl Widget for ListBoxWidget {
             if let Some(primary) = pending_primary.take() {
                 finalize_row(primary, Some(tm));
                 row_idx += 1;
-            } else if self.items.get(row_idx).is_some_and(|m| m.has_secondary) {
+            } else if self
+                .choice
+                .items()
+                .get(row_idx)
+                .is_some_and(|m| m.data.has_secondary)
+            {
                 pending_primary = Some(tm);
             } else {
                 finalize_row(tm, None);
@@ -1267,7 +640,7 @@ impl Widget for ListBoxWidget {
             [0.0, bounds.z.max(0.0)],
         );
 
-        let mut next_rects = Vec::with_capacity(self.items.len());
+        let mut next_rects = Vec::with_capacity(self.choice.items().len());
         let mut cursor_y = pad.top();
         let mut row_idx = 0usize;
         let mut pending_row: Option<(f32, f32)> = None;
@@ -1287,7 +660,7 @@ impl Widget for ListBoxWidget {
                     ctx,
                 );
                 let row_h = row_pad.vertical() + primary_h + SECONDARY_LINE_GAP + th;
-                next_rects.push(RowRect {
+                next_rects.push(ItemRect {
                     x: inner_x,
                     y: row_y,
                     w: inner_w,
@@ -1311,11 +684,16 @@ impl Widget for ListBoxWidget {
                     },
                     ctx,
                 );
-                if self.items.get(row_idx).is_some_and(|m| m.has_secondary) {
+                if self
+                    .choice
+                    .items()
+                    .get(row_idx)
+                    .is_some_and(|m| m.data.has_secondary)
+                {
                     pending_row = Some((row_y, th));
                 } else {
                     let row_h = row_pad.vertical() + th;
-                    next_rects.push(RowRect {
+                    next_rects.push(ItemRect {
                         x: inner_x,
                         y: row_y,
                         w: inner_w,
@@ -1329,7 +707,7 @@ impl Widget for ListBoxWidget {
 
         if let Some((row_y, primary_h)) = pending_row.take() {
             let row_h = row_pad.vertical() + primary_h;
-            next_rects.push(RowRect {
+            next_rects.push(ItemRect {
                 x: inner_x,
                 y: row_y,
                 w: inner_w,
@@ -1353,82 +731,27 @@ impl WidgetInput for ListBoxWidget {
         event: &DeviceEvent,
         _ctx: &mut Context<'_>,
     ) -> InputEffect {
-        match event.event() {
-            DeviceEventData::MouseInput {
-                event: mouse_event, ..
-            } => self.handle_mouse(event, *mouse_event),
-            DeviceEventData::Keyboard(key) => self.handle_keyboard(key),
-            _ => InputEffect::default(),
-        }
+        self.choice.input(ChoiceKind::List, event, |pos| {
+            self.row_rects.iter().position(|rect| rect.contains(pos))
+        })
     }
 
     fn notify(&mut self, event: WidgetEvent, _ctx: &mut Context<'_>) -> Dirty {
-        match event {
-            WidgetEvent::AppLifecycle(_) => Dirty::empty(),
-            WidgetEvent::HoverChanged(presence) => {
-                if !presence.is_within() && self.hovered_index.take().is_some() {
-                    return Dirty::RENDER;
-                }
-                Dirty::empty()
-            }
-            WidgetEvent::FocusChanged { presence, reason } => {
-                let prev_ring = self.show_active_ring();
-                self.focus_presence = presence;
-                self.focus_reason = if presence.is_within() {
-                    Some(reason)
-                } else {
-                    None
-                };
-                if !presence.is_direct() || matches!(reason, FocusReason::Pointer) {
-                    self.keyboard_navigated = false;
-                }
-                if !presence.is_direct() {
-                    self.space_pressed = false;
-                }
-                if self.show_active_ring() != prev_ring {
-                    Dirty::RENDER
-                } else {
-                    Dirty::empty()
-                }
-            }
-            WidgetEvent::CaptureLost => {
-                if self.pressed_index.take().is_some() {
-                    Dirty::RENDER
-                } else {
-                    Dirty::empty()
-                }
-            }
-            WidgetEvent::PressedChanged(_) => Dirty::empty(),
-        }
+        self.choice.notify(event)
     }
 
     fn input_policy(&self) -> InputPolicy {
-        InputPolicy {
-            hit: HitPolicy::OPAQUE,
-            focus: if self.has_enabled_item() {
-                FocusPolicy::TabStop
-            } else {
-                FocusPolicy::None
-            },
-            ..Default::default()
-        }
+        self.choice.input_policy()
     }
 
     fn cursor(&self, _bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> Option<CursorIcon> {
-        if self.disabled {
-            return None;
-        }
-        let pos = ray.intersect_xy()?;
-        self.enabled_row_at_point(pos)
-            .map(|_| CursorIcon::Pointer)
+        self.choice.cursor(ray, |pos| {
+            self.row_rects.iter().position(|rect| rect.contains(pos))
+        })
     }
 
     fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> bool {
-        has_positive_xy(bounds)
-            && bounds.z >= 0.0
-            && ray.intersect_xy().is_some_and(|[x, y]| {
-                (0.0..=bounds.x).contains(&x) && (0.0..=bounds.y).contains(&y)
-            })
+        rect_hit_test(bounds, ray)
     }
 }
 
@@ -1439,17 +762,7 @@ impl WidgetRender for ListBoxWidget {
             return draw;
         }
 
-        let inherited_style;
-        let style = match &self.style {
-            Some(style) => style,
-            None => {
-                let palette = ctx
-                    .inherited::<ControlPalette>()
-                    .map_or_else(ControlPalette::default, |p| *p);
-                inherited_style = ListBoxStyle::from_palette(&palette);
-                &inherited_style
-            }
-        };
+        let style = resolve_style(self.style.as_ref(), ctx, ListBoxStyle::from_palette);
 
         // 1. Outer list container background and border.
         let mut container =
@@ -1460,19 +773,18 @@ impl WidgetRender for ListBoxWidget {
         }
         paint_visual_at(&container, bounds, [0.0, 0.0], ctx, &mut draw);
 
-        let show_ring = self.show_active_ring();
-        let active = self.effective_active_index();
+        let show_ring = self.choice.focus_visible();
+        let active = self.choice.active();
 
         // 2. Per-row selection fill, hover tint, and active-descendant focus ring.
         for (i, rect) in self.row_rects.iter().enumerate() {
             if rect.w <= 0.0 || rect.h <= 0.0 {
                 continue;
             }
-            let is_disabled = !self.is_item_enabled(i);
-            let is_selected = self.selection.is_selected(i);
-            let is_hovered = !is_disabled && self.hovered_index == Some(i);
-            let is_pressed = !is_disabled
-                && (self.pressed_index == Some(i) || (self.space_pressed && active == Some(i)));
+            let is_disabled = !self.choice.enabled(i);
+            let is_selected = self.choice.selected(i);
+            let is_hovered = !is_disabled && self.choice.hovered(i);
+            let is_pressed = !is_disabled && self.choice.pressed(i, active);
             let is_active_ring = show_ring && active == Some(i);
 
             let row_fill = if is_selected {
@@ -1515,117 +827,43 @@ impl WidgetRender for ListBoxWidget {
     }
 }
 
-#[must_use]
-fn toggled_multi_selection(current: &[usize], index: usize, len: usize) -> Vec<usize> {
-    let mut next: Vec<usize> = current.iter().copied().filter(|&i| i < len).collect();
-    next.sort_unstable();
-    next.dedup();
-    match next.binary_search(&index) {
-        Ok(pos) => {
-            next.remove(pos);
-        }
-        Err(pos) => {
-            if index < len {
-                next.insert(pos, index);
-            }
-        }
-    }
-    next
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{click_at, key_event, move_mouse, setup_ui};
+    use matcha_better_tree::widget::Propagation;
     use std::sync::Mutex;
 
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
-    use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
     use matcha_window::event::device_event::{
-        Code, DeviceEventData, DeviceEventState, ElementState, Key, KeyInput, KeyboardState,
-        Location, Modifiers, MouseInput, NamedKey,
+        DeviceEventState, ElementState, Key, Modifiers, NamedKey,
     };
 
     use crate::function::KeyArea;
 
-    fn setup_ui<V: View>(view: &V, bounds: Bounds) -> (StandaloneUi, FrameEnv) {
-        let env = FrameEnv::default();
-        let mut ui = StandaloneUi::new();
-        ui.update(view, env);
-        let _ = ui.poll(env);
-        ui.layout(bounds, env);
-        let _ = ui.sync_input_state(env);
-        (ui, env)
-    }
+    #[test]
+    fn list_box_navigation_before_the_parent_updates_selection() {
+        let changes = Arc::new(Mutex::new(Vec::new()));
+        let log = changes.clone();
+        let view = ListBox::single(vec![ListBoxItem::new("A"), ListBoxItem::new("B")], Some(0))
+            .on_select(move |i| log.lock().expect("lock").push(i));
+        let (mut ui, env) = setup_ui(&view, Bounds::xy(240.0, 120.0));
 
-    fn move_mouse(
-        device: &mut DeviceEventState,
-        ui: &mut StandaloneUi,
-        pos: [f32; 2],
-        env: FrameEnv,
-    ) {
-        let ev = device
-            .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-                event: Some(MouseInput::Moved { position: pos }),
-            }))
-            .expect("move");
-        let _ = ui.input(&ev, env);
-    }
-
-    fn click_at(
-        device: &mut DeviceEventState,
-        ui: &mut StandaloneUi,
-        pos: [f32; 2],
-        env: FrameEnv,
-    ) {
-        for ev_data in [
-            DeviceEventData::MouseInput {
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-                event: Some(MouseInput::Moved { position: pos }),
-            },
-            DeviceEventData::MouseInput {
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-                event: Some(MouseInput::ButtonInput {
-                    state: ElementState::Pressed(0),
-                    button: PhysicalMouseButton::Left,
-                }),
-            },
-            DeviceEventData::MouseInput {
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-                event: Some(MouseInput::ButtonInput {
-                    state: ElementState::Released(0),
-                    button: PhysicalMouseButton::Left,
-                }),
-            },
+        for key in [
+            NamedKey::Tab,
+            NamedKey::ArrowRight,
+            NamedKey::ArrowUp,
+            NamedKey::ArrowDown,
         ] {
-            let ev = device
-                .process(DeviceEvent::stateless(ev_data))
-                .expect("mouse event");
-            let _ = ui.input(&ev, env);
+            let event = key_event(
+                Key::Named(key),
+                ElementState::Pressed(1),
+                Modifiers::empty(),
+            );
+            let _ = ui.input(&event, env);
         }
-    }
-
-    fn key_event(logical_key: Key, state: ElementState, mods: Modifiers) -> DeviceEvent {
-        let mut snapshot = KeyboardState::new();
-        snapshot.modifiers_changed(mods);
-        DeviceEvent::stateless(DeviceEventData::Keyboard(KeyInput {
-            physical_key: Code::Unidentified,
-            logical_key,
-            text: None,
-            location: Location::Standard,
-            state,
-            repeat: false,
-            snapshot,
-        }))
+        assert_eq!(*changes.lock().expect("lock"), vec![1]);
     }
 
     #[test]

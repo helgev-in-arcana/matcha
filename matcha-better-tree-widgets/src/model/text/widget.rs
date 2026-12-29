@@ -5,7 +5,7 @@
 //! with `layout` containers without special-casing. Retained shaping and line-breaking caches
 //! stay private inside `TextWidget`.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
@@ -14,11 +14,11 @@ use matcha_better_tree::widget::{
     TreeContext, View, Widget, WidgetInput, WidgetRender, WidgetState,
 };
 
-use crate::metrics::{sanitize_bounds, sanitize_limit, sanitize_measured, sanitize_non_negative};
+use crate::metrics::has_positive_xy;
 use crate::model::color::{Color, sanitize_unit};
-use crate::model::resources::has_positive_xy;
 use crate::model::visual::{PaintSink, Visual};
 
+use super::cache::{CachedLayout, FontVersions, LayoutKey};
 use super::engine::{TextEngine, TextLayout};
 use super::raster::build_text_paint;
 use super::style::{
@@ -241,23 +241,21 @@ impl TextVisual {
             && self.wrap == other.wrap
             && self.max_lines == other.max_lines
             && self.ellipsis == other.ellipsis
-            && styles_same_layout(&self.style, &other.style)
+            && self.style.same_layout_as(&other.style)
             && content_same_layout(&self.content, &other.content)
     }
-}
 
-impl Visual for TextVisual {
-    fn paint(&self, bounds: Bounds, ctx: &mut Context<'_>, sink: &mut PaintSink<'_>) {
-        if !has_positive_xy(bounds)
-            || self.opacity <= 0.0
-            || self.content.is_empty()
-            || self.max_lines == Some(0)
-        {
-            return;
-        }
+    fn has_content(&self) -> bool {
+        !self.content.is_empty() && self.max_lines != Some(0)
+    }
 
-        let engine = ctx.get_or_init_resource(TextEngine::new);
-        let layout = if self.ellipsis
+    fn layout_in(
+        &self,
+        bounds: Bounds,
+        engine: &TextEngine,
+        shape: impl FnOnce() -> TextLayout,
+    ) -> TextLayout {
+        if self.ellipsis
             && let Some(ellipsized) = engine.shape_ellipsized(
                 &self.content,
                 &self.style,
@@ -266,16 +264,27 @@ impl Visual for TextVisual {
                 self.align,
                 self.max_lines,
                 Some(bounds.y),
-            ) {
-            ellipsized
-        } else {
-            let mut layout = engine.shape_content(&self.content, &self.style, self.wrap);
-            // Always supply `bounds.x` so `TextAlign::Center` / `End` position `NoWrap` lines
-            // inside `bounds.x` (soft wrapping is already disabled via `TextWrapMode::NoWrap`).
-            layout.break_lines(Some(bounds.x), self.align, self.max_lines);
-            layout
-        };
+            )
+        {
+            return ellipsized;
+        }
+        // NoWrap disables soft breaks, but Center and End still need the available width.
+        let mut layout = shape();
+        layout.break_lines(Some(bounds.x), self.align, self.max_lines);
+        layout
+    }
+}
 
+impl Visual for TextVisual {
+    fn paint(&self, bounds: Bounds, ctx: &mut Context<'_>, sink: &mut PaintSink<'_>) {
+        if !has_positive_xy(bounds) || self.opacity <= 0.0 || !self.has_content() {
+            return;
+        }
+
+        let engine = ctx.get_or_init_resource(TextEngine::new);
+        let layout = self.layout_in(bounds, &engine, || {
+            engine.shape_content(&self.content, &self.style, self.wrap)
+        });
         if let Some(paint) = build_text_paint(&layout, self.opacity, ctx) {
             sink.push(paint);
         }
@@ -433,32 +442,14 @@ impl Text {
         self
     }
 
-    /// Assigns an explicit sibling reconciliation key.
-    #[must_use]
-    pub fn key(mut self, key: u64) -> Self {
-        self.key = Some(key);
-        self
-    }
-
-    /// Assigns a diagnostic label for this node.
-    #[must_use]
-    pub fn label(mut self, label: impl Into<String>) -> Self {
-        self.label = Some(label.into());
-        self
-    }
+    view_builders!(key, label);
 }
 
 impl View for Text {
     type W = TextWidget;
     type ChildData = ();
 
-    fn label(&self) -> Option<&str> {
-        self.label.as_deref()
-    }
-
-    fn key(&self) -> Option<u64> {
-        self.key
-    }
+    view_metadata!();
 
     fn apply(
         &self,
@@ -469,14 +460,14 @@ impl View for Text {
             let dirty = widget.update(self, &mut ctx.context());
             (widget, dirty)
         } else {
-            let initial_version = ctx
-                .context()
-                .resource::<TextEngine>()
-                .map(|engine| engine.version());
+            let versions = FontVersions::new(&ctx.context());
             (
                 Box::new(TextWidget {
                     visual: self.visual.clone(),
-                    cache: Mutex::new(TextLayoutCache::with_version(initial_version)),
+                    cache: Mutex::new(TextLayoutCache {
+                        versions,
+                        ..Default::default()
+                    }),
                 }),
                 Dirty::empty(),
             )
@@ -484,65 +475,22 @@ impl View for Text {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct LayoutKey {
-    width_bits: u32,
-    height_bits: u32,
-}
-
-impl LayoutKey {
-    fn from_bounds(bounds: Bounds) -> Self {
-        Self {
-            width_bits: canonical_f32_bits(bounds.x),
-            height_bits: canonical_f32_bits(bounds.y),
-        }
-    }
-}
-
 #[derive(Default)]
 struct TextLayoutCache {
-    /// Engine `(id, font_generation)` last acknowledged by tree invalidation (`poll`/`update`
-    /// or initial `measure`). Kept separate from `shaped_version` so an intervening opacity
-    /// redraw cannot hide a late font change from the next `poll`/`update` pass.
-    notified_version: Option<(u64, u64)>,
-    shaped_version: Option<(u64, u64)>,
+    versions: FontVersions,
     shaped: Option<TextLayout>,
-    laid_out: Option<Arc<TextLayout>>,
-    laid_out_version: Option<(u64, u64)>,
-    last_layout_key: Option<LayoutKey>,
-    cached_paint: Option<Option<matcha_better_tree::widget::Paint>>,
+    // Keep an empty result for zero bounds and empty text.
+    laid_out: Option<(LayoutKey, Option<CachedLayout>)>,
 }
 
 impl TextLayoutCache {
-    fn with_version(initial_version: Option<(u64, u64)>) -> Self {
-        Self {
-            notified_version: initial_version,
-            shaped_version: initial_version,
-            shaped: None,
-            laid_out: None,
-            laid_out_version: None,
-            last_layout_key: None,
-            cached_paint: None,
-        }
-    }
-
     fn invalidate(&mut self) {
         self.shaped = None;
         self.laid_out = None;
-        self.last_layout_key = None;
-        self.cached_paint = None;
-    }
-
-    fn has_stale_version(&self, current: (u64, u64)) -> bool {
-        let has_work = self.shaped.is_some()
-            || self.laid_out.is_some()
-            || self.laid_out_version.is_some();
-        has_work && self.notified_version != Some(current)
     }
 
     fn sync_shaped_version(&mut self, current: (u64, u64)) {
-        if self.shaped_version != Some(current) {
-            self.shaped_version = Some(current);
+        if self.versions.sync_shaping(current) {
             self.invalidate();
         }
     }
@@ -550,9 +498,7 @@ impl TextLayoutCache {
     fn ensure_shaped(&mut self, visual: &TextVisual, engine: &TextEngine) -> &mut TextLayout {
         let current = engine.version();
         self.sync_shaped_version(current);
-        if self.notified_version.is_none() {
-            self.notified_version = Some(current);
-        }
+        self.versions.record_initial_version(current);
         self.shaped.get_or_insert_with(|| {
             engine.shape_content(&visual.content, &visual.style, visual.wrap)
         })
@@ -567,50 +513,27 @@ impl TextLayoutCache {
         visual: &TextVisual,
         bounds: Bounds,
         engine: &TextEngine,
-    ) -> (Option<Arc<TextLayout>>, bool) {
+    ) -> (Option<CachedLayout>, bool) {
         let current = engine.version();
         self.sync_shaped_version(current);
-        let version_changed = self
-            .laid_out_version
-            .is_some_and(|prev| prev != current);
+        let version_changed = self.versions.laid_out.is_some_and(|prev| prev != current);
         let key = LayoutKey::from_bounds(bounds);
 
-        if self.last_layout_key == Some(key) && !version_changed {
-            return (self.laid_out.clone(), false);
+        if !version_changed
+            && let Some((previous, layout)) = &self.laid_out
+            && *previous == key
+        {
+            return (layout.clone(), false);
         }
 
-        self.cached_paint = None;
-
-        if !has_positive_xy(bounds) || visual.content.is_empty() || visual.max_lines == Some(0) {
-            self.laid_out = None;
-            self.laid_out_version = Some(current);
-            self.last_layout_key = Some(key);
-            return (None, version_changed);
-        }
-
-        let laid_out = if visual.ellipsis
-            && let Some(ellipsized) = engine.shape_ellipsized(
-                &visual.content,
-                &visual.style,
-                bounds.x,
-                visual.wrap,
-                visual.align,
-                visual.max_lines,
-                Some(bounds.y),
-            ) {
-            ellipsized
-        } else {
-            let mut layout = self.ensure_shaped(visual, engine).clone();
-            // Always align within `bounds.x`; `TextWrap::NoWrap` already disabled soft breaks.
-            layout.break_lines(Some(bounds.x), visual.align, visual.max_lines);
-            layout
-        };
-
-        let shared = Arc::new(laid_out);
-        self.laid_out = Some(Arc::clone(&shared));
-        self.laid_out_version = Some(current);
-        self.last_layout_key = Some(key);
-        (Some(shared), version_changed)
+        let layout = (has_positive_xy(bounds) && visual.has_content()).then(|| {
+            CachedLayout::new(visual.layout_in(bounds, engine, || {
+                self.ensure_shaped(visual, engine).clone()
+            }))
+        });
+        self.laid_out = Some((key, layout.clone()));
+        self.versions.laid_out = Some(current);
+        (layout, version_changed)
     }
 }
 
@@ -620,26 +543,20 @@ pub struct TextWidget {
 }
 
 impl TextWidget {
-    fn check_font_generation(&self, ctx: &Context<'_>) -> bool {
-        let Some(engine) = ctx.resource::<TextEngine>() else {
+    fn cache(&self) -> MutexGuard<'_, TextLayoutCache> {
+        self.cache.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn check_font_generation(&mut self, ctx: &Context<'_>) -> bool {
+        let cache = self.cache.get_mut().unwrap_or_else(PoisonError::into_inner);
+        let has_shapes = cache.shaped.is_some();
+        let Some(current) = cache.versions.poll(ctx, has_shapes) else {
             return false;
         };
-        let current = engine.version();
-        let mut cache = self
-            .cache
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if cache.has_stale_version(current) {
-            cache.notified_version = Some(current);
-            cache.sync_shaped_version(current);
-            true
-        } else {
-            false
-        }
+        cache.sync_shaped_version(current);
+        true
     }
-}
 
-impl TextWidget {
     fn update(&mut self, view: &Text, ctx: &mut Context<'_>) -> Dirty {
         let font_changed = self.check_font_generation(ctx);
         if self.visual == view.visual {
@@ -657,10 +574,7 @@ impl TextWidget {
 
         let layout_unchanged = !font_changed && self.visual.same_layout_as(&view.visual);
         self.visual = view.visual.clone();
-        self.cache
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .invalidate();
+        self.cache().invalidate();
 
         if layout_unchanged {
             Dirty::RENDER
@@ -687,39 +601,21 @@ impl Widget for TextWidget {
         _children: MeasureChildren<'_, ()>,
         ctx: &mut Context<'_>,
     ) -> Measured {
-        if self.visual.content.is_empty() || self.visual.max_lines == Some(0) {
+        if !self.visual.has_content() {
             return Measured::exact(Bounds::xy(0.0, 0.0));
         }
 
         let engine = ctx.get_or_init_resource(TextEngine::new);
-        let mut cache = self
-            .cache
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut cache = self.cache();
         let shaped = cache.ensure_shaped(&self.visual, &engine);
 
         match self.visual.wrap {
-            TextWrap::NoWrap => {
-                shaped.break_lines(None, self.visual.align, self.visual.max_lines);
-                let [w, h] = shaped.size();
-                Measured::exact(sanitize_bounds(Bounds::xy(w, h)))
-            }
-            TextWrap::Wrap => {
-                let max_x = sanitize_limit(constraints.max_x());
-                let hint_w = max_x.is_finite().then_some(max_x);
-                shaped.break_lines(hint_w, self.visual.align, self.visual.max_lines);
-                let [raw_w, raw_h] = shaped.size();
-                let pref_w = sanitize_non_negative(raw_w);
-                let pref_h = sanitize_non_negative(raw_h);
-                let cw = shaped.content_widths();
-                let min_x = sanitize_non_negative(cw.min).min(pref_w);
-                let max_x = sanitize_non_negative(cw.max).max(pref_w);
-                sanitize_measured(
-                    Bounds::xy(min_x, pref_h),
-                    Bounds::xy(pref_w, pref_h),
-                    Bounds::xy(max_x, pref_h),
-                )
-            }
+            TextWrap::NoWrap => shaped.measure_unwrapped(self.visual.align, self.visual.max_lines),
+            TextWrap::Wrap => shaped.measure_wrapped(
+                constraints.max_x(),
+                self.visual.align,
+                self.visual.max_lines,
+            ),
         }
     }
 
@@ -730,11 +626,7 @@ impl Widget for TextWidget {
         ctx: &mut Context<'_>,
     ) -> LayoutEffect {
         let engine = ctx.get_or_init_resource(TextEngine::new);
-        let (_, font_gen_changed) = self
-            .cache
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .ensure_laid_out(&self.visual, bounds, &engine);
+        let (_, font_gen_changed) = self.cache().ensure_laid_out(&self.visual, bounds, &engine);
 
         if font_gen_changed {
             LayoutEffect::RenderChanged
@@ -754,73 +646,18 @@ impl WidgetRender for TextWidget {
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         let mut draw = Draw::default();
         let opacity = self.visual.opacity_value();
-        if !has_positive_xy(bounds)
-            || opacity <= 0.0
-            || self.visual.content.is_empty()
-            || self.visual.max_lines == Some(0)
-        {
+        if !has_positive_xy(bounds) || opacity <= 0.0 || !self.visual.has_content() {
             return draw;
         }
 
         let engine = ctx.get_or_init_resource(TextEngine::new);
-        let (layout, cached_paint) = {
-            let mut cache = self
-                .cache
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let (layout, _) = cache.ensure_laid_out(&self.visual, bounds, &engine);
-            (layout, cache.cached_paint.clone())
-        };
-
-        if let Some(cached) = cached_paint {
-            if let Some(mut paint) = cached {
-                paint.opacity = opacity;
-                draw.color.push(paint);
-            }
-            return draw;
-        }
-
-        let built = layout
-            .as_deref()
-            .and_then(|layout| build_text_paint(layout, 1.0, ctx));
-        {
-            let mut cache = self
-                .cache
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if cache.last_layout_key == Some(LayoutKey::from_bounds(bounds)) {
-                cache.cached_paint = Some(built.clone());
-            }
-        }
-        if let Some(mut paint) = built {
+        let (layout, _) = self.cache().ensure_laid_out(&self.visual, bounds, &engine);
+        if let Some(mut paint) = layout.and_then(|layout| layout.paint(ctx)) {
             paint.opacity = opacity;
             draw.color.push(paint);
         }
         draw
     }
-}
-
-#[inline]
-fn canonical_f32_bits(value: f32) -> u32 {
-    if value == 0.0 {
-        0.0_f32.to_bits()
-    } else if value.is_nan() {
-        f32::NAN.to_bits()
-    } else {
-        value.to_bits()
-    }
-}
-
-fn styles_same_layout(a: &TextStyle, b: &TextStyle) -> bool {
-    a.family() == b.family()
-        && a.fallback_families() == b.fallback_families()
-        && a.size() == b.size()
-        && a.weight() == b.weight()
-        && a.style() == b.style()
-        && a.height() == b.height()
-        && a.spacing() == b.spacing()
-        && a.has_underline() == b.has_underline()
-        && a.has_strikethrough() == b.has_strikethrough()
 }
 
 fn content_same_layout(a: &TextContent, b: &TextContent) -> bool {
@@ -848,119 +685,17 @@ fn content_same_layout(a: &TextContent, b: &TextContent) -> bool {
 mod tests {
     use super::*;
     use matcha_better_tree::widget::HitPolicy;
-    use std::marker::PhantomData;
-    use std::path::Path;
+    use std::sync::Arc;
 
-    use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
-    use matcha_better_tree::metrics::Position;
-    use nalgebra::Matrix4;
 
-    use super::super::engine::GenericFamily;
-
-    fn test_ui() -> StandaloneUi {
-        let font_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../matcha-web/src/assets/NotoSansJP-VF.ttf");
-        let engine = if let Ok(bytes) = std::fs::read(&font_path) {
-            let engine = TextEngine::empty();
-            let count = engine.register_font_bytes(bytes);
-            assert!(count > 0);
-            assert!(engine.set_generic_family(GenericFamily::SansSerif, "Noto Sans JP"));
-            engine
-        } else {
-            TextEngine::new()
-        };
-
-        let mut ui = StandaloneUi::new();
-        ui.resources_mut().insert_resource(engine);
-        ui
-    }
-
-    struct MeasureDriver<V: View> {
-        constraints: Constraints,
-        recorded: Arc<Mutex<Vec<Measured>>>,
-        child: V,
-    }
-
-    impl<V: View> View for MeasureDriver<V> {
-        type W = MeasureDriverWidget<V>;
-        type ChildData = ();
-
-        fn apply(
-            &self,
-            widget: Option<Box<Self::W>>,
-            ctx: TreeContext<'_>,
-        ) -> (Box<Self::W>, Dirty) {
-            let (widget, dirty) = if let Some(mut widget) = widget {
-                widget.constraints = self.constraints;
-                (widget, Dirty::LAYOUT)
-            } else {
-                (
-                    Box::new(MeasureDriverWidget::<V> {
-                        constraints: self.constraints,
-                        recorded: Arc::clone(&self.recorded),
-                        _marker: PhantomData,
-                    }),
-                    Dirty::empty(),
-                )
-            };
-            ctx.children(|children| children.child(&self.child));
-            (widget, dirty)
-        }
-    }
-
-    struct MeasureDriverWidget<V: View> {
-        constraints: Constraints,
-        recorded: Arc<Mutex<Vec<Measured>>>,
-        _marker: PhantomData<fn() -> V>,
-    }
-
-    impl<V: View> Widget for MeasureDriverWidget<V> {
-        type V = MeasureDriver<V>;
-
-        fn measure(
-            &self,
-            _: Constraints,
-            mut children: MeasureChildren<'_, ()>,
-            ctx: &mut Context<'_>,
-        ) -> Measured {
-            let mut out = Measured::default();
-            children.for_each(|_, mut child| {
-                out = child.measure(self.constraints, ctx);
-            });
-            out
-        }
-
-        fn layout(
-            &mut self,
-            bounds: Bounds,
-            mut children: Children<'_, ()>,
-            ctx: &mut Context<'_>,
-        ) -> LayoutEffect {
-            children.for_each(|_, mut child| {
-                let m = child.measure(self.constraints, ctx);
-                self.recorded.lock().expect("recorded lock").push(m);
-                child.layout(
-                    Position {
-                        bounds,
-                        affine: Matrix4::identity(),
-                    },
-                    ctx,
-                );
-            });
-            LayoutEffect::Unchanged
-        }
-    }
-
-    impl<V: View> WidgetInput for MeasureDriverWidget<V> {}
-
-    impl<V: View> WidgetRender for MeasureDriverWidget<V> {}
+    use crate::test_support::{MeasureProbe, test_ui};
 
     fn measure_text(view: Text, constraints: Constraints) -> Measured {
         let recorded = Arc::new(Mutex::new(Vec::new()));
-        let driver = MeasureDriver {
+        let driver = MeasureProbe {
             constraints,
-            recorded: Arc::clone(&recorded),
+            observed: Arc::clone(&recorded),
             child: view,
         };
         let env = FrameEnv::default();
@@ -1032,6 +767,45 @@ mod tests {
         assert!(wrap_plain.min.x <= wrap_plain.preferred.x);
         assert!(wrap_plain.preferred.x <= wrap_plain.max.x);
         assert!(wrap_plain.preferred.y > nowrap_plain.preferred.y);
+    }
+
+    #[test]
+    fn redraw_after_engine_swap_does_not_consume_the_next_layout_notification() {
+        fn check(view: &impl View) {
+            let (mut ui, env) = crate::test_support::setup_with_font(view, Bounds::xy(120.0, 40.0));
+            ui.render(env).expect("initial render");
+            ui.resources_mut().insert_resource(TextEngine::empty());
+            ui.clear_caches(Dirty::RENDER);
+            ui.render(env).expect("redraw before poll");
+
+            assert!(ui.poll(env).dirty.contains(Dirty::LAYOUT | Dirty::RENDER));
+            assert!(ui.poll(env).dirty.is_empty());
+        }
+
+        check(&Text::new("Hello"));
+        check(&crate::function::TextInput::new("Hello"));
+    }
+
+    #[test]
+    fn cached_paint_is_reused_only_for_its_layout() {
+        crate::test_support::with_tree_context(&mut test_ui(), |mut pass| {
+            let ctx = &mut pass.context();
+            let engine = ctx.resource::<TextEngine>().expect("test engine");
+            let shape = |text| {
+                let mut layout = engine.shape_plain(text, &TextStyle::default());
+                layout.break_lines(None, TextAlign::Start, None);
+                CachedLayout::new(layout)
+            };
+            let layout = shape("Hello");
+            let mut first = layout.paint(ctx).expect("first paint");
+            first.opacity = 0.4;
+            let cached = layout.clone().paint(ctx).expect("cached paint");
+            assert_eq!(cached.texture.id(), first.texture.id());
+            assert_eq!(cached.opacity, 1.0);
+            let replacement = shape("World").paint(ctx).expect("replacement paint");
+            assert_ne!(replacement.texture.id(), first.texture.id());
+            assert!(shape("  ").paint(ctx).is_none());
+        });
     }
 
     #[test]

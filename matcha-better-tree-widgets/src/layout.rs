@@ -16,9 +16,51 @@ mod stack;
 mod transform;
 mod wrap;
 
-use matcha_better_tree::widget::View;
+use matcha_better_tree::widget::{AnyView, Dirty, TreeContext, View};
 
 use crate::metrics::{Alignment, EdgeInsets, Length};
+
+/// For layouts whose entire mounted state is a set of copyable settings.
+/// Compare those fields without requiring the child view to implement PartialEq.
+fn apply_settings<W, P: PartialEq>(
+    widget: Option<Box<W>>,
+    next: W,
+    settings: impl Fn(&W) -> P,
+) -> (Box<W>, Dirty) {
+    match widget {
+        None => (Box::new(next), Dirty::empty()),
+        Some(w) if settings(&w) == settings(&next) => (w, Dirty::empty()),
+        Some(mut w) => {
+            *w = next;
+            (w, Dirty::LAYOUT)
+        }
+    }
+}
+
+// The parent owns the placement hints alongside each heterogeneous view.
+struct LayoutChild<P> {
+    view: Box<dyn AnyView>,
+    item: P,
+    z_index: i32,
+}
+
+impl<P> LayoutChild<P> {
+    fn new(view: impl View, item: P, z_index: i32) -> Self {
+        Self {
+            view: Box::new(view),
+            item,
+            z_index,
+        }
+    }
+}
+
+fn declare_children<P: Copy + PartialEq>(ctx: TreeContext<'_, P>, items: &[LayoutChild<P>]) {
+    ctx.children(|children| {
+        for child in items {
+            children.child_with_z_index(&*child.view, child.item, child.z_index);
+        }
+    });
+}
 
 pub use align::Align;
 pub use anchored::{AnchorPlacement, Anchored};
@@ -27,6 +69,7 @@ pub use empty::Empty;
 pub use flex::{Flex, FlexItem, FlexSizing, column, row};
 pub use grid::{Grid, GridItem, TrackSize};
 pub use padding::Padding;
+pub(crate) use padding::{layout_padded, measure_padded};
 pub use sized::SizedBox;
 pub use stack::{Stack, StackItem, StackPlacement};
 pub use transform::Transform;

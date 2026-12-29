@@ -4,37 +4,33 @@
 //! `Badge` displays a single-line pill label styled by semantic [`BadgeVariant`]. When
 //! [`Badge::on_remove`] is registered, it becomes a removable tag/chip with an interactive
 //! `×` close icon button on the right, hover highlight, [`CursorIcon::Pointer`],
-//! [`FocusPolicy::TabStop`], and `Enter` / `Space` / `Backspace` / `Delete` activation.
+//! [`matcha_better_tree::widget::FocusPolicy::TabStop`], and `Enter` / `Space` / `Backspace` / `Delete` activation.
 
-use std::f32::consts::FRAC_1_SQRT_2;
 use std::fmt;
 use std::sync::Arc;
 
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
-    Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy,
-    InputEffect, InputPolicy, LayoutEffect, MeasureChildren, MouseRay, Paint, PointerCapture,
-    Presence, Propagation, TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender,
+    Children, CursorIcon, DeviceEvent, Dirty, Draw, InputEffect, InputPolicy, LayoutEffect,
+    MeasureChildren, MouseRay, TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender,
+    apply_widget,
 };
-use matcha_window::event::device_event::{
-    DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
-};
+use matcha_window::event::device_event::NamedKey;
 use nalgebra::{Matrix4, Vector3};
-use render_interface::Vertex;
 
 use crate::function::SharedCallback;
 use crate::metrics::{
-    EdgeInsets, sanitize_bounds, sanitize_limit, sanitize_measured, sanitize_non_negative,
-    sanitize_range,
+    EdgeInsets, deflate_range, has_positive_xy, sanitize_limit, sanitize_measured,
+    sanitize_non_negative,
 };
-use crate::model::resources::{has_positive_xy, mesh_from_triangles, solid_texture};
-use crate::model::text::TextContent;
 use crate::model::{
-    Color, CornerRadius, FontWeight, PaintSink, ShapeStyle, TextAlign, TextEngine, TextStyle,
-    TextVisual, TextWrap, Visual,
+    Color, CornerRadius, FontWeight, PaintSink, ShapeStyle, TextStyle, TextWrap, Visual,
 };
 
+use super::icon::build_cross_paint;
+use super::label::{LabelWidget, StyledText};
+use super::press::CloseButton;
 use super::style::{
     ControlPalette, FOCUS_RING_WIDTH, caption_text_style, paint_visual_at, resolve_axis_fit,
 };
@@ -165,9 +161,7 @@ impl BadgeAppearance {
     fn resolve_render(&self, ctx: &mut Context<'_>) -> BadgeStyle {
         match self {
             Self::Inherited(variant) => {
-                let palette = ctx
-                    .inherited::<ControlPalette>()
-                    .map_or_else(ControlPalette::default, |p| *p);
+                let palette = ControlPalette::inherited(ctx);
                 BadgeStyle::from_palette(&palette, *variant)
             }
             Self::Palette { palette, variant } => BadgeStyle::from_palette(palette, *variant),
@@ -211,112 +205,45 @@ enum BadgeTextStyle {
     Explicit(TextStyle),
 }
 
-impl BadgeTextStyle {
-    #[must_use]
-    fn layout_style(&self) -> TextStyle {
-        match self {
-            Self::Inherited(_) => {
-                caption_text_style(Color::WHITE).font_weight(FontWeight::SEMI_BOLD)
-            }
-            Self::Explicit(style) => style.clone(),
-        }
-    }
-
-    #[must_use]
-    fn resolve_render(&self, ctx: &mut Context<'_>) -> TextStyle {
-        match self {
-            Self::Inherited(variant) => {
-                let palette = ctx
-                    .inherited::<ControlPalette>()
-                    .map_or_else(ControlPalette::default, |p| *p);
-                BadgeStyle::from_palette(&palette, *variant).text_style
-            }
-            Self::Explicit(style) => style.clone(),
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq)]
 struct BadgeText {
     content: String,
     style: BadgeTextStyle,
 }
 
+impl StyledText for BadgeText {
+    const WRAP: TextWrap = TextWrap::NoWrap;
+
+    fn content(&self) -> &str {
+        &self.content
+    }
+
+    fn layout_style(&self) -> TextStyle {
+        match &self.style {
+            BadgeTextStyle::Inherited(_) => {
+                caption_text_style(Color::WHITE).font_weight(FontWeight::SEMI_BOLD)
+            }
+            BadgeTextStyle::Explicit(style) => style.clone(),
+        }
+    }
+
+    fn resolve_render(&self, ctx: &mut Context<'_>) -> TextStyle {
+        match &self.style {
+            BadgeTextStyle::Inherited(variant) => {
+                let palette = ControlPalette::inherited(ctx);
+                BadgeStyle::from_palette(&palette, *variant).text_style
+            }
+            BadgeTextStyle::Explicit(style) => style.clone(),
+        }
+    }
+}
+
 impl View for BadgeText {
-    type W = BadgeTextWidget;
+    type W = LabelWidget<Self>;
     type ChildData = ();
 
-    fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
-        if let Some(mut widget) = widget {
-            let prev_layout = widget.style.layout_style().color(Color::TRANSPARENT);
-            let next_layout = self.style.layout_style().color(Color::TRANSPARENT);
-            let layout_changed = widget.content != self.content || prev_layout != next_layout;
-            let render_changed = layout_changed || widget.style != self.style;
-
-            widget.content = self.content.clone();
-            widget.style = self.style.clone();
-
-            let mut dirty = Dirty::empty();
-            if layout_changed {
-                dirty |= Dirty::LAYOUT;
-            }
-            if render_changed {
-                dirty |= Dirty::RENDER;
-            }
-            (widget, dirty)
-        } else {
-            (
-                Box::new(BadgeTextWidget {
-                    content: self.content.clone(),
-                    style: self.style.clone(),
-                }),
-                Dirty::empty(),
-            )
-        }
-    }
-}
-
-struct BadgeTextWidget {
-    content: String,
-    style: BadgeTextStyle,
-}
-
-impl Widget for BadgeTextWidget {
-    type V = BadgeText;
-
-    fn measure(
-        &self,
-        _constraints: Constraints,
-        _children: MeasureChildren<'_, ()>,
-        ctx: &mut Context<'_>,
-    ) -> Measured {
-        if self.content.is_empty() {
-            return Measured::exact(Bounds::xy(0.0, 0.0));
-        }
-        let engine = ctx.get_or_init_resource(TextEngine::new);
-        let content = TextContent::Plain(self.content.clone());
-        let style = self.style.layout_style();
-        let mut shaped = engine.shape_content(&content, &style, TextWrap::NoWrap);
-        shaped.break_lines(None, TextAlign::Start, None);
-        let [w, h] = shaped.size();
-        Measured::exact(sanitize_bounds(Bounds::xy(w, h)))
-    }
-}
-
-impl WidgetInput for BadgeTextWidget {}
-
-impl WidgetRender for BadgeTextWidget {
-    fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
-        let mut draw = Draw::default();
-        if !has_positive_xy(bounds) || self.content.is_empty() {
-            return draw;
-        }
-        let style = self.style.resolve_render(ctx);
-        TextVisual::new(self.content.as_str())
-            .style(style)
-            .wrap(TextWrap::NoWrap)
-            .paint(bounds, ctx, &mut PaintSink::new(&mut draw));
-        draw
+    fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        LabelWidget::apply(self, widget, ctx)
     }
 }
 
@@ -401,19 +328,7 @@ impl Badge {
         self
     }
 
-    /// Assigns an explicit sibling reconciliation key.
-    #[must_use]
-    pub fn key(mut self, key: u64) -> Self {
-        self.key = Some(key);
-        self
-    }
-
-    /// Assigns a diagnostic label for this node.
-    #[must_use]
-    pub fn label(mut self, label: impl Into<String>) -> Self {
-        self.label = Some(label.into());
-        self
-    }
+    view_builders!(key, label);
 
     fn sync_text_style(&mut self) {
         self.text.style = self.appearance.text_style();
@@ -436,87 +351,28 @@ impl View for Badge {
     type W = BadgeWidget;
     type ChildData = ();
 
-    fn label(&self) -> Option<&str> {
-        self.label.as_deref()
-    }
-
-    fn key(&self) -> Option<u64> {
-        self.key
-    }
+    view_metadata!();
 
     fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
-        let (widget, dirty) = if let Some(mut widget) = widget {
-            let dirty = widget.update(self);
-            (widget, dirty)
-        } else {
-            (
-                Box::new(BadgeWidget {
-                    appearance: self.appearance.clone(),
-                    on_remove: self.on_remove.clone(),
-                    close_hovered: false,
-                    press_count: None,
-                    pointer_inside_close_while_pressed: false,
-                    focus_presence: Presence::None,
-                    focus_reason: None,
-                    space_pressed: false,
-                }),
-                Dirty::empty(),
-            )
-        };
+        let result = apply_widget(
+            widget,
+            || BadgeWidget {
+                appearance: self.appearance.clone(),
+                close: CloseButton::new(self.on_remove.clone()),
+            },
+            |widget| widget.update(self),
+        );
         ctx.children(|children| children.child(&self.text));
-        (widget, dirty)
+        result
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct BadgeVisualState {
-    close_highlighted: bool,
-    focus_visible: bool,
 }
 
 pub struct BadgeWidget {
     appearance: BadgeAppearance,
-    on_remove: Option<SharedCallback<()>>,
-    close_hovered: bool,
-    press_count: Option<u32>,
-    pointer_inside_close_while_pressed: bool,
-    focus_presence: Presence,
-    focus_reason: Option<FocusReason>,
-    space_pressed: bool,
+    close: CloseButton,
 }
 
 impl BadgeWidget {
-    #[must_use]
-    fn is_removable(&self) -> bool {
-        self.on_remove.is_some()
-    }
-
-    #[must_use]
-    fn visual_state(&self) -> BadgeVisualState {
-        if !self.is_removable() {
-            return BadgeVisualState {
-                close_highlighted: false,
-                focus_visible: false,
-            };
-        }
-        let close_pressed = self.space_pressed
-            || (self.press_count.is_some() && self.pointer_inside_close_while_pressed);
-        let focus_visible = self.focus_presence.is_within()
-            && matches!(self.focus_reason, Some(FocusReason::Keyboard));
-        BadgeVisualState {
-            close_highlighted: self.close_hovered || close_pressed,
-            focus_visible,
-        }
-    }
-
-    fn dirty_since(&self, prev: BadgeVisualState) -> Dirty {
-        if self.visual_state() != prev {
-            Dirty::RENDER
-        } else {
-            Dirty::empty()
-        }
-    }
-
     #[must_use]
     fn close_button_rect(&self, bounds: Bounds) -> [f32; 4] {
         let size = CLOSE_BUTTON_SIZE.min(bounds.y).min(bounds.x).max(0.0);
@@ -527,7 +383,7 @@ impl BadgeWidget {
 
     #[must_use]
     fn hit_close_button(&self, bounds: Bounds, ray: MouseRay) -> bool {
-        if !self.is_removable() || !has_positive_xy(bounds) || bounds.z < 0.0 {
+        if !self.close.visible() || !has_positive_xy(bounds) || bounds.z < 0.0 {
             return false;
         }
         let [cx, cy, cw, ch] = self.close_button_rect(bounds);
@@ -544,7 +400,7 @@ impl BadgeWidget {
 
     #[must_use]
     fn pill_shape(&self, style: &BadgeStyle) -> ShapeStyle {
-        let visual = self.visual_state();
+        let visual = self.close.visual();
         let mut shape = ShapeStyle::rounded_corners(style.radius).fill(style.background);
         if visual.focus_visible {
             shape = shape.stroke(FOCUS_RING_WIDTH, style.focus_ring_color);
@@ -557,156 +413,8 @@ impl BadgeWidget {
         shape
     }
 
-    fn handle_mouse(
-        &mut self,
-        bounds: Bounds,
-        event: &DeviceEvent,
-        mouse_event: Option<MouseInput>,
-    ) -> InputEffect {
-        let prev = self.visual_state();
-        match mouse_event {
-            Some(MouseInput::Click {
-                click_state: ElementState::Pressed(count),
-                button: MouseLogicalButton::Primary,
-            }) => {
-                if !event
-                    .mouse_ray()
-                    .is_some_and(|ray| self.hit_close_button(bounds, ray))
-                {
-                    return InputEffect::default();
-                }
-                self.press_count = Some(count);
-                self.pointer_inside_close_while_pressed = true;
-                self.close_hovered = true;
-                InputEffect {
-                    dirty: self.dirty_since(prev),
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::Shared,
-                }
-            }
-            Some(MouseInput::Click {
-                click_state: ElementState::LongPressed(_),
-                button: MouseLogicalButton::Primary,
-            }) => {
-                if self.press_count.is_none() {
-                    return InputEffect::default();
-                }
-                InputEffect {
-                    dirty: Dirty::empty(),
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::Shared,
-                }
-            }
-            Some(MouseInput::Click {
-                click_state: ElementState::Released(_),
-                button: MouseLogicalButton::Primary,
-            }) => {
-                if self.press_count.take().is_none() {
-                    return InputEffect::default();
-                }
-                let hit = event
-                    .mouse_ray()
-                    .is_some_and(|ray| self.hit_close_button(bounds, ray));
-                self.pointer_inside_close_while_pressed = false;
-                self.close_hovered = hit;
-                let dirty = self.dirty_since(prev);
-                if hit && let Some(cb) = &self.on_remove {
-                    cb(());
-                }
-                InputEffect {
-                    dirty,
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::None,
-                }
-            }
-            _ => {
-                if matches!(mouse_event, None | Some(MouseInput::Moved { .. })) {
-                    let over = event
-                        .mouse_ray()
-                        .is_some_and(|ray| self.hit_close_button(bounds, ray));
-                    self.close_hovered = over;
-                    if self.press_count.is_some() {
-                        self.pointer_inside_close_while_pressed = over;
-                    }
-                }
-                let capture = if self.press_count.is_some() {
-                    PointerCapture::Shared
-                } else {
-                    PointerCapture::None
-                };
-                InputEffect {
-                    dirty: self.dirty_since(prev),
-                    propagation: Propagation::Continue,
-                    capture,
-                }
-            }
-        }
-    }
-
-    fn handle_keyboard(&mut self, key: &KeyInput) -> InputEffect {
-        if !self.is_removable() || !self.focus_presence.is_direct() {
-            return InputEffect::default();
-        }
-        // Always let modified global shortcuts pass through.
-        if key.ctrl_held() || key.alt_held() || key.super_held() {
-            return InputEffect::default();
-        }
-        let prev = self.visual_state();
-        match key.logical_key() {
-            Key::Named(NamedKey::Enter | NamedKey::Backspace | NamedKey::Delete) => {
-                if matches!(key.state(), ElementState::Pressed(_)) {
-                    if !key.is_repeat()
-                        && let Some(cb) = &self.on_remove
-                    {
-                        cb(());
-                    }
-                    return InputEffect {
-                        dirty: Dirty::empty(),
-                        propagation: Propagation::Stop,
-                        capture: PointerCapture::None,
-                    };
-                }
-            }
-            Key::Character(text) if text == " " => match key.state() {
-                ElementState::Pressed(_) => {
-                    if !key.is_repeat() {
-                        self.space_pressed = true;
-                        return InputEffect {
-                            dirty: self.dirty_since(prev),
-                            propagation: Propagation::Stop,
-                            capture: PointerCapture::None,
-                        };
-                    } else if self.space_pressed {
-                        return InputEffect {
-                            dirty: Dirty::empty(),
-                            propagation: Propagation::Stop,
-                            capture: PointerCapture::None,
-                        };
-                    }
-                }
-                ElementState::Released(_) if self.space_pressed => {
-                    self.space_pressed = false;
-                    let dirty = self.dirty_since(prev);
-                    if let Some(cb) = &self.on_remove {
-                        cb(());
-                    }
-                    return InputEffect {
-                        dirty,
-                        propagation: Propagation::Stop,
-                        capture: PointerCapture::None,
-                    };
-                }
-                _ => {}
-            },
-            _ => {}
-        }
-        InputEffect::default()
-    }
-}
-
-impl BadgeWidget {
     fn update(&mut self, view: &Badge) -> Dirty {
-        let was_removable = self.is_removable();
+        let was_removable = self.close.visible();
         let now_removable = view.on_remove.is_some();
 
         let layout_changed =
@@ -714,23 +422,9 @@ impl BadgeWidget {
         let render_changed = layout_changed || self.appearance != view.appearance;
 
         self.appearance = view.appearance.clone();
-        self.on_remove = view.on_remove.clone();
+        self.close.update(view.on_remove.clone());
 
-        if was_removable && !now_removable {
-            self.close_hovered = false;
-            self.press_count = None;
-            self.pointer_inside_close_while_pressed = false;
-            self.space_pressed = false;
-        }
-
-        let mut dirty = Dirty::empty();
-        if layout_changed {
-            dirty |= Dirty::LAYOUT;
-        }
-        if render_changed {
-            dirty |= Dirty::RENDER;
-        }
-        dirty
+        super::dirty_flags(layout_changed, render_changed)
     }
 }
 
@@ -744,33 +438,26 @@ impl Widget for BadgeWidget {
         ctx: &mut Context<'_>,
     ) -> Measured {
         let pad = self.appearance.padding();
-        let suffix = if self.is_removable() {
+        let suffix = if self.close.visible() {
             CLOSE_GAP + CLOSE_BUTTON_SIZE
         } else {
             0.0
         };
         let extra_w = pad.horizontal() + suffix;
-        let [cx_min, cx_max] = sanitize_range(constraints.x);
-        let child_x_min = (cx_min - extra_w).max(0.0);
-        let child_x_max = if cx_max.is_finite() {
-            (cx_max - extra_w).max(0.0)
-        } else {
-            Constraints::UNBOUNDED
-        };
         let inner_y_max = if constraints.y[1].is_finite() {
             (sanitize_limit(constraints.y[1]) - pad.vertical()).max(0.0)
         } else {
             Constraints::UNBOUNDED
         };
         let child_constraints = Constraints::new(
-            [child_x_min.min(child_x_max), child_x_max],
+            deflate_range(constraints.x, extra_w),
             [0.0, inner_y_max],
             constraints.z,
         );
 
         let tm = children.measure_passthrough(child_constraints, ctx);
 
-        let min_content_h = if self.is_removable() {
+        let min_content_h = if self.close.visible() {
             CLOSE_BUTTON_SIZE
         } else {
             0.0
@@ -802,7 +489,7 @@ impl Widget for BadgeWidget {
         ctx: &mut Context<'_>,
     ) -> LayoutEffect {
         let pad = self.appearance.padding();
-        let suffix = if self.is_removable() {
+        let suffix = if self.close.visible() {
             CLOSE_GAP + CLOSE_BUTTON_SIZE
         } else {
             0.0
@@ -819,7 +506,7 @@ impl Widget for BadgeWidget {
             let tm = child.measure(child_constraints, ctx);
             let tw = resolve_axis_fit(avail_w, tm.min.x, tm.max.x);
             let th = resolve_axis_fit(avail_h, tm.min.y, tm.max.y);
-            let ox = if self.is_removable() {
+            let ox = if self.close.visible() {
                 pad.left()
             } else {
                 pad.left() + ((avail_w - tw) * 0.5).max(0.0)
@@ -844,61 +531,22 @@ impl WidgetInput for BadgeWidget {
         event: &DeviceEvent,
         _ctx: &mut Context<'_>,
     ) -> InputEffect {
-        if !self.is_removable() {
-            return InputEffect::default();
-        }
-        match event.event() {
-            DeviceEventData::MouseInput {
-                event: mouse_event, ..
-            } => self.handle_mouse(bounds, event, *mouse_event),
-            DeviceEventData::Keyboard(key) => self.handle_keyboard(key),
-            _ => InputEffect::default(),
-        }
+        let hit = event
+            .mouse_ray()
+            .is_some_and(|ray| self.hit_close_button(bounds, ray));
+        self.close.input(
+            event,
+            hit,
+            &[NamedKey::Enter, NamedKey::Backspace, NamedKey::Delete],
+        )
     }
 
     fn notify(&mut self, event: WidgetEvent, _ctx: &mut Context<'_>) -> Dirty {
-        let prev = self.visual_state();
-        match event {
-            WidgetEvent::AppLifecycle(_) => return Dirty::empty(),
-            WidgetEvent::HoverChanged(presence) => {
-                if !presence.is_within() {
-                    self.close_hovered = false;
-                }
-            }
-            WidgetEvent::PressedChanged(_) => {}
-            WidgetEvent::FocusChanged { presence, reason } => {
-                self.focus_presence = presence;
-                self.focus_reason = if presence.is_within() {
-                    Some(reason)
-                } else {
-                    None
-                };
-                if !presence.is_direct() {
-                    self.space_pressed = false;
-                }
-            }
-            WidgetEvent::CaptureLost => {
-                self.press_count = None;
-                self.pointer_inside_close_while_pressed = false;
-            }
-        }
-        self.dirty_since(prev)
+        self.close.notify(event)
     }
 
     fn input_policy(&self) -> InputPolicy {
-        InputPolicy {
-            hit: if self.is_removable() {
-                HitPolicy::OPAQUE
-            } else {
-                HitPolicy::PASSTHROUGH
-            },
-            focus: if self.is_removable() {
-                FocusPolicy::TabStop
-            } else {
-                FocusPolicy::None
-            },
-            ..Default::default()
-        }
+        self.close.input_policy()
     }
 
     fn cursor(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> Option<CursorIcon> {
@@ -925,12 +573,10 @@ impl WidgetRender for BadgeWidget {
         self.pill_shape(&style)
             .paint(bounds, ctx, &mut PaintSink::new(&mut draw));
 
-        if self.is_removable() {
+        if self.close.visible() {
             let [cx, cy, cw, ch] = self.close_button_rect(bounds);
             if cw > 0.0 && ch > 0.0 {
-                if self.visual_state().close_highlighted
-                    && !style.close_hover_bg.is_transparent()
-                {
+                if self.close.visual().close_highlighted && !style.close_hover_bg.is_transparent() {
                     let hover_circle = ShapeStyle::circle().fill(style.close_hover_bg);
                     paint_visual_at(&hover_circle, Bounds::xy(cw, ch), [cx, cy], ctx, &mut draw);
                 }
@@ -940,7 +586,7 @@ impl WidgetRender for BadgeWidget {
                     let arm = cw.min(ch) * 0.30;
                     let half_stroke = (cw.min(ch) * 0.075).clamp(0.6, 1.4);
                     if let Some(paint) =
-                        build_close_cross_paint(center, arm, half_stroke, style.foreground, ctx)
+                        build_cross_paint(center, arm, half_stroke, style.foreground, ctx)
                     {
                         draw.color.push(paint);
                     }
@@ -952,158 +598,17 @@ impl WidgetRender for BadgeWidget {
     }
 }
 
-/// Tessellates a crisp, strictly non-overlapping 12-vertex `×` cross centered at `center`.
-fn build_close_cross_paint(
-    center: [f32; 2],
-    arm_half_len: f32,
-    half_stroke: f32,
-    color: Color,
-    ctx: &mut Context<'_>,
-) -> Option<Paint> {
-    if !arm_half_len.is_finite()
-        || !half_stroke.is_finite()
-        || arm_half_len <= 0.0
-        || half_stroke <= 0.0
-    {
-        return None;
-    }
-    let h = half_stroke.min(arm_half_len * 0.45);
-    let r = arm_half_len.max(h * 1.5);
-
-    // Axis-aligned `+` decomposed into 5 edge-sharing rectangles (zero overlap),
-    // then rotated +45 degrees into an `×`.
-    let local_pts = [
-        [-h, -h], // 0: center TL
-        [h, -h],  // 1: center TR
-        [h, h],   // 2: center BR
-        [-h, h],  // 3: center BL
-        [-h, -r], // 4: top L
-        [h, -r],  // 5: top R
-        [r, -h],  // 6: right T
-        [r, h],   // 7: right B
-        [h, r],   // 8: bottom R
-        [-h, r],  // 9: bottom L
-        [-r, h],  // 10: left B
-        [-r, -h], // 11: left T
-    ];
-
-    let mut min_x = f32::INFINITY;
-    let mut min_y = f32::INFINITY;
-    let mut max_x = f32::NEG_INFINITY;
-    let mut max_y = f32::NEG_INFINITY;
-
-    let vertices: Vec<Vertex> = local_pts
-        .into_iter()
-        .map(|[lx, ly]| {
-            let x = center[0] + (lx - ly) * FRAC_1_SQRT_2;
-            let y = center[1] + (lx + ly) * FRAC_1_SQRT_2;
-            min_x = min_x.min(x);
-            min_y = min_y.min(y);
-            max_x = max_x.max(x);
-            max_y = max_y.max(y);
-            Vertex {
-                position: [x, y, 0.0],
-                uv: [0.5, 0.5],
-            }
-        })
-        .collect();
-
-    let indices = vec![
-        0, 1, 2, 0, 2, 3, // center square
-        4, 5, 1, 4, 1, 0, // top arm
-        1, 6, 7, 1, 7, 2, // right arm
-        3, 2, 8, 3, 8, 9, // bottom arm
-        11, 0, 3, 11, 3, 10, // left arm
-    ];
-
-    let mesh = mesh_from_triangles(
-        vertices,
-        indices,
-        Some([[min_x, min_y, 0.0], [max_x, max_y, 0.0]]),
-        true,
-    )?;
-
-    Some(Paint {
-        mesh,
-        texture: solid_texture(color, ctx),
-        transform: Matrix4::identity(),
-        opacity: 1.0,
-        mask: None,
-        reads_backdrop: false,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{click_at, key_event, move_mouse, setup_ui};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
-    use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
     use matcha_window::event::device_event::{
-        Code, DeviceEventData, DeviceEventState, ElementState, Key, KeyInput, KeyboardState,
-        Location, Modifiers, MouseInput, NamedKey,
+        DeviceEventState, ElementState, Key, Modifiers, NamedKey,
     };
-
-    fn setup_ui<V: View>(view: &V, bounds: Bounds) -> (StandaloneUi, FrameEnv) {
-        let env = FrameEnv::default();
-        let mut ui = StandaloneUi::new();
-        ui.update(view, env);
-        let _ = ui.poll(env);
-        ui.layout(bounds, env);
-        let _ = ui.sync_input_state(env);
-        (ui, env)
-    }
-
-    fn move_to(device: &mut DeviceEventState, ui: &mut StandaloneUi, pos: [f32; 2], env: FrameEnv) {
-        let ev = device
-            .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-                event: Some(MouseInput::Moved { position: pos }),
-            }))
-            .expect("move event");
-        let _ = ui.input(&ev, env);
-    }
-
-    fn click_at(
-        device: &mut DeviceEventState,
-        ui: &mut StandaloneUi,
-        pos: [f32; 2],
-        env: FrameEnv,
-    ) {
-        move_to(device, ui, pos, env);
-        for state in [ElementState::Pressed(0), ElementState::Released(0)] {
-            let ev = device
-                .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
-                    dragging_from_primary: None,
-                    dragging_from_secondary: None,
-                    dragging_from_middle: None,
-                    event: Some(MouseInput::ButtonInput {
-                        state,
-                        button: PhysicalMouseButton::Left,
-                    }),
-                }))
-                .expect("click event");
-            let _ = ui.input(&ev, env);
-        }
-    }
-
-    fn key_event(logical_key: Key, state: ElementState, mods: Modifiers) -> DeviceEvent {
-        let mut snapshot = KeyboardState::new();
-        snapshot.modifiers_changed(mods);
-        DeviceEvent::stateless(DeviceEventData::Keyboard(KeyInput {
-            physical_key: Code::Unidentified,
-            logical_key,
-            text: None,
-            location: Location::Standard,
-            state,
-            repeat: false,
-            snapshot,
-        }))
-    }
 
     #[test]
     fn badge_variants_and_palette_order_commute() {
@@ -1155,7 +660,7 @@ mod tests {
 
         // Hovering does not switch cursor to pointer when not removable.
         let mut device = DeviceEventState::default();
-        move_to(&mut device, &mut ui, [55.0, 11.0], env);
+        move_mouse(&mut device, &mut ui, [55.0, 11.0], env);
         assert_eq!(ui.cursor_icon(), CursorIcon::Default);
     }
 
@@ -1178,7 +683,7 @@ mod tests {
         let rest_count = scene_rest.phases[0].objects.len();
 
         // Hovering over the close button sets Pointer cursor and adds the hover highlight circle.
-        move_to(&mut device, &mut ui, [69.0, 12.0], env);
+        move_mouse(&mut device, &mut ui, [69.0, 12.0], env);
         assert_eq!(ui.cursor_icon(), CursorIcon::Pointer);
         let scene_hover = ui.render(env).expect("render hover");
         assert_eq!(scene_hover.phases[0].objects.len(), rest_count + 1);

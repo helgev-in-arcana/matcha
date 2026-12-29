@@ -5,11 +5,12 @@
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
-    AnyView, Children, Dirty, LayoutEffect, MeasureChildren, TreeContext, View, Widget,
-    WidgetInput, WidgetRender,
+    Children, Dirty, LayoutEffect, MeasureChildren, TreeContext, View, Widget, WidgetInput,
+    WidgetRender,
 };
 use nalgebra::{Matrix4, Vector3};
 
+use super::{LayoutChild, declare_children};
 use crate::metrics::{
     Axis, AxisMeasured, CrossAlign, MainAlign, sanitize_limit, sanitize_measured,
     sanitize_non_negative,
@@ -129,19 +130,13 @@ impl FlexItem {
     }
 }
 
-struct FlexChild {
-    view: Box<dyn AnyView>,
-    item: FlexItem,
-    z_index: i32,
-}
-
 /// Declarative linear container arranging children along [`Axis::Horizontal`] or [`Axis::Vertical`].
 pub struct Flex {
     axis: Axis,
     gap: f32,
     main_align: MainAlign,
     cross_align: CrossAlign,
-    children: Vec<FlexChild>,
+    children: Vec<LayoutChild<FlexItem>>,
     key: Option<u64>,
     label: Option<String>,
 }
@@ -215,27 +210,11 @@ impl Flex {
     /// Appends a child with explicit [`FlexItem`] settings and stacking `z_index`.
     #[must_use]
     pub fn child_with_z(mut self, view: impl View, item: FlexItem, z_index: i32) -> Self {
-        self.children.push(FlexChild {
-            view: Box::new(view),
-            item,
-            z_index,
-        });
+        self.children.push(LayoutChild::new(view, item, z_index));
         self
     }
 
-    /// Assigns an explicit sibling reconciliation key.
-    #[must_use]
-    pub fn key(mut self, key: u64) -> Self {
-        self.key = Some(key);
-        self
-    }
-
-    /// Assigns a debug/inspection label.
-    #[must_use]
-    pub fn label(mut self, label: impl Into<String>) -> Self {
-        self.label = Some(label.into());
-        self
-    }
+    view_builders!(key, label);
 }
 
 /// Shorthand for [`Flex::row`].
@@ -254,13 +233,7 @@ impl View for Flex {
     type W = FlexWidget;
     type ChildData = FlexItem;
 
-    fn label(&self) -> Option<&str> {
-        self.label.as_deref()
-    }
-
-    fn key(&self) -> Option<u64> {
-        self.key
-    }
+    view_metadata!();
 
     fn apply(
         &self,
@@ -273,20 +246,9 @@ impl View for Flex {
             main_align: self.main_align,
             cross_align: self.cross_align,
         };
-        let (widget, dirty) = match widget {
-            None => (Box::new(next), Dirty::empty()),
-            Some(w) if *w == next => (w, Dirty::empty()),
-            Some(mut w) => {
-                *w = next;
-                (w, Dirty::LAYOUT)
-            }
-        };
-        ctx.children(|children| {
-            for child in &self.children {
-                children.child_with_z_index(&*child.view, child.item, child.z_index);
-            }
-        });
-        (widget, dirty)
+        let result = super::apply_settings(widget, next, |w| *w);
+        declare_children(ctx, &self.children);
+        result
     }
 }
 
@@ -655,6 +617,9 @@ impl WidgetRender for FlexWidget {}
 
 #[cfg(test)]
 mod tests {
+    use crate::test_support::{
+        BoxLeaf, measure_and_render, opaque_object_xy as object_xy, run_layout_and_render,
+    };
     use std::sync::{Arc, Mutex};
 
     use matcha_better_tree::StandaloneUi;
@@ -662,289 +627,19 @@ mod tests {
     use matcha_better_tree::env::FrameEnv;
     use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
     use matcha_better_tree::widget::{
-        Children, Dirty, Draw, LayoutEffect, MeasureChildren, Paint, View, Widget,
-    };
-    use nalgebra::Matrix4;
-    use render_interface::{
-        MeshDescriptor, MeshSource, TextureDescriptor, TextureExtent, TextureSource,
+        Children, Dirty, LayoutEffect, MeasureChildren, View, Widget,
     };
 
     use super::*;
 
-    #[derive(Clone, Default)]
-    struct ProbeLog {
-        measures: Vec<Constraints>,
-        layouts: Vec<Bounds>,
-    }
-
-    #[derive(Clone)]
-    struct BoxLeaf {
-        key: u64,
-        min: Bounds,
-        preferred: Bounds,
-        max: Bounds,
-        height_for_width: bool,
-        log: Arc<Mutex<ProbeLog>>,
-    }
-
-    impl BoxLeaf {
-        fn fixed(key: u64, w: f32, h: f32) -> (Self, Arc<Mutex<ProbeLog>>) {
-            Self::ranged(
-                key,
-                Bounds::xy(w, h),
-                Bounds::xy(w, h),
-                Bounds::xy(w, h),
-            )
-        }
-
-        fn ranged(
-            key: u64,
-            min: Bounds,
-            preferred: Bounds,
-            max: Bounds,
-        ) -> (Self, Arc<Mutex<ProbeLog>>) {
-            let log = Arc::new(Mutex::new(ProbeLog::default()));
-            (
-                Self {
-                    key,
-                    min,
-                    preferred,
-                    max,
-                    height_for_width: false,
-                    log: Arc::clone(&log),
-                },
-                log,
-            )
-        }
-
-        fn wrapping(key: u64) -> (Self, Arc<Mutex<ProbeLog>>) {
-            let log = Arc::new(Mutex::new(ProbeLog::default()));
-            (
-                Self {
-                    key,
-                    min: Bounds::xy(20.0, 20.0),
-                    preferred: Bounds::xy(100.0, 20.0),
-                    max: Bounds::xy(200.0, 20.0),
-                    height_for_width: true,
-                    log: Arc::clone(&log),
-                },
-                log,
-            )
-        }
-    }
-
-    struct BoxLeafWidget {
-        view: BoxLeaf,
-    }
-
-    impl View for BoxLeaf {
-        type W = BoxLeafWidget;
-        type ChildData = ();
-
-        fn key(&self) -> Option<u64> {
-            Some(self.key)
-        }
-
-        fn apply(
-            &self,
-            widget: Option<Box<Self::W>>,
-            _: TreeContext<'_>,
-        ) -> (Box<Self::W>, Dirty) {
-            if let Some(mut widget) = widget {
-                let changed = widget.view.min != self.min
-                    || widget.view.preferred != self.preferred
-                    || widget.view.max != self.max
-                    || widget.view.height_for_width != self.height_for_width;
-                widget.view = self.clone();
-                let dirty = if changed {
-                    Dirty::LAYOUT | Dirty::RENDER
-                } else {
-                    Dirty::empty()
-                };
-                (widget, dirty)
-            } else {
-                (
-                    Box::new(BoxLeafWidget { view: self.clone() }),
-                    Dirty::empty(),
-                )
-            }
-        }
-    }
-
-    impl Widget for BoxLeafWidget {
-        type V = BoxLeaf;
-
-        fn measure(
-            &self,
-            c: Constraints,
-            _children: MeasureChildren<'_>,
-            _ctx: &mut Context,
-        ) -> Measured {
-            self.view.log.lock().expect("lock").measures.push(c);
-            if self.view.height_for_width {
-                // Models area-preserving wrapped text: area = 2000 when width is bounded.
-                let width = if c.x[1].is_finite() {
-                    c.x[1].max(20.0)
-                } else {
-                    100.0
-                };
-                let height = (2000.0 / width).ceil();
-                return Measured::new(
-                    Bounds::xy(20.0, height),
-                    Bounds::xy(width, height),
-                    Bounds::xy(200.0, height),
-                );
-            }
-            Measured::new(self.view.min, self.view.preferred, self.view.max)
-        }
-
-        fn layout(&mut self, bounds: Bounds, _children: Children<'_>, _ctx: &mut Context) -> LayoutEffect {
-            self.view.log.lock().expect("lock").layouts.push(bounds);
-            LayoutEffect::Unchanged
-        }
-    }
-
-    impl WidgetInput for BoxLeafWidget {}
-
-    impl WidgetRender for BoxLeafWidget {
-        fn render(&self, _bounds: Bounds, _ctx: &mut Context) -> Draw {
-            let tag = u32::try_from(self.view.key).expect("small test key").max(1);
-            Draw {
-                color: [Paint {
-                    mesh: MeshSource::new(MeshDescriptor::triangles(3, 0), |_| Ok(())),
-                    texture: TextureSource::new(
-                        TextureDescriptor::fixed([tag, 1], wgpu::TextureFormat::Rgba8Unorm),
-                        |_| Ok(()),
-                    ),
-                    transform: Matrix4::identity(),
-                    opacity: 1.0,
-                    mask: None,
-                    reads_backdrop: false,
-                }]
-                .into_iter()
-                .collect(),
-                mask: None,
-            }
-        }
-    }
-
-    struct MeasureProbeParent {
-        constraints: Constraints,
-        child: Flex,
-        measured_out: Arc<Mutex<Option<Measured>>>,
-    }
-
-    struct MeasureProbeWidget {
-        constraints: Constraints,
-        measured_out: Arc<Mutex<Option<Measured>>>,
-    }
-
-    impl View for MeasureProbeParent {
-        type W = MeasureProbeWidget;
-        type ChildData = ();
-
-        fn apply(
-            &self,
-            widget: Option<Box<Self::W>>,
-            ctx: TreeContext<'_>,
-        ) -> (Box<Self::W>, Dirty) {
-            let (widget, dirty) = if let Some(mut widget) = widget {
-                widget.constraints = self.constraints;
-                widget.measured_out = Arc::clone(&self.measured_out);
-                (widget, Dirty::LAYOUT)
-            } else {
-                (
-                    Box::new(MeasureProbeWidget {
-                        constraints: self.constraints,
-                        measured_out: Arc::clone(&self.measured_out),
-                    }),
-                    Dirty::empty(),
-                )
-            };
-            ctx.children(|children| {
-                children.child(&self.child);
-            });
-            (widget, dirty)
-        }
-    }
-
-    impl Widget for MeasureProbeWidget {
-        type V = MeasureProbeParent;
-
-        fn measure(
-            &self,
-            _c: Constraints,
-            mut children: MeasureChildren<'_>,
-            ctx: &mut Context,
-        ) -> Measured {
-            let mut result = None;
-            children.for_each(|_, mut child| {
-                result = Some(child.measure(self.constraints, ctx));
-            });
-            let measured = result.unwrap_or_default();
-            *self.measured_out.lock().expect("lock") = Some(measured);
-            measured
-        }
-
-        fn layout(
-            &mut self,
-            bounds: Bounds,
-            mut children: Children<'_>,
-            ctx: &mut Context,
-        ) -> LayoutEffect {
-            children.for_each(|_, mut child| {
-                let measured = child.measure(self.constraints, ctx);
-                *self.measured_out.lock().expect("lock") = Some(measured);
-                child.layout(
-                    Position {
-                        bounds,
-                        affine: Matrix4::identity(),
-                    },
-                    ctx,
-                );
-            });
-            LayoutEffect::Unchanged
-        }
-    }
-
-    impl WidgetInput for MeasureProbeWidget {}
-
-    impl WidgetRender for MeasureProbeWidget {}
-
-    fn run_layout_and_render(view: &impl View, bounds: Bounds) -> render_interface::Scene {
-        let mut ui = StandaloneUi::new();
-        let env = FrameEnv::default().with_viewport_size([bounds.x, bounds.y]);
-        ui.update(view, env);
-        let _ = ui.poll(env);
-        ui.layout(bounds, env);
-        ui.render(env).expect("render succeeds")
-    }
-
-    fn object_xy(scene: &render_interface::Scene, index: usize) -> (f32, f32, u64) {
-        let obj = &scene.phases[0].objects[index];
-        assert!((obj.opacity - 1.0).abs() < 1e-6);
-        let TextureExtent::Fixed([tag, _]) = scene
-            .resources
-            .texture(obj.texture)
-            .expect("texture registered in scene")
-            .descriptor()
-            .size
-        else {
-            panic!("expected fixed texture extent");
-        };
-        (obj.transform[(0, 3)], obj.transform[(1, 3)], u64::from(tag))
-    }
-
     #[test]
     fn empty_flex_measures_zero_and_layouts_cleanly() {
-        let out = Arc::new(Mutex::new(None));
-        let probe = MeasureProbeParent {
-            constraints: Constraints::from_max_size([300.0, 200.0]),
-            child: row().gap(12.0).key(1).label("empty"),
-            measured_out: Arc::clone(&out),
-        };
-        let scene = run_layout_and_render(&probe, Bounds::xy(300.0, 200.0));
-        assert_eq!(*out.lock().expect("lock"), Some(Measured::exact(Bounds::default())));
+        let (measured, scene) = measure_and_render(
+            row().gap(12.0).key(1).label("empty"),
+            Constraints::from_max_size([300.0, 200.0]),
+            Bounds::xy(300.0, 200.0),
+        );
+        assert_eq!(measured, Measured::exact(Bounds::default()));
         assert!(scene.phases[0].objects.is_empty());
     }
 
@@ -954,40 +649,36 @@ mod tests {
         let (b, _) = BoxLeaf::ranged(2, Bounds::xy(15.0, 10.0), Bounds::xy(25.0, 50.0), Bounds::xy(35.0, 80.0));
 
         // Fixed (grow=0, shrink=0) children cannot grow or shrink in layout, so main min/pref/max all equal sum(pref) + gap.
-        let out_fixed = Arc::new(Mutex::new(None));
-        let fixed_probe = MeasureProbeParent {
-            constraints: Constraints::unbounded(),
-            child: row().gap(10.0).child(a.clone()).child(b.clone()),
-            measured_out: Arc::clone(&out_fixed),
-        };
-        run_layout_and_render(&fixed_probe, Bounds::xy(200.0, 200.0));
+        let (measured_fixed, _) = measure_and_render(
+            row().gap(10.0).child(a.clone()).child(b.clone()),
+            Constraints::unbounded(),
+            Bounds::xy(200.0, 200.0),
+        );
         assert_eq!(
-            *out_fixed.lock().expect("lock"),
-            Some(Measured::new(
+            measured_fixed,
+            Measured::new(
                 Bounds::xy(65.0, 20.0),
                 Bounds::xy(65.0, 50.0),
                 Bounds::xy(65.0, 80.0),
-            ))
+            )
         );
 
         // Expand(w > 0) contributes 0 to main_min and makes main_max UNBOUNDED; column flips axes.
-        let out_grow = Arc::new(Mutex::new(None));
-        let grow_probe = MeasureProbeParent {
-            constraints: Constraints::unbounded(),
-            child: column()
+        let (measured_grow, _) = measure_and_render(
+            column()
                 .gap(5.0)
                 .child_with(a, FlexItem::default().grow(1.0))
                 .expand(b, 2.0),
-            measured_out: Arc::clone(&out_grow),
-        };
-        run_layout_and_render(&grow_probe, Bounds::xy(200.0, 200.0));
+            Constraints::unbounded(),
+            Bounds::xy(200.0, 200.0),
+        );
         assert_eq!(
-            *out_grow.lock().expect("lock"),
-            Some(Measured::new(
+            measured_grow,
+            Measured::new(
                 Bounds::xy(15.0, 45.0),
                 Bounds::xy(30.0, 95.0),
                 Bounds::xy(50.0, Constraints::UNBOUNDED),
-            ))
+            )
         );
     }
 
@@ -996,23 +687,21 @@ mod tests {
         let (a, _) = BoxLeaf::ranged(1, Bounds::xy(10.0, 10.0), Bounds::xy(20.0, 10.0), Bounds::xy(40.0, 10.0));
         let (b, _) = BoxLeaf::ranged(2, Bounds::xy(10.0, 10.0), Bounds::xy(30.0, 15.0), Bounds::xy(60.0, 20.0));
 
-        let out_finite = Arc::new(Mutex::new(None));
-        let finite_probe = MeasureProbeParent {
-            constraints: Constraints::unbounded(),
-            child: row()
+        let (measured_finite, _) = measure_and_render(
+            row()
                 .gap(5.0)
                 .child_with(a.clone(), FlexItem::default().grow(1.0))
                 .child_with(b, FlexItem::default().grow(2.0)),
-            measured_out: Arc::clone(&out_finite),
-        };
-        run_layout_and_render(&finite_probe, Bounds::xy(200.0, 100.0));
+            Constraints::unbounded(),
+            Bounds::xy(200.0, 100.0),
+        );
         assert_eq!(
-            *out_finite.lock().expect("lock"),
-            Some(Measured::new(
+            measured_finite,
+            Measured::new(
                 Bounds::xy(55.0, 10.0),
                 Bounds::xy(55.0, 15.0),
                 Bounds::xy(105.0, 20.0),
-            ))
+            )
         );
 
         // When a growing Content child itself has UNBOUNDED max, Flex reports UNBOUNDED main_max.
@@ -1022,19 +711,14 @@ mod tests {
             Bounds::xy(30.0, 10.0),
             Bounds::xy(Constraints::UNBOUNDED, 10.0),
         );
-        let out_unbounded = Arc::new(Mutex::new(None));
-        let unbounded_probe = MeasureProbeParent {
-            constraints: Constraints::unbounded(),
-            child: row()
+        let (measured_unbounded, _) = measure_and_render(
+            row()
                 .child_with(a, FlexItem::default().grow(1.0))
                 .child_with(unbounded_child, FlexItem::default().grow(1.0)),
-            measured_out: Arc::clone(&out_unbounded),
-        };
-        run_layout_and_render(&unbounded_probe, Bounds::xy(200.0, 100.0));
-        assert_eq!(
-            out_unbounded.lock().expect("lock").map(|m| m.max.x),
-            Some(Constraints::UNBOUNDED)
+            Constraints::unbounded(),
+            Bounds::xy(200.0, 100.0),
         );
+        assert_eq!(measured_unbounded.max.x, Constraints::UNBOUNDED);
     }
 
     #[test]
@@ -1045,20 +729,18 @@ mod tests {
             Bounds::xy(35.0, 20.0),
             Bounds::xy(Constraints::UNBOUNDED, 20.0),
         );
-        let out = Arc::new(Mutex::new(None));
-        let probe = MeasureProbeParent {
-            constraints: Constraints::unbounded(),
-            child: row().child(unbounded_child),
-            measured_out: Arc::clone(&out),
-        };
-        run_layout_and_render(&probe, Bounds::xy(200.0, 100.0));
+        let (measured, _) = measure_and_render(
+            row().child(unbounded_child),
+            Constraints::unbounded(),
+            Bounds::xy(200.0, 100.0),
+        );
         assert_eq!(
-            *out.lock().expect("lock"),
-            Some(Measured::new(
+            measured,
+            Measured::new(
                 Bounds::xy(35.0, 10.0),
                 Bounds::xy(35.0, 20.0),
                 Bounds::xy(35.0, 20.0),
-            ))
+            )
         );
     }
 
@@ -1071,76 +753,54 @@ mod tests {
             Bounds::xy(100.0, 20.0),
         );
 
-        let out_no_shrink = Arc::new(Mutex::new(None));
-        run_layout_and_render(
-            &MeasureProbeParent {
-                constraints: Constraints::unbounded(),
-                child: row().child(leaf.clone()),
-                measured_out: Arc::clone(&out_no_shrink),
-            },
+        let (measured_no_shrink, _) = measure_and_render(
+            row().child(leaf.clone()),
+            Constraints::unbounded(),
             Bounds::xy(200.0, 100.0),
         );
-        assert_eq!(
-            out_no_shrink.lock().expect("lock").map(|m| m.min.x),
-            Some(50.0)
-        );
+        assert_eq!(measured_no_shrink.min.x, 50.0);
 
-        let out_shrink = Arc::new(Mutex::new(None));
-        run_layout_and_render(
-            &MeasureProbeParent {
-                constraints: Constraints::unbounded(),
-                child: row().child_with(leaf, FlexItem::default().shrink(1.0)),
-                measured_out: Arc::clone(&out_shrink),
-            },
+        let (measured_shrink, _) = measure_and_render(
+            row().child_with(leaf, FlexItem::default().shrink(1.0)),
+            Constraints::unbounded(),
             Bounds::xy(200.0, 100.0),
         );
-        assert_eq!(
-            out_shrink.lock().expect("lock").map(|m| m.min.x),
-            Some(10.0)
-        );
+        assert_eq!(measured_shrink.min.x, 10.0);
     }
 
     #[test]
     fn measure_finite_main_max_wrapping_child_reports_wrapped_cross_size() {
         let (fixed, _) = BoxLeaf::fixed(1, 20.0, 10.0);
-        let (wrap, _) = BoxLeaf::wrapping(2);
+        let (wrap, _) = BoxLeaf::wrapping(2, 100.0);
 
         // Under finite x: [0, 70], fixed takes 20 and expand(wrap) gets 50 -> wrapped height = ceil(2000/50) = 40.
-        let out_bounded = Arc::new(Mutex::new(None));
-        run_layout_and_render(
-            &MeasureProbeParent {
-                constraints: Constraints::new([0.0, 70.0], [0.0, 200.0], [0.0, 0.0]),
-                child: row().child(fixed.clone()).expand(wrap.clone(), 1.0),
-                measured_out: Arc::clone(&out_bounded),
-            },
+        let (measured_bounded, _) = measure_and_render(
+            row().child(fixed.clone()).expand(wrap.clone(), 1.0),
+            Constraints::new([0.0, 70.0], [0.0, 200.0], [0.0, 0.0]),
             Bounds::xy(70.0, 200.0),
         );
         assert_eq!(
-            *out_bounded.lock().expect("lock"),
-            Some(Measured::new(
+            measured_bounded,
+            Measured::new(
                 Bounds::xy(20.0, 40.0),
                 Bounds::xy(70.0, 40.0),
                 Bounds::xy(Constraints::UNBOUNDED, 40.0),
-            ))
+            )
         );
 
         // Under UNBOUNDED main, wrap measures unconstrained -> width=100, height=20.
-        let out_unbounded = Arc::new(Mutex::new(None));
-        run_layout_and_render(
-            &MeasureProbeParent {
-                constraints: Constraints::new([0.0, Constraints::UNBOUNDED], [0.0, 200.0], [0.0, 0.0]),
-                child: row().child(fixed).expand(wrap, 1.0),
-                measured_out: Arc::clone(&out_unbounded),
-            },
+        let (measured_unbounded, _) = measure_and_render(
+            row().child(fixed).expand(wrap, 1.0),
+            Constraints::new([0.0, Constraints::UNBOUNDED], [0.0, 200.0], [0.0, 0.0]),
             Bounds::xy(200.0, 200.0),
         );
         assert_eq!(
-            *out_unbounded.lock().expect("lock"),
-            Some(Measured::new(
+            measured_unbounded,
+            Measured::new(
                 Bounds::xy(20.0, 20.0),
                 Bounds::xy(120.0, 20.0),
                 Bounds::xy(Constraints::UNBOUNDED, 20.0),
-            ))
+            )
         );
     }
 
@@ -1261,7 +921,7 @@ mod tests {
     #[test]
     fn height_for_width_remeasures_when_assigned_main_differs_from_initial_pref() {
         // Case 1: Single-child wrapping now wraps directly in Pass 1 at available_main = 50 -> no Pass 2 needed!
-        let (single_wrap, log_single) = BoxLeaf::wrapping(1);
+        let (single_wrap, log_single) = BoxLeaf::wrapping(1, 100.0);
         run_layout_and_render(&row().expand(single_wrap, 1.0), Bounds::xy(50.0, 200.0));
         {
             let log = log_single.lock().expect("lock");
@@ -1273,7 +933,7 @@ mod tests {
         // Case 2: Two-child [fixed(20), expand(wrap)] in 70px -> Pass 1 measures wrap at [0, 70] (pref=70, h=29),
         // assigned_main = 50 differs from 70 -> Pass 2 re-measures at [50, 50] -> height = 40!
         let (fixed, _) = BoxLeaf::fixed(2, 20.0, 10.0);
-        let (pair_wrap, log_pair) = BoxLeaf::wrapping(3);
+        let (pair_wrap, log_pair) = BoxLeaf::wrapping(3, 100.0);
         run_layout_and_render(
             &row().child(fixed).expand(pair_wrap, 1.0),
             Bounds::xy(70.0, 200.0),
@@ -1403,14 +1063,12 @@ mod tests {
         // unbounded main constraints so layout at preferred bounds allocates 90 each (no wrap).
         let (wide, _) = BoxLeaf::fixed(1, 90.0, 10.0);
         let (narrow, _) = BoxLeaf::fixed(2, 10.0, 10.0);
-        let out = Arc::new(Mutex::new(None));
-        let probe = MeasureProbeParent {
-            constraints: Constraints::unbounded(),
-            child: row().expand(wide, 1.0).expand(narrow, 1.0),
-            measured_out: Arc::clone(&out),
-        };
-        run_layout_and_render(&probe, Bounds::xy(300.0, 50.0));
-        assert_eq!(out.lock().expect("lock").expect("measured").preferred.x, 180.0);
+        let (measured, _) = measure_and_render(
+            row().expand(wide, 1.0).expand(narrow, 1.0),
+            Constraints::unbounded(),
+            Bounds::xy(300.0, 50.0),
+        );
+        assert_eq!(measured.preferred.x, 180.0);
 
         // Width-dependent Z child under CrossAlign::Stretch must receive refined Z in layout.
         #[derive(Clone)]

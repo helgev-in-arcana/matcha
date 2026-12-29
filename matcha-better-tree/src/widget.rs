@@ -43,11 +43,30 @@ pub trait View: Any + utils::MaybeSendSync {
     /// caches, so return [Dirty::empty] on creation. The tree combines these flags
     /// with layout changes detected by [TreeContext::children]. Omitting the
     /// declaration keeps existing children, including on an early return.
+    /// Use [apply_widget] to share the create-or-update logic.
     fn apply(
         &self,
         widget: Option<Box<Self::W>>,
         ctx: TreeContext<'_, Self::ChildData>,
     ) -> (Box<Self::W>, Dirty);
+}
+
+/// Create a widget on its first [View::apply], or update the existing box in place.
+/// Only the selected closure runs. Creation returns [Dirty::empty] because a new
+/// mount has no caches. The caller still controls child declarations via
+/// [TreeContext::children].
+pub fn apply_widget<W>(
+    widget: Option<Box<W>>,
+    create: impl FnOnce() -> W,
+    update: impl FnOnce(&mut W) -> Dirty,
+) -> (Box<W>, Dirty) {
+    match widget {
+        None => (Box::new(create()), Dirty::empty()),
+        Some(mut widget) => {
+            let dirty = update(&mut widget);
+            (widget, dirty)
+        }
+    }
 }
 
 /// Mounted state. By default a single child receives the parent's constraints
@@ -90,7 +109,9 @@ pub trait Widget: Any + utils::MaybeSendSync + WidgetInput + WidgetRender {
     /// A child declaration here replaces the full list from apply.
     /// Hidden subtrees still poll. Read time through `ctx.context().frame_time()` and
     /// repeat any outstanding deadline on every poll, including early polls.
-    /// `WaitUntil` requests a wakeup. Execution may occur later.
+    /// [NextPoll::WaitUntil] requests a wakeup. Execution may occur later.
+    /// Scheduling a poll leaves cached draws intact. Return [Dirty::RENDER] when
+    /// advancing an animation changes this widget's drawing.
     ///
     /// New widgets in window content and standalone trees start inactive.
     /// [WidgetState::effect] and [WidgetState::default_effect] activate declared
@@ -223,6 +244,8 @@ pub trait WidgetRender {
     /// IDs and retains them while the draw cache is valid. Generators must capture immutable
     /// parameters; mutable external resources require an explicit update result.
     /// Any color generator reading the phase-start snapshot must mark `Color::reads_backdrop`.
+    /// Reading [Context::frame_time] here does not invalidate the cached draw on
+    /// later frames. See [Widget::poll] for time-based updates.
     /// The default draws nothing locally. Children still render normally.
     fn render(&self, _bounds: Bounds, _ctx: &mut Context) -> Draw {
         Draw::default()

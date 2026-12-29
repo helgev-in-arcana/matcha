@@ -40,32 +40,14 @@ impl<V: View> FocusTarget<V> {
         }
     }
 
-    /// Assigns an explicit sibling reconciliation key.
-    #[must_use]
-    pub fn with_key(mut self, key: u64) -> Self {
-        self.key = Some(key);
-        self
-    }
-
-    /// Assigns a diagnostic label for this node.
-    #[must_use]
-    pub fn with_label(mut self, label: impl Into<String>) -> Self {
-        self.label = Some(label.into());
-        self
-    }
+    view_builders!(with_key, with_label);
 }
 
 impl<V: View> View for FocusTarget<V> {
     type W = FocusTargetWidget<V>;
     type ChildData = ();
 
-    fn label(&self) -> Option<&str> {
-        self.label.as_deref()
-    }
-
-    fn key(&self) -> Option<u64> {
-        self.key
-    }
+    view_metadata!();
 
     fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
         let (widget, dirty) = if let Some(mut widget) = widget {
@@ -107,30 +89,25 @@ impl<V: View> WidgetRender for FocusTargetWidget<V> {}
 
 #[cfg(test)]
 mod tests {
+    use crate::test_support::{click_at, press_key_with_text, test_ui};
     use matcha_better_tree::context::Context;
     use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
     use matcha_better_tree::widget::{
         Children, FocusPolicy, HitPolicy, LayoutEffect, MeasureChildren,
     };
     use nalgebra::Matrix4;
-    use std::path::Path;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
     use matcha_better_tree::widget::AnyView;
-    use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
-    use matcha_window::event::device_event::{
-        Code, DeviceEvent, DeviceEventData, DeviceEventState, ElementState, Key, KeyInput,
-        KeyboardState, Location, MouseInput, NamedKey,
-    };
+    use matcha_window::event::device_event::{Code, DeviceEventState, Key, NamedKey};
     use nalgebra::Vector3;
 
     use super::*;
     use crate::control::{Button, Field, TextField};
     use crate::function::{FunctionExt, TextState};
-    use crate::model::{GenericFamily, TextEngine};
 
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum FocusCommand {
@@ -319,93 +296,11 @@ mod tests {
 
     impl WidgetRender for VGroupWidget {}
 
-    fn test_ui() -> StandaloneUi {
-        let mut ui = StandaloneUi::new();
-        let font_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../matcha-web/src/assets/NotoSansJP-VF.ttf");
-        let engine = if let Ok(bytes) = std::fs::read(&font_path) {
-            let engine = TextEngine::empty();
-            let count = engine.register_font_bytes(bytes);
-            assert!(count > 0);
-            assert!(engine.set_generic_family(GenericFamily::SansSerif, "Noto Sans JP"));
-            engine
-        } else {
-            TextEngine::new()
-        };
-        ui.resources_mut().insert_resource(engine);
-        ui
-    }
-
     fn sync_ui<V: View>(ui: &mut StandaloneUi, view: &V, env: FrameEnv) {
         ui.update(view, env);
         let _ = ui.poll(env);
         ui.layout(Bounds::xy(300.0, 300.0), env);
         let _ = ui.sync_input_state(env);
-    }
-
-    fn press_key(
-        device: &mut DeviceEventState,
-        ui: &mut StandaloneUi,
-        code: Code,
-        logical_key: Key,
-        text: Option<&str>,
-        env: FrameEnv,
-    ) {
-        let ev = device
-            .process(DeviceEvent::stateless(DeviceEventData::Keyboard(KeyInput {
-                physical_key: code,
-                logical_key,
-                text: text.map(str::to_owned),
-                location: Location::Standard,
-                state: ElementState::Pressed(0),
-                repeat: false,
-                snapshot: KeyboardState::default(),
-            })))
-            .expect("key");
-        let _ = ui.input(&ev, env);
-    }
-
-    fn click_at(
-        device: &mut DeviceEventState,
-        ui: &mut StandaloneUi,
-        pos: [f32; 2],
-        env: FrameEnv,
-    ) {
-        let mv = device
-            .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-                event: Some(MouseInput::Moved { position: pos }),
-            }))
-            .expect("move");
-        let _ = ui.input(&mv, env);
-
-        let down = device
-            .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-                event: Some(MouseInput::ButtonInput {
-                    state: ElementState::Pressed(0),
-                    button: PhysicalMouseButton::Left,
-                }),
-            }))
-            .expect("down");
-        let _ = ui.input(&down, env);
-
-        let up = device
-            .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-                event: Some(MouseInput::ButtonInput {
-                    state: ElementState::Released(0),
-                    button: PhysicalMouseButton::Left,
-                }),
-            }))
-            .expect("up");
-        let _ = ui.input(&up, env);
     }
 
     #[test]
@@ -468,7 +363,7 @@ mod tests {
             &build_root(1, FocusCommand::Request(tf_handle)),
             env,
         );
-        press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::KeyA,
@@ -485,7 +380,7 @@ mod tests {
             &build_root(2, FocusCommand::Request(field_handle)),
             env,
         );
-        press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::KeyB,
@@ -502,7 +397,7 @@ mod tests {
             &build_root(3, FocusCommand::Request(btn_handle)),
             env,
         );
-        press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::Enter,
@@ -550,7 +445,7 @@ mod tests {
             &build_root(1, FocusCommand::Transfer(target_handle), false),
             env,
         );
-        press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::KeyX,
@@ -571,7 +466,7 @@ mod tests {
             &build_root(2, FocusCommand::Transfer(target_handle), false),
             env,
         );
-        press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::KeyZ,
@@ -588,7 +483,7 @@ mod tests {
         // Pointer click on the FocusTarget-wrapped Button still fires on_click normally,
         // and clicking empty space outside (290, 290) blurs without FocusTarget intercepting.
         click_at(&mut device, &mut ui, [290.0, 290.0], env);
-        press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::KeyQ,

@@ -11,15 +11,14 @@ pub use matcha_better_tree::widget::{FocusHandle, FocusScope, UiId};
 pub use crate::control::{
     Accordion, AccordionItem, AccordionStyle, Alert, AlertStyle, AlertVariant, Badge, BadgeStyle,
     BadgeVariant, Button, ButtonStyle, ButtonVariant, Card, CardStyle, CheckState, Checkbox,
-    CheckboxStyle, Collapsible, CollapsibleStyle, ControlPalette, Dialog, DialogStyle, Field,
-    FieldStyle, ListBox, ListBoxItem, ListBoxStyle, Meter, MeterStyle, MeterVariant, NumberInput,
-    NumberInputStyle, Popover, PopoverStyle, RadioGroup, RadioGroupStyle, RadioOption, RangeSlider,
-    RangeSliderStyle, ScrollArea, Scrollbar, ScrollbarStyle, SegmentOption, SegmentedControl,
-    SegmentedControlStyle, Select, SelectOption, SelectStyle, Separator, SeparatorStyle, Slider,
-    SliderStyle, SortDirection, Spinner, SpinnerStyle, SplitPane, SplitPaneStyle, Switch,
-    SwitchStyle, TabItem, Table, TableColumn, TableRow, TableStyle, Tabs, TabsStyle, TextField,
-    TextFieldStyle, ToggleButton, ToggleButtonStyle, Tooltip, TooltipStyle, TreeNode, TreeView,
-    TreeViewStyle,
+    CheckboxStyle, ChoiceOption, Collapsible, CollapsibleStyle, ControlPalette, Dialog,
+    DialogStyle, Field, FieldStyle, ListBox, ListBoxItem, ListBoxStyle, Meter, MeterStyle,
+    MeterVariant, NumberInput, NumberInputStyle, Popover, PopoverStyle, RadioGroup,
+    RadioGroupStyle, RangeSlider, ScrollArea, Scrollbar, ScrollbarStyle, SegmentedControl,
+    SegmentedControlStyle, Select, SelectStyle, Separator, SeparatorStyle, Slider, SliderStyle,
+    SortDirection, Spinner, SpinnerStyle, SplitPane, SplitPaneStyle, Switch, SwitchStyle, TabItem,
+    Table, TableColumn, TableRow, TableStyle, Tabs, TabsStyle, TextField, TextFieldStyle,
+    ToggleButton, ToggleButtonStyle, Tooltip, TooltipStyle, TreeNode, TreeView, TreeViewStyle,
 };
 pub use crate::function::{
     ClickArea, ClickEvent, ClickState, DragArea, DragEvent, DragState, EventSenderExt,

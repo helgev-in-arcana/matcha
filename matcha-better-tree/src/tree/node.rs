@@ -140,6 +140,11 @@ impl UiNode {
         changed
     }
 
+    /// Windows and detached layers start a fresh coordinate space for their content.
+    pub fn starts_layout_scope(&self) -> bool {
+        self.kind != NodeKind::Widget
+    }
+
     pub fn is_window(&self) -> bool {
         self.kind == NodeKind::Window
     }
@@ -225,6 +230,17 @@ impl UiNode {
 
     pub fn caches_mut(&mut self) -> &mut NodeCaches {
         &mut self.caches
+    }
+
+    /// Children in declaration order, including detached portals.
+    pub fn child_ids(&self) -> impl ExactSizeIterator<Item = NodeId> + DoubleEndedIterator + '_ {
+        self.body().branch().child_ids()
+    }
+
+    /// Children in stable paint order. Input walks this iterator in reverse.
+    pub fn child_ids_in_z_order(&self) -> impl DoubleEndedIterator<Item = NodeId> + '_ {
+        let branch = self.body().branch();
+        (0..branch.child_count()).map(|index| branch.child_id_at_z_order_index(index))
     }
 
     pub fn provided_value(&self) -> Option<ProvidedValue> {

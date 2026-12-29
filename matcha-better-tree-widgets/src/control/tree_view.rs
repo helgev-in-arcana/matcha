@@ -13,24 +13,24 @@ use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
     CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy, InputEffect,
-    InputPolicy, Mask, MeasureChildren, MouseRay, Paint, PointerCapture, Presence, Propagation,
-    TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender,
+    InputPolicy, MeasureChildren, MouseRay, Paint, PointerCapture, PollEffect, TreeContext, View,
+    Widget, WidgetEvent, WidgetInput, WidgetRender, WidgetState, apply_widget,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
 };
-use nalgebra::{Matrix4, Vector3};
 
 use crate::function::SharedCallback;
-use crate::metrics::{EdgeInsets, sanitize_measured, sanitize_non_negative};
-use crate::model::resources::{has_positive_xy, solid_mask_source};
-use crate::model::text::{TextContent, build_text_paint};
-use crate::model::{
-    Color, CornerRadius, ShapeStyle, TextAlign, TextEngine, TextStyle, TextWrap, Visual,
+use crate::metrics::{
+    EdgeInsets, has_positive_xy, rect_hit_test, sanitize_measured, sanitize_non_negative,
 };
+use crate::model::{Color, CornerRadius, ShapeStyle, TextAlign, TextStyle, Visual};
 
-use super::style::build_mitered_polyline_paint;
-use super::style::{ControlPalette, FOCUS_RING_WIDTH, control_text_style, paint_visual_at};
+use super::icon::build_mitered_polyline_paint;
+use super::label::{LabelFontVersion, paint_clipped_single_line_text};
+use super::style::{
+    ControlPalette, FOCUS_RING_WIDTH, control_text_style, paint_visual_at, resolve_style,
+};
 
 const ROW_HORIZONTAL_PAD: f32 = 6.0;
 const CHEVRON_LABEL_GAP: f32 = 6.0;
@@ -276,41 +276,21 @@ impl TreeView {
         self
     }
 
-    /// Assigns an explicit sibling reconciliation key.
-    #[must_use]
-    pub fn key(mut self, key: u64) -> Self {
-        self.key = Some(key);
-        self
-    }
-
-    /// Assigns a diagnostic label for this node.
-    #[must_use]
-    pub fn label(mut self, label: impl Into<String>) -> Self {
-        self.label = Some(label.into());
-        self
-    }
+    view_builders!(key, label);
 }
 
 impl View for TreeView {
     type W = TreeViewWidget;
     type ChildData = ();
 
-    fn label(&self) -> Option<&str> {
-        self.label.as_deref()
-    }
-
-    fn key(&self) -> Option<u64> {
-        self.key
-    }
+    view_metadata!();
 
     fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
-        if let Some(mut widget) = widget {
-            let dirty = widget.update(self);
-            (widget, dirty)
-        } else {
-            let flat_rows = flatten_visible_nodes(&self.roots, &self.expanded);
-            (
-                Box::new(TreeViewWidget {
+        apply_widget(
+            widget,
+            || {
+                let flat_rows = flatten_visible_nodes(&self.roots, &self.expanded);
+                TreeViewWidget {
                     roots: self.roots.clone(),
                     expanded: self.expanded.clone(),
                     flat_rows,
@@ -321,12 +301,12 @@ impl View for TreeView {
                     on_select: self.on_select.clone(),
                     hovered_row: None,
                     last_body_click: None,
-                    focus_presence: Presence::None,
-                    focus_reason: None,
-                }),
-                Dirty::empty(),
-            )
-        }
+                    focus: None,
+                    font: LabelFontVersion::default(),
+                }
+            },
+            |widget| widget.update(self),
+        )
     }
 }
 
@@ -396,8 +376,8 @@ pub struct TreeViewWidget {
     on_select: Option<SharedCallback<u64>>,
     hovered_row: Option<usize>,
     last_body_click: Option<(u64, u32)>,
-    focus_presence: Presence,
-    focus_reason: Option<FocusReason>,
+    focus: Option<FocusReason>,
+    font: LabelFontVersion,
 }
 
 const DEFAULT_BORDER_WIDTH: f32 = 1.0;
@@ -469,7 +449,7 @@ impl TreeViewWidget {
     #[inline]
     #[must_use]
     fn focus_visible(&self) -> bool {
-        self.focus_presence.is_direct() && matches!(self.focus_reason, Some(FocusReason::Keyboard))
+        self.focus == Some(FocusReason::Keyboard)
     }
 
     #[inline]
@@ -567,11 +547,7 @@ impl TreeViewWidget {
                 };
                 if row.disabled {
                     self.last_body_click = None;
-                    return InputEffect {
-                        dirty: Dirty::empty(),
-                        propagation: Propagation::Stop,
-                        capture: PointerCapture::None,
-                    };
+                    return InputEffect::stop(Dirty::empty(), PointerCapture::None);
                 }
 
                 let row_id = row.id;
@@ -606,11 +582,7 @@ impl TreeViewWidget {
                     }
                 }
 
-                InputEffect {
-                    dirty: Dirty::empty(),
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::None,
-                }
+                InputEffect::stop(Dirty::empty(), PointerCapture::None)
             }
             None | Some(MouseInput::Moved { .. }) => {
                 let next_hover = event
@@ -626,26 +598,18 @@ impl TreeViewWidget {
                 } else {
                     Dirty::empty()
                 };
-                InputEffect {
-                    dirty,
-                    propagation: Propagation::Continue,
-                    capture: PointerCapture::None,
-                }
+                InputEffect::propagate(dirty, PointerCapture::None)
             }
             _ => InputEffect::default(),
         }
     }
 
     fn handle_keyboard(&self, key: &KeyInput) -> InputEffect {
-        if !self.focus_presence.is_direct() || !matches!(key.state(), ElementState::Pressed(_)) {
+        if self.focus.is_none() || !matches!(key.state(), ElementState::Pressed(_)) {
             return InputEffect::default();
         }
-        if key.ctrl_held() || key.alt_held() || key.super_held() {
-            return InputEffect {
-                dirty: Dirty::empty(),
-                propagation: Propagation::Continue,
-                capture: PointerCapture::None,
-            };
+        if super::has_command_modifier(key) {
+            return InputEffect::propagate(Dirty::empty(), PointerCapture::None);
         }
 
         let current_idx = self
@@ -774,19 +738,11 @@ impl TreeViewWidget {
                 }
             }
             _ => {
-                return InputEffect {
-                    dirty: Dirty::empty(),
-                    propagation: Propagation::Continue,
-                    capture: PointerCapture::None,
-                };
+                return InputEffect::propagate(Dirty::empty(), PointerCapture::None);
             }
         }
 
-        InputEffect {
-            dirty: Dirty::empty(),
-            propagation: Propagation::Stop,
-            capture: PointerCapture::None,
-        }
+        InputEffect::stop(Dirty::empty(), PointerCapture::None)
     }
 }
 
@@ -830,18 +786,16 @@ impl TreeViewWidget {
             self.hovered_row = None;
         }
 
-        let mut dirty = Dirty::empty();
-        if layout_changed {
-            dirty |= Dirty::LAYOUT | Dirty::RENDER;
-        } else if render_changed {
-            dirty |= Dirty::RENDER;
-        }
-        dirty
+        super::dirty_flags(layout_changed, layout_changed || render_changed)
     }
 }
 
 impl Widget for TreeViewWidget {
     type V = TreeView;
+
+    fn poll(&mut self, state: WidgetState, pass: TreeContext<'_>) -> PollEffect {
+        self.font.poll_cells(state, pass)
+    }
 
     fn measure(
         &self,
@@ -900,11 +854,7 @@ impl WidgetInput for TreeViewWidget {
     }
 
     fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> bool {
-        has_positive_xy(bounds)
-            && bounds.z >= 0.0
-            && ray.intersect_xy().is_some_and(|[x, y]| {
-                (0.0..=bounds.x).contains(&x) && (0.0..=bounds.y).contains(&y)
-            })
+        rect_hit_test(bounds, ray)
     }
 
     fn input(
@@ -933,12 +883,7 @@ impl WidgetInput for TreeViewWidget {
             }
             WidgetEvent::FocusChanged { presence, reason } => {
                 let prev = self.focus_visible();
-                self.focus_presence = presence;
-                self.focus_reason = if presence.is_within() {
-                    Some(reason)
-                } else {
-                    None
-                };
+                self.focus = presence.is_direct().then_some(reason);
                 if self.focus_visible() != prev {
                     Dirty::RENDER
                 } else {
@@ -957,17 +902,7 @@ impl WidgetRender for TreeViewWidget {
             return draw;
         }
 
-        let inherited_style;
-        let style = match &self.style {
-            Some(style) => style,
-            None => {
-                let palette = ctx
-                    .inherited::<ControlPalette>()
-                    .map_or_else(ControlPalette::default, |p| *p);
-                inherited_style = TreeViewStyle::from_palette(&palette);
-                &inherited_style
-            }
-        };
+        let style = resolve_style(self.style.as_ref(), ctx, TreeViewStyle::from_palette);
 
         let border = self.border_width();
         let pad = style.padding;
@@ -1078,6 +1013,7 @@ impl WidgetRender for TreeViewWidget {
                         text_style = text_style.color(style.selected_text_color);
                     }
                     paint_clipped_single_line_text(
+                        &self.font,
                         &row.label,
                         &text_style,
                         TextAlign::Start,
@@ -1102,54 +1038,6 @@ impl WidgetRender for TreeViewWidget {
 
         draw
     }
-}
-
-/// Shapes, ellipsizes, vertically centers, and clips a single line of text to `rect` (`[x, y, w, h]`).
-fn paint_clipped_single_line_text(
-    text: &str,
-    style: &TextStyle,
-    align: TextAlign,
-    rect: [f32; 4],
-    ctx: &mut Context<'_>,
-    out: &mut Draw,
-) {
-    let [x, y, w, h] = rect;
-    if text.is_empty() || !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0 {
-        return;
-    }
-
-    let engine = ctx.get_or_init_resource(TextEngine::new);
-    let content = TextContent::Plain(text.to_owned());
-    let layout = if let Some(ellipsized) = engine.shape_ellipsized(
-        &content,
-        style,
-        w,
-        TextWrap::NoWrap,
-        align,
-        Some(1),
-        Some(h),
-    ) {
-        ellipsized
-    } else {
-        let mut layout = engine.shape_content(&content, style, TextWrap::NoWrap);
-        layout.break_lines(Some(w), align, Some(1));
-        layout
-    };
-
-    let Some(mut paint) = build_text_paint(&layout, 1.0, ctx) else {
-        return;
-    };
-    let text_h = layout.size()[1];
-    let offset_y = y + ((h - text_h) * 0.5).max(0.0);
-    let translation = Matrix4::new_translation(&Vector3::new(x, offset_y, 0.0));
-    paint.transform = translation * paint.transform;
-    paint.mask = Some(Mask {
-        mesh: render_interface::unit_quad(),
-        mask: solid_mask_source(),
-        transform: Matrix4::new_translation(&Vector3::new(x, y, 0.0))
-            * Matrix4::new_nonuniform_scaling(&Vector3::new(w, h, 1.0)),
-    });
-    out.color.push(paint);
 }
 
 /// Tessellates a crisp mitered 2-segment disclosure chevron (`>` when collapsed, `v` when expanded)
@@ -1186,16 +1074,14 @@ fn build_chevron_paint(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use matcha_better_tree::widget::{Children, LayoutEffect};
+    use crate::test_support::{MeasureProbe, click_at, key_event, setup_ui};
+    use matcha_better_tree::widget::Propagation;
     use std::sync::Mutex;
 
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
-    use matcha_better_tree::metrics::Position;
-    use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
     use matcha_window::event::device_event::{
-        Code, DeviceEventData, DeviceEventState, ElementState, Key, KeyInput, KeyboardState,
-        Location, Modifiers, MouseInput, NamedKey,
+        DeviceEventState, ElementState, Key, Modifiers, NamedKey,
     };
 
     use crate::function::KeyArea;
@@ -1219,69 +1105,6 @@ mod tests {
             ),
             TreeNode::leaf(6, "Cargo.toml"),
         ]
-    }
-
-    fn setup_ui<V: View>(view: &V, bounds: Bounds) -> (StandaloneUi, FrameEnv) {
-        let env = FrameEnv::default();
-        let mut ui = StandaloneUi::new();
-        ui.update(view, env);
-        let _ = ui.poll(env);
-        ui.layout(bounds, env);
-        let _ = ui.sync_input_state(env);
-        (ui, env)
-    }
-
-    fn click_at(
-        device: &mut DeviceEventState,
-        ui: &mut StandaloneUi,
-        pos: [f32; 2],
-        env: FrameEnv,
-    ) {
-        for ev_data in [
-            DeviceEventData::MouseInput {
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-                event: Some(MouseInput::Moved { position: pos }),
-            },
-            DeviceEventData::MouseInput {
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-                event: Some(MouseInput::ButtonInput {
-                    state: ElementState::Pressed(0),
-                    button: PhysicalMouseButton::Left,
-                }),
-            },
-            DeviceEventData::MouseInput {
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-                event: Some(MouseInput::ButtonInput {
-                    state: ElementState::Released(0),
-                    button: PhysicalMouseButton::Left,
-                }),
-            },
-        ] {
-            let ev = device
-                .process(DeviceEvent::stateless(ev_data))
-                .expect("mouse event");
-            let _ = ui.input(&ev, env);
-        }
-    }
-
-    fn key_event(logical_key: Key, state: ElementState, modifiers: Modifiers) -> DeviceEvent {
-        let mut snapshot = KeyboardState::new();
-        snapshot.modifiers_changed(modifiers);
-        DeviceEvent::stateless(DeviceEventData::Keyboard(KeyInput {
-            physical_key: Code::Unidentified,
-            logical_key,
-            text: None,
-            location: Location::Standard,
-            state,
-            repeat: false,
-            snapshot,
-        }))
     }
 
     #[test]
@@ -1478,95 +1301,17 @@ mod tests {
 
     #[test]
     fn tree_view_measures_natural_height_for_visible_rows() {
-        struct MeasureProbe<V: View> {
-            child: V,
-            constraints: Constraints,
-            out: Arc<Mutex<Option<Measured>>>,
-        }
-        struct MeasureProbeWidget<V: View> {
-            constraints: Constraints,
-            out: Arc<Mutex<Option<Measured>>>,
-            _marker: std::marker::PhantomData<fn() -> V>,
-        }
-        impl<V: View> View for MeasureProbe<V> {
-            type W = MeasureProbeWidget<V>;
-            type ChildData = ();
-            fn apply(
-                &self,
-                widget: Option<Box<Self::W>>,
-                ctx: TreeContext<'_>,
-            ) -> (Box<Self::W>, Dirty) {
-                let (widget, dirty) = if let Some(mut widget) = widget {
-                    widget.constraints = self.constraints;
-                    (widget, Dirty::LAYOUT)
-                } else {
-                    (
-                        Box::new(MeasureProbeWidget {
-                            constraints: self.constraints,
-                            out: Arc::clone(&self.out),
-                            _marker: std::marker::PhantomData,
-                        }),
-                        Dirty::empty(),
-                    )
-                };
-                ctx.children(|children| children.child(&self.child));
-                (widget, dirty)
-            }
-        }
-        impl<V: View> Widget for MeasureProbeWidget<V> {
-            type V = MeasureProbe<V>;
-
-            fn measure(
-                &self,
-                constraints: Constraints,
-                mut children: MeasureChildren<'_, ()>,
-                ctx: &mut Context<'_>,
-            ) -> Measured {
-                let mut res = Measured::default();
-                children.for_each(|_, mut c| {
-                    res = c.measure(constraints, ctx);
-                });
-                res
-            }
-
-            fn layout(
-                &mut self,
-                bounds: Bounds,
-                mut children: Children<'_, ()>,
-                ctx: &mut Context<'_>,
-            ) -> LayoutEffect {
-                children.for_each(|_, mut c| {
-                    let m = c.measure(self.constraints, ctx);
-                    *self.out.lock().expect("lock") = Some(m);
-                    c.layout(
-                        Position {
-                            bounds,
-                            affine: Matrix4::identity(),
-                        },
-                        ctx,
-                    );
-                });
-                LayoutEffect::Unchanged
-            }
-        }
-
-        impl<V: View> WidgetInput for MeasureProbeWidget<V> {}
-
-        impl<V: View> WidgetRender for MeasureProbeWidget<V> {}
-
         let style = TreeViewStyle::default();
         let expected_h =
             style.border_width * 2.0 + style.padding.vertical() + 6.0 * style.row_height;
 
-        let out = Arc::new(Mutex::new(None));
-        let probe = MeasureProbe {
-            child: TreeView::new(sample_nodes()).expanded([1, 3]).style(style),
-            constraints: Constraints::new([0.0, 240.0], [0.0, 80.0], [0.0, 0.0]),
-            out: Arc::clone(&out),
-        };
-        let (_ui, _env) = setup_ui(&probe, Bounds::xy(240.0, 80.0));
-
-        let measured = out.lock().expect("lock").expect("measured tree view");
+        let bounds = Bounds::xy(240.0, 80.0);
+        let probe = MeasureProbe::new(
+            TreeView::new(sample_nodes()).expanded([1, 3]).style(style),
+            Constraints::from_max_bounds(bounds),
+        );
+        let (_ui, _env) = setup_ui(&probe, bounds);
+        let measured = probe.measured();
         assert!((measured.min.y - expected_h).abs() < 1e-3);
         assert!((measured.preferred.y - expected_h).abs() < 1e-3);
         assert!((measured.max.y - expected_h).abs() < 1e-3);

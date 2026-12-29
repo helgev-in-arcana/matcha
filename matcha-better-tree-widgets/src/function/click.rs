@@ -17,9 +17,9 @@ use std::sync::Arc;
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::Bounds;
 use matcha_better_tree::widget::{
-    CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy, InputEffect,
-    InputPolicy, MouseRay, PointerCapture, Presence, Propagation, TreeContext, View, Widget,
-    WidgetEvent, WidgetInput, WidgetRender,
+    CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, HitPolicy, InputEffect, InputPolicy,
+    MouseRay, PointerCapture, Presence, TreeContext, View, Widget, WidgetEvent, WidgetInput,
+    WidgetRender, apply_widget,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -91,23 +91,7 @@ impl<V: View> ClickArea<V, ShapeStyle, EmptyVisual> {
     /// [`FocusPolicy::TabStop`], and [`CursorIcon::Pointer`].
     #[must_use]
     pub fn new(child: V) -> Self {
-        Self {
-            child,
-            hit_shape: None,
-            visual: None,
-            clip: false,
-            button: MouseLogicalButton::Primary,
-            disabled: false,
-            focus_policy: FocusPolicy::TabStop,
-            cursor: Some(CursorIcon::Pointer),
-            on_click: None,
-            on_long_press: None,
-            on_hover_change: None,
-            on_active_change: None,
-            on_focus_change: None,
-            key: None,
-            label: None,
-        }
+        Self::from_child(child, None)
     }
 }
 
@@ -115,9 +99,13 @@ impl<V: View, M: Visual> ClickArea<V, M, EmptyVisual> {
     /// Creates a `ClickArea` whose pointer hit region is explicitly defined by `hit_shape`.
     #[must_use]
     pub fn with_hit_shape(child: V, hit_shape: M) -> Self {
+        Self::from_child(child, Some(hit_shape))
+    }
+
+    fn from_child(child: V, hit_shape: Option<M>) -> Self {
         Self {
             child,
-            hit_shape: Some(hit_shape),
+            hit_shape,
             visual: None,
             clip: false,
             button: MouseLogicalButton::Primary,
@@ -251,19 +239,7 @@ impl<V: View, M: Visual, R: Visual> ClickArea<V, M, R> {
         self
     }
 
-    /// Assigns an explicit sibling reconciliation key.
-    #[must_use]
-    pub fn key(mut self, key: u64) -> Self {
-        self.key = Some(key);
-        self
-    }
-
-    /// Assigns a diagnostic label for this node.
-    #[must_use]
-    pub fn label(mut self, label: impl Into<String>) -> Self {
-        self.label = Some(label.into());
-        self
-    }
+    view_builders!(key, label);
 }
 
 impl<V: View + fmt::Debug, M: Visual + fmt::Debug, R: Visual> fmt::Debug for ClickArea<V, M, R> {
@@ -287,25 +263,17 @@ impl<V: View, M: Visual, R: Visual> View for ClickArea<V, M, R> {
     type W = ClickAreaWidget<V, M, R>;
     type ChildData = ();
 
-    fn label(&self) -> Option<&str> {
-        self.label.as_deref()
-    }
-
-    fn key(&self) -> Option<u64> {
-        self.key
-    }
+    view_metadata!();
 
     fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
-        let (widget, dirty) = if let Some(mut widget) = widget {
-            let dirty = widget.update(self);
-            (widget, dirty)
-        } else {
-            let initial_state = ClickState {
-                disabled: self.disabled,
-                ..ClickState::default()
-            };
-            (
-                Box::new(ClickAreaWidget::<V, M, R> {
+        let result = apply_widget(
+            widget,
+            || {
+                let initial_state = ClickState {
+                    disabled: self.disabled,
+                    ..ClickState::default()
+                };
+                ClickAreaWidget::<V, M, R> {
                     hit_shape: self.hit_shape.clone(),
                     visual: VisualSlot::build(self.visual.clone(), initial_state),
                     clip: self.clip,
@@ -318,19 +286,18 @@ impl<V: View, M: Visual, R: Visual> View for ClickArea<V, M, R> {
                     on_hover_change: self.on_hover_change.clone(),
                     on_active_change: self.on_active_change.clone(),
                     on_focus_change: self.on_focus_change.clone(),
-                    hover_presence: Presence::None,
+                    hovered: false,
                     press_count: None,
                     pointer_inside_while_pressed: false,
-                    focus_presence: Presence::None,
-                    focus_reason: None,
+                    focus: None,
                     space_pressed: false,
                     _marker: PhantomData,
-                }),
-                Dirty::empty(),
-            )
-        };
+                }
+            },
+            |widget| widget.update(self),
+        );
         ctx.children(|children| children.child(&self.child));
-        (widget, dirty)
+        result
     }
 }
 
@@ -347,11 +314,10 @@ pub struct ClickAreaWidget<V: View, M: Visual, R: Visual> {
     on_hover_change: Option<SharedCallback<Presence>>,
     on_active_change: Option<SharedCallback<Presence>>,
     on_focus_change: Option<SharedCallback<FocusChange>>,
-    hover_presence: Presence,
+    hovered: bool,
     press_count: Option<u32>,
     pointer_inside_while_pressed: bool,
-    focus_presence: Presence,
-    focus_reason: Option<FocusReason>,
+    focus: Option<FocusChange>,
     space_pressed: bool,
     _marker: PhantomData<fn() -> V>,
 }
@@ -360,20 +326,16 @@ impl<V: View, M: Visual, R: Visual> ClickAreaWidget<V, M, R> {
     fn current_state(&self) -> ClickState {
         if self.disabled {
             return ClickState {
-                hovered: false,
-                pressed: false,
-                focused: false,
-                focus_visible: false,
                 disabled: true,
+                ..ClickState::default()
             };
         }
-        let focused = self.focus_presence.is_within();
         ClickState {
-            hovered: self.hover_presence.is_within(),
+            hovered: self.hovered,
             pressed: self.space_pressed
                 || (self.press_count.is_some() && self.pointer_inside_while_pressed),
-            focused,
-            focus_visible: focused && matches!(self.focus_reason, Some(FocusReason::Keyboard)),
+            focused: self.focus.is_some(),
+            focus_visible: self.focus.is_some_and(FocusChange::is_focus_visible),
             disabled: false,
         }
     }
@@ -400,11 +362,7 @@ impl<V: View, M: Visual, R: Visual> ClickAreaWidget<V, M, R> {
                 self.press_count = Some(count);
                 self.pointer_inside_while_pressed = true;
                 let dirty = self.visual.sync_state(self.current_state());
-                InputEffect {
-                    dirty,
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::Shared,
-                }
+                InputEffect::stop(dirty, PointerCapture::Shared)
             }
             Some(MouseInput::Click {
                 click_state: ElementState::LongPressed(count),
@@ -424,11 +382,7 @@ impl<V: View, M: Visual, R: Visual> ClickAreaWidget<V, M, R> {
                         position: event.mouse_position(),
                     });
                 }
-                InputEffect {
-                    dirty: Dirty::empty(),
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::Shared,
-                }
+                InputEffect::stop(Dirty::empty(), PointerCapture::Shared)
             }
             Some(MouseInput::Click {
                 click_state: ElementState::Released(count),
@@ -451,11 +405,7 @@ impl<V: View, M: Visual, R: Visual> ClickAreaWidget<V, M, R> {
                         position: event.mouse_position(),
                     });
                 }
-                InputEffect {
-                    dirty,
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::None,
-                }
+                InputEffect::stop(dirty, PointerCapture::None)
             }
             _ => {
                 if self.press_count.is_some() && !self.disabled {
@@ -472,11 +422,7 @@ impl<V: View, M: Visual, R: Visual> ClickAreaWidget<V, M, R> {
                     } else {
                         Dirty::empty()
                     };
-                    InputEffect {
-                        dirty,
-                        propagation: Propagation::Continue,
-                        capture: PointerCapture::Shared,
-                    }
+                    InputEffect::propagate(dirty, PointerCapture::Shared)
                 } else {
                     InputEffect::default()
                 }
@@ -485,7 +431,7 @@ impl<V: View, M: Visual, R: Visual> ClickAreaWidget<V, M, R> {
     }
 
     fn handle_keyboard(&mut self, key: &KeyInput) -> InputEffect {
-        if self.disabled || !self.focus_presence.is_direct() {
+        if self.disabled || !self.focus.is_some_and(FocusChange::is_direct) {
             return InputEffect::default();
         }
         let no_cmd_mods = !key.ctrl_held() && !key.alt_held() && !key.super_held();
@@ -501,11 +447,7 @@ impl<V: View, M: Visual, R: Visual> ClickAreaWidget<V, M, R> {
                             position: None,
                         });
                     }
-                    return InputEffect {
-                        dirty: Dirty::empty(),
-                        propagation: Propagation::Stop,
-                        capture: PointerCapture::None,
-                    };
+                    return InputEffect::stop(Dirty::empty(), PointerCapture::None);
                 }
             }
             Key::Character(text) if text == " " => match key.state() {
@@ -513,17 +455,9 @@ impl<V: View, M: Visual, R: Visual> ClickAreaWidget<V, M, R> {
                     if !key.is_repeat() && no_cmd_mods {
                         self.space_pressed = true;
                         let dirty = self.visual.sync_state(self.current_state());
-                        return InputEffect {
-                            dirty,
-                            propagation: Propagation::Stop,
-                            capture: PointerCapture::None,
-                        };
+                        return InputEffect::stop(dirty, PointerCapture::None);
                     } else if self.space_pressed {
-                        return InputEffect {
-                            dirty: Dirty::empty(),
-                            propagation: Propagation::Stop,
-                            capture: PointerCapture::None,
-                        };
+                        return InputEffect::stop(Dirty::empty(), PointerCapture::None);
                     }
                 }
                 ElementState::Released(_) if self.space_pressed => {
@@ -536,11 +470,7 @@ impl<V: View, M: Visual, R: Visual> ClickAreaWidget<V, M, R> {
                             position: None,
                         });
                     }
-                    return InputEffect {
-                        dirty,
-                        propagation: Propagation::Stop,
-                        capture: PointerCapture::None,
-                    };
+                    return InputEffect::stop(dirty, PointerCapture::None);
                 }
                 _ => {}
             },
@@ -604,7 +534,7 @@ impl<V: View, M: Visual, R: Visual> WidgetInput for ClickAreaWidget<V, M, R> {
         match event {
             WidgetEvent::AppLifecycle(_) => Dirty::empty(),
             WidgetEvent::HoverChanged(presence) => {
-                self.hover_presence = presence;
+                self.hovered = presence.is_within();
                 if let Some(cb) = &self.on_hover_change {
                     cb(presence);
                 }
@@ -617,17 +547,13 @@ impl<V: View, M: Visual, R: Visual> WidgetInput for ClickAreaWidget<V, M, R> {
                 Dirty::empty()
             }
             WidgetEvent::FocusChanged { presence, reason } => {
-                self.focus_presence = presence;
-                self.focus_reason = if presence.is_within() {
-                    Some(reason)
-                } else {
-                    None
-                };
+                let change = FocusChange::new(presence, reason);
+                self.focus = change.is_focused().then_some(change);
                 if !presence.is_direct() {
                     self.space_pressed = false;
                 }
                 if let Some(cb) = &self.on_focus_change {
-                    cb(FocusChange::new(presence, reason));
+                    cb(change);
                 }
                 self.visual.sync_state(self.current_state())
             }
@@ -680,8 +606,9 @@ impl<V: View, M: Visual, R: Visual> WidgetRender for ClickAreaWidget<V, M, R> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{key_event_with_repeat, setup_ui};
     use matcha_better_tree::metrics::{Constraints, Measured, Position};
-    use matcha_better_tree::widget::{Children, LayoutEffect, MeasureChildren};
+    use matcha_better_tree::widget::{Children, LayoutEffect, MeasureChildren, Propagation};
     use nalgebra::Matrix4;
     use std::sync::{Arc, Mutex};
 
@@ -689,9 +616,7 @@ mod tests {
     use matcha_better_tree::env::FrameEnv;
     use matcha_better_tree::widget::FocusReason;
     use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
-    use matcha_window::event::device_event::{
-        Code, DeviceEventState, KeyboardState, Location, Modifiers,
-    };
+    use matcha_window::event::device_event::{DeviceEventState, Modifiers};
     use nalgebra::Vector3;
 
     use crate::function::{DragArea, DragEvent};
@@ -967,35 +892,6 @@ mod tests {
             }))
             .expect("release event");
         let _ = ui.input(&ev, env);
-    }
-
-    fn key_event(
-        logical_key: Key,
-        state: ElementState,
-        repeat: bool,
-        modifiers: Modifiers,
-    ) -> DeviceEvent {
-        let mut snapshot = KeyboardState::new();
-        snapshot.modifiers_changed(modifiers);
-        DeviceEvent::stateless(DeviceEventData::Keyboard(KeyInput {
-            physical_key: Code::Unidentified,
-            logical_key,
-            text: None,
-            location: Location::Standard,
-            state,
-            repeat,
-            snapshot,
-        }))
-    }
-
-    fn setup_ui<V: View>(view: &V, bounds: Bounds) -> (StandaloneUi, FrameEnv) {
-        let env = FrameEnv::default();
-        let mut ui = StandaloneUi::new();
-        ui.update(view, env);
-        let _ = ui.poll(env);
-        ui.layout(bounds, env);
-        let _ = ui.sync_input_state(env);
-        (ui, env)
     }
 
     #[test]
@@ -1300,7 +1196,7 @@ mod tests {
         // Press pointer & press Space while focused, then disable before releasing.
         move_mouse(&mut device, &mut ui, [20.0, 20.0], env);
         press_mouse(&mut device, &mut ui, PhysicalMouseButton::Left, env);
-        let space_down = key_event(
+        let space_down = key_event_with_repeat(
             Key::Character(" ".into()),
             ElementState::Pressed(1),
             false,
@@ -1315,7 +1211,7 @@ mod tests {
 
         // Releasing both pointer and Space must NOT fire click.
         release_mouse(&mut device, &mut ui, PhysicalMouseButton::Left, env);
-        let space_up = key_event(
+        let space_up = key_event_with_repeat(
             Key::Character(" ".into()),
             ElementState::Released(0),
             false,
@@ -1339,7 +1235,7 @@ mod tests {
         let (mut ui, env) = setup_ui(&view, Bounds::xy(100.0, 100.0));
 
         // Tab to focus the ClickArea.
-        let tab = key_event(
+        let tab = key_event_with_repeat(
             Key::Named(NamedKey::Tab),
             ElementState::Pressed(1),
             false,
@@ -1353,7 +1249,7 @@ mod tests {
         assert!(focus_changes.lock().expect("focus")[0].is_focus_visible());
 
         // Enter (non-repeat, no cmd mods) fires immediately and stops propagation.
-        let enter = key_event(
+        let enter = key_event_with_repeat(
             Key::Named(NamedKey::Enter),
             ElementState::Pressed(1),
             false,
@@ -1371,7 +1267,7 @@ mod tests {
         );
 
         // Repeat Enter stops propagation without firing again; Ctrl+Enter continues without firing.
-        let enter_repeat = key_event(
+        let enter_repeat = key_event_with_repeat(
             Key::Named(NamedKey::Enter),
             ElementState::Pressed(1),
             true,
@@ -1379,7 +1275,7 @@ mod tests {
         );
         let res = ui.input(&enter_repeat, env);
         assert_eq!(res.propagation, Propagation::Stop);
-        let ctrl_enter = key_event(
+        let ctrl_enter = key_event_with_repeat(
             Key::Named(NamedKey::Enter),
             ElementState::Pressed(1),
             false,
@@ -1390,7 +1286,7 @@ mod tests {
         assert_eq!(clicks.lock().expect("clicks").len(), 1);
 
         // Space: press stops propagation (without firing), release fires and stops.
-        let space_down = key_event(
+        let space_down = key_event_with_repeat(
             Key::Character(" ".into()),
             ElementState::Pressed(1),
             false,
@@ -1400,7 +1296,7 @@ mod tests {
         assert_eq!(res.propagation, Propagation::Stop);
         assert_eq!(clicks.lock().expect("clicks").len(), 1);
 
-        let space_repeat = key_event(
+        let space_repeat = key_event_with_repeat(
             Key::Character(" ".into()),
             ElementState::Pressed(1),
             true,
@@ -1410,7 +1306,7 @@ mod tests {
         assert_eq!(res.propagation, Propagation::Stop);
         assert_eq!(clicks.lock().expect("clicks").len(), 1);
 
-        let space_up = key_event(
+        let space_up = key_event_with_repeat(
             Key::Character(" ".into()),
             ElementState::Released(0),
             false,
@@ -1442,7 +1338,7 @@ mod tests {
         .on_click(move |_| *outer_c.lock().expect("outer") += 1);
 
         let (mut ui, env) = setup_ui(&view, Bounds::xy(100.0, 100.0));
-        let tab = key_event(
+        let tab = key_event_with_repeat(
             Key::Named(NamedKey::Tab),
             ElementState::Pressed(1),
             false,
@@ -1450,7 +1346,7 @@ mod tests {
         );
         let _ = ui.input(&tab, env);
 
-        let enter = key_event(
+        let enter = key_event_with_repeat(
             Key::Named(NamedKey::Enter),
             ElementState::Pressed(1),
             false,
@@ -1574,7 +1470,7 @@ mod tests {
         );
 
         // 6. Keyboard Tab focus -> focused: true, focus_visible: true.
-        let tab = key_event(
+        let tab = key_event_with_repeat(
             Key::Named(NamedKey::Tab),
             ElementState::Pressed(1),
             false,
@@ -1595,7 +1491,7 @@ mod tests {
         );
 
         // 7. Space press sets pressed: true; Space release clears pressed: false.
-        let space_down = key_event(
+        let space_down = key_event_with_repeat(
             Key::Character(" ".into()),
             ElementState::Pressed(1),
             false,
@@ -1616,7 +1512,7 @@ mod tests {
             ))
         );
 
-        let space_up = key_event(
+        let space_up = key_event_with_repeat(
             Key::Character(" ".into()),
             ElementState::Released(0),
             false,
@@ -1825,7 +1721,7 @@ mod tests {
         });
 
         let (mut ui, env) = setup_ui(&view, Bounds::xy(100.0, 100.0));
-        let tab = key_event(
+        let tab = key_event_with_repeat(
             Key::Named(NamedKey::Tab),
             ElementState::Pressed(1),
             false,
@@ -1833,7 +1729,7 @@ mod tests {
         );
         let _ = ui.input(&tab, env);
 
-        let enter_initial = key_event(
+        let enter_initial = key_event_with_repeat(
             Key::Named(NamedKey::Enter),
             ElementState::Pressed(1),
             false,
@@ -1841,7 +1737,7 @@ mod tests {
         );
         let _ = ui.input(&enter_initial, env);
 
-        let enter_repeat = key_event(
+        let enter_repeat = key_event_with_repeat(
             Key::Named(NamedKey::Enter),
             ElementState::Pressed(1),
             true,

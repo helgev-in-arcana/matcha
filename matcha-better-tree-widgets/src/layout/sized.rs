@@ -165,19 +165,7 @@ impl<V: View> SizedBox<V> {
         self
     }
 
-    /// Assigns an explicit sibling reconciliation key.
-    #[must_use]
-    pub fn key(mut self, key: u64) -> Self {
-        self.key = Some(key);
-        self
-    }
-
-    /// Assigns a diagnostic label for this node.
-    #[must_use]
-    pub fn label(mut self, label: impl Into<String>) -> Self {
-        self.label = Some(label.into());
-        self
-    }
+    view_builders!(key, label);
 
     fn x_spec(&self) -> AxisSpec {
         AxisSpec {
@@ -208,38 +196,17 @@ impl<V: View> View for SizedBox<V> {
     type W = SizedBoxWidget<V>;
     type ChildData = ();
 
-    fn label(&self) -> Option<&str> {
-        self.label.as_deref()
-    }
-
-    fn key(&self) -> Option<u64> {
-        self.key
-    }
+    view_metadata!();
 
     fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
-        let (widget, dirty) = if let Some(mut widget) = widget {
-            let next_x = self.x_spec();
-            let next_y = self.y_spec();
-            let dirty = if widget.x_spec != next_x || widget.y_spec != next_y {
-                widget.x_spec = next_x;
-                widget.y_spec = next_y;
-                Dirty::LAYOUT
-            } else {
-                Dirty::empty()
-            };
-            (widget, dirty)
-        } else {
-            (
-                Box::new(SizedBoxWidget::<V> {
-                    x_spec: self.x_spec(),
-                    y_spec: self.y_spec(),
-                    _marker: std::marker::PhantomData,
-                }),
-                Dirty::empty(),
-            )
+        let next = SizedBoxWidget::<V> {
+            x_spec: self.x_spec(),
+            y_spec: self.y_spec(),
+            _marker: std::marker::PhantomData,
         };
+        let result = super::apply_settings(widget, next, |w| (w.x_spec, w.y_spec));
         ctx.children(|children| children.child(&self.child));
-        (widget, dirty)
+        result
     }
 }
 
@@ -298,186 +265,14 @@ impl<V: View> WidgetRender for SizedBoxWidget<V> {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{MeasureProbe, ProbeState, ResizableLeaf};
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
-    use matcha_better_tree::metrics::Position;
-    use matcha_better_tree::widget::Draw;
-    use matcha_better_tree::widget::Paint;
     use nalgebra::Matrix4;
-    use render_interface::{MeshDescriptor, MeshSource, TextureDescriptor, TextureSource};
     use std::sync::{Arc, Mutex};
 
-    #[derive(Default)]
-    struct ProbeState {
-        measured_constraints: Vec<Constraints>,
-        layout_bounds: Vec<Bounds>,
-        parent_measured: Vec<Measured>,
-    }
-
-    #[derive(Clone)]
-    struct ProbeLeaf {
-        reported: Measured,
-        state: Arc<Mutex<ProbeState>>,
-    }
-
-    impl View for ProbeLeaf {
-        type W = Self;
-        type ChildData = ();
-
-        fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
-            if let Some(mut widget) = widget {
-                let dirty = if widget.reported != self.reported {
-                    Dirty::LAYOUT
-                } else {
-                    Dirty::empty()
-                };
-                widget.reported = self.reported;
-                widget.state = Arc::clone(&self.state);
-                (widget, dirty)
-            } else {
-                (Box::new(self.clone()), Dirty::empty())
-            }
-        }
-    }
-
-    impl Widget for ProbeLeaf {
-        type V = Self;
-
-        fn measure(
-            &self,
-            constraints: Constraints,
-            _: MeasureChildren<'_, ()>,
-            _: &mut Context<'_>,
-        ) -> Measured {
-            self.state
-                .lock()
-                .expect("probe lock")
-                .measured_constraints
-                .push(constraints);
-            self.reported
-        }
-
-        fn layout(
-            &mut self,
-            bounds: Bounds,
-            _: Children<'_, ()>,
-            _: &mut Context<'_>,
-        ) -> LayoutEffect {
-            self.state
-                .lock()
-                .expect("probe lock")
-                .layout_bounds
-                .push(bounds);
-            LayoutEffect::Unchanged
-        }
-    }
-
-    impl WidgetInput for ProbeLeaf {}
-
-    impl WidgetRender for ProbeLeaf {
-        fn render(&self, _: Bounds, _: &mut Context<'_>) -> Draw {
-            let mut draw = Draw::default();
-            draw.color.push(Paint {
-                mesh: MeshSource::new(MeshDescriptor::triangles(3, 0), |_| Ok(())),
-                texture: TextureSource::new(
-                    TextureDescriptor::fixed([1, 1], wgpu::TextureFormat::Rgba8Unorm),
-                    |_| Ok(()),
-                ),
-                transform: Matrix4::identity(),
-                opacity: 1.0,
-                mask: None,
-                reads_backdrop: false,
-            });
-            draw
-        }
-    }
-
-    struct MeasureDriver<V: View> {
-        constraints: Constraints,
-        state: Arc<Mutex<ProbeState>>,
-        child: V,
-    }
-
-    impl<V: View> View for MeasureDriver<V> {
-        type W = MeasureDriverWidget<V>;
-        type ChildData = ();
-
-        fn apply(
-            &self,
-            widget: Option<Box<Self::W>>,
-            ctx: TreeContext<'_>,
-        ) -> (Box<Self::W>, Dirty) {
-            let (widget, dirty) = if let Some(mut widget) = widget {
-                widget.constraints = self.constraints;
-                (widget, Dirty::LAYOUT)
-            } else {
-                (
-                    Box::new(MeasureDriverWidget::<V> {
-                        constraints: self.constraints,
-                        state: Arc::clone(&self.state),
-                        _marker: std::marker::PhantomData,
-                    }),
-                    Dirty::empty(),
-                )
-            };
-            ctx.children(|children| children.child(&self.child));
-            (widget, dirty)
-        }
-    }
-
-    struct MeasureDriverWidget<V: View> {
-        constraints: Constraints,
-        state: Arc<Mutex<ProbeState>>,
-        _marker: std::marker::PhantomData<fn() -> V>,
-    }
-
-    impl<V: View> Widget for MeasureDriverWidget<V> {
-        type V = MeasureDriver<V>;
-
-        fn measure(
-            &self,
-            _: Constraints,
-            mut children: MeasureChildren<'_, ()>,
-            ctx: &mut Context<'_>,
-        ) -> Measured {
-            let mut out = Measured::default();
-            children.for_each(|_, mut child| {
-                out = child.measure(self.constraints, ctx);
-            });
-            out
-        }
-
-        fn layout(
-            &mut self,
-            bounds: Bounds,
-            mut children: Children<'_, ()>,
-            ctx: &mut Context<'_>,
-        ) -> LayoutEffect {
-            children.for_each(|_, mut child| {
-                let m = child.measure(self.constraints, ctx);
-                self.state
-                    .lock()
-                    .expect("probe lock")
-                    .parent_measured
-                    .push(m);
-                child.layout(
-                    Position {
-                        bounds,
-                        affine: Matrix4::identity(),
-                    },
-                    ctx,
-                );
-            });
-            LayoutEffect::Unchanged
-        }
-    }
-
-    impl<V: View> WidgetInput for MeasureDriverWidget<V> {}
-
-    impl<V: View> WidgetRender for MeasureDriverWidget<V> {}
-
     fn run_driver<V: View>(
-        view: &MeasureDriver<V>,
+        view: &MeasureProbe<V, ProbeState>,
         root_bounds: Bounds,
     ) -> (
         Measured,
@@ -491,7 +286,7 @@ mod tests {
         let _ = ui.poll(env);
         ui.layout(root_bounds, env);
         let scene = ui.render(env).expect("render succeeds");
-        let guard = view.state.lock().expect("probe lock");
+        let guard = view.observed.lock().expect("probe lock");
         let m = *guard.parent_measured.last().expect("measured recorded");
         (
             m,
@@ -512,7 +307,7 @@ mod tests {
         let sized = SizedBox::fixed(
             200.0,
             150.0,
-            ProbeLeaf {
+            ResizableLeaf {
                 reported: child_m,
                 state: Arc::clone(&state),
             },
@@ -523,9 +318,9 @@ mod tests {
         assert_eq!(View::label(&sized), Some("fixed-box"));
 
         let incoming = Constraints::new([0.0, 100.0], [0.0, 80.0], [1.0, 12.0]);
-        let driver = MeasureDriver {
+        let driver = MeasureProbe {
             constraints: incoming,
-            state: Arc::clone(&state),
+            observed: Arc::clone(&state),
             child: sized,
         };
         let (measured, child_cs, child_bounds, scene) =
@@ -547,9 +342,9 @@ mod tests {
         let spacer = SizedBox::spacer(24.0, 12.0);
         let spacer_state = Arc::new(Mutex::new(ProbeState::default()));
         let (spacer_m, _, _, spacer_scene) = run_driver(
-            &MeasureDriver {
+            &MeasureProbe {
                 constraints: Constraints::new([0.0, 10.0], [0.0, 10.0], [0.0, 0.0]),
-                state: spacer_state,
+                observed: spacer_state,
                 child: spacer,
             },
             Bounds::xy(24.0, 12.0),
@@ -568,7 +363,7 @@ mod tests {
         );
         // min_width(80) > max_width(60) -> min wins (80).
         // max_height(45) caps preferred(50)->45 and max(120)->45, keeping min(30).
-        let sized = SizedBox::new(ProbeLeaf {
+        let sized = SizedBox::new(ResizableLeaf {
             reported: child_m,
             state: Arc::clone(&state),
         })
@@ -576,9 +371,9 @@ mod tests {
         .max_width(60.0)
         .max_height(45.0);
 
-        let driver = MeasureDriver {
+        let driver = MeasureProbe {
             constraints: Constraints::new([0.0, 200.0], [20.0, 200.0], [0.0, 0.0]),
-            state: Arc::clone(&state),
+            observed: Arc::clone(&state),
             child: sized,
         };
         let (measured, child_cs, _, _) = run_driver(&driver, Bounds::xy(80.0, 45.0));
@@ -601,7 +396,7 @@ mod tests {
             Bounds::xy(90.0, 100.0),
         );
 
-        let full_capped = SizedBox::full(ProbeLeaf {
+        let full_capped = SizedBox::full(ResizableLeaf {
             reported: child_m,
             state: Arc::clone(&state),
         })
@@ -610,9 +405,9 @@ mod tests {
 
         // Finite incoming [0, 120] x [0, 120]
         let (m_fin, cs_fin, _, _) = run_driver(
-            &MeasureDriver {
+            &MeasureProbe {
                 constraints: Constraints::new([0.0, 120.0], [0.0, 120.0], [0.0, 0.0]),
-                state: Arc::clone(&state),
+                observed: Arc::clone(&state),
                 child: full_capped,
             },
             Bounds::xy(80.0, 40.0),
@@ -629,7 +424,7 @@ mod tests {
 
         // Unbounded incoming + sanitized NaN/negative inputs
         let state2 = Arc::new(Mutex::new(ProbeState::default()));
-        let sanitized_view = SizedBox::full(ProbeLeaf {
+        let sanitized_view = SizedBox::full(ResizableLeaf {
             reported: child_m,
             state: Arc::clone(&state2),
         })
@@ -637,9 +432,9 @@ mod tests {
         .min_height(f32::NAN);
 
         let (m_unb, _, _, _) = run_driver(
-            &MeasureDriver {
+            &MeasureProbe {
                 constraints: Constraints::unbounded(),
-                state: state2,
+                observed: state2,
                 child: sanitized_view,
             },
             Bounds::xy(60.0, 70.0),
@@ -661,7 +456,7 @@ mod tests {
             Bounds::xy(Constraints::UNBOUNDED, 140.0),
         );
         // Setting a finite cap and then clearing it with UNBOUNDED / INFINITY restores unboundedness.
-        let view = SizedBox::new(ProbeLeaf {
+        let view = SizedBox::new(ResizableLeaf {
             reported: child_m,
             state: Arc::clone(&state),
         })
@@ -671,13 +466,13 @@ mod tests {
         .max_height(f32::INFINITY);
 
         let (measured, child_cs, child_bounds, _) = run_driver(
-            &MeasureDriver {
+            &MeasureProbe {
                 constraints: Constraints::new(
                     [10.0, Constraints::UNBOUNDED],
                     [15.0, 200.0],
                     [0.0, 0.0],
                 ),
-                state: Arc::clone(&state),
+                observed: Arc::clone(&state),
                 child: view,
             },
             Bounds::xy(60.0, 70.0),
@@ -698,7 +493,7 @@ mod tests {
         let malformed_state = Arc::new(Mutex::new(ProbeState::default()));
         let env = FrameEnv::default();
         let mut ui = StandaloneUi::new();
-        let boxed = SizedBox::new(ProbeLeaf {
+        let boxed = SizedBox::new(ResizableLeaf {
             reported: child_m,
             state: Arc::clone(&malformed_state),
         });
@@ -714,16 +509,16 @@ mod tests {
     #[test]
     fn update_reports_layout_dirty_only_on_spec_change() {
         let state = Arc::new(Mutex::new(ProbeState::default()));
-        let leaf = ProbeLeaf {
+        let leaf = ResizableLeaf {
             reported: Measured::exact(Bounds::xy(10.0, 10.0)),
             state: Arc::clone(&state),
         };
         let env = FrameEnv::default();
         let mut ui = StandaloneUi::new();
 
-        let v1 = MeasureDriver {
+        let v1 = MeasureProbe {
             constraints: Constraints::new([0.0, 100.0], [0.0, 100.0], [0.0, 0.0]),
-            state: Arc::clone(&state),
+            observed: Arc::clone(&state),
             child: SizedBox::fixed(20.0, 30.0, leaf.clone()),
         };
         ui.update(&v1, env);
@@ -749,9 +544,9 @@ mod tests {
         // Changing min_width marks SizedBox dirty with Dirty::LAYOUT and changes resolved measure.
         let s2 = SizedBox::fixed(20.0, 30.0, leaf).min_width(40.0);
         let mut ui_u = StandaloneUi::new();
-        let d1 = MeasureDriver {
+        let d1 = MeasureProbe {
             constraints: Constraints::new([0.0, 100.0], [0.0, 100.0], [0.0, 0.0]),
-            state: Arc::clone(&state),
+            observed: Arc::clone(&state),
             child: s1,
         };
         ui_u.update(&d1, env);
@@ -759,9 +554,9 @@ mod tests {
         ui_u.layout(Bounds::xy(100.0, 100.0), env);
         let before = state.lock().expect("lock").parent_measured.len();
 
-        let d2 = MeasureDriver {
+        let d2 = MeasureProbe {
             constraints: Constraints::new([0.0, 100.0], [0.0, 100.0], [0.0, 0.0]),
-            state: Arc::clone(&state),
+            observed: Arc::clone(&state),
             child: s2,
         };
         ui_u.update(&d2, env);

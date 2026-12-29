@@ -13,9 +13,9 @@ use matcha_better_tree::widget::{
 use nalgebra::{Matrix4, Vector3};
 use render_interface::unit_quad;
 
-use crate::metrics::{Axis, AxisMeasured, sanitize_non_negative};
+use crate::metrics::{Axis, AxisMeasured, has_positive_xy, sanitize_non_negative};
 use crate::model::Color;
-use crate::model::resources::{has_positive_xy, solid_texture};
+use crate::model::resources::solid_texture;
 
 use super::style::ControlPalette;
 
@@ -181,32 +181,14 @@ impl Separator {
         self
     }
 
-    /// Assigns an explicit sibling reconciliation key.
-    #[must_use]
-    pub fn key(mut self, key: u64) -> Self {
-        self.key = Some(key);
-        self
-    }
-
-    /// Assigns a diagnostic label for this node.
-    #[must_use]
-    pub fn label(mut self, label: impl Into<String>) -> Self {
-        self.label = Some(label.into());
-        self
-    }
+    view_builders!(key, label);
 }
 
 impl View for Separator {
     type W = SeparatorWidget;
     type ChildData = ();
 
-    fn label(&self) -> Option<&str> {
-        self.label.as_deref()
-    }
-
-    fn key(&self) -> Option<u64> {
-        self.key
-    }
+    view_metadata!();
 
     fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
         if let Some(mut widget) = widget {
@@ -223,14 +205,7 @@ impl View for Separator {
             widget.margin = margin;
             widget.explicit_color = explicit_color;
 
-            let mut dirty = Dirty::empty();
-            if layout_changed {
-                dirty |= Dirty::LAYOUT;
-            }
-            if render_changed {
-                dirty |= Dirty::RENDER;
-            }
-            (widget, dirty)
+            (widget, super::dirty_flags(layout_changed, render_changed))
         } else {
             (
                 Box::new(SeparatorWidget {
@@ -277,9 +252,7 @@ impl WidgetRender for SeparatorWidget {
         }
         let color = match self.explicit_color {
             Some(color) => color,
-            None => ctx
-                .inherited::<ControlPalette>()
-                .map_or_else(|| ControlPalette::default().border, |p| p.border),
+            None => ControlPalette::inherited(ctx).border,
         };
         if color.is_transparent() {
             return draw;
@@ -319,97 +292,14 @@ impl WidgetRender for SeparatorWidget {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use matcha_better_tree::widget::{Children, LayoutEffect};
-    use std::marker::PhantomData;
+    use crate::test_support::MeasureProbe;
     use std::sync::{Arc, Mutex};
 
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
-    use matcha_better_tree::metrics::Position;
-
-    struct MeasureProbe<V: View> {
-        constraints: Constraints,
-        observed: Arc<Mutex<Option<Measured>>>,
-        child: V,
-    }
-
-    impl<V: View> View for MeasureProbe<V> {
-        type W = MeasureProbeWidget<V>;
-        type ChildData = ();
-
-        fn apply(
-            &self,
-            widget: Option<Box<Self::W>>,
-            ctx: TreeContext<'_>,
-        ) -> (Box<Self::W>, Dirty) {
-            let (widget, dirty) = if let Some(mut widget) = widget {
-                widget.constraints = self.constraints;
-                (widget, Dirty::LAYOUT)
-            } else {
-                (
-                    Box::new(MeasureProbeWidget::<V> {
-                        constraints: self.constraints,
-                        observed: Arc::clone(&self.observed),
-                        _marker: PhantomData,
-                    }),
-                    Dirty::empty(),
-                )
-            };
-            ctx.children(|children| children.child(&self.child));
-            (widget, dirty)
-        }
-    }
-
-    struct MeasureProbeWidget<V: View> {
-        constraints: Constraints,
-        observed: Arc<Mutex<Option<Measured>>>,
-        _marker: PhantomData<fn() -> V>,
-    }
-
-    impl<V: View> Widget for MeasureProbeWidget<V> {
-        type V = MeasureProbe<V>;
-
-        fn measure(
-            &self,
-            _: Constraints,
-            mut children: MeasureChildren<'_, ()>,
-            ctx: &mut Context<'_>,
-        ) -> Measured {
-            let mut out = Measured::default();
-            children.for_each(|_, mut child| {
-                out = child.measure(self.constraints, ctx);
-            });
-            out
-        }
-
-        fn layout(
-            &mut self,
-            bounds: Bounds,
-            mut children: Children<'_, ()>,
-            ctx: &mut Context<'_>,
-        ) -> LayoutEffect {
-            children.for_each(|_, mut child| {
-                let m = child.measure(self.constraints, ctx);
-                *self.observed.lock().expect("probe lock") = Some(m);
-                child.layout(
-                    Position {
-                        bounds,
-                        affine: Matrix4::identity(),
-                    },
-                    ctx,
-                );
-            });
-            LayoutEffect::Unchanged
-        }
-    }
-
-    impl<V: View> WidgetInput for MeasureProbeWidget<V> {}
-
-    impl<V: View> WidgetRender for MeasureProbeWidget<V> {}
 
     #[test]
     fn horizontal_and_vertical_separators_measure_and_render() {
-        let observed = Arc::new(Mutex::new(None));
         let sep = Separator::horizontal()
             .thickness(2.0)
             .margin(6.0)
@@ -418,11 +308,7 @@ mod tests {
         assert_eq!(View::key(&sep), Some(11));
         assert_eq!(View::label(&sep), Some("h-sep"));
 
-        let probe = MeasureProbe {
-            constraints: Constraints::from_max_bounds(Bounds::xy(240.0, 100.0)),
-            observed: Arc::clone(&observed),
-            child: sep,
-        };
+        let probe = MeasureProbe::new(sep, Constraints::from_max_bounds(Bounds::xy(240.0, 100.0)));
 
         let env = FrameEnv::default();
         let mut ui = StandaloneUi::new();
@@ -430,7 +316,7 @@ mod tests {
         let _ = ui.poll(env);
         ui.layout(Bounds::xy(240.0, 14.0), env);
 
-        let m = observed.lock().expect("probe lock").expect("measured");
+        let m = probe.measured();
         assert_eq!(m.min, Bounds::xy(0.0, 14.0));
         assert_eq!(m.preferred, Bounds::xy(0.0, 14.0));
         assert_eq!(m.max, Bounds::new(Constraints::UNBOUNDED, 14.0, 0.0));
@@ -439,21 +325,19 @@ mod tests {
         assert_eq!(scene.phases[0].objects.len(), 1);
 
         // Vertical separator passively stretches height and fixes width = thickness + 2*margin.
-        let v_observed = Arc::new(Mutex::new(None));
-        let v_probe = MeasureProbe {
-            constraints: Constraints::from_max_bounds(Bounds::xy(100.0, 180.0)),
-            observed: Arc::clone(&v_observed),
-            child: Separator::vertical()
+        let v_probe = MeasureProbe::new(
+            Separator::vertical()
                 .palette(&ControlPalette::light())
                 .thickness(1.0)
                 .margin(4.0),
-        };
+            Constraints::from_max_bounds(Bounds::xy(100.0, 180.0)),
+        );
         let mut v_ui = StandaloneUi::new();
         v_ui.update(&v_probe, env);
         let _ = v_ui.poll(env);
         v_ui.layout(Bounds::xy(9.0, 180.0), env);
 
-        let vm = v_observed.lock().expect("probe lock").expect("measured");
+        let vm = v_probe.measured();
         assert_eq!(vm.min, Bounds::xy(9.0, 0.0));
         assert_eq!(vm.preferred, Bounds::xy(9.0, 0.0));
         assert_eq!(vm.max, Bounds::new(9.0, Constraints::UNBOUNDED, 0.0));

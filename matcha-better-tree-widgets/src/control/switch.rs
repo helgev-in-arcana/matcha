@@ -4,32 +4,25 @@
 //! adjacent text label. The entire row is clickable and keyboard-focusable (`TabStop`),
 //! emitting `!checked` on activation.
 
-use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
 
 use matcha_better_tree::context::Context;
-use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
+use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
-    Children, CursorIcon, DeviceEvent, Dirty, Draw, HitPolicy, InputEffect, InputPolicy,
-    LayoutEffect, MeasureChildren, MouseRay, PollEffect, TreeContext, View, Widget, WidgetEvent,
-    WidgetInput, WidgetRender, WidgetState,
+    Children, DeviceEvent, Dirty, Draw, InputEffect, LayoutEffect, MeasureChildren, MouseRay,
+    TreeContext, View, Widget, WidgetInput, WidgetRender, apply_widget,
 };
-use nalgebra::{Matrix4, Vector3};
 
 use crate::function::SharedCallback;
-use crate::metrics::{sanitize_limit, sanitize_measured, sanitize_non_negative, sanitize_range};
-use crate::model::resources::has_positive_xy;
-use crate::model::text::TextContent;
-use crate::model::{
-    Color, PaintSink, ShapeStyle, TextAlign, TextStyle, TextVisual, TextWrap, Visual,
-};
+use crate::metrics::{has_positive_xy, rect_hit_test, sanitize_non_negative};
+use crate::model::{Color, ShapeStyle, TextStyle};
 
-use super::style::LabelFontVersion;
+use super::press::{PressableState, delegate_pressable};
 use super::style::{
-    ControlPalette, FOCUS_RING_WIDTH, PressableState, control_text_style, paint_visual_at,
-    resolve_axis_fit,
+    Appearance, ControlPalette, FOCUS_RING_WIDTH, control_text_style, paint_visual_at,
 };
+use super::toggle::{ToggleLabel, ToggleLayout, ToggleStyle};
 
 /// Complete visual styling descriptor for [`Switch`].
 #[derive(Debug, Clone, PartialEq)]
@@ -66,6 +59,24 @@ pub struct SwitchStyle {
     pub disabled_text_color: Color,
 }
 
+impl ToggleStyle for SwitchStyle {
+    fn geometry(&self) -> ToggleLayout {
+        ToggleLayout::new(self.track_width, self.track_height, self.gap)
+    }
+
+    fn inherited(palette: &ControlPalette) -> Self {
+        Self::from_palette(palette)
+    }
+
+    fn text_style(&self) -> &TextStyle {
+        &self.text_style
+    }
+
+    fn disabled_text_color(&self) -> Color {
+        self.disabled_text_color
+    }
+}
+
 impl SwitchStyle {
     /// Derives a [`SwitchStyle`] from `palette`.
     #[must_use]
@@ -96,40 +107,11 @@ impl Default for SwitchStyle {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
-enum SwitchAppearance {
-    Inherited,
-    Explicit(Box<SwitchStyle>),
-}
-
-impl SwitchAppearance {
-    #[must_use]
-    fn layout_style(&self) -> Cow<'_, SwitchStyle> {
-        match self {
-            Self::Inherited => Cow::Owned(SwitchStyle::default()),
-            Self::Explicit(style) => Cow::Borrowed(style.as_ref()),
-        }
-    }
-
-    #[must_use]
-    fn resolve(&self, ctx: &mut Context<'_>) -> Cow<'_, SwitchStyle> {
-        match self {
-            Self::Inherited => {
-                let palette = ctx
-                    .inherited::<ControlPalette>()
-                    .map_or_else(ControlPalette::default, |p| *p);
-                Cow::Owned(SwitchStyle::from_palette(&palette))
-            }
-            Self::Explicit(style) => Cow::Borrowed(style.as_ref()),
-        }
-    }
-}
-
 /// Interactive on/off pill toggle switch with an optional adjacent text label.
 #[derive(Clone)]
 pub struct Switch {
     checked: bool,
-    content: SwitchLabel,
+    content: ToggleLabel<SwitchStyle>,
     on_change: Option<SharedCallback<bool>>,
     key: Option<u64>,
     label: Option<String>,
@@ -141,11 +123,7 @@ impl Switch {
     pub fn new(checked: bool) -> Self {
         Self {
             checked,
-            content: SwitchLabel {
-                text: None,
-                disabled: false,
-                appearance: SwitchAppearance::Inherited,
-            },
+            content: ToggleLabel::new(),
             on_change: None,
             key: None,
             label: None,
@@ -169,7 +147,7 @@ impl Switch {
     /// Replaces the [`SwitchStyle`].
     #[must_use]
     pub fn style(mut self, style: SwitchStyle) -> Self {
-        self.content.appearance = SwitchAppearance::Explicit(Box::new(style));
+        self.content.appearance = Appearance::Explicit(Arc::new(style));
         self
     }
 
@@ -186,19 +164,7 @@ impl Switch {
         self
     }
 
-    /// Assigns an explicit sibling reconciliation key.
-    #[must_use]
-    pub fn key(mut self, key: u64) -> Self {
-        self.key = Some(key);
-        self
-    }
-
-    /// Assigns a diagnostic label for this node.
-    #[must_use]
-    pub fn label(mut self, label: impl Into<String>) -> Self {
-        self.label = Some(label.into());
-        self
-    }
+    view_builders!(key, label);
 }
 
 impl fmt::Debug for Switch {
@@ -219,190 +185,44 @@ impl View for Switch {
     type W = SwitchWidget;
     type ChildData = ();
 
-    fn label(&self) -> Option<&str> {
-        self.label.as_deref()
-    }
-
-    fn key(&self) -> Option<u64> {
-        self.key
-    }
+    view_metadata!();
 
     fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
-        let (widget, dirty) = if let Some(mut widget) = widget {
-            let prev_layout = widget.appearance.layout_style();
-            let next_layout = self.content.appearance.layout_style();
-            let layout_changed = sanitize_non_negative(prev_layout.track_width)
-                != sanitize_non_negative(next_layout.track_width)
-                || sanitize_non_negative(prev_layout.track_height)
-                    != sanitize_non_negative(next_layout.track_height)
-                || sanitize_non_negative(prev_layout.gap) != sanitize_non_negative(next_layout.gap);
-            let render_changed =
-                widget.checked != self.checked || widget.appearance != self.content.appearance;
+        let result = apply_widget(
+            widget,
+            || SwitchWidget {
+                checked: self.checked,
+                appearance: self.content.appearance.clone(),
+                pressable: PressableState::new(self.content.disabled),
+                on_change: self.on_change.clone(),
+            },
+            |widget| {
+                let layout_changed =
+                    widget.appearance.toggle_layout() != self.content.appearance.toggle_layout();
+                let render_changed =
+                    widget.checked != self.checked || widget.appearance != self.content.appearance;
 
-            widget.checked = self.checked;
-            widget.appearance = self.content.appearance.clone();
-            widget.on_change = self.on_change.clone();
+                widget.checked = self.checked;
+                widget.appearance = self.content.appearance.clone();
+                widget.on_change = self.on_change.clone();
 
-            let mut dirty = widget.pressable.set_disabled(self.content.disabled);
-            if layout_changed {
-                dirty |= Dirty::LAYOUT;
-            }
-            if render_changed {
-                dirty |= Dirty::RENDER;
-            }
-            (widget, dirty)
-        } else {
-            (
-                Box::new(SwitchWidget {
-                    checked: self.checked,
-                    appearance: self.content.appearance.clone(),
-                    pressable: PressableState::new(self.content.disabled),
-                    on_change: self.on_change.clone(),
-                }),
-                Dirty::empty(),
-            )
-        };
-        ctx.children(|children| {
-            if self.content.text.is_some() {
-                children.child(&self.content);
-            }
-        });
-        (widget, dirty)
-    }
-}
-
-#[derive(Debug, Clone, PartialEq)]
-struct SwitchLabel {
-    text: Option<String>,
-    disabled: bool,
-    appearance: SwitchAppearance,
-}
-
-impl View for SwitchLabel {
-    type W = SwitchLabelWidget;
-    type ChildData = ();
-
-    fn apply(
-        &self,
-        widget: Option<Box<Self::W>>,
-        mut ctx: TreeContext<'_>,
-    ) -> (Box<Self::W>, Dirty) {
-        if let Some(mut widget) = widget {
-            let font_changed = widget.font_version.changed(&ctx.context());
-            let text = self.text.as_deref().unwrap_or_default();
-            let text_changed = widget.text != text;
-            let layout_style_changed = widget.appearance.layout_style().text_style
-                != self.appearance.layout_style().text_style;
-            let visual_changed =
-                widget.appearance != self.appearance || widget.disabled != self.disabled;
-            text.clone_into(&mut widget.text);
-            widget.disabled = self.disabled;
-            widget.appearance = self.appearance.clone();
-
-            let dirty = if font_changed || text_changed || layout_style_changed {
-                Dirty::LAYOUT | Dirty::RENDER
-            } else if visual_changed {
-                Dirty::RENDER
-            } else {
-                Dirty::empty()
-            };
-            (widget, dirty)
-        } else {
-            let font_version = LabelFontVersion::new(&ctx.context());
-            (
-                Box::new(SwitchLabelWidget {
-                    text: self.text.clone().unwrap_or_default(),
-                    disabled: self.disabled,
-                    appearance: self.appearance.clone(),
-                    font_version,
-                }),
-                Dirty::empty(),
-            )
-        }
-    }
-}
-
-struct SwitchLabelWidget {
-    text: String,
-    disabled: bool,
-    appearance: SwitchAppearance,
-    font_version: LabelFontVersion,
-}
-
-impl Widget for SwitchLabelWidget {
-    type V = SwitchLabel;
-
-    fn poll(&mut self, state: WidgetState, mut pass: TreeContext<'_>) -> PollEffect {
-        self.font_version.poll(state, &pass.context())
-    }
-
-    fn measure(
-        &self,
-        constraints: Constraints,
-        _children: MeasureChildren<'_, ()>,
-        ctx: &mut Context<'_>,
-    ) -> Measured {
-        if self.text.is_empty() {
-            return Measured::exact(Bounds::xy(0.0, 0.0));
-        }
-        let engine = self.font_version.for_measure(ctx);
-        let style = self.appearance.layout_style();
-        let content = TextContent::Plain(self.text.clone());
-        let mut shaped = engine.shape_content(&content, &style.text_style, TextWrap::Wrap);
-        let max_x = sanitize_limit(constraints.max_x());
-        let hint_w = max_x.is_finite().then_some(max_x);
-        shaped.break_lines(hint_w, TextAlign::Start, None);
-        let [raw_w, raw_h] = shaped.size();
-        let pref_w = sanitize_non_negative(raw_w);
-        let pref_h = sanitize_non_negative(raw_h);
-        let cw = shaped.content_widths();
-        let min_x = sanitize_non_negative(cw.min).min(pref_w);
-        let max_w = sanitize_non_negative(cw.max).max(pref_w);
-        sanitize_measured(
-            Bounds::xy(min_x, pref_h),
-            Bounds::xy(pref_w, pref_h),
-            Bounds::xy(max_w, pref_h),
-        )
-    }
-}
-
-impl WidgetInput for SwitchLabelWidget {}
-
-impl WidgetRender for SwitchLabelWidget {
-    fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
-        let style = self.appearance.resolve(ctx);
-        let text_style = if self.disabled {
-            style.text_style.clone().color(style.disabled_text_color)
-        } else {
-            style.text_style.clone()
-        };
-        let visual = TextVisual::new(self.text.clone()).style(text_style);
-        let mut draw = Draw::default();
-        visual.paint(bounds, ctx, &mut PaintSink::new(&mut draw));
-        draw
+                widget.pressable.set_disabled(self.content.disabled)
+                    | super::dirty_flags(layout_changed, render_changed)
+            },
+        );
+        self.content.declare(ctx);
+        result
     }
 }
 
 pub struct SwitchWidget {
     checked: bool,
-    appearance: SwitchAppearance,
+    appearance: Appearance<SwitchStyle>,
     pressable: PressableState,
     on_change: Option<SharedCallback<bool>>,
 }
 
 impl SwitchWidget {
-    fn track_width(&self) -> f32 {
-        sanitize_non_negative(self.appearance.layout_style().track_width)
-    }
-
-    fn track_height(&self) -> f32 {
-        sanitize_non_negative(self.appearance.layout_style().track_height)
-    }
-
-    fn gap(&self) -> f32 {
-        sanitize_non_negative(self.appearance.layout_style().gap)
-    }
-
     fn track_shape(&self, style: &SwitchStyle, track_h: f32) -> ShapeStyle {
         let click = self.pressable.click_state();
         let fill = if click.disabled {
@@ -440,74 +260,20 @@ impl Widget for SwitchWidget {
         children: MeasureChildren<'_, ()>,
         ctx: &mut Context<'_>,
     ) -> Measured {
-        let track_w = self.track_width();
-        let track_h = self.track_height();
-        let prefix = track_w + self.gap();
-
-        let [cx_min, cx_max] = sanitize_range(constraints.x);
-        let child_x_min = (cx_min - prefix).max(0.0);
-        let child_x_max = if cx_max.is_finite() {
-            (cx_max - prefix).max(0.0)
-        } else {
-            Constraints::UNBOUNDED
-        };
-        let child_constraints = Constraints::new(
-            [child_x_min.min(child_x_max), child_x_max],
-            [0.0, sanitize_limit(constraints.y[1])],
-            constraints.z,
-        );
-
-        if children.is_empty() {
-            return Measured::exact(Bounds::xy(track_w, track_h));
-        }
-        let tm = children.measure_passthrough(child_constraints, ctx);
-
-        let max_x = if tm.max.x.is_finite() {
-            prefix + tm.max.x
-        } else {
-            Constraints::UNBOUNDED
-        };
-        let max_y = if tm.max.y.is_finite() {
-            track_h.max(tm.max.y)
-        } else {
-            Constraints::UNBOUNDED
-        };
-        sanitize_measured(
-            Bounds::new(prefix + tm.min.x, track_h.max(tm.min.y), tm.min.z),
-            Bounds::new(
-                prefix + tm.preferred.x,
-                track_h.max(tm.preferred.y),
-                tm.preferred.z,
-            ),
-            Bounds::new(max_x, max_y, tm.max.z),
-        )
+        self.appearance
+            .toggle_layout()
+            .measure(constraints, children, ctx)
     }
 
     fn layout(
         &mut self,
         bounds: Bounds,
-        mut children: Children<'_, ()>,
+        children: Children<'_, ()>,
         ctx: &mut Context<'_>,
     ) -> LayoutEffect {
-        let prefix = self.track_width() + self.gap();
-        let avail_w = (bounds.x - prefix).max(0.0);
-        let avail_h = bounds.y.max(0.0);
-        let child_constraints =
-            Constraints::new([0.0, avail_w], [0.0, avail_h], [0.0, bounds.z.max(0.0)]);
-        children.for_each(|_, mut child| {
-            let tm = child.measure(child_constraints, ctx);
-            let tw = resolve_axis_fit(avail_w, tm.min.x, tm.max.x);
-            let th = resolve_axis_fit(avail_h, tm.min.y, tm.max.y);
-            let ty = ((avail_h - th) * 0.5).max(0.0);
-            child.layout(
-                Position {
-                    bounds: Bounds::new(tw, th, tm.preferred.z),
-                    affine: Matrix4::new_translation(&Vector3::new(prefix, ty, 0.0)),
-                },
-                ctx,
-            );
-        });
-        LayoutEffect::Unchanged
+        self.appearance
+            .toggle_layout()
+            .layout(bounds, children, ctx)
     }
 }
 
@@ -518,39 +284,15 @@ impl WidgetInput for SwitchWidget {
         event: &DeviceEvent,
         _ctx: &mut Context<'_>,
     ) -> InputEffect {
-        let next_value = !self.checked;
-        let on_change = &self.on_change;
         self.pressable.handle_input(
             event,
             |ray| rect_hit_test(bounds, ray),
-            || {
-                if let Some(cb) = on_change {
-                    cb(next_value);
-                }
-            },
+            self.on_change.as_ref(),
+            !self.checked,
         )
     }
 
-    fn notify(&mut self, event: WidgetEvent, _ctx: &mut Context<'_>) -> Dirty {
-        self.pressable.handle_notify(event)
-    }
-
-    fn input_policy(&self) -> InputPolicy {
-        InputPolicy {
-            hit: HitPolicy::OPAQUE,
-            focus: self.pressable.focus_policy(),
-            ..Default::default()
-        }
-    }
-
-    fn cursor(
-        &self,
-        _bounds: Bounds,
-        _ray: MouseRay,
-        _ctx: &mut Context<'_>,
-    ) -> Option<CursorIcon> {
-        self.pressable.cursor()
-    }
+    delegate_pressable!(pressable);
 
     fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> bool {
         rect_hit_test(bounds, ray)
@@ -560,7 +302,7 @@ impl WidgetInput for SwitchWidget {
 impl WidgetRender for SwitchWidget {
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         let mut draw = Draw::default();
-        let style = self.appearance.resolve(ctx);
+        let style = self.appearance.resolve(ctx, SwitchStyle::from_palette);
         let track_w = sanitize_non_negative(style.track_width);
         let track_h = sanitize_non_negative(style.track_height);
         if !has_positive_xy(bounds) || track_w <= 0.0 || track_h <= 0.0 {
@@ -606,91 +348,15 @@ impl WidgetRender for SwitchWidget {
     }
 }
 
-#[inline]
-#[must_use]
-fn rect_hit_test(bounds: Bounds, ray: MouseRay) -> bool {
-    has_positive_xy(bounds)
-        && bounds.z >= 0.0
-        && ray
-            .intersect_xy()
-            .is_some_and(|[x, y]| (0.0..=bounds.x).contains(&x) && (0.0..=bounds.y).contains(&y))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{
+        click_at, first_phase_textures, plain_key_event, setup_ui, setup_with_font,
+    };
     use std::sync::Mutex;
 
-    use matcha_better_tree::StandaloneUi;
-    use matcha_better_tree::env::FrameEnv;
-    use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
-    use matcha_window::event::device_event::{
-        Code, DeviceEventData, DeviceEventState, ElementState, Key, KeyInput, KeyboardState,
-        Location, Modifiers, MouseInput, NamedKey,
-    };
-
-    fn setup_ui<V: View>(view: &V, bounds: Bounds) -> (StandaloneUi, FrameEnv) {
-        let env = FrameEnv::default();
-        let mut ui = StandaloneUi::new();
-        ui.update(view, env);
-        let _ = ui.poll(env);
-        ui.layout(bounds, env);
-        let _ = ui.sync_input_state(env);
-        (ui, env)
-    }
-
-    fn click_at(
-        device: &mut DeviceEventState,
-        ui: &mut StandaloneUi,
-        pos: [f32; 2],
-        env: FrameEnv,
-    ) {
-        for ev_data in [
-            DeviceEventData::MouseInput {
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-                event: Some(MouseInput::Moved { position: pos }),
-            },
-            DeviceEventData::MouseInput {
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-                event: Some(MouseInput::ButtonInput {
-                    state: ElementState::Pressed(0),
-                    button: PhysicalMouseButton::Left,
-                }),
-            },
-            DeviceEventData::MouseInput {
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-                event: Some(MouseInput::ButtonInput {
-                    state: ElementState::Released(0),
-                    button: PhysicalMouseButton::Left,
-                }),
-            },
-        ] {
-            let ev = device
-                .process(DeviceEvent::stateless(ev_data))
-                .expect("mouse event");
-            let _ = ui.input(&ev, env);
-        }
-    }
-
-    fn key_event(logical_key: Key, state: ElementState) -> DeviceEvent {
-        let mut snapshot = KeyboardState::new();
-        snapshot.modifiers_changed(Modifiers::empty());
-        DeviceEvent::stateless(DeviceEventData::Keyboard(KeyInput {
-            physical_key: Code::Unidentified,
-            logical_key,
-            text: None,
-            location: Location::Standard,
-            state,
-            repeat: false,
-            snapshot,
-        }))
-    }
+    use matcha_window::event::device_event::{DeviceEventState, ElementState, Key, NamedKey};
 
     #[test]
     fn switch_toggles_via_pointer_and_keyboard_and_moves_thumb_position() {
@@ -717,11 +383,11 @@ mod tests {
         // Update to checked=true and toggle off with Space after Tab focus.
         ui.update(&make(true), env);
         let _ = ui.poll(env);
-        let tab = key_event(Key::Named(NamedKey::Tab), ElementState::Pressed(1));
+        let tab = plain_key_event(Key::Named(NamedKey::Tab), ElementState::Pressed(1));
         let _ = ui.input(&tab, env);
-        let space_down = key_event(Key::Character(" ".into()), ElementState::Pressed(1));
+        let space_down = plain_key_event(Key::Character(" ".into()), ElementState::Pressed(1));
         let _ = ui.input(&space_down, env);
-        let space_up = key_event(Key::Character(" ".into()), ElementState::Released(1));
+        let space_up = plain_key_event(Key::Character(" ".into()), ElementState::Released(1));
         let _ = ui.input(&space_up, env);
         assert_eq!(*emitted.lock().expect("lock"), vec![true, false]);
 
@@ -759,71 +425,33 @@ mod tests {
 
     #[test]
     fn switch_inherits_provided_control_palette_and_respects_explicit_override() {
-        use std::path::Path;
-
         use matcha_better_tree::provide::Provide;
 
-        use crate::model::{GenericFamily, TextEngine};
-
-        let setup_with_font = |view: &Provide<ControlPalette, Switch>| {
-            let env = FrameEnv::default();
-            let mut ui = StandaloneUi::new();
-            let font_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../matcha-web/src/assets/NotoSansJP-VF.ttf");
-            let engine = if let Ok(bytes) = std::fs::read(&font_path) {
-                let engine = TextEngine::empty();
-                assert!(engine.register_font_bytes(bytes) > 0);
-                assert!(engine.set_generic_family(GenericFamily::SansSerif, "Noto Sans JP"));
-                engine
-            } else {
-                TextEngine::new()
-            };
-            ui.resources_mut().insert_resource(engine);
-            ui.update(view, env);
-            let _ = ui.poll(env);
-            ui.layout(Bounds::xy(140.0, 24.0), env);
-            (ui, env)
-        };
+        let bounds = Bounds::xy(140.0, 24.0);
 
         let dark = ControlPalette::dark();
         let light = ControlPalette::light();
 
         let make_inherited = || Switch::new(false).text("Dark mode");
-        let (mut ui, env) = setup_with_font(&Provide::new(dark, make_inherited()));
-        let dark_textures: Vec<_> = ui.render(env).expect("dark").phases[0]
-            .objects
-            .iter()
-            .map(|o| o.texture)
-            .collect();
+        let (mut ui, env) = setup_with_font(&Provide::new(dark, make_inherited()), bounds);
+        let dark_textures = first_phase_textures(&ui.render(env).expect("dark"));
         // Track fill + track border + thumb + label text = 4 objects.
         assert_eq!(dark_textures.len(), 4);
 
         ui.update(&Provide::new(light, make_inherited()), env);
         let _ = ui.poll(env);
-        let light_textures: Vec<_> = ui.render(env).expect("light").phases[0]
-            .objects
-            .iter()
-            .map(|o| o.texture)
-            .collect();
+        let light_textures = first_phase_textures(&ui.render(env).expect("light"));
         assert_eq!(light_textures.len(), 4);
         assert_ne!(light_textures[0], dark_textures[0], "track fill must update");
         assert_ne!(light_textures[1], dark_textures[1], "track border must update");
         assert_ne!(light_textures[3], dark_textures[3], "label text must update");
 
         let make_explicit = || Switch::new(false).text("Dark mode").palette(&dark);
-        let (mut ov_ui, ov_env) = setup_with_font(&Provide::new(light, make_explicit()));
-        let ov_1: Vec<_> = ov_ui.render(ov_env).expect("ov1").phases[0]
-            .objects
-            .iter()
-            .map(|o| o.texture)
-            .collect();
+        let (mut ov_ui, ov_env) = setup_with_font(&Provide::new(light, make_explicit()), bounds);
+        let ov_1 = first_phase_textures(&ov_ui.render(ov_env).expect("ov1"));
         ov_ui.update(&Provide::new(dark, make_explicit()), ov_env);
         let _ = ov_ui.poll(ov_env);
-        let ov_2: Vec<_> = ov_ui.render(ov_env).expect("ov2").phases[0]
-            .objects
-            .iter()
-            .map(|o| o.texture)
-            .collect();
+        let ov_2 = first_phase_textures(&ov_ui.render(ov_env).expect("ov2"));
         assert_eq!(ov_1, ov_2, "explicit .palette() must override Provide");
     }
 }

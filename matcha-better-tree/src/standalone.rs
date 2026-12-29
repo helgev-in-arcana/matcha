@@ -72,7 +72,7 @@ impl StandaloneUi {
     /// Returns whether any widget or component requested a redraw since the last check,
     /// clearing the pending flag.
     pub fn take_redraw_requested(&self) -> bool {
-        self.redraw.take_requested()
+        self.redraw.take_pending().is_some()
     }
 
     /// Deliver an application lifecycle transition to all live widgets in the tree.
@@ -152,14 +152,13 @@ impl StandaloneUi {
     }
 
     fn input_pass(&mut self, env: FrameEnv) -> input::InputPass<'_> {
-        let (platform, services, state) = self.services.input_parts_mut();
         input::InputPass {
             root: self.tree.root(),
             tree: &mut self.tree,
             env: env.into(),
-            platform,
-            services,
-            state,
+            platform: &mut self.services.platform,
+            services: &mut self.services.shared,
+            state: &mut self.services.input,
         }
     }
 

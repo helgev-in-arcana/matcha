@@ -4,22 +4,18 @@
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
-    AnyView, Children, Dirty, LayoutEffect, MeasureChildren, TreeContext, View, Widget,
-    WidgetInput, WidgetRender,
+    Children, Dirty, LayoutEffect, MeasureChildren, TreeContext, View, Widget, WidgetInput,
+    WidgetRender,
 };
 use nalgebra::{Matrix4, Vector3};
 
+use super::{LayoutChild, declare_children};
 use crate::metrics::{
     Axis, AxisMeasured, CrossAlign, MainAlign, sanitize_limit, sanitize_measured,
     sanitize_non_negative,
 };
 
 const EPSILON: f32 = 1e-4;
-
-struct WrapChild {
-    view: Box<dyn AnyView>,
-    z_index: i32,
-}
 
 /// Declarative wrapping flow container along [`Axis::Horizontal`] or [`Axis::Vertical`].
 ///
@@ -32,7 +28,7 @@ pub struct Wrap {
     run_spacing: f32,
     main_align: MainAlign,
     cross_align: CrossAlign,
-    children: Vec<WrapChild>,
+    children: Vec<LayoutChild<()>>,
     key: Option<u64>,
     label: Option<String>,
 }
@@ -123,39 +119,18 @@ impl Wrap {
     /// Appends a child with explicit stacking `z_index`.
     #[must_use]
     pub fn child_with_z(mut self, view: impl View, z_index: i32) -> Self {
-        self.children.push(WrapChild {
-            view: Box::new(view),
-            z_index,
-        });
+        self.children.push(LayoutChild::new(view, (), z_index));
         self
     }
 
-    /// Assigns an explicit sibling reconciliation key.
-    #[must_use]
-    pub fn key(mut self, key: u64) -> Self {
-        self.key = Some(key);
-        self
-    }
-
-    /// Assigns a debug/inspection label.
-    #[must_use]
-    pub fn label(mut self, label: impl Into<String>) -> Self {
-        self.label = Some(label.into());
-        self
-    }
+    view_builders!(key, label);
 }
 
 impl View for Wrap {
     type W = WrapWidget;
     type ChildData = ();
 
-    fn label(&self) -> Option<&str> {
-        self.label.as_deref()
-    }
-
-    fn key(&self) -> Option<u64> {
-        self.key
-    }
+    view_metadata!();
 
     fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
         let (widget, dirty) = if let Some(mut widget) = widget {
@@ -187,11 +162,7 @@ impl View for Wrap {
                 Dirty::empty(),
             )
         };
-        ctx.children(|children| {
-            for child in &self.children {
-                children.child_with_z_index(&*child.view, (), child.z_index);
-            }
-        });
+        declare_children(ctx, &self.children);
         (widget, dirty)
     }
 }
@@ -423,233 +394,14 @@ impl WidgetRender for WrapWidget {}
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, Mutex};
+    use crate::test_support::{BoxLeaf, measure_and_render, object_xy, run_layout_and_render};
 
-    use matcha_better_tree::StandaloneUi;
-    use matcha_better_tree::context::Context;
-    use matcha_better_tree::env::FrameEnv;
-    use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
-    use matcha_better_tree::widget::{
-        Children, Dirty, Draw, LayoutEffect, MeasureChildren, Paint, TreeContext, View, Widget,
-    };
-    use nalgebra::Matrix4;
-    use render_interface::{
-        MeshDescriptor, MeshSource, TextureDescriptor, TextureExtent, TextureSource,
-    };
+    use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
+    use matcha_better_tree::widget::View;
 
     use super::*;
     use crate::function::ScrollView;
     use crate::layout::column;
-
-    #[derive(Clone, Default)]
-    struct ProbeLog {
-        layouts: Vec<Bounds>,
-    }
-
-    #[derive(Clone)]
-    struct BoxLeaf {
-        key: u64,
-        size: Bounds,
-        log: Arc<Mutex<ProbeLog>>,
-    }
-
-    impl BoxLeaf {
-        fn fixed(key: u64, w: f32, h: f32) -> (Self, Arc<Mutex<ProbeLog>>) {
-            let log = Arc::new(Mutex::new(ProbeLog::default()));
-            (
-                Self {
-                    key,
-                    size: Bounds::xy(w, h),
-                    log: Arc::clone(&log),
-                },
-                log,
-            )
-        }
-    }
-
-    struct BoxLeafWidget {
-        view: BoxLeaf,
-    }
-
-    impl View for BoxLeaf {
-        type W = BoxLeafWidget;
-        type ChildData = ();
-
-        fn key(&self) -> Option<u64> {
-            Some(self.key)
-        }
-
-        fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
-            if let Some(mut widget) = widget {
-                let changed = widget.view.size != self.size;
-                widget.view = self.clone();
-                let dirty = if changed {
-                    Dirty::LAYOUT | Dirty::RENDER
-                } else {
-                    Dirty::empty()
-                };
-                (widget, dirty)
-            } else {
-                (
-                    Box::new(BoxLeafWidget { view: self.clone() }),
-                    Dirty::empty(),
-                )
-            }
-        }
-    }
-
-    impl Widget for BoxLeafWidget {
-        type V = BoxLeaf;
-
-        fn measure(
-            &self,
-            _c: Constraints,
-            _children: MeasureChildren<'_>,
-            _ctx: &mut Context<'_>,
-        ) -> Measured {
-            Measured::exact(self.view.size)
-        }
-
-        fn layout(
-            &mut self,
-            bounds: Bounds,
-            _children: Children<'_>,
-            _ctx: &mut Context<'_>,
-        ) -> LayoutEffect {
-            self.view.log.lock().expect("lock").layouts.push(bounds);
-            LayoutEffect::Unchanged
-        }
-    }
-
-    impl WidgetInput for BoxLeafWidget {}
-
-    impl WidgetRender for BoxLeafWidget {
-        fn render(&self, _bounds: Bounds, _ctx: &mut Context<'_>) -> Draw {
-            let tag = u32::try_from(self.view.key).expect("small test key").max(1);
-            Draw {
-                color: [Paint {
-                    mesh: MeshSource::new(MeshDescriptor::triangles(3, 0), |_| Ok(())),
-                    texture: TextureSource::new(
-                        TextureDescriptor::fixed([tag, 1], wgpu::TextureFormat::Rgba8Unorm),
-                        |_| Ok(()),
-                    ),
-                    transform: Matrix4::identity(),
-                    opacity: 1.0,
-                    mask: None,
-                    reads_backdrop: false,
-                }]
-                .into_iter()
-                .collect(),
-                mask: None,
-            }
-        }
-    }
-
-    struct MeasureProbe<V: View> {
-        constraints: Constraints,
-        child: V,
-        measured_out: Arc<Mutex<Option<Measured>>>,
-    }
-
-    struct MeasureProbeWidget<V: View> {
-        constraints: Constraints,
-        measured_out: Arc<Mutex<Option<Measured>>>,
-        _marker: std::marker::PhantomData<fn() -> V>,
-    }
-
-    impl<V: View> View for MeasureProbe<V> {
-        type W = MeasureProbeWidget<V>;
-        type ChildData = ();
-
-        fn apply(
-            &self,
-            widget: Option<Box<Self::W>>,
-            ctx: TreeContext<'_>,
-        ) -> (Box<Self::W>, Dirty) {
-            let (widget, dirty) = if let Some(mut widget) = widget {
-                widget.constraints = self.constraints;
-                widget.measured_out = Arc::clone(&self.measured_out);
-                (widget, Dirty::LAYOUT)
-            } else {
-                (
-                    Box::new(MeasureProbeWidget::<V> {
-                        constraints: self.constraints,
-                        measured_out: Arc::clone(&self.measured_out),
-                        _marker: std::marker::PhantomData,
-                    }),
-                    Dirty::empty(),
-                )
-            };
-            ctx.children(|children| children.child(&self.child));
-            (widget, dirty)
-        }
-    }
-
-    impl<V: View> Widget for MeasureProbeWidget<V> {
-        type V = MeasureProbe<V>;
-
-        fn measure(
-            &self,
-            _c: Constraints,
-            mut children: MeasureChildren<'_>,
-            ctx: &mut Context<'_>,
-        ) -> Measured {
-            let mut result = None;
-            children.for_each(|_, mut child| {
-                result = Some(child.measure(self.constraints, ctx));
-            });
-            let measured = result.unwrap_or_default();
-            *self.measured_out.lock().expect("lock") = Some(measured);
-            measured
-        }
-
-        fn layout(
-            &mut self,
-            bounds: Bounds,
-            mut children: Children<'_>,
-            ctx: &mut Context<'_>,
-        ) -> LayoutEffect {
-            children.for_each(|_, mut child| {
-                let measured = child.measure(self.constraints, ctx);
-                *self.measured_out.lock().expect("lock") = Some(measured);
-                child.layout(
-                    Position {
-                        bounds,
-                        affine: Matrix4::identity(),
-                    },
-                    ctx,
-                );
-            });
-            LayoutEffect::Unchanged
-        }
-    }
-
-    impl<V: View> WidgetInput for MeasureProbeWidget<V> {}
-
-    impl<V: View> WidgetRender for MeasureProbeWidget<V> {}
-
-    fn run_layout_and_render(view: &impl View, bounds: Bounds) -> render_interface::Scene {
-        let mut ui = StandaloneUi::new();
-        let env = FrameEnv::default().with_viewport_size([bounds.x, bounds.y]);
-        ui.update(view, env);
-        let _ = ui.poll(env);
-        ui.layout(bounds, env);
-        ui.render(env).expect("render succeeds")
-    }
-
-    fn object_xy(scene: &render_interface::Scene, index: usize) -> (f32, f32, u64) {
-        let obj = &scene.phases[0].objects[index];
-        let TextureExtent::Fixed([tag, _]) = scene
-            .resources
-            .texture(obj.texture)
-            .expect("texture registered in scene")
-            .descriptor()
-            .size
-        else {
-            panic!("expected fixed texture extent");
-        };
-        (obj.transform[(0, 3)], obj.transform[(1, 3)], u64::from(tag))
-    }
 
     #[test]
     fn empty_wrap_measures_zero_and_sanitizes_negative_gaps() {
@@ -661,28 +413,21 @@ mod tests {
         assert_eq!(View::key(&wrap), Some(19));
         assert_eq!(View::label(&wrap), Some("empty-wrap"));
 
-        let out = Arc::new(Mutex::new(None));
-        let scene = run_layout_and_render(
-            &MeasureProbe {
-                constraints: Constraints::from_max_size([200.0, 200.0]),
-                child: wrap,
-                measured_out: Arc::clone(&out),
-            },
+        let (measured, scene) = measure_and_render(
+            wrap,
+            Constraints::from_max_size([200.0, 200.0]),
             Bounds::xy(200.0, 200.0),
         );
-        assert_eq!(
-            *out.lock().expect("lock"),
-            Some(Measured::exact(Bounds::default()))
-        );
+        assert_eq!(measured, Measured::exact(Bounds::default()));
         assert!(scene.phases[0].objects.is_empty());
     }
 
     #[test]
     fn horizontal_wrap_breaks_runs_greedily_and_places_oversized_first_item() {
-        let (a, _) = BoxLeaf::fixed(1, 60.0, 20.0);
-        let (b, _) = BoxLeaf::fixed(2, 50.0, 30.0);
-        let (c, _) = BoxLeaf::fixed(3, 150.0, 25.0); // wider than 130 limit -> alone on run 1
-        let (d, _) = BoxLeaf::fixed(4, 40.0, 15.0);
+        let (a, _) = BoxLeaf::layout_only(1, 60.0, 20.0);
+        let (b, _) = BoxLeaf::layout_only(2, 50.0, 30.0);
+        let (c, _) = BoxLeaf::layout_only(3, 150.0, 25.0); // wider than 130 limit -> alone on run 1
+        let (d, _) = BoxLeaf::layout_only(4, 40.0, 15.0);
 
         // Limit 130, spacing 10, run_spacing 6:
         // Run 0: a(60) + 10 + b(50) = 120 <= 130 (height 30)
@@ -697,17 +442,11 @@ mod tests {
             .child(c)
             .child(d);
 
-        let out = Arc::new(Mutex::new(None));
-        let scene = run_layout_and_render(
-            &MeasureProbe {
-                constraints: Constraints::new([0.0, 130.0], [0.0, 999.0], [0.0, 0.0]),
-                child: wrap,
-                measured_out: Arc::clone(&out),
-            },
+        let (m, scene) = measure_and_render(
+            wrap,
+            Constraints::new([0.0, 130.0], [0.0, 999.0], [0.0, 0.0]),
             Bounds::xy(130.0, 82.0),
         );
-
-        let m = out.lock().expect("lock").expect("measured");
         // Cross preferred must be natural 82.0, never inflated to incoming 999.0!
         assert_eq!(m.preferred, Bounds::xy(150.0, 82.0));
         assert_eq!(object_xy(&scene, 0), (0.0, 0.0, 1));
@@ -718,30 +457,21 @@ mod tests {
 
     #[test]
     fn unbounded_main_places_all_children_in_single_run() {
-        let (a, _) = BoxLeaf::fixed(1, 50.0, 20.0);
-        let (b, _) = BoxLeaf::fixed(2, 60.0, 35.0);
-        let (c, _) = BoxLeaf::fixed(3, 70.0, 25.0);
+        let (a, _) = BoxLeaf::layout_only(1, 50.0, 20.0);
+        let (b, _) = BoxLeaf::layout_only(2, 60.0, 35.0);
+        let (c, _) = BoxLeaf::layout_only(3, 70.0, 25.0);
 
         let wrap = Wrap::new().gap(10.0).child(a).child(b).child(c);
-        let out = Arc::new(Mutex::new(None));
-        let _ = run_layout_and_render(
-            &MeasureProbe {
-                constraints: Constraints::unbounded(),
-                child: wrap,
-                measured_out: Arc::clone(&out),
-            },
-            Bounds::xy(200.0, 35.0),
-        );
-        let m = out.lock().expect("lock").expect("measured");
+        let (m, _) = measure_and_render(wrap, Constraints::unbounded(), Bounds::xy(200.0, 35.0));
         // Single run: 50 + 10 + 60 + 10 + 70 = 200, height = max(20, 35, 25) = 35.
         assert_eq!(m.preferred, Bounds::xy(200.0, 35.0));
     }
 
     #[test]
     fn vertical_wrap_and_run_alignments() {
-        let (a, log_a) = BoxLeaf::fixed(1, 30.0, 40.0);
-        let (b, log_b) = BoxLeaf::fixed(2, 50.0, 40.0);
-        let (c, log_c) = BoxLeaf::fixed(3, 40.0, 50.0);
+        let (a, log_a) = BoxLeaf::layout_only(1, 30.0, 40.0);
+        let (b, log_b) = BoxLeaf::layout_only(2, 50.0, 40.0);
+        let (c, log_c) = BoxLeaf::layout_only(3, 40.0, 50.0);
 
         // Vertical limit 100, spacing 10, run_spacing 8:
         // Run 0 (col 0): a(40) + 10 + b(40) = 90 <= 100, cross_pref = 50
@@ -759,17 +489,11 @@ mod tests {
             .child(b)
             .child(c);
 
-        let out = Arc::new(Mutex::new(None));
-        let scene = run_layout_and_render(
-            &MeasureProbe {
-                constraints: Constraints::new([0.0, 500.0], [0.0, 100.0], [0.0, 0.0]),
-                child: wrap,
-                measured_out: Arc::clone(&out),
-            },
+        let (m, scene) = measure_and_render(
+            wrap,
+            Constraints::new([0.0, 500.0], [0.0, 100.0], [0.0, 0.0]),
             Bounds::xy(98.0, 100.0),
         );
-
-        let m = out.lock().expect("lock").expect("measured");
         // Natural cross width = 50 + 8 + 40 = 98 (never inflated to 500).
         assert_eq!(m.preferred, Bounds::xy(98.0, 90.0));
 
@@ -783,10 +507,10 @@ mod tests {
 
     #[test]
     fn wrap_inside_column_under_scroll_view_preserves_natural_height() {
-        let (c1, _) = BoxLeaf::fixed(1, 80.0, 24.0);
-        let (c2, _) = BoxLeaf::fixed(2, 80.0, 24.0);
-        let (c3, _) = BoxLeaf::fixed(3, 80.0, 24.0);
-        let (footer, _) = BoxLeaf::fixed(4, 100.0, 200.0);
+        let (c1, _) = BoxLeaf::layout_only(1, 80.0, 24.0);
+        let (c2, _) = BoxLeaf::layout_only(2, 80.0, 24.0);
+        let (c3, _) = BoxLeaf::layout_only(3, 80.0, 24.0);
+        let (footer, _) = BoxLeaf::layout_only(4, 100.0, 200.0);
 
         // Viewport width 200: run 0 holds c1(80)+8+c2(80)=168, run 1 holds c3(80).
         // Wrap height = 24 + 8 + 24 = 56. Footer starts at 56 + 12 = 68.

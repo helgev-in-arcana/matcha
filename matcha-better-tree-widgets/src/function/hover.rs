@@ -50,17 +50,7 @@ impl<V: View> HoverArea<V, ShapeStyle, EmptyVisual> {
     /// (or the resolved [`Self::visual`] shape when one is attached).
     #[must_use]
     pub fn new(child: V) -> Self {
-        Self {
-            child,
-            hit_shape: None,
-            visual: None,
-            clip: false,
-            cursor: None,
-            on_hover_change: None,
-            on_pointer_move: None,
-            key: None,
-            label: None,
-        }
+        Self::from_child(child, None)
     }
 }
 
@@ -68,9 +58,13 @@ impl<V: View, M: Visual> HoverArea<V, M, EmptyVisual> {
     /// Creates a `HoverArea` whose pointer hit region is explicitly defined by `hit_shape`.
     #[must_use]
     pub fn with_hit_shape(child: V, hit_shape: M) -> Self {
+        Self::from_child(child, Some(hit_shape))
+    }
+
+    fn from_child(child: V, hit_shape: Option<M>) -> Self {
         Self {
             child,
-            hit_shape: Some(hit_shape),
+            hit_shape,
             visual: None,
             clip: false,
             cursor: None,
@@ -150,19 +144,7 @@ impl<V: View, M: Visual, R: Visual> HoverArea<V, M, R> {
         self
     }
 
-    /// Assigns an explicit sibling reconciliation key.
-    #[must_use]
-    pub fn key(mut self, key: u64) -> Self {
-        self.key = Some(key);
-        self
-    }
-
-    /// Assigns a diagnostic label for this node.
-    #[must_use]
-    pub fn label(mut self, label: impl Into<String>) -> Self {
-        self.label = Some(label.into());
-        self
-    }
+    view_builders!(key, label);
 }
 
 impl<V: View + fmt::Debug, M: Visual + fmt::Debug, R: Visual> fmt::Debug for HoverArea<V, M, R> {
@@ -183,13 +165,7 @@ impl<V: View, M: Visual, R: Visual> View for HoverArea<V, M, R> {
     type W = HoverAreaWidget<V, M, R>;
     type ChildData = ();
 
-    fn label(&self) -> Option<&str> {
-        self.label.as_deref()
-    }
-
-    fn key(&self) -> Option<u64> {
-        self.key
-    }
+    view_metadata!();
 
     fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
         let (widget, dirty) = if let Some(mut widget) = widget {
@@ -319,6 +295,7 @@ impl<V: View, M: Visual, R: Visual> WidgetRender for HoverAreaWidget<V, M, R> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::setup_ui;
     use matcha_better_tree::metrics::{Constraints, Measured, Position};
     use matcha_better_tree::widget::{Children, LayoutEffect, MeasureChildren};
     use nalgebra::Matrix4;
@@ -505,16 +482,6 @@ mod tests {
             }))
             .expect("move event");
         let _ = ui.input(&ev, env);
-    }
-
-    fn setup_ui<V: View>(view: &V, bounds: Bounds) -> (StandaloneUi, FrameEnv) {
-        let env = FrameEnv::default();
-        let mut ui = StandaloneUi::new();
-        ui.update(view, env);
-        let _ = ui.poll(env);
-        ui.layout(bounds, env);
-        let _ = ui.sync_input_state(env);
-        (ui, env)
     }
 
     #[test]

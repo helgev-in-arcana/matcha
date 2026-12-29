@@ -24,7 +24,7 @@ use crate::services::SharedServices;
 use crate::shared::{Shared, Weak};
 use crate::tree::Tree;
 use crate::tree::reconcile::host::{ReconcileCtx, ReconcileHost};
-use crate::widget::{AnyView, AppLifecycle, Dirty, InputEffect, NextPoll};
+use crate::widget::{AnyView, AppLifecycle, Dirty, NextPoll};
 use crate::window::config::{WindowConfig, WindowSpec};
 
 #[derive(Default)]
@@ -389,14 +389,12 @@ impl WindowedUi {
                 return Some(Dirty::RENDER);
             }
             WindowEvent::Focus(focused) => {
-                let flags = entry
-                    .input_pass(&mut self.tree, &mut self.shared, Instant::now())
-                    .window_focus(*focused);
-                if !flags.is_empty() {
-                    entry.window().request_redraw();
-                }
-                entry.sync_platform();
-                return Some(flags);
+                return Some(entry.run_input(
+                    &mut self.tree,
+                    &mut self.shared,
+                    Instant::now(),
+                    |pass| pass.window_focus(*focused),
+                ));
             }
             _ => return Some(Dirty::empty()),
         };
@@ -480,13 +478,13 @@ impl WindowedUi {
         id: WindowId,
         event: &DeviceEvent,
         frame_time: Instant,
-    ) -> InputEffect {
+    ) -> Dirty {
         let Some(entry) = self.windows.entry_mut(id) else {
-            return InputEffect::default();
+            return Dirty::empty();
         };
-        entry
-            .input_pass(&mut self.tree, &mut self.shared, frame_time)
-            .dispatch(event)
+        entry.run_input(&mut self.tree, &mut self.shared, frame_time, |pass| {
+            pass.dispatch(event).dirty
+        })
     }
 
     /// Re-synchronize pointer hover, press and capture state, validate and flush focus, and
@@ -495,19 +493,9 @@ impl WindowedUi {
         let Some(entry) = self.windows.entry_mut(id) else {
             return Dirty::empty();
         };
-        entry
-            .input_pass(&mut self.tree, &mut self.shared, frame_time)
-            .sync()
-    }
-
-    /// Input routing already drained focus. Never repeat the post-frame hover pass.
-    pub fn finish_window_update(&mut self, id: WindowId, update: Dirty) {
-        if let Some(entry) = self.windows.entry_mut(id) {
-            if !update.is_empty() {
-                entry.window().request_redraw();
-            }
-            entry.sync_platform();
-        }
+        entry.run_input(&mut self.tree, &mut self.shared, frame_time, |pass| {
+            pass.sync()
+        })
     }
 
     #[cfg(test)]

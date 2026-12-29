@@ -7,8 +7,8 @@ use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, HitPolicy, InputEffect,
     InputPolicy, LayoutEffect, Mask, MeasureChildren, MouseRay, NextPoll, PointerCapture,
-    PollEffect, Propagation, TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender,
-    WidgetState,
+    PollEffect, TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender, WidgetState,
+    apply_widget,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -17,22 +17,23 @@ use nalgebra::{Matrix4, Vector3};
 
 use crate::function::{SharedCallback, extract_scroll_delta};
 use crate::metrics::{
-    sanitize_bounds, sanitize_finite, sanitize_measured, sanitize_non_negative, sanitize_range,
+    has_positive_xy, rect_hit_test, sanitize_bounds, sanitize_finite, sanitize_measured,
+    sanitize_non_negative, sanitize_range,
 };
-use crate::model::resources::has_positive_xy;
 use crate::model::{Color, PaintSink, ShapeStyle, TextEngine, Visual};
 
-use super::super::style::{ControlPalette, FOCUS_RING_WIDTH};
+use super::super::has_command_modifier;
+use super::super::label::layout_font_changes;
+use super::super::style::{ControlPalette, FOCUS_RING_WIDTH, paint_visual_at_masked};
 use super::paint::{
-    build_checkmark_paint, measure_single_line_text, paint_single_line_label,
-    paint_visual_at_masked, rounded_box_shape, select_text_style,
+    build_checkmark_paint, measure_single_line_text, paint_single_line_label, rounded_box_shape,
+    select_text_style,
 };
 use super::state::{
-    PopupState, first_enabled_option, has_command_modifier, is_confirm_key,
-    is_option_enabled, last_enabled_option, next_enabled_option, prev_enabled_option,
-    rect_hit_test, sanitize_active_index,
+    PopupState, first_enabled_option, is_confirm_key, is_option_enabled, last_enabled_option,
+    next_enabled_option, prev_enabled_option, sanitize_active_index,
 };
-use super::{SelectOption, SelectStyle, apply_select_palette};
+use super::{ChoiceOption, SelectStyle, apply_select_palette};
 
 const CHECK_BOX_SIZE: f32 = 14.0;
 const CHECK_GAP: f32 = 8.0;
@@ -40,7 +41,7 @@ const SCROLL_EPSILON: f32 = 1e-4;
 
 pub struct SelectMenu {
     popup: PopupState,
-    options: Arc<[SelectOption]>,
+    options: Arc<[ChoiceOption]>,
     selected: Option<usize>,
     style: SelectStyle,
     explicit_palette: bool,
@@ -51,7 +52,7 @@ impl SelectMenu {
     #[must_use]
     pub fn new(
         popup: PopupState,
-        options: Arc<[SelectOption]>,
+        options: Arc<[ChoiceOption]>,
         selected: Option<usize>,
         style: SelectStyle,
         explicit_palette: bool,
@@ -73,37 +74,33 @@ impl View for SelectMenu {
     type ChildData = ();
 
     fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
-        if let Some(mut widget) = widget {
-            let dirty = widget.update(self);
-            (widget, dirty)
-        } else {
-            (
-                Box::new(SelectMenuWidget {
-                    popup: self.popup.clone(),
-                    options: Arc::clone(&self.options),
-                    selected: self.selected,
-                    style: self.style,
-                    explicit_palette: self.explicit_palette,
-                    on_change: self.on_change.clone(),
-                    last_open: false,
-                    active_index: None,
-                    hovered_index: None,
-                    pressed_index: None,
-                    scroll_offset: 0.0,
-                    max_scroll: 0.0,
-                    menu_bounds: Bounds::default(),
-                    pending_scroll_to_active: false,
-                    font_version: None,
-                }),
-                Dirty::empty(),
-            )
-        }
+        apply_widget(
+            widget,
+            || SelectMenuWidget {
+                popup: self.popup.clone(),
+                options: Arc::clone(&self.options),
+                selected: self.selected,
+                style: self.style,
+                explicit_palette: self.explicit_palette,
+                on_change: self.on_change.clone(),
+                last_open: false,
+                active_index: None,
+                hovered_index: None,
+                pressed_index: None,
+                scroll_offset: 0.0,
+                max_scroll: 0.0,
+                menu_bounds: Bounds::default(),
+                pending_scroll_to_active: false,
+                font_version: None,
+            },
+            |widget| widget.update(self),
+        )
     }
 }
 
 pub struct SelectMenuWidget {
     popup: PopupState,
-    options: Arc<[SelectOption]>,
+    options: Arc<[ChoiceOption]>,
     selected: Option<usize>,
     style: SelectStyle,
     explicit_palette: bool,
@@ -125,9 +122,7 @@ impl SelectMenuWidget {
         if self.explicit_palette {
             return self.style;
         }
-        let palette = ctx
-            .inherited::<ControlPalette>()
-            .map_or_else(ControlPalette::default, |p| *p);
+        let palette = ControlPalette::inherited(ctx);
         apply_select_palette(self.style, &palette)
     }
     #[inline]
@@ -245,11 +240,7 @@ impl SelectMenuWidget {
         } else {
             Dirty::empty()
         };
-        InputEffect {
-            dirty,
-            propagation: Propagation::Stop,
-            capture: self.active_capture(),
-        }
+        InputEffect::stop(dirty, self.active_capture())
     }
 
     fn handle_mouse(
@@ -277,19 +268,11 @@ impl SelectMenuWidget {
                     self.hovered_index = Some(idx);
                     self.pressed_index = Some(idx);
                     self.set_active(Some(idx));
-                    InputEffect {
-                        dirty: Dirty::RENDER,
-                        propagation: Propagation::Stop,
-                        capture: PointerCapture::Shared,
-                    }
+                    InputEffect::stop(Dirty::RENDER, PointerCapture::Shared)
                 } else {
                     // Stop propagation so clicking a disabled item or menu padding does not
                     // bubble to the backdrop and dismiss the menu.
-                    InputEffect {
-                        dirty: Dirty::empty(),
-                        propagation: Propagation::Stop,
-                        capture: PointerCapture::None,
-                    }
+                    InputEffect::stop(Dirty::empty(), PointerCapture::None)
                 }
             }
             Some(MouseInput::Click {
@@ -297,11 +280,7 @@ impl SelectMenuWidget {
                 button: MouseLogicalButton::Primary,
             }) => {
                 let Some(pressed) = self.pressed_index.take() else {
-                    return InputEffect {
-                        dirty: Dirty::empty(),
-                        propagation: Propagation::Stop,
-                        capture: PointerCapture::None,
-                    };
+                    return InputEffect::stop(Dirty::empty(), PointerCapture::None);
                 };
                 let hovered = event
                     .mouse_position()
@@ -310,11 +289,7 @@ impl SelectMenuWidget {
                 if hovered == Some(pressed) && self.is_enabled(pressed) {
                     self.select_and_close(pressed, ctx);
                 }
-                InputEffect {
-                    dirty: Dirty::RENDER,
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::None,
-                }
+                InputEffect::stop(Dirty::RENDER, PointerCapture::None)
             }
             None | Some(MouseInput::Moved { .. }) => {
                 let next_hover = event
@@ -326,17 +301,9 @@ impl SelectMenuWidget {
                 } else {
                     Dirty::empty()
                 };
-                InputEffect {
-                    dirty,
-                    propagation: Propagation::Stop,
-                    capture: self.active_capture(),
-                }
+                InputEffect::stop(dirty, self.active_capture())
             }
-            _ => InputEffect {
-                dirty: Dirty::empty(),
-                propagation: Propagation::Stop,
-                capture: self.active_capture(),
-            },
+            _ => InputEffect::stop(Dirty::empty(), self.active_capture()),
         }
     }
 
@@ -347,15 +314,12 @@ impl SelectMenuWidget {
             let vh = self.inner_viewport_height();
             self.scroll_active_into_view(vh);
         }
-        InputEffect {
-            dirty: if changed {
-                Dirty::RENDER
-            } else {
-                Dirty::empty()
-            },
-            propagation: Propagation::Stop,
-            capture: PointerCapture::None,
-        }
+        let dirty = if changed {
+            Dirty::RENDER
+        } else {
+            Dirty::empty()
+        };
+        InputEffect::stop(dirty, PointerCapture::None)
     }
 
     fn handle_keyboard(&mut self, key: &KeyInput, ctx: &mut Context<'_>) -> InputEffect {
@@ -386,21 +350,13 @@ impl SelectMenuWidget {
                         self.popup.dismiss(ctx);
                     }
                 }
-                InputEffect {
-                    dirty: Dirty::RENDER,
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::None,
-                }
+                InputEffect::stop(Dirty::RENDER, PointerCapture::None)
             }
             Key::Named(NamedKey::Escape) => {
                 if !key.is_repeat() {
                     self.popup.dismiss(ctx);
                 }
-                InputEffect {
-                    dirty: Dirty::RENDER,
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::None,
-                }
+                InputEffect::stop(Dirty::RENDER, PointerCapture::None)
             }
             _ => InputEffect::default(),
         }
@@ -411,7 +367,7 @@ impl SelectMenuWidget {
         &self,
         style: &SelectStyle,
         idx: usize,
-        opt: &SelectOption,
+        opt: &ChoiceOption,
         pad: f32,
         inner_w: f32,
         item_h: f32,
@@ -540,14 +496,7 @@ impl SelectMenuWidget {
             self.set_active(next);
         }
 
-        let mut dirty = Dirty::empty();
-        if layout_changed {
-            dirty |= Dirty::LAYOUT;
-        }
-        if render_changed {
-            dirty |= Dirty::RENDER;
-        }
-        dirty
+        super::super::dirty_flags(layout_changed, render_changed)
     }
 }
 
@@ -582,12 +531,8 @@ impl Widget for SelectMenuWidget {
             ctx.request_focus();
         }
 
-        if open && let Some(engine) = ctx.resource::<TextEngine>() {
-            let version = engine.version();
-            if self.font_version.is_some() && self.font_version != Some(version) {
-                self.font_version = Some(version);
-                extra_dirty |= Dirty::LAYOUT | Dirty::RENDER;
-            }
+        if open {
+            extra_dirty |= layout_font_changes(&mut self.font_version, ctx);
         }
 
         state.effect(extra_dirty, NextPoll::Wait)

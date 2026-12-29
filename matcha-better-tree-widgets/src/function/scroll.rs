@@ -22,17 +22,18 @@ use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
     Children, DeviceEvent, Dirty, Draw, HitPolicy, InputEffect, InputPolicy, LayoutEffect,
-    MeasureChildren, MouseRay, NextPoll, PointerCapture, PollEffect, Propagation, TreeContext,
-    View, Widget, WidgetInput, WidgetRender, WidgetState,
+    MeasureChildren, MouseRay, NextPoll, PointerCapture, PollEffect, TreeContext, View, Widget,
+    WidgetInput, WidgetRender, WidgetState, apply_widget,
 };
 use matcha_window::event::device_event::mouse_input::ScrollDelta;
 use matcha_window::event::device_event::{DeviceEventData, MouseInput};
 use nalgebra::{Matrix4, Vector3};
 
 use crate::metrics::{
-    AxisMeasured, sanitize_finite, sanitize_measured, sanitize_non_negative, sanitize_range,
+    AxisMeasured, rect_hit_test, sanitize_finite, sanitize_measured, sanitize_non_negative,
+    sanitize_range,
 };
-use crate::model::resources::{empty_clip_mask, has_positive_xy};
+use crate::model::resources::empty_clip_mask;
 use crate::model::{ShapeStyle, Visual};
 
 use super::SharedCallback;
@@ -318,77 +319,57 @@ impl<V: View> ScrollView<V> {
         self
     }
 
-    /// Assigns an explicit sibling reconciliation key.
-    #[must_use]
-    pub fn key(mut self, key: u64) -> Self {
-        self.key = Some(key);
-        self
-    }
-
-    /// Assigns a diagnostic label for this node.
-    #[must_use]
-    pub fn label(mut self, label: impl Into<String>) -> Self {
-        self.label = Some(label.into());
-        self
-    }
+    view_builders!(key, label);
 }
 
 impl<V: View> View for ScrollView<V> {
     type W = ScrollViewWidget<V>;
     type ChildData = ();
 
-    fn label(&self) -> Option<&str> {
-        self.label.as_deref()
-    }
-
-    fn key(&self) -> Option<u64> {
-        self.key
-    }
+    view_metadata!();
 
     fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
-        let (widget, dirty) = if let Some(mut widget) = widget {
-            let dirty = widget.update(self);
-            (widget, dirty)
-        } else {
-            let scroll = match &self.source {
-                ScrollSource::Init(offset) => RetainedScroll::Uncontrolled(ScrollMetrics {
-                    offset: sanitize_offset(*offset),
-                    content_size: [0.0, 0.0],
-                    viewport_size: [0.0, 0.0],
-                }),
-                ScrollSource::Always(offset) => {
-                    let requested = sanitize_offset(*offset);
-                    RetainedScroll::Controlled {
-                        requested,
-                        metrics: ScrollMetrics {
-                            offset: requested,
-                            content_size: [0.0, 0.0],
-                            viewport_size: [0.0, 0.0],
-                        },
+        let result = apply_widget(
+            widget,
+            || {
+                let scroll = match &self.source {
+                    ScrollSource::Init(offset) => RetainedScroll::Uncontrolled(ScrollMetrics {
+                        offset: sanitize_offset(*offset),
+                        content_size: [0.0, 0.0],
+                        viewport_size: [0.0, 0.0],
+                    }),
+                    ScrollSource::Always(offset) => {
+                        let requested = sanitize_offset(*offset);
+                        RetainedScroll::Controlled {
+                            requested,
+                            metrics: ScrollMetrics {
+                                offset: requested,
+                                content_size: [0.0, 0.0],
+                                viewport_size: [0.0, 0.0],
+                            },
+                        }
                     }
-                }
-                ScrollSource::Shared(state) => {
-                    let seen_revision = state.revision();
-                    RetainedScroll::Shared {
-                        state: state.clone(),
-                        seen_revision,
+                    ScrollSource::Shared(state) => {
+                        let seen_revision = state.revision();
+                        RetainedScroll::Shared {
+                            state: state.clone(),
+                            seen_revision,
+                        }
                     }
-                }
-            };
+                };
 
-            (
-                Box::new(ScrollViewWidget::<V> {
+                ScrollViewWidget::<V> {
                     axis: self.axis,
                     scroll,
                     wheel_swap_for_horizontal: self.wheel_swap_for_horizontal,
                     on_scroll: self.on_scroll.clone(),
                     _marker: PhantomData,
-                }),
-                Dirty::empty(),
-            )
-        };
+                }
+            },
+            |widget| widget.update(self),
+        );
         ctx.children(|children| children.child(&self.child));
-        (widget, dirty)
+        result
     }
 }
 
@@ -683,11 +664,7 @@ impl<V: View> WidgetInput for ScrollViewWidget<V> {
     }
 
     fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> bool {
-        has_positive_xy(bounds)
-            && bounds.z >= 0.0
-            && ray.intersect_xy().is_some_and(|[x, y]| {
-                (0.0..=bounds.x).contains(&x) && (0.0..=bounds.y).contains(&y)
-            })
+        rect_hit_test(bounds, ray)
     }
 
     fn input(
@@ -772,11 +749,7 @@ impl<V: View> WidgetInput for ScrollViewWidget<V> {
             if let Some(cb) = &self.on_scroll {
                 cb(metrics);
             }
-            InputEffect {
-                dirty,
-                propagation: Propagation::Stop,
-                capture: PointerCapture::None,
-            }
+            InputEffect::stop(dirty, PointerCapture::None)
         } else {
             InputEffect::default()
         }
@@ -882,8 +855,10 @@ pub(crate) fn extract_scroll_delta(event: &DeviceEvent) -> Option<[f32; 2]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{MeasureLog, MeasureProbe};
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
+    use matcha_better_tree::widget::Propagation;
     use matcha_window::event::device_event::DeviceEventState;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -893,6 +868,12 @@ mod tests {
         layout_bounds: Vec<Bounds>,
         parent_measured: Vec<Measured>,
         last_pointer: Option<[f32; 2]>,
+    }
+
+    impl MeasureLog for ProbeData {
+        fn record(&mut self, measured: Measured) {
+            self.parent_measured.push(measured);
+        }
     }
 
     #[derive(Clone)]
@@ -976,86 +957,6 @@ mod tests {
     }
 
     impl WidgetRender for ProbeLeaf {}
-
-    struct MeasureDriver<V: View> {
-        constraints: Constraints,
-        data: Arc<Mutex<ProbeData>>,
-        child: V,
-    }
-
-    impl<V: View> View for MeasureDriver<V> {
-        type W = MeasureDriverWidget<V>;
-        type ChildData = ();
-
-        fn apply(
-            &self,
-            widget: Option<Box<Self::W>>,
-            ctx: TreeContext<'_>,
-        ) -> (Box<Self::W>, Dirty) {
-            let (widget, dirty) = if let Some(mut widget) = widget {
-                widget.constraints = self.constraints;
-                (widget, Dirty::LAYOUT)
-            } else {
-                (
-                    Box::new(MeasureDriverWidget::<V> {
-                        constraints: self.constraints,
-                        data: Arc::clone(&self.data),
-                        _marker: PhantomData,
-                    }),
-                    Dirty::empty(),
-                )
-            };
-            ctx.children(|children| children.child(&self.child));
-            (widget, dirty)
-        }
-    }
-
-    struct MeasureDriverWidget<V: View> {
-        constraints: Constraints,
-        data: Arc<Mutex<ProbeData>>,
-        _marker: PhantomData<fn() -> V>,
-    }
-
-    impl<V: View> Widget for MeasureDriverWidget<V> {
-        type V = MeasureDriver<V>;
-
-        fn measure(
-            &self,
-            _: Constraints,
-            mut children: MeasureChildren<'_, ()>,
-            ctx: &mut Context<'_>,
-        ) -> Measured {
-            let mut out = Measured::default();
-            children.for_each(|_, mut child| {
-                out = child.measure(self.constraints, ctx);
-            });
-            out
-        }
-
-        fn layout(
-            &mut self,
-            bounds: Bounds,
-            mut children: Children<'_, ()>,
-            ctx: &mut Context<'_>,
-        ) -> LayoutEffect {
-            children.for_each(|_, mut child| {
-                let m = child.measure(self.constraints, ctx);
-                self.data.lock().expect("probe lock").parent_measured.push(m);
-                child.layout(
-                    Position {
-                        bounds,
-                        affine: Matrix4::identity(),
-                    },
-                    ctx,
-                );
-            });
-            LayoutEffect::Unchanged
-        }
-    }
-
-    impl<V: View> WidgetInput for MeasureDriverWidget<V> {}
-
-    impl<V: View> WidgetRender for MeasureDriverWidget<V> {}
 
     struct FixedBox<V: View> {
         size: Bounds,
@@ -1249,9 +1150,9 @@ mod tests {
         assert_eq!(View::label(&view), Some("main-scroll"));
 
         let incoming = Constraints::new([10.0, 200.0], [20.0, 150.0], [1.0, 9.0]);
-        let driver = MeasureDriver {
+        let driver = MeasureProbe {
             constraints: incoming,
-            data: Arc::clone(&data),
+            observed: Arc::clone(&data),
             child: view,
         };
 
@@ -1647,9 +1548,9 @@ mod tests {
     fn measure_clamps_preferred_to_finite_constraints_and_leaves_unbounded_unclamped() {
         let data = Arc::new(Mutex::new(ProbeData::default()));
         let child_m = Measured::exact(Bounds::xy(80.0, 500.0));
-        let make_driver = |constraints: Constraints, axis: ScrollAxis| MeasureDriver {
+        let make_driver = |constraints: Constraints, axis: ScrollAxis| MeasureProbe {
             constraints,
-            data: Arc::clone(&data),
+            observed: Arc::clone(&data),
             child: ScrollView::new(ProbeLeaf {
                 reported: child_m,
                 data: Arc::clone(&data),

@@ -5,36 +5,37 @@
 //! tab's panel view underneath. Active-tab selection is strictly controlled by the caller
 //! (single source of truth), emitting proposed index changes through [`Tabs::on_change`].
 
-use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
 
 use matcha_better_tree::context::Context;
-use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
+use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
     AnyView, Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy,
-    InputEffect, InputPolicy, LayoutEffect, MeasureChildren, MouseRay, NextPoll, Paint,
-    PointerCapture, PollEffect, Presence, Propagation, TreeContext, View, Widget, WidgetEvent,
-    WidgetInput, WidgetRender, WidgetState,
+    InputEffect, InputPolicy, LayoutEffect, MeasureChildren, MouseRay, NextPoll, Paint, PollEffect,
+    Propagation, TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender, WidgetState,
+    apply_widget,
 };
-use matcha_window::event::device_event::{
-    DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
-};
+use matcha_window::event::device_event::{DeviceEventData, ElementState, KeyInput, MouseInput};
 use nalgebra::{Matrix4, Vector3};
 use render_interface::unit_quad;
 
 use crate::function::SharedCallback;
 use crate::metrics::{
-    EdgeInsets, sanitize_limit, sanitize_measured, sanitize_non_negative, sanitize_range,
+    Axis, EdgeInsets, has_positive_xy, rect_hit_test, sanitize_measured, sanitize_non_negative,
 };
-use crate::model::resources::{has_positive_xy, solid_texture};
+use crate::model::resources::solid_texture;
 use crate::model::{
     Color, CornerRadius, FontWeight, ShapeStyle, TextAlign, TextEngine, TextStyle, TextVisual,
     TextWrap,
 };
 
+use super::header::{HeaderAction, HeaderPointer, navigation_target};
+use super::label::layout_font_changes;
+use super::panel;
 use super::style::{
-    ControlPalette, FOCUS_RING_WIDTH, control_text_style, paint_visual_at, resolve_axis_fit,
+    ControlPalette, FOCUS_RING_WIDTH, control_text_style, layout_style, paint_visual_at,
+    resolve_axis_fit, resolve_style,
 };
 
 const TAB_BAR_HAIRLINE_HEIGHT: f32 = 1.0;
@@ -208,19 +209,7 @@ impl Tabs {
         self
     }
 
-    /// Assigns an explicit sibling reconciliation key.
-    #[must_use]
-    pub fn key(mut self, key: u64) -> Self {
-        self.key = Some(key);
-        self
-    }
-
-    /// Assigns a diagnostic label for this node.
-    #[must_use]
-    pub fn label(mut self, label: impl Into<String>) -> Self {
-        self.label = Some(label.into());
-        self
-    }
+    view_builders!(key, label);
 }
 
 impl fmt::Debug for Tabs {
@@ -236,20 +225,11 @@ impl fmt::Debug for Tabs {
     }
 }
 
-const CHILD_BAR: u8 = 0;
-const CHILD_PANEL: u8 = 1;
-
 impl View for Tabs {
     type W = TabsWidget;
     type ChildData = u8;
 
-    fn label(&self) -> Option<&str> {
-        self.label.as_deref()
-    }
-
-    fn key(&self) -> Option<u64> {
-        self.key
-    }
+    view_metadata!();
 
     fn apply(
         &self,
@@ -273,14 +253,11 @@ impl View for Tabs {
                 Dirty::empty(),
             )
         };
-        ctx.children(|children| {
-            children.child_with(&self.bar, CHILD_BAR);
-            if let Some(active) = self.bar.active_index()
-                && let Some(panel) = self.panels.get(active)
-            {
-                children.child_with(panel, CHILD_PANEL);
-            }
-        });
+        let active = self
+            .bar
+            .active_index()
+            .and_then(|index| self.panels.get(index));
+        panel::declare(ctx, &self.bar, active);
         (widget, dirty)
     }
 }
@@ -295,107 +272,19 @@ impl Widget for TabsWidget {
     fn measure(
         &self,
         constraints: Constraints,
-        mut children: MeasureChildren<'_, u8>,
+        children: MeasureChildren<'_, u8>,
         ctx: &mut Context<'_>,
     ) -> Measured {
-        let [cx_min, cx_max] = sanitize_range(constraints.x);
-        let cy_max = sanitize_limit(constraints.y[1]);
-        let bar_constraints = Constraints::new([cx_min, cx_max], [0.0, cy_max], constraints.z);
-
-        let mut bar_m = Measured::default();
-        let mut panel_m = None;
-        children.for_each(|&role, mut child| match role {
-            CHILD_BAR => {
-                bar_m = child.measure(bar_constraints, ctx);
-            }
-            CHILD_PANEL => {
-                let rem_y_max = if cy_max.is_finite() {
-                    (cy_max - bar_m.preferred.y).max(0.0)
-                } else {
-                    Constraints::UNBOUNDED
-                };
-                let panel_outer = Constraints::new([cx_min, cx_max], [0.0, rem_y_max], constraints.z);
-                let panel_inner = self.panel_padding.deflate_constraints(panel_outer);
-                panel_m = Some(self.panel_padding.inflate_measured(child.measure(panel_inner, ctx)));
-            }
-            _ => {}
-        });
-
-        let Some(pm) = panel_m else {
-            return bar_m;
-        };
-
-        let max_x = if bar_m.max.x.is_finite() && pm.max.x.is_finite() {
-            bar_m.max.x.max(pm.max.x)
-        } else {
-            Constraints::UNBOUNDED
-        };
-        let max_y = if bar_m.max.y.is_finite() && pm.max.y.is_finite() {
-            bar_m.max.y + pm.max.y
-        } else {
-            Constraints::UNBOUNDED
-        };
-
-        sanitize_measured(
-            Bounds::new(
-                bar_m.min.x.max(pm.min.x),
-                bar_m.min.y + pm.min.y,
-                bar_m.min.z.max(pm.min.z),
-            ),
-            Bounds::new(
-                bar_m.preferred.x.max(pm.preferred.x),
-                bar_m.preferred.y + pm.preferred.y,
-                bar_m.preferred.z.max(pm.preferred.z),
-            ),
-            Bounds::new(max_x, max_y, bar_m.max.z.max(pm.max.z)),
-        )
+        panel::measure(self.panel_padding, constraints, children, ctx)
     }
 
     fn layout(
         &mut self,
         bounds: Bounds,
-        mut children: Children<'_, u8>,
+        children: Children<'_, u8>,
         ctx: &mut Context<'_>,
     ) -> LayoutEffect {
-        let avail_w = bounds.x.max(0.0);
-        let avail_h = bounds.y.max(0.0);
-        let z_range = [0.0, bounds.z.max(0.0)];
-        let bar_constraints = Constraints::new([0.0, avail_w], [0.0, avail_h], z_range);
-
-        let mut bar_h = 0.0;
-        children.for_each(|&role, mut child| match role {
-            CHILD_BAR => {
-                let bm = child.measure(bar_constraints, ctx);
-                bar_h = bm.preferred.y.min(avail_h).max(0.0);
-                child.layout(
-                    Position {
-                        bounds: Bounds::new(avail_w, bar_h, bm.preferred.z),
-                        affine: Matrix4::identity(),
-                    },
-                    ctx,
-                );
-            }
-            CHILD_PANEL => {
-                let rem_h = (avail_h - bar_h).max(0.0);
-                let inner = self
-                    .panel_padding
-                    .deflate_bounds(Bounds::new(avail_w, rem_h, bounds.z));
-                let affine = Matrix4::new_translation(&Vector3::new(
-                    self.panel_padding.left(),
-                    bar_h + self.panel_padding.top(),
-                    0.0,
-                ));
-                child.layout(
-                    Position {
-                        bounds: inner,
-                        affine,
-                    },
-                    ctx,
-                );
-            }
-            _ => {}
-        });
-        LayoutEffect::Unchanged
+        panel::layout(self.panel_padding, bounds, children, ctx)
     }
 }
 
@@ -465,27 +354,20 @@ impl View for TabBar {
     type ChildData = ();
 
     fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
-        if let Some(mut widget) = widget {
-            let dirty = widget.update(self);
-            (widget, dirty)
-        } else {
-            (
-                Box::new(TabBarWidget {
-                    tabs: self.tabs.clone(),
-                    selected: self.active_index(),
-                    explicit_style: self.explicit_style.clone(),
-                    on_change: self.on_change.clone(),
-                    tab_rects: Vec::new(),
-                    font_version: None,
-                    hovered_tab: None,
-                    pressed_tab: None,
-                    pointer_inside_pressed: false,
-                    focus_presence: Presence::None,
-                    focus_reason: None,
-                }),
-                Dirty::empty(),
-            )
-        }
+        apply_widget(
+            widget,
+            || TabBarWidget {
+                tabs: self.tabs.clone(),
+                selected: self.active_index(),
+                explicit_style: self.explicit_style.clone(),
+                on_change: self.on_change.clone(),
+                tab_rects: Vec::new(),
+                font_version: None,
+                pointer: HeaderPointer::default(),
+                focus: None,
+            },
+            |widget| widget.update(self),
+        )
     }
 }
 
@@ -521,35 +403,11 @@ struct TabBarWidget {
     on_change: Option<SharedCallback<usize>>,
     tab_rects: Vec<TabRect>,
     font_version: Option<(u64, u64)>,
-    hovered_tab: Option<usize>,
-    pressed_tab: Option<usize>,
-    pointer_inside_pressed: bool,
-    focus_presence: Presence,
-    focus_reason: Option<FocusReason>,
+    pointer: HeaderPointer,
+    focus: Option<FocusReason>,
 }
 
 impl TabBarWidget {
-    #[must_use]
-    fn layout_style(&self) -> Cow<'_, TabsStyle> {
-        match &self.explicit_style {
-            Some(style) => Cow::Borrowed(style),
-            None => Cow::Owned(TabsStyle::default()),
-        }
-    }
-
-    #[must_use]
-    fn resolve_style(&self, ctx: &mut Context<'_>) -> Cow<'_, TabsStyle> {
-        match &self.explicit_style {
-            Some(style) => Cow::Borrowed(style),
-            None => {
-                let palette = ctx
-                    .inherited::<ControlPalette>()
-                    .map_or_else(ControlPalette::default, |p| *p);
-                Cow::Owned(TabsStyle::from_palette(&palette))
-            }
-        }
-    }
-
     #[inline]
     #[must_use]
     fn has_enabled_tab(&self) -> bool {
@@ -565,19 +423,7 @@ impl TabBarWidget {
     #[inline]
     #[must_use]
     fn focus_visible(&self) -> bool {
-        self.has_enabled_tab()
-            && self.focus_presence.is_direct()
-            && matches!(self.focus_reason, Some(FocusReason::Keyboard))
-    }
-
-    #[inline]
-    #[must_use]
-    fn current_capture(&self) -> PointerCapture {
-        if self.pressed_tab.is_some() {
-            PointerCapture::Shared
-        } else {
-            PointerCapture::None
-        }
+        self.has_enabled_tab() && self.focus == Some(FocusReason::Keyboard)
     }
 
     #[must_use]
@@ -592,196 +438,56 @@ impl TabBarWidget {
         self.is_enabled(idx).then_some(idx)
     }
 
-    #[must_use]
-    fn first_enabled(&self) -> Option<usize> {
-        self.tabs.iter().position(|tab| !tab.disabled)
-    }
-
-    #[must_use]
-    fn last_enabled(&self) -> Option<usize> {
-        self.tabs.iter().rposition(|tab| !tab.disabled)
-    }
-
-    #[must_use]
-    fn next_enabled(&self, from: usize) -> Option<usize> {
-        let len = self.tabs.len();
-        if len == 0 {
-            return None;
-        }
-        let start = from.min(len - 1);
-        for offset in 1..=len {
-            let idx = (start + offset) % len;
-            if self.is_enabled(idx) {
-                return Some(idx);
-            }
-        }
-        None
-    }
-
-    #[must_use]
-    fn prev_enabled(&self, from: usize) -> Option<usize> {
-        let len = self.tabs.len();
-        if len == 0 {
-            return None;
-        }
-        let start = from.min(len - 1);
-        for offset in 1..=len {
-            let idx = (start + len - offset) % len;
-            if self.is_enabled(idx) {
-                return Some(idx);
-            }
-        }
-        None
-    }
-
-    fn handle_mouse(&mut self, event: &DeviceEvent, mouse_event: Option<MouseInput>) -> InputEffect {
-        let prev_hover = self.hovered_tab;
-        let prev_pressed = self.pressed_tab;
-        let prev_inside = self.pointer_inside_pressed;
-
-        match mouse_event {
-            Some(MouseInput::Click {
-                click_state: ElementState::Pressed(_),
-                button: MouseLogicalButton::Primary,
-            }) => {
-                let Some(idx) = event.mouse_ray().and_then(|ray| self.enabled_tab_at(ray)) else {
-                    return InputEffect::default();
-                };
-                self.hovered_tab = Some(idx);
-                self.pressed_tab = Some(idx);
-                self.pointer_inside_pressed = true;
-                InputEffect {
-                    dirty: self.visual_dirty(prev_hover, prev_pressed, prev_inside),
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::Shared,
-                }
-            }
-            Some(MouseInput::Click {
-                click_state: ElementState::LongPressed(_),
-                button: MouseLogicalButton::Primary,
-            }) => {
-                if self.pressed_tab.is_none() {
-                    return InputEffect::default();
-                }
-                InputEffect {
-                    dirty: Dirty::empty(),
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::Shared,
-                }
-            }
-            Some(MouseInput::Click {
-                click_state: ElementState::Released(_),
-                button: MouseLogicalButton::Primary,
-            }) => {
-                let Some(pressed) = self.pressed_tab.take() else {
-                    return InputEffect::default();
-                };
-                self.pointer_inside_pressed = false;
-                let hit = event.mouse_ray().and_then(|ray| self.enabled_tab_at(ray));
-                self.hovered_tab = hit;
-                let dirty = self.visual_dirty(prev_hover, prev_pressed, prev_inside);
-                if hit == Some(pressed)
-                    && self.selected != Some(pressed)
-                    && let Some(cb) = &self.on_change
-                {
-                    cb(pressed);
-                }
-                InputEffect {
-                    dirty,
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::None,
-                }
-            }
-            None | Some(MouseInput::Moved { .. }) => {
-                let hit = event.mouse_ray().and_then(|ray| self.enabled_tab_at(ray));
-                self.hovered_tab = hit;
-                if let Some(pressed) = self.pressed_tab {
-                    self.pointer_inside_pressed = hit == Some(pressed);
-                }
-                InputEffect {
-                    dirty: self.visual_dirty(prev_hover, prev_pressed, prev_inside),
-                    propagation: Propagation::Continue,
-                    capture: self.current_capture(),
-                }
-            }
-            _ => InputEffect {
-                dirty: Dirty::empty(),
-                propagation: Propagation::Continue,
-                capture: self.current_capture(),
-            },
-        }
-    }
-
-    fn handle_keyboard(&mut self, key: &KeyInput) -> InputEffect {
-        if !self.has_enabled_tab() || !self.focus_presence.is_direct() {
-            return InputEffect::default();
-        }
-        if !matches!(key.state(), ElementState::Pressed(_)) {
-            return InputEffect::default();
-        }
-        if key.ctrl_held() || key.alt_held() || key.super_held() {
-            return InputEffect {
-                dirty: Dirty::empty(),
-                propagation: Propagation::Continue,
-                capture: self.current_capture(),
-            };
-        }
-
-        let current = self.selected.unwrap_or(0);
-        let next = match key.logical_key() {
-            Key::Named(NamedKey::ArrowLeft) => self.prev_enabled(current),
-            Key::Named(NamedKey::ArrowRight) => self.next_enabled(current),
-            Key::Named(NamedKey::Home) => self.first_enabled(),
-            Key::Named(NamedKey::End) => self.last_enabled(),
-            _ => {
-                return InputEffect {
-                    dirty: Dirty::empty(),
-                    propagation: Propagation::Continue,
-                    capture: self.current_capture(),
-                };
-            }
-        };
-
-        if let Some(target) = next
-            && self.selected != Some(target)
+    fn handle_mouse(&mut self, event: &DeviceEvent, mouse: Option<MouseInput>) -> InputEffect {
+        let mut pointer = self.pointer;
+        let (effect, action) = pointer.mouse(mouse, || {
+            event.mouse_ray().and_then(|ray| self.enabled_tab_at(ray))
+        });
+        self.pointer = pointer;
+        if let Some(HeaderAction::Activate(index)) = action
+            && self.selected != Some(index)
             && let Some(cb) = &self.on_change
         {
-            cb(target);
+            cb(index);
         }
-
-        InputEffect {
-            dirty: Dirty::empty(),
-            propagation: Propagation::Stop,
-            capture: self.current_capture(),
-        }
+        effect
     }
 
-    #[inline]
-    fn visual_dirty(
-        &self,
-        prev_hover: Option<usize>,
-        prev_pressed: Option<usize>,
-        prev_inside: bool,
-    ) -> Dirty {
-        if self.hovered_tab != prev_hover
-            || self.pressed_tab != prev_pressed
-            || self.pointer_inside_pressed != prev_inside
+    fn handle_keyboard(&self, key: &KeyInput) -> InputEffect {
+        if !self.has_enabled_tab()
+            || self.focus.is_none()
+            || !matches!(key.state(), ElementState::Pressed(_))
         {
-            Dirty::RENDER
-        } else {
-            Dirty::empty()
+            return InputEffect::default();
         }
+        let mut effect = InputEffect {
+            capture: self.pointer.capture(),
+            ..InputEffect::default()
+        };
+        if super::has_command_modifier(key) {
+            return effect;
+        }
+        if let Some(target) = navigation_target(
+            key.logical_key(),
+            Axis::Horizontal,
+            self.selected.unwrap_or(0),
+            self.tabs.len(),
+            |i| self.is_enabled(i),
+        ) {
+            if self.selected != Some(target)
+                && let Some(cb) = &self.on_change
+            {
+                cb(target);
+            }
+            effect.propagation = Propagation::Stop;
+        }
+        effect
     }
-}
 
-impl TabBarWidget {
     fn update(&mut self, view: &TabBar) -> Dirty {
         let next_selected = view.active_index();
-        let prev_layout = self.layout_style();
-        let next_layout = match &view.explicit_style {
-            Some(style) => Cow::Borrowed(style),
-            None => Cow::Owned(TabsStyle::default()),
-        };
+        let prev_layout = layout_style(self.explicit_style.as_ref());
+        let next_layout = layout_style(view.explicit_style.as_ref());
 
         let labels_changed = self.tabs.len() != view.tabs.len()
             || self
@@ -789,15 +495,15 @@ impl TabBarWidget {
                 .iter()
                 .zip(&view.tabs)
                 .any(|(a, b)| a.label != b.label);
-        let text_metrics_changed =
-            !text_style_same_layout(&prev_layout.text_style, &next_layout.text_style);
         let layout_changed = prev_layout.tab_padding != next_layout.tab_padding
             || sanitize_non_negative(prev_layout.tab_gap)
                 != sanitize_non_negative(next_layout.tab_gap)
             || sanitize_non_negative(prev_layout.indicator_height)
                 != sanitize_non_negative(next_layout.indicator_height)
             || labels_changed
-            || text_metrics_changed;
+            || !prev_layout
+                .text_style
+                .same_layout_as(&next_layout.text_style);
         let render_changed = layout_changed
             || self.selected != next_selected
             || self.tabs != view.tabs
@@ -808,26 +514,9 @@ impl TabBarWidget {
         self.explicit_style = view.explicit_style.clone();
         self.on_change = view.on_change.clone();
 
-        if let Some(pressed) = self.pressed_tab
-            && !self.is_enabled(pressed)
-        {
-            self.pressed_tab = None;
-            self.pointer_inside_pressed = false;
-        }
-        if let Some(hovered) = self.hovered_tab
-            && !self.is_enabled(hovered)
-        {
-            self.hovered_tab = None;
-        }
+        self.pointer = self.pointer.retain_enabled(|i| self.is_enabled(i));
 
-        let mut dirty = Dirty::empty();
-        if layout_changed {
-            dirty |= Dirty::LAYOUT;
-        }
-        if render_changed {
-            dirty |= Dirty::RENDER;
-        }
-        dirty
+        super::dirty_flags(layout_changed, render_changed)
     }
 }
 
@@ -835,16 +524,11 @@ impl Widget for TabBarWidget {
     type V = TabBar;
 
     fn poll(&mut self, state: WidgetState, mut pass: TreeContext<'_>) -> PollEffect {
-        if !self.tabs.is_empty()
-            && let Some(engine) = pass.context().resource::<TextEngine>()
-        {
-            let version = engine.version();
-            if self.font_version.is_some() && self.font_version != Some(version) {
-                self.font_version = Some(version);
-                return state.effect(Dirty::LAYOUT | Dirty::RENDER, NextPoll::Wait);
-            }
+        if self.tabs.is_empty() {
+            return state.default_effect();
         }
-        state.default_effect()
+        let dirty = layout_font_changes(&mut self.font_version, &pass.context());
+        state.effect(dirty, NextPoll::Wait)
     }
 
     fn measure(
@@ -857,7 +541,7 @@ impl Widget for TabBarWidget {
             return Measured::exact(Bounds::default());
         }
 
-        let style = self.layout_style();
+        let style = layout_style(self.explicit_style.as_ref());
         let pad = style.tab_padding;
         let gap = sanitize_non_negative(style.tab_gap);
         let engine = ctx.get_or_init_resource(TextEngine::new);
@@ -889,30 +573,23 @@ impl Widget for TabBarWidget {
         _children: Children<'_, ()>,
         ctx: &mut Context<'_>,
     ) -> LayoutEffect {
-        let style = self.layout_style();
+        let style = layout_style(self.explicit_style.as_ref());
         let pad = style.tab_padding;
         let gap = sanitize_non_negative(style.tab_gap);
         let avail_w = bounds.x.max(0.0);
         let avail_h = bounds.y.max(0.0);
         let inner_h = (avail_h - pad.vertical()).max(0.0);
 
-        let (label_sizes, next_font_version): (Vec<Bounds>, Option<(u64, u64)>) =
-            if self.tabs.is_empty() {
-                (Vec::new(), None)
-            } else {
-                let engine = ctx.get_or_init_resource(TextEngine::new);
-                let ver = Some(engine.version());
-                let sizes = self
-                    .tabs
-                    .iter()
-                    .map(|tab| measure_nowrap_text(&engine, &tab.label, &style.text_style))
-                    .collect();
-                (sizes, ver)
-            };
-        drop(style);
-        if let Some(ver) = next_font_version {
-            self.font_version = Some(ver);
-        }
+        let label_sizes: Vec<_> = if self.tabs.is_empty() {
+            Vec::new()
+        } else {
+            let engine = ctx.get_or_init_resource(TextEngine::new);
+            self.font_version = Some(engine.version());
+            self.tabs
+                .iter()
+                .map(|tab| measure_nowrap_text(&engine, &tab.label, &style.text_style))
+                .collect()
+        };
 
         let count = label_sizes.len();
         let total_gaps = if count > 1 {
@@ -976,38 +653,16 @@ impl WidgetInput for TabBarWidget {
     }
 
     fn notify(&mut self, event: WidgetEvent, _ctx: &mut Context<'_>) -> Dirty {
-        let prev_hover = self.hovered_tab;
-        let prev_pressed = self.pressed_tab;
-        let prev_inside = self.pointer_inside_pressed;
+        let WidgetEvent::FocusChanged { presence, reason } = event else {
+            return self.pointer.notify(event);
+        };
         let prev_focus = self.focus_visible();
-
-        match event {
-            WidgetEvent::AppLifecycle(_) => return Dirty::empty(),
-            WidgetEvent::HoverChanged(presence) => {
-                if !presence.is_direct() {
-                    self.hovered_tab = None;
-                }
-            }
-            WidgetEvent::PressedChanged(_) => {}
-            WidgetEvent::FocusChanged { presence, reason } => {
-                self.focus_presence = presence;
-                self.focus_reason = if presence.is_within() {
-                    Some(reason)
-                } else {
-                    None
-                };
-            }
-            WidgetEvent::CaptureLost => {
-                self.pressed_tab = None;
-                self.pointer_inside_pressed = false;
-            }
-        }
-
-        let mut dirty = self.visual_dirty(prev_hover, prev_pressed, prev_inside);
+        self.focus = presence.is_direct().then_some(reason);
         if self.focus_visible() != prev_focus {
-            dirty |= Dirty::RENDER;
+            Dirty::RENDER
+        } else {
+            Dirty::empty()
         }
-        dirty
     }
 
     fn input_policy(&self) -> InputPolicy {
@@ -1027,11 +682,7 @@ impl WidgetInput for TabBarWidget {
     }
 
     fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> bool {
-        has_positive_xy(bounds)
-            && bounds.z >= 0.0
-            && ray.intersect_xy().is_some_and(|[x, y]| {
-                (0.0..=bounds.x).contains(&x) && (0.0..=bounds.y).contains(&y)
-            })
+        rect_hit_test(bounds, ray)
     }
 }
 
@@ -1042,7 +693,7 @@ impl WidgetRender for TabBarWidget {
             return draw;
         }
 
-        let style = self.resolve_style(ctx);
+        let style = resolve_style(self.explicit_style.as_ref(), ctx, TabsStyle::from_palette);
 
         if !style.bar_bg.is_transparent() {
             let bg = ShapeStyle::rect().fill(style.bar_bg);
@@ -1076,7 +727,7 @@ impl WidgetRender for TabBarWidget {
             }
             let disabled = !self.is_enabled(index);
             let is_active = self.selected == Some(index);
-            let is_hovered = !disabled && self.hovered_tab == Some(index);
+            let is_hovered = !disabled && self.pointer.hovered == Some(index);
 
             if is_hovered && !style.hover_bg.is_transparent() {
                 let hover_h = (rect.height - TAB_BAR_HAIRLINE_HEIGHT).max(0.0);
@@ -1169,31 +820,18 @@ fn measure_nowrap_text(engine: &TextEngine, text: &str, style: &TextStyle) -> Bo
     Bounds::xy(sanitize_non_negative(w), sanitize_non_negative(h))
 }
 
-#[must_use]
-fn text_style_same_layout(a: &TextStyle, b: &TextStyle) -> bool {
-    a.family() == b.family()
-        && a.fallback_families() == b.fallback_families()
-        && a.size().to_bits() == b.size().to_bits()
-        && a.weight() == b.weight()
-        && a.style() == b.style()
-        && a.height() == b.height()
-        && a.spacing().to_bits() == b.spacing().to_bits()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::marker::PhantomData;
+    use crate::test_support::{MeasureProbe, click_at, press_key, scene_textures, setup_ui};
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
     use matcha_better_tree::provide::Provide;
-    use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
     use matcha_window::event::device_event::{
-        Code, DeviceEventData, DeviceEventState, ElementState, Key, KeyInput, KeyboardState,
-        Location, Modifiers, MouseInput, NamedKey,
+        Code, DeviceEventData, DeviceEventState, Key, Modifiers, NamedKey,
     };
 
     use crate::model::Text;
@@ -1240,154 +878,28 @@ mod tests {
 
     impl WidgetRender for FixedPanel {}
 
-    struct MeasureProbe<V: View> {
-        constraints: Constraints,
-        observed: Arc<Mutex<Option<Measured>>>,
-        child: V,
-    }
-
-    impl<V: View> View for MeasureProbe<V> {
-        type W = MeasureProbeWidget<V>;
-        type ChildData = ();
-
-        fn apply(
-            &self,
-            widget: Option<Box<Self::W>>,
-            ctx: TreeContext<'_>,
-        ) -> (Box<Self::W>, Dirty) {
-            let (widget, dirty) = if let Some(mut widget) = widget {
-                widget.constraints = self.constraints;
-                (widget, Dirty::LAYOUT)
-            } else {
-                (
-                    Box::new(MeasureProbeWidget::<V> {
-                        constraints: self.constraints,
-                        observed: Arc::clone(&self.observed),
-                        _marker: PhantomData,
-                    }),
-                    Dirty::empty(),
-                )
-            };
-            ctx.children(|children| children.child(&self.child));
-            (widget, dirty)
-        }
-    }
-
-    struct MeasureProbeWidget<V: View> {
-        constraints: Constraints,
-        observed: Arc<Mutex<Option<Measured>>>,
-        _marker: PhantomData<fn() -> V>,
-    }
-
-    impl<V: View> Widget for MeasureProbeWidget<V> {
-        type V = MeasureProbe<V>;
-
-        fn measure(
-            &self,
-            _: Constraints,
-            mut children: MeasureChildren<'_, ()>,
-            ctx: &mut Context<'_>,
-        ) -> Measured {
-            let mut out = Measured::default();
-            children.for_each(|_, mut child| {
-                out = child.measure(self.constraints, ctx);
-            });
-            out
-        }
-
-        fn layout(
-            &mut self,
-            bounds: Bounds,
-            mut children: Children<'_, ()>,
-            ctx: &mut Context<'_>,
-        ) -> LayoutEffect {
-            children.for_each(|_, mut child| {
-                let m = child.measure(self.constraints, ctx);
-                *self.observed.lock().expect("probe lock") = Some(m);
-                child.layout(
-                    Position {
-                        bounds,
-                        affine: Matrix4::identity(),
-                    },
-                    ctx,
-                );
-            });
-            LayoutEffect::Unchanged
-        }
-    }
-
-    impl<V: View> WidgetInput for MeasureProbeWidget<V> {}
-
-    impl<V: View> WidgetRender for MeasureProbeWidget<V> {}
-
-    fn setup_ui<V: View>(view: &V, bounds: Bounds) -> (StandaloneUi, FrameEnv) {
+    #[test]
+    fn tab_width_tracks_decorated_trailing_spaces_on_update() {
+        let mut ui = crate::test_support::test_ui();
         let env = FrameEnv::default();
-        let mut ui = StandaloneUi::new();
-        ui.update(view, env);
-        let _ = ui.poll(env);
-        ui.layout(bounds, env);
-        let _ = ui.sync_input_state(env);
-        (ui, env)
-    }
+        let mut width = |text_style| {
+            let tabs = Tabs::new(0)
+                .style(TabsStyle {
+                    text_style,
+                    ..TabsStyle::default()
+                })
+                .tab("Title   ", Text::new("Body"));
+            let probe = MeasureProbe::new(tabs.bar, Constraints::unbounded());
+            ui.update(&probe, env);
+            let _ = ui.poll(env);
+            ui.layout(Bounds::xy(320.0, 48.0), env);
+            probe.measured().preferred.x
+        };
 
-    fn click_at(
-        device: &mut DeviceEventState,
-        ui: &mut StandaloneUi,
-        pos: [f32; 2],
-        env: FrameEnv,
-    ) {
-        for ev_data in [
-            DeviceEventData::MouseInput {
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-                event: Some(MouseInput::Moved { position: pos }),
-            },
-            DeviceEventData::MouseInput {
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-                event: Some(MouseInput::ButtonInput {
-                    state: ElementState::Pressed(0),
-                    button: PhysicalMouseButton::Left,
-                }),
-            },
-            DeviceEventData::MouseInput {
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-                event: Some(MouseInput::ButtonInput {
-                    state: ElementState::Released(0),
-                    button: PhysicalMouseButton::Left,
-                }),
-            },
-        ] {
-            let ev = device
-                .process(DeviceEvent::stateless(ev_data))
-                .expect("mouse event");
-            let _ = ui.input(&ev, env);
-        }
-    }
-
-    fn press_key(
-        device: &mut DeviceEventState,
-        ui: &mut StandaloneUi,
-        code: Code,
-        logical: Key,
-        env: FrameEnv,
-    ) -> InputEffect {
-        let ev = device
-            .process(DeviceEvent::stateless(DeviceEventData::Keyboard(KeyInput {
-                physical_key: code,
-                logical_key: logical,
-                text: None,
-                location: Location::Standard,
-                state: ElementState::Pressed(0),
-                repeat: false,
-                snapshot: KeyboardState::default(),
-            })))
-            .expect("key event");
-        ui.input(&ev, env)
+        let plain = width(TextStyle::new());
+        assert!(width(TextStyle::new().underline(true)) > plain);
+        assert_eq!(width(TextStyle::new()), plain);
+        assert!(width(TextStyle::new().strikethrough(true)) > plain);
     }
 
     #[test]
@@ -1641,14 +1153,6 @@ mod tests {
         let m = observed.lock().expect("probe lock").expect("measured");
         // Natural height = tab bar (~34px) + panel (70px) + panel padding (24px) << 1000px.
         assert!(m.preferred.y > 94.0 && m.preferred.y < 200.0);
-    }
-
-    fn scene_textures(scene: &render_interface::Scene) -> Vec<render_interface::TextureId> {
-        scene
-            .phases
-            .iter()
-            .flat_map(|p| p.objects.iter().map(|o| o.texture))
-            .collect()
     }
 
     #[test]

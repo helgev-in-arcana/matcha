@@ -7,10 +7,11 @@ use matcha_better_tree::widget::{Draw, Mask, Paint};
 use crate::metrics::sanitize_non_negative;
 use crate::model::{
     Color, FontFamily, LineHeight, ShapeStyle, TextAlign, TextEngine, TextStyle, TextVisual,
-    TextWrap, Visual,
+    TextWrap,
 };
 
-use super::super::style::{build_mitered_polyline_paint, paint_visual_at};
+use super::super::icon::build_mitered_polyline_paint;
+use super::super::style::paint_visual_at_masked;
 
 #[must_use]
 pub fn select_text_style(font_size: f32, color: Color) -> TextStyle {
@@ -46,24 +47,6 @@ pub fn rounded_box_shape(
     shape
 }
 
-pub fn paint_visual_at_masked(
-    visual: &impl Visual,
-    size: Bounds,
-    offset: [f32; 2],
-    mask: Option<&Mask>,
-    ctx: &mut Context<'_>,
-    out: &mut Draw,
-) {
-    let start = out.color.len();
-    paint_visual_at(visual, size, offset, ctx, out);
-    if let Some(mask) = mask {
-        for paint in &mut out.color[start..] {
-            paint.mask = Some(mask.clone());
-        }
-    }
-}
-
-/// Paints a vertically centered, single-line ellipsized label inside a horizontal slot.
 #[allow(clippy::too_many_arguments)]
 pub fn paint_single_line_label(
     label: &str,

@@ -7,19 +7,22 @@
 //! with [`super::Field`] when a form label, required indicator, or helper/error caption is
 //! needed.
 
+use std::sync::Arc;
+
 use matcha_better_tree::context::Context;
-use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
+use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
     Children, CursorIcon, Dirty, Draw, FocusPolicy, HitPolicy, InputPolicy, LayoutEffect,
     MeasureChildren, MouseRay, TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender,
 };
-use nalgebra::{Matrix4, Vector3};
 
 use crate::function::{TextInput, TextState};
-use crate::metrics::{EdgeInsets, sanitize_measured, sanitize_non_negative};
+use crate::layout::{layout_padded, measure_padded};
+use crate::metrics::{EdgeInsets, sanitize_measured};
 use crate::model::{Color, CornerRadius, PaintSink, ShapeStyle, TextStyle, Visual};
 
-use super::style::{ControlPalette, control_text_style};
+use super::input_chrome::{InputChrome, InputPresence};
+use super::style::{Appearance, ControlPalette, control_text_style};
 
 const DEFAULT_PREFERRED_WIDTH: f32 = 200.0;
 
@@ -59,6 +62,23 @@ pub struct TextFieldStyle {
 }
 
 impl TextFieldStyle {
+    #[must_use]
+    fn chrome(&self, disabled: bool, invalid: bool) -> InputChrome {
+        InputChrome {
+            background: self.background,
+            disabled_background: self.disabled_background,
+            border_color: self.border_color,
+            hover_border_color: self.hover_border_color,
+            focused_border_color: self.focused_border_color,
+            error_border_color: self.error_border_color,
+            border_width: self.border_width,
+            focused_border_width: self.focused_border_width,
+            radius: self.radius,
+            disabled,
+            invalid,
+        }
+    }
+
     /// Constructs a [`TextFieldStyle`] derived from `palette`.
     #[must_use]
     pub fn from_palette(palette: &ControlPalette) -> Self {
@@ -88,18 +108,9 @@ impl Default for TextFieldStyle {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
-enum TextFieldAppearance {
-    Inherited,
-    Explicit(Box<TextFieldStyle>),
-}
-
-impl TextFieldAppearance {
+impl Appearance<TextFieldStyle> {
     fn configure(&self, input: TextInput) -> TextInput {
-        let style = match self {
-            Self::Inherited => &TextFieldStyle::default(),
-            Self::Explicit(style) => style.as_ref(),
-        };
+        let style = self.layout_style();
         let text = if input.is_disabled() {
             style.text_style.clone().color(style.disabled_text_color)
         } else {
@@ -113,7 +124,7 @@ impl TextFieldAppearance {
             .color_resolver(match self {
                 Self::Explicit(_) => None,
                 Self::Inherited => Some(|ctx, disabled, colors| {
-                    let palette = ctx.inherited::<ControlPalette>().copied().unwrap_or_default();
+                    let palette = ControlPalette::inherited(ctx);
                     let style = TextFieldStyle::from_palette(&palette);
                     colors.text = if disabled {
                         style.disabled_text_color
@@ -126,34 +137,6 @@ impl TextFieldAppearance {
                 }),
             })
     }
-    #[must_use]
-    fn layout_padding(&self) -> EdgeInsets {
-        match self {
-            Self::Inherited => TextFieldStyle::default().padding,
-            Self::Explicit(style) => style.padding,
-        }
-    }
-
-    #[must_use]
-    fn layout_radius(&self) -> CornerRadius {
-        match self {
-            Self::Inherited => TextFieldStyle::default().radius,
-            Self::Explicit(style) => style.radius,
-        }
-    }
-
-    #[must_use]
-    fn resolve_chrome(&self, disabled: bool, invalid: bool, ctx: &mut Context<'_>) -> BoxChrome {
-        match self {
-            Self::Inherited => {
-                let palette = ctx
-                    .inherited::<ControlPalette>()
-                    .map_or_else(ControlPalette::default, |p| *p);
-                BoxChrome::from_style(&TextFieldStyle::from_palette(&palette), disabled, invalid)
-            }
-            Self::Explicit(style) => BoxChrome::from_style(style, disabled, invalid),
-        }
-    }
 }
 
 /// Styled text-input [`View`] wrapping [`TextInput`] in a reactive rounded box.
@@ -164,7 +147,7 @@ impl TextFieldAppearance {
 pub struct TextField {
     input: TextInput,
     invalid: bool,
-    appearance: TextFieldAppearance,
+    appearance: Appearance<TextFieldStyle>,
     key: Option<u64>,
     label: Option<String>,
 }
@@ -193,7 +176,7 @@ impl TextField {
 
     #[must_use]
     fn from_input(input: TextInput) -> Self {
-        let appearance = TextFieldAppearance::Inherited;
+        let appearance = Appearance::Inherited;
         Self {
             input: appearance.configure(input),
             invalid: false,
@@ -256,7 +239,7 @@ impl TextField {
     /// Replaces the [`TextFieldStyle`].
     #[must_use]
     pub fn style(mut self, style: TextFieldStyle) -> Self {
-        self.appearance = TextFieldAppearance::Explicit(Box::new(style));
+        self.appearance = Appearance::Explicit(Arc::new(style));
         self.input = self.appearance.configure(self.input);
         self
     }
@@ -287,37 +270,19 @@ impl TextField {
         self
     }
 
-    /// Assigns an explicit sibling reconciliation key.
-    #[must_use]
-    pub fn key(mut self, key: u64) -> Self {
-        self.key = Some(key);
-        self
-    }
-
-    /// Assigns a diagnostic label for this node.
-    #[must_use]
-    pub fn label(mut self, label: impl Into<String>) -> Self {
-        self.label = Some(label.into());
-        self
-    }
+    view_builders!(key, label);
 }
 
 impl View for TextField {
     type W = TextFieldWidget;
     type ChildData = ();
 
-    fn label(&self) -> Option<&str> {
-        self.label.as_deref()
-    }
-
-    fn key(&self) -> Option<u64> {
-        self.key
-    }
+    view_metadata!();
 
     fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
         let (widget, dirty) = if let Some(mut widget) = widget {
             let padding_changed =
-                widget.appearance.layout_padding() != self.appearance.layout_padding();
+                widget.appearance.layout_style().padding != self.appearance.layout_style().padding;
             let render_changed = widget.appearance != self.appearance
                 || widget.disabled != self.input.is_disabled()
                 || widget.invalid != self.invalid;
@@ -325,21 +290,17 @@ impl View for TextField {
             widget.disabled = self.input.is_disabled();
             widget.invalid = self.invalid;
 
-            let mut dirty = Dirty::empty();
-            if padding_changed {
-                dirty |= Dirty::LAYOUT | Dirty::RENDER;
-            } else if render_changed {
-                dirty |= Dirty::RENDER;
-            }
-            (widget, dirty)
+            (
+                widget,
+                super::dirty_flags(padding_changed, padding_changed || render_changed),
+            )
         } else {
             (
                 Box::new(TextFieldWidget {
                     appearance: self.appearance.clone(),
                     disabled: self.input.is_disabled(),
                     invalid: self.invalid,
-                    hovered: false,
-                    focused: false,
+                    presence: InputPresence::default(),
                 }),
                 Dirty::empty(),
             )
@@ -349,78 +310,11 @@ impl View for TextField {
     }
 }
 
-/// Pure chrome parameters used by [`TextFieldWidget`] to resolve its border and fill.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct BoxChrome {
-    background: Color,
-    disabled_background: Color,
-    border_color: Color,
-    hover_border_color: Color,
-    focused_border_color: Color,
-    error_border_color: Color,
-    border_width: f32,
-    focused_border_width: f32,
-    radius: CornerRadius,
-    disabled: bool,
-    invalid: bool,
-}
-
-impl BoxChrome {
-    #[must_use]
-    fn from_style(style: &TextFieldStyle, disabled: bool, invalid: bool) -> Self {
-        Self {
-            background: style.background,
-            disabled_background: style.disabled_background,
-            border_color: style.border_color,
-            hover_border_color: style.hover_border_color,
-            focused_border_color: style.focused_border_color,
-            error_border_color: style.error_border_color,
-            border_width: sanitize_non_negative(style.border_width),
-            focused_border_width: sanitize_non_negative(style.focused_border_width),
-            radius: style.radius,
-            disabled,
-            invalid,
-        }
-    }
-
-    #[must_use]
-    fn resolve_shape(&self, hovered: bool, focused: bool) -> ShapeStyle {
-        let bg = if self.disabled {
-            self.disabled_background
-        } else {
-            self.background
-        };
-        let border_color = if self.disabled {
-            self.border_color
-        } else if self.invalid {
-            self.error_border_color
-        } else if focused {
-            self.focused_border_color
-        } else if hovered {
-            self.hover_border_color
-        } else {
-            self.border_color
-        };
-        let border_width = if !self.disabled && focused {
-            self.focused_border_width
-        } else {
-            self.border_width
-        };
-
-        let mut shape = ShapeStyle::rounded_corners(self.radius).fill(bg);
-        if border_width > 0.0 {
-            shape = shape.stroke(border_width, border_color);
-        }
-        shape
-    }
-}
-
 pub struct TextFieldWidget {
-    appearance: TextFieldAppearance,
+    appearance: Appearance<TextFieldStyle>,
     disabled: bool,
     invalid: bool,
-    hovered: bool,
-    focused: bool,
+    presence: InputPresence,
 }
 
 impl Widget for TextFieldWidget {
@@ -432,10 +326,8 @@ impl Widget for TextFieldWidget {
         children: MeasureChildren<'_, ()>,
         ctx: &mut Context<'_>,
     ) -> Measured {
-        let padding = self.appearance.layout_padding();
-        let inner_constraints = padding.deflate_constraints(constraints);
-        let child_m = children.measure_passthrough(inner_constraints, ctx);
-        let inflated = padding.inflate_measured(child_m);
+        let padding = self.appearance.layout_style().padding;
+        let inflated = measure_padded(padding, constraints, children, ctx);
         sanitize_measured(
             inflated.min,
             Bounds::new(
@@ -450,23 +342,11 @@ impl Widget for TextFieldWidget {
     fn layout(
         &mut self,
         bounds: Bounds,
-        mut children: Children<'_, ()>,
+        children: Children<'_, ()>,
         ctx: &mut Context<'_>,
     ) -> LayoutEffect {
-        let padding = self.appearance.layout_padding();
-        let inner_bounds = padding.deflate_bounds(bounds);
-        let affine =
-            Matrix4::new_translation(&Vector3::new(padding.left(), padding.top(), 0.0));
-        children.for_each(|_, mut child| {
-            child.layout(
-                Position {
-                    bounds: inner_bounds,
-                    affine,
-                },
-                ctx,
-            );
-        });
-        LayoutEffect::Unchanged
+        let padding = self.appearance.layout_style().padding;
+        layout_padded(padding, bounds, children, ctx)
     }
 }
 
@@ -497,45 +377,22 @@ impl WidgetInput for TextFieldWidget {
     }
 
     fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context<'_>) -> bool {
-        ShapeStyle::rounded_corners(self.appearance.layout_radius()).hit_test(bounds, ray, ctx)
+        ShapeStyle::rounded_corners(self.appearance.layout_style().radius)
+            .hit_test(bounds, ray, ctx)
     }
 
     fn notify(&mut self, event: WidgetEvent, _ctx: &mut Context<'_>) -> Dirty {
-        match event {
-            WidgetEvent::AppLifecycle(_) => Dirty::empty(),
-            WidgetEvent::HoverChanged(presence) => {
-                let next = presence.is_within();
-                if self.hovered != next {
-                    self.hovered = next;
-                    if !self.disabled {
-                        return Dirty::RENDER;
-                    }
-                }
-                Dirty::empty()
-            }
-            WidgetEvent::FocusChanged { presence, .. } => {
-                let next = presence.is_within();
-                if self.focused != next {
-                    self.focused = next;
-                    if !self.disabled {
-                        return Dirty::RENDER;
-                    }
-                }
-                Dirty::empty()
-            }
-            WidgetEvent::PressedChanged(_) | WidgetEvent::CaptureLost => Dirty::empty(),
-        }
+        self.presence.notify(event, self.disabled)
     }
 }
 
 impl WidgetRender for TextFieldWidget {
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         let mut draw = Draw::default();
-        let chrome = self
-            .appearance
-            .resolve_chrome(self.disabled, self.invalid, ctx);
+        let style = self.appearance.resolve(ctx, TextFieldStyle::from_palette);
+        let chrome = style.chrome(self.disabled, self.invalid);
         chrome
-            .resolve_shape(self.hovered, self.focused)
+            .shape(self.presence)
             .paint(bounds, ctx, &mut PaintSink::new(&mut draw));
         draw
     }
@@ -544,110 +401,14 @@ impl WidgetRender for TextFieldWidget {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
+    use crate::test_support::{
+        click_at, first_phase_textures, press_key_with_text, setup_text_input,
+    };
     use std::sync::{Arc, Mutex};
 
-    use matcha_better_tree::StandaloneUi;
-    use matcha_better_tree::env::FrameEnv;
-    use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
     use matcha_window::event::device_event::{
-        Code, DeviceEvent, DeviceEventData, DeviceEventState, ElementState, Key, KeyInput,
-        KeyboardState, Location, MouseInput, NamedKey,
+        Code, DeviceEvent, DeviceEventData, DeviceEventState, Key, MouseInput, NamedKey,
     };
-
-    use crate::model::{GenericFamily, TextEngine};
-
-    fn test_ui() -> StandaloneUi {
-        let mut ui = StandaloneUi::new();
-        let font_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../matcha-web/src/assets/NotoSansJP-VF.ttf");
-        let engine = if let Ok(bytes) = std::fs::read(&font_path) {
-            let engine = TextEngine::empty();
-            let count = engine.register_font_bytes(bytes);
-            assert!(count > 0);
-            assert!(engine.set_generic_family(GenericFamily::SansSerif, "Noto Sans JP"));
-            engine
-        } else {
-            TextEngine::new()
-        };
-        ui.resources_mut().insert_resource(engine);
-        ui
-    }
-
-    fn setup_ui<V: View>(view: &V, bounds: Bounds) -> (StandaloneUi, FrameEnv) {
-        let env = FrameEnv::default();
-        let mut ui = test_ui();
-        ui.update(view, env);
-        let _ = ui.poll(env);
-        ui.layout(bounds, env);
-        let _ = ui.sync_input_state(env);
-        (ui, env)
-    }
-
-    fn click_at(
-        device: &mut DeviceEventState,
-        ui: &mut StandaloneUi,
-        pos: [f32; 2],
-        env: FrameEnv,
-    ) {
-        let mv = device
-            .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-                event: Some(MouseInput::Moved { position: pos }),
-            }))
-            .expect("move");
-        let _ = ui.input(&mv, env);
-
-        let down = device
-            .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-                event: Some(MouseInput::ButtonInput {
-                    state: ElementState::Pressed(0),
-                    button: PhysicalMouseButton::Left,
-                }),
-            }))
-            .expect("down");
-        let _ = ui.input(&down, env);
-
-        let up = device
-            .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-                event: Some(MouseInput::ButtonInput {
-                    state: ElementState::Released(0),
-                    button: PhysicalMouseButton::Left,
-                }),
-            }))
-            .expect("up");
-        let _ = ui.input(&up, env);
-    }
-
-    fn press_key(
-        device: &mut DeviceEventState,
-        ui: &mut StandaloneUi,
-        code: Code,
-        logical_key: Key,
-        text: Option<&str>,
-        env: FrameEnv,
-    ) {
-        let ev = device
-            .process(DeviceEvent::stateless(DeviceEventData::Keyboard(KeyInput {
-                physical_key: code,
-                logical_key,
-                text: text.map(str::to_owned),
-                location: Location::Standard,
-                state: ElementState::Pressed(0),
-                repeat: false,
-                snapshot: KeyboardState::default(),
-            })))
-            .expect("key");
-        let _ = ui.input(&ev, env);
-    }
 
     #[test]
     fn shared_state_editing_submit_and_reactive_border_without_parent_rebuild() {
@@ -668,7 +429,7 @@ mod tests {
         assert_eq!(View::label(&field), Some("username-field"));
         assert!(format!("{field:?}").contains("TextField"));
 
-        let (mut ui, env) = setup_ui(&field, Bounds::xy(240.0, 44.0));
+        let (mut ui, env) = setup_text_input(&field, Bounds::xy(240.0, 44.0));
         let resting_scene = ui.render(env).expect("render");
         assert!(
             resting_scene.phases[0].objects.len() >= 2,
@@ -708,7 +469,7 @@ mod tests {
         );
 
         // Typing updates shared TextState and invokes on_change; Enter invokes on_submit.
-        press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::KeyA,
@@ -716,7 +477,7 @@ mod tests {
             Some("!"),
             env,
         );
-        press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::Enter,
@@ -733,11 +494,11 @@ mod tests {
     #[test]
     fn invalid_flag_paints_error_border_and_preserves_uncontrolled_text_and_focus() {
         let initial_field = TextField::new().initial_value("abc");
-        let (mut ui, env) = setup_ui(&initial_field, Bounds::xy(260.0, 44.0));
+        let (mut ui, env) = setup_text_input(&initial_field, Bounds::xy(260.0, 44.0));
         let mut device = DeviceEventState::default();
 
         // Tab focuses the inner TextInput.
-        press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::Tab,
@@ -746,7 +507,7 @@ mod tests {
             env,
         );
         // Type 'd' into uncontrolled buffer -> "abcd".
-        press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::KeyD,
@@ -778,7 +539,7 @@ mod tests {
         );
 
         // Continue typing without re-focusing: proves focus and uncontrolled buffer ("abcd") survived!
-        press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::KeyE,
@@ -797,10 +558,10 @@ mod tests {
             .value("hello")
             .on_change(move |s| sc.lock().expect("sc").push(s));
 
-        let (mut ui, env) = setup_ui(&controlled, Bounds::xy(240.0, 44.0));
+        let (mut ui, env) = setup_text_input(&controlled, Bounds::xy(240.0, 44.0));
         let mut device = DeviceEventState::default();
 
-        press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::Tab,
@@ -808,7 +569,7 @@ mod tests {
             None,
             env,
         );
-        press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::KeyX,
@@ -833,7 +594,7 @@ mod tests {
         ui.layout(Bounds::xy(240.0, 44.0), env);
         let _ = ui.sync_input_state(env);
 
-        press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::KeyY,
@@ -845,7 +606,7 @@ mod tests {
 
         // Disabled suppresses cursor override and focus/editing.
         let disabled = TextField::new().value("off").disabled(true);
-        let (mut ui_d, env_d) = setup_ui(&disabled, Bounds::xy(240.0, 44.0));
+        let (mut ui_d, env_d) = setup_text_input(&disabled, Bounds::xy(240.0, 44.0));
         let mv = device
             .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
                 dragging_from_primary: None,
@@ -867,11 +628,11 @@ mod tests {
         let themed = TextField::new().value("hello").palette(&light);
         assert_eq!(
             themed.appearance,
-            TextFieldAppearance::Explicit(Box::new(expected_style.clone()))
+            Appearance::Explicit(Arc::new(expected_style.clone()))
         );
         assert_eq!(expected_style.disabled_text_color, light.disabled_fg);
 
-        let (mut ui, env) = setup_ui(&themed, Bounds::xy(240.0, 44.0));
+        let (mut ui, env) = setup_text_input(&themed, Bounds::xy(240.0, 44.0));
         let initial_scene = ui.render(env).expect("initial render");
         let initial_border_tex = initial_scene.phases[0].objects[1].texture;
 
@@ -888,11 +649,7 @@ mod tests {
 
         // Disabling applies disabled_text_color to the inner TextInput cleanly.
         let disabled = invalid.disabled(true);
-        let disabled_chrome = BoxChrome::from_style(
-            &expected_style,
-            disabled.input.is_disabled(),
-            disabled.invalid,
-        );
+        let disabled_chrome = expected_style.chrome(disabled.input.is_disabled(), disabled.invalid);
         assert!(disabled_chrome.disabled);
         assert_eq!(disabled_chrome.disabled_background, light.disabled_bg);
         ui.update(&disabled, env);
@@ -921,7 +678,7 @@ mod tests {
             .focus_policy(FocusPolicy::None)
             .on_focus_change(move |fc| events_c.lock().expect("events").push(fc));
 
-        let (mut ui, env) = setup_ui(&view, Bounds::xy(240.0, 44.0));
+        let (mut ui, env) = setup_text_input(&view, Bounds::xy(240.0, 44.0));
         let mut device = DeviceEventState::default();
 
         // Default padding is EdgeInsets::symmetric(10.0, 8.0), so [3.0, 3.0] hits the
@@ -934,7 +691,7 @@ mod tests {
         );
         assert_eq!(events.lock().expect("events")[0].presence, Presence::Descendant);
 
-        press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::KeyD,
@@ -954,7 +711,7 @@ mod tests {
             *events.lock().expect("events")
         );
 
-        press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::KeyE,
@@ -976,10 +733,10 @@ mod tests {
                     disabled_events_c.lock().expect("disabled_events").push(fc)
                 });
 
-        let (mut ui_d, env_d) = setup_ui(&disabled_view, Bounds::xy(240.0, 44.0));
+        let (mut ui_d, env_d) = setup_text_input(&disabled_view, Bounds::xy(240.0, 44.0));
         click_at(&mut device, &mut ui_d, [3.0, 3.0], env_d);
         click_at(&mut device, &mut ui_d, [40.0, 18.0], env_d);
-        press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui_d,
             Code::KeyZ,
@@ -1003,26 +760,18 @@ mod tests {
 
         // Inherited TextField (with non-color builder `.placeholder`) follows Provide Dark <-> Light.
         let make_inherited = || TextField::new().value("Hello").placeholder("Enter text");
-        let (mut ui, env) = setup_ui(
+        let (mut ui, env) = setup_text_input(
             &Provide::new(dark, make_inherited()),
             Bounds::xy(240.0, 44.0),
         );
         let dark_scene = ui.render(env).expect("render dark");
         assert!(dark_scene.phases[0].objects.len() >= 3);
-        let dark_textures: Vec<_> = dark_scene.phases[0]
-            .objects
-            .iter()
-            .map(|o| o.texture)
-            .collect();
+        let dark_textures = first_phase_textures(&dark_scene);
 
         ui.update(&Provide::new(light, make_inherited()), env);
         let _ = ui.poll(env);
         let light_scene = ui.render(env).expect("render light");
-        let light_textures: Vec<_> = light_scene.phases[0]
-            .objects
-            .iter()
-            .map(|o| o.texture)
-            .collect();
+        let light_textures = first_phase_textures(&light_scene);
         assert_ne!(light_textures[0], dark_textures[0], "box fill must update");
         assert_ne!(light_textures[1], dark_textures[1], "box border must update");
         assert_ne!(
@@ -1040,24 +789,16 @@ mod tests {
 
         // Explicit `.palette(&dark)` overrides ancestor `Provide(light)` and ignores toggles.
         let make_explicit = || TextField::new().value("Hello").palette(&dark);
-        let (mut ov_ui, ov_env) = setup_ui(
+        let (mut ov_ui, ov_env) = setup_text_input(
             &Provide::new(light, make_explicit()),
             Bounds::xy(240.0, 44.0),
         );
         let ov_under_light = ov_ui.render(ov_env).expect("ov1");
-        let ov_tex_1: Vec<_> = ov_under_light.phases[0]
-            .objects
-            .iter()
-            .map(|o| o.texture)
-            .collect();
+        let ov_tex_1 = first_phase_textures(&ov_under_light);
         ov_ui.update(&Provide::new(dark, make_explicit()), ov_env);
         let _ = ov_ui.poll(ov_env);
         let ov_under_dark = ov_ui.render(ov_env).expect("ov2");
-        let ov_tex_2: Vec<_> = ov_under_dark.phases[0]
-            .objects
-            .iter()
-            .map(|o| o.texture)
-            .collect();
+        let ov_tex_2 = first_phase_textures(&ov_under_dark);
         assert_eq!(
             ov_tex_1, ov_tex_2,
             "explicit .palette() must override ancestor Provide<ControlPalette>"

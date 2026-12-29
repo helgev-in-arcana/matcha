@@ -19,8 +19,8 @@ use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, HitPolicy, InputEffect, InputPolicy,
-    LayoutEffect, MeasureChildren, MouseRay, NextPoll, PointerCapture, PollEffect, Propagation,
-    TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender, WidgetState,
+    LayoutEffect, MeasureChildren, MouseRay, NextPoll, PointerCapture, PollEffect, TreeContext,
+    View, Widget, WidgetEvent, WidgetInput, WidgetRender, WidgetState, apply_widget,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, MouseInput, MouseLogicalButton,
@@ -31,9 +31,9 @@ use crate::function::{
     ScrollAxis, ScrollMetrics, ScrollOffset, ScrollState, ScrollView, SharedCallback,
 };
 use crate::metrics::{
-    Axis, sanitize_finite, sanitize_limit, sanitize_measured, sanitize_non_negative, sanitize_range,
+    Axis, EdgeInsets, has_positive_xy, rect_hit_test, sanitize_finite, sanitize_measured,
+    sanitize_non_negative,
 };
-use crate::model::resources::has_positive_xy;
 use crate::model::{Color, ShapeStyle};
 
 use super::style::{ControlPalette, paint_visual_at};
@@ -172,41 +172,21 @@ impl Scrollbar {
         self
     }
 
-    /// Assigns an explicit sibling reconciliation key.
-    #[must_use]
-    pub fn key(mut self, key: u64) -> Self {
-        self.key = Some(key);
-        self
-    }
-
-    /// Assigns a diagnostic label for this node.
-    #[must_use]
-    pub fn label(mut self, label: impl Into<String>) -> Self {
-        self.label = Some(label.into());
-        self
-    }
+    view_builders!(key, label);
 }
 
 impl View for Scrollbar {
     type W = ScrollbarWidget;
     type ChildData = ();
 
-    fn label(&self) -> Option<&str> {
-        self.label.as_deref()
-    }
-
-    fn key(&self) -> Option<u64> {
-        self.key
-    }
+    view_metadata!();
 
     fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
-        if let Some(mut widget) = widget {
-            let dirty = widget.update(self);
-            (widget, dirty)
-        } else {
-            let last_metrics = self.state.metrics();
-            (
-                Box::new(ScrollbarWidget {
+        apply_widget(
+            widget,
+            || {
+                let last_metrics = self.state.metrics();
+                ScrollbarWidget {
                     axis: self.axis,
                     state: self.state.clone(),
                     style: self.style,
@@ -215,10 +195,10 @@ impl View for Scrollbar {
                     last_metrics,
                     hovered: false,
                     drag: None,
-                }),
-                Dirty::empty(),
-            )
-        }
+                }
+            },
+            |widget| widget.update(self),
+        )
     }
 }
 
@@ -346,9 +326,7 @@ impl ScrollbarWidget {
         match self.style {
             Some(style) => style,
             None => {
-                let palette = ctx
-                    .inherited::<ControlPalette>()
-                    .map_or_else(ControlPalette::default, |p| *p);
+                let palette = ControlPalette::inherited(ctx);
                 ScrollbarStyle::from_palette(&palette)
             }
         }
@@ -426,11 +404,7 @@ impl ScrollbarWidget {
         };
 
         self.drag = Some(ThumbDrag { grab_offset });
-        InputEffect {
-            dirty: Dirty::RENDER,
-            propagation: Propagation::Stop,
-            capture: PointerCapture::Exclusive,
-        }
+        InputEffect::stop(Dirty::RENDER, PointerCapture::Exclusive)
     }
 
     fn handle_move(&mut self, bounds: Bounds, event: &DeviceEvent) -> InputEffect {
@@ -451,20 +425,12 @@ impl ScrollbarWidget {
                 }
             }
         }
-        InputEffect {
-            dirty,
-            propagation: Propagation::Stop,
-            capture: PointerCapture::Exclusive,
-        }
+        InputEffect::stop(dirty, PointerCapture::Exclusive)
     }
 
     fn handle_release(&mut self) -> InputEffect {
         if self.drag.take().is_some() {
-            InputEffect {
-                dirty: Dirty::RENDER,
-                propagation: Propagation::Stop,
-                capture: PointerCapture::None,
-            }
+            InputEffect::stop(Dirty::RENDER, PointerCapture::None)
         } else {
             InputEffect::default()
         }
@@ -495,13 +461,10 @@ impl ScrollbarWidget {
             self.last_metrics = metrics;
         }
 
-        let mut dirty = Dirty::empty();
-        if layout_changed {
-            dirty |= Dirty::LAYOUT | Dirty::RENDER;
-        } else if style_or_hide_changed || metrics_changed {
-            dirty |= Dirty::RENDER;
-        }
-        dirty
+        super::dirty_flags(
+            layout_changed,
+            layout_changed || style_or_hide_changed || metrics_changed,
+        )
     }
 }
 
@@ -581,11 +544,7 @@ impl WidgetInput for ScrollbarWidget {
         if self.auto_hide && self.axis_max_offset(self.state.metrics()) <= 0.0 {
             return false;
         }
-        has_positive_xy(bounds)
-            && bounds.z >= 0.0
-            && ray.intersect_xy().is_some_and(|[x, y]| {
-                (0.0..=bounds.x).contains(&x) && (0.0..=bounds.y).contains(&y)
-            })
+        rect_hit_test(bounds, ray)
     }
 
     fn input(
@@ -605,15 +564,14 @@ impl WidgetInput for ScrollbarWidget {
             mouse_event,
             Some(MouseInput::Scroll { .. } | MouseInput::ScrollRaw { .. })
         ) {
-            return InputEffect {
-                dirty: Dirty::empty(),
-                propagation: Propagation::Continue,
-                capture: if self.drag.is_some() {
+            return InputEffect::propagate(
+                Dirty::empty(),
+                if self.drag.is_some() {
                     PointerCapture::Exclusive
                 } else {
                     PointerCapture::None
                 },
-            };
+            );
         }
 
         match *mouse_event {
@@ -626,11 +584,9 @@ impl WidgetInput for ScrollbarWidget {
                 button: MouseLogicalButton::Primary,
             }) => self.handle_release(),
             None | Some(MouseInput::Moved { .. }) => self.handle_move(bounds, event),
-            _ if self.drag.is_some() => InputEffect {
-                dirty: Dirty::empty(),
-                propagation: Propagation::Stop,
-                capture: PointerCapture::Exclusive,
-            },
+            _ if self.drag.is_some() => {
+                InputEffect::stop(Dirty::empty(), PointerCapture::Exclusive)
+            }
             _ => InputEffect::default(),
         }
     }
@@ -834,32 +790,14 @@ impl<V: View> ScrollArea<V> {
         self
     }
 
-    /// Assigns an explicit sibling reconciliation key.
-    #[must_use]
-    pub fn key(mut self, key: u64) -> Self {
-        self.key = Some(key);
-        self
-    }
-
-    /// Assigns a diagnostic label for this node.
-    #[must_use]
-    pub fn label(mut self, label: impl Into<String>) -> Self {
-        self.label = Some(label.into());
-        self
-    }
+    view_builders!(key, label);
 }
 
 impl<V: View> View for ScrollArea<V> {
     type W = ScrollAreaWidget<V>;
     type ChildData = ();
 
-    fn label(&self) -> Option<&str> {
-        self.label.as_deref()
-    }
-
-    fn key(&self) -> Option<u64> {
-        self.key
-    }
+    view_metadata!();
 
     fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
         let (widget, dirty) = if let Some(mut widget) = widget {
@@ -906,22 +844,16 @@ impl<V: View> ScrollAreaWidget<V> {
             ScrollAxis::Both => (Some(1), Some(2)),
         }
     }
-}
 
-impl<V: View> Widget for ScrollAreaWidget<V> {
-    type V = ScrollArea<V>;
-
-    fn measure(
+    fn measure_scrollbars(
         &self,
-        constraints: Constraints,
-        mut children: MeasureChildren<'_, ()>,
+        children: &mut MeasureChildren<'_>,
         ctx: &mut Context<'_>,
-    ) -> Measured {
+    ) -> (f32, f32) {
         let (v_idx, h_idx) = self.bar_indices();
         let mut v_w = 0.0_f32;
         let mut h_h = 0.0_f32;
 
-        // Pass 1: measure gutter scrollbars to learn their thickness.
         let mut idx = 0usize;
         children.for_each(|_, mut child| {
             if Some(idx) == v_idx {
@@ -933,31 +865,28 @@ impl<V: View> Widget for ScrollAreaWidget<V> {
             }
             idx += 1;
         });
+        (v_w, h_h)
+    }
+}
 
-        // Pass 2: measure ScrollView with viewport constraints deflated by gutter sizes.
-        let vp_constraints = deflate_constraints_xy(constraints, v_w, h_h);
-        let mut vp_m = Measured::default();
-        let mut seen = false;
+impl<V: View> Widget for ScrollAreaWidget<V> {
+    type V = ScrollArea<V>;
+
+    fn measure(
+        &self,
+        constraints: Constraints,
+        mut children: MeasureChildren<'_, ()>,
+        ctx: &mut Context<'_>,
+    ) -> Measured {
+        let (v_w, h_h) = self.measure_scrollbars(&mut children, ctx);
+        let gutters = EdgeInsets::only(0.0, v_w, h_h, 0.0);
+        let mut viewport = None;
         children.for_each(|_, mut child| {
-            if !seen {
-                seen = true;
-                vp_m = child.measure(vp_constraints, ctx);
+            if viewport.is_none() {
+                viewport = Some(child.measure(gutters.deflate_constraints(constraints), ctx));
             }
         });
-
-        sanitize_measured(
-            Bounds::new(vp_m.min.x + v_w, vp_m.min.y + h_h, vp_m.min.z),
-            Bounds::new(
-                vp_m.preferred.x + v_w,
-                vp_m.preferred.y + h_h,
-                vp_m.preferred.z,
-            ),
-            Bounds::new(
-                add_limit(vp_m.max.x, v_w),
-                add_limit(vp_m.max.y, h_h),
-                vp_m.max.z,
-            ),
-        )
+        gutters.inflate_measured(viewport.unwrap_or_default())
     }
 
     fn layout(
@@ -971,25 +900,13 @@ impl<V: View> Widget for ScrollAreaWidget<V> {
         let z = sanitize_non_negative(bounds.z);
         let (v_idx, h_idx) = self.bar_indices();
 
-        // Pass 1: measure scrollbar gutter thicknesses.
-        let mut v_w = 0.0_f32;
-        let mut h_h = 0.0_f32;
-        let mut idx = 0usize;
-        children.for_each(|_, mut child| {
-            if Some(idx) == v_idx {
-                let m = child.measure(Constraints::unbounded(), ctx);
-                v_w = sanitize_non_negative(m.preferred.x).min(w);
-            } else if Some(idx) == h_idx {
-                let m = child.measure(Constraints::unbounded(), ctx);
-                h_h = sanitize_non_negative(m.preferred.y).min(h);
-            }
-            idx += 1;
-        });
-
+        let (v_w, h_h) = self.measure_scrollbars(children.as_measure(), ctx);
+        let v_w = v_w.min(w);
+        let h_h = h_h.min(h);
         let vp_w = (w - v_w).max(0.0);
         let vp_h = (h - h_h).max(0.0);
 
-        // Pass 2: lay out ScrollView first so ScrollState receives fresh metrics before
+        // Lay out ScrollView first so ScrollState receives fresh metrics before
         // sibling Scrollbar::layout runs on the very same frame.
         let mut idx = 0usize;
         children.for_each(|_, mut child| {
@@ -1029,49 +946,15 @@ impl<V: View> WidgetInput for ScrollAreaWidget<V> {}
 
 impl<V: View> WidgetRender for ScrollAreaWidget<V> {}
 
-fn deflate_constraints_xy(c: Constraints, sub_x: f32, sub_y: f32) -> Constraints {
-    let [min_x, max_x] = sanitize_range(c.x);
-    let [min_y, max_y] = sanitize_range(c.y);
-    Constraints::new(
-        [
-            (min_x - sub_x).max(0.0),
-            sub_limit(max_x, sub_x),
-        ],
-        [
-            (min_y - sub_y).max(0.0),
-            sub_limit(max_y, sub_y),
-        ],
-        c.z,
-    )
-}
-
-fn sub_limit(limit: f32, sub: f32) -> f32 {
-    let limit = sanitize_limit(limit);
-    if limit.is_finite() {
-        (limit - sub).max(0.0)
-    } else {
-        Constraints::UNBOUNDED
-    }
-}
-
-fn add_limit(limit: f32, add: f32) -> f32 {
-    let limit = sanitize_limit(limit);
-    if limit.is_finite() {
-        limit + add
-    } else {
-        Constraints::UNBOUNDED
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{move_mouse, press_mouse, release_mouse, setup_ui};
     use std::sync::Mutex;
 
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
     use matcha_window::event::device_event::DeviceEventState;
-    use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
 
     #[derive(Clone)]
     struct FixedLeaf {
@@ -1130,63 +1013,6 @@ mod tests {
     impl WidgetInput for FixedLeaf {}
 
     impl WidgetRender for FixedLeaf {}
-
-    fn setup_ui<V: View>(view: &V, bounds: Bounds) -> (StandaloneUi, FrameEnv) {
-        let env = FrameEnv::default();
-        let mut ui = StandaloneUi::new();
-        ui.update(view, env);
-        let _ = ui.poll(env);
-        ui.layout(bounds, env);
-        let _ = ui.sync_input_state(env);
-        (ui, env)
-    }
-
-    fn move_mouse(
-        device: &mut DeviceEventState,
-        ui: &mut StandaloneUi,
-        pos: [f32; 2],
-        env: FrameEnv,
-    ) {
-        let ev = device
-            .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-                event: Some(MouseInput::Moved { position: pos }),
-            }))
-            .expect("move");
-        let _ = ui.input(&ev, env);
-    }
-
-    fn press_mouse(device: &mut DeviceEventState, ui: &mut StandaloneUi, env: FrameEnv) {
-        let ev = device
-            .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-                event: Some(MouseInput::ButtonInput {
-                    state: ElementState::Pressed(0),
-                    button: PhysicalMouseButton::Left,
-                }),
-            }))
-            .expect("press");
-        let _ = ui.input(&ev, env);
-    }
-
-    fn release_mouse(device: &mut DeviceEventState, ui: &mut StandaloneUi, env: FrameEnv) {
-        let ev = device
-            .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-                event: Some(MouseInput::ButtonInput {
-                    state: ElementState::Released(0),
-                    button: PhysicalMouseButton::Left,
-                }),
-            }))
-            .expect("release");
-        let _ = ui.input(&ev, env);
-    }
 
     #[test]
     fn scroll_area_vertical_thumb_drag_updates_scroll_state_and_emits_callback() {

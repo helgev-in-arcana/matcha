@@ -73,63 +73,27 @@ impl<V: View> Transform<V> {
         self
     }
 
-    /// Assigns an explicit sibling reconciliation key.
-    #[must_use]
-    pub fn key(mut self, key: u64) -> Self {
-        self.key = Some(key);
-        self
-    }
-
-    /// Assigns a diagnostic label for this node.
-    #[must_use]
-    pub fn label(mut self, label: impl Into<String>) -> Self {
-        self.label = Some(label.into());
-        self
-    }
+    view_builders!(key, label);
 }
 
 impl<V: View> View for Transform<V> {
     type W = TransformWidget<V>;
     type ChildData = ();
 
-    fn label(&self) -> Option<&str> {
-        self.label.as_deref()
-    }
-
-    fn key(&self) -> Option<u64> {
-        self.key
-    }
+    view_metadata!();
 
     fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
-        let (widget, dirty) = if let Some(mut widget) = widget {
-            let dirty = if widget.translate != self.translate
-                || widget.scale != self.scale
-                || widget.rotate != self.rotate
-                || widget.origin != self.origin
-            {
-                widget.translate = self.translate;
-                widget.scale = self.scale;
-                widget.rotate = self.rotate;
-                widget.origin = self.origin;
-                Dirty::LAYOUT
-            } else {
-                Dirty::empty()
-            };
-            (widget, dirty)
-        } else {
-            (
-                Box::new(TransformWidget::<V> {
-                    translate: self.translate,
-                    scale: self.scale,
-                    rotate: self.rotate,
-                    origin: self.origin,
-                    _marker: std::marker::PhantomData,
-                }),
-                Dirty::empty(),
-            )
+        let next = TransformWidget::<V> {
+            translate: self.translate,
+            scale: self.scale,
+            rotate: self.rotate,
+            origin: self.origin,
+            _marker: std::marker::PhantomData,
         };
+        let result =
+            super::apply_settings(widget, next, |w| (w.translate, w.scale, w.rotate, w.origin));
         ctx.children(|children| children.child(&self.child));
-        (widget, dirty)
+        result
     }
 }
 
@@ -191,178 +155,12 @@ impl<V: View> WidgetRender for TransformWidget<V> {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{FixedLeaf, MeasureProbe, ProbeState};
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
-    use matcha_better_tree::widget::Draw;
-    use matcha_better_tree::widget::Paint;
     use nalgebra::Point3;
-    use render_interface::{MeshDescriptor, MeshSource, TextureDescriptor, TextureSource};
     use std::f32::consts::FRAC_PI_2;
     use std::sync::{Arc, Mutex};
-
-    #[derive(Default)]
-    struct ProbeState {
-        measured_constraints: Vec<Constraints>,
-        layout_bounds: Vec<Bounds>,
-        parent_measured: Vec<Measured>,
-    }
-
-    #[derive(Clone)]
-    struct ProbeLeaf {
-        reported: Measured,
-        state: Arc<Mutex<ProbeState>>,
-    }
-
-    impl View for ProbeLeaf {
-        type W = Self;
-        type ChildData = ();
-
-        fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
-            if let Some(mut widget) = widget {
-                widget.reported = self.reported;
-                widget.state = Arc::clone(&self.state);
-                (widget, Dirty::empty())
-            } else {
-                (Box::new(self.clone()), Dirty::empty())
-            }
-        }
-    }
-
-    impl Widget for ProbeLeaf {
-        type V = Self;
-
-        fn measure(
-            &self,
-            constraints: Constraints,
-            _: MeasureChildren<'_, ()>,
-            _: &mut Context<'_>,
-        ) -> Measured {
-            self.state
-                .lock()
-                .expect("probe lock")
-                .measured_constraints
-                .push(constraints);
-            self.reported
-        }
-
-        fn layout(
-            &mut self,
-            bounds: Bounds,
-            _: Children<'_, ()>,
-            _: &mut Context<'_>,
-        ) -> LayoutEffect {
-            self.state
-                .lock()
-                .expect("probe lock")
-                .layout_bounds
-                .push(bounds);
-            LayoutEffect::Unchanged
-        }
-    }
-
-    impl WidgetInput for ProbeLeaf {}
-
-    impl WidgetRender for ProbeLeaf {
-        fn render(&self, _: Bounds, _: &mut Context<'_>) -> Draw {
-            let mut draw = Draw::default();
-            draw.color.push(Paint {
-                mesh: MeshSource::new(MeshDescriptor::triangles(3, 0), |_| Ok(())),
-                texture: TextureSource::new(
-                    TextureDescriptor::fixed([1, 1], wgpu::TextureFormat::Rgba8Unorm),
-                    |_| Ok(()),
-                ),
-                transform: Matrix4::identity(),
-                opacity: 1.0,
-                mask: None,
-                reads_backdrop: false,
-            });
-            draw
-        }
-    }
-
-    struct MeasureDriver<V: View> {
-        constraints: Constraints,
-        state: Arc<Mutex<ProbeState>>,
-        child: V,
-    }
-
-    impl<V: View> View for MeasureDriver<V> {
-        type W = MeasureDriverWidget<V>;
-        type ChildData = ();
-
-        fn apply(
-            &self,
-            widget: Option<Box<Self::W>>,
-            ctx: TreeContext<'_>,
-        ) -> (Box<Self::W>, Dirty) {
-            let (widget, dirty) = if let Some(mut widget) = widget {
-                widget.constraints = self.constraints;
-                (widget, Dirty::LAYOUT)
-            } else {
-                (
-                    Box::new(MeasureDriverWidget::<V> {
-                        constraints: self.constraints,
-                        state: Arc::clone(&self.state),
-                        _marker: std::marker::PhantomData,
-                    }),
-                    Dirty::empty(),
-                )
-            };
-            ctx.children(|children| children.child(&self.child));
-            (widget, dirty)
-        }
-    }
-
-    struct MeasureDriverWidget<V: View> {
-        constraints: Constraints,
-        state: Arc<Mutex<ProbeState>>,
-        _marker: std::marker::PhantomData<fn() -> V>,
-    }
-
-    impl<V: View> Widget for MeasureDriverWidget<V> {
-        type V = MeasureDriver<V>;
-
-        fn measure(
-            &self,
-            _: Constraints,
-            mut children: MeasureChildren<'_, ()>,
-            ctx: &mut Context<'_>,
-        ) -> Measured {
-            let mut out = Measured::default();
-            children.for_each(|_, mut child| {
-                out = child.measure(self.constraints, ctx);
-            });
-            out
-        }
-
-        fn layout(
-            &mut self,
-            bounds: Bounds,
-            mut children: Children<'_, ()>,
-            ctx: &mut Context<'_>,
-        ) -> LayoutEffect {
-            children.for_each(|_, mut child| {
-                let m = child.measure(self.constraints, ctx);
-                self.state
-                    .lock()
-                    .expect("probe lock")
-                    .parent_measured
-                    .push(m);
-                child.layout(
-                    Position {
-                        bounds,
-                        affine: Matrix4::identity(),
-                    },
-                    ctx,
-                );
-            });
-            LayoutEffect::Unchanged
-        }
-    }
-
-    impl<V: View> WidgetInput for MeasureDriverWidget<V> {}
-
-    impl<V: View> WidgetRender for MeasureDriverWidget<V> {}
 
     fn assert_point_close(actual: Point3<f32>, expected: Point3<f32>) {
         assert!(
@@ -381,7 +179,7 @@ mod tests {
             Bounds::new(40.0, 30.0, 4.0),
             Bounds::new(Constraints::UNBOUNDED, 80.0, 9.0),
         );
-        let t = Transform::new(ProbeLeaf {
+        let t = Transform::new(FixedLeaf {
             reported: child_m,
             state: Arc::clone(&state),
         })
@@ -394,9 +192,9 @@ mod tests {
         assert_eq!(View::label(&t), Some("spin"));
 
         let incoming = Constraints::new([12.0, 120.0], [8.0, 90.0], [1.0, 10.0]);
-        let driver = MeasureDriver {
+        let driver = MeasureProbe {
             constraints: incoming,
-            state: Arc::clone(&state),
+            observed: Arc::clone(&state),
             child: t,
         };
 
@@ -432,7 +230,7 @@ mod tests {
     #[test]
     fn transform_top_left_origin_sanitizes_non_finite_and_updates_dirty() {
         let state = Arc::new(Mutex::new(ProbeState::default()));
-        let leaf = ProbeLeaf {
+        let leaf = FixedLeaf {
             reported: Measured::exact(Bounds::xy(20.0, 20.0)),
             state: Arc::clone(&state),
         };
@@ -484,10 +282,10 @@ mod tests {
             preferred: Bounds::new(20.0, f32::INFINITY, 3.0),
             max: Bounds::new(10.0, Constraints::UNBOUNDED, -1.0),
         };
-        let driver = MeasureDriver {
+        let driver = MeasureProbe {
             constraints: Constraints::new([0.0, 100.0], [0.0, 100.0], [0.0, 10.0]),
-            state: Arc::clone(&state),
-            child: Transform::new(ProbeLeaf {
+            observed: Arc::clone(&state),
+            child: Transform::new(FixedLeaf {
                 reported: malformed,
                 state: Arc::clone(&state),
             })

@@ -15,8 +15,8 @@ use matcha_better_tree::layer::Overlay;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
     Children, DeviceEvent, Dirty, Draw, FocusPolicy, FocusScope, HitPolicy, InputEffect,
-    InputPolicy, LayoutEffect, MeasureChildren, MouseRay, PointerCapture, Propagation, TreeContext,
-    View, Widget, WidgetInput, WidgetRender,
+    InputPolicy, LayoutEffect, MeasureChildren, MouseRay, PointerCapture, TreeContext, View,
+    Widget, WidgetInput, WidgetRender,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -26,9 +26,9 @@ use nalgebra::{Matrix4, Vector3};
 use crate::function::SharedCallback;
 use crate::layout::{AnchorPlacement, Anchored};
 use crate::metrics::{
-    sanitize_bounds, sanitize_limit, sanitize_measured, sanitize_non_negative, sanitize_range,
+    has_positive_xy, measure_flexible_viewport, sanitize_bounds, sanitize_limit, sanitize_measured,
+    sanitize_non_negative, sanitize_range,
 };
-use crate::model::resources::has_positive_xy;
 use crate::model::{Color, PaintSink, ShapeStyle, Visual};
 
 use super::style::ControlPalette;
@@ -220,32 +220,14 @@ impl<T: View, C: View> Popover<T, C> {
         self
     }
 
-    /// Assigns an explicit sibling reconciliation key.
-    #[must_use]
-    pub fn with_key(mut self, key: u64) -> Self {
-        self.key = Some(key);
-        self
-    }
-
-    /// Assigns a diagnostic label for this node.
-    #[must_use]
-    pub fn with_label(mut self, label: impl Into<String>) -> Self {
-        self.label = Some(label.into());
-        self
-    }
+    view_builders!(with_key, with_label);
 }
 
 impl<T: View, C: View> View for Popover<T, C> {
     type W = PopoverWidget<T, C>;
     type ChildData = ();
 
-    fn label(&self) -> Option<&str> {
-        self.label.as_deref()
-    }
-
-    fn key(&self) -> Option<u64> {
-        self.key
-    }
+    view_metadata!();
 
     fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
         let widget = widget.unwrap_or_else(|| Box::new(PopoverWidget::<T, C>(PhantomData)));
@@ -348,18 +330,14 @@ impl<C: View> PopoverBackdropWidget<C> {
         if !self.dismiss_on_escape {
             return InputEffect::default();
         }
-        let no_cmd_mods = !key.ctrl_held() && !key.alt_held() && !key.super_held();
+        let no_cmd_mods = !super::has_command_modifier(key);
         if no_cmd_mods
             && matches!(key.logical_key(), Key::Named(NamedKey::Escape))
             && matches!(key.state(), ElementState::Pressed(_))
             && !key.is_repeat()
         {
             self.trigger_dismiss();
-            return InputEffect {
-                dirty: Dirty::empty(),
-                propagation: Propagation::Stop,
-                capture: PointerCapture::None,
-            };
+            return InputEffect::stop(Dirty::empty(), PointerCapture::None);
         }
         InputEffect::default()
     }
@@ -374,21 +352,7 @@ impl<C: View> Widget for PopoverBackdropWidget<C> {
         _children: MeasureChildren<'_, ()>,
         _ctx: &mut Context<'_>,
     ) -> Measured {
-        let [min_x, max_x] = sanitize_range(constraints.x);
-        let [min_y, max_y] = sanitize_range(constraints.y);
-        let [min_z, max_z] = sanitize_range(constraints.z);
-        let pref_x = if max_x.is_finite() { max_x } else { min_x };
-        let pref_y = if max_y.is_finite() { max_y } else { min_y };
-        let pref_z = if max_z.is_finite() { max_z } else { min_z };
-        sanitize_measured(
-            Bounds::default(),
-            Bounds::new(pref_x, pref_y, pref_z),
-            Bounds::new(
-                Constraints::UNBOUNDED,
-                Constraints::UNBOUNDED,
-                Constraints::UNBOUNDED,
-            ),
-        )
+        measure_flexible_viewport(constraints)
     }
 
     fn layout(
@@ -432,11 +396,7 @@ impl<C: View> WidgetInput for PopoverBackdropWidget<C> {
             } if self.dismiss_on_outside_click => {
                 // Presses inside `PopoverPanel` stop propagation before reaching this backdrop.
                 self.trigger_dismiss();
-                InputEffect {
-                    dirty: Dirty::empty(),
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::None,
-                }
+                InputEffect::stop(Dirty::empty(), PointerCapture::None)
             }
             DeviceEventData::MouseInput {
                 event:
@@ -445,11 +405,9 @@ impl<C: View> WidgetInput for PopoverBackdropWidget<C> {
                         button: MouseLogicalButton::Primary,
                     }),
                 ..
-            } if self.dismiss_on_outside_click => InputEffect {
-                dirty: Dirty::empty(),
-                propagation: Propagation::Stop,
-                capture: PointerCapture::None,
-            },
+            } if self.dismiss_on_outside_click => {
+                InputEffect::stop(Dirty::empty(), PointerCapture::None)
+            }
             DeviceEventData::Keyboard(key) => self.handle_keyboard(key),
             _ => InputEffect::default(),
         }
@@ -484,14 +442,7 @@ impl<C: View> View for PopoverPanel<C> {
             widget.style = self.style;
             widget.explicit_palette = self.explicit_palette;
 
-            let mut dirty = Dirty::empty();
-            if layout_changed {
-                dirty |= Dirty::LAYOUT;
-            }
-            if render_changed {
-                dirty |= Dirty::RENDER;
-            }
-            (widget, dirty)
+            (widget, super::dirty_flags(layout_changed, render_changed))
         } else {
             (
                 Box::new(PopoverPanelWidget::<C> {
@@ -519,9 +470,7 @@ impl<C: View> PopoverPanelWidget<C> {
         if self.explicit_palette {
             return self.style;
         }
-        let palette = ctx
-            .inherited::<ControlPalette>()
-            .map_or_else(ControlPalette::default, |p| *p);
+        let palette = ControlPalette::inherited(ctx);
         apply_popover_palette(self.style, &palette)
     }
 }
@@ -642,11 +591,7 @@ impl<C: View> WidgetInput for PopoverPanelWidget<C> {
                 ..
             }
         ) {
-            return InputEffect {
-                dirty: Dirty::empty(),
-                propagation: Propagation::Stop,
-                capture: PointerCapture::None,
-            };
+            return InputEffect::stop(Dirty::empty(), PointerCapture::None);
         }
         InputEffect::default()
     }
@@ -675,58 +620,21 @@ impl<C: View> WidgetRender for PopoverPanelWidget<C> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{click_at, scene_textures, tap_key};
+    use matcha_better_tree::widget::Propagation;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
-    use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
     use matcha_window::event::device_event::{
         Code, DeviceEventData, DeviceEventState, ElementState, Key, KeyInput, KeyboardState,
-        Location, Modifiers, MouseInput, NamedKey,
+        Location, Modifiers, NamedKey,
     };
 
     use crate::control::Button;
     use crate::function::{ScrollOffset, ScrollState, ScrollView};
     use crate::layout::{Align, Empty, SizedBox, Stack, column};
     use crate::metrics::Alignment;
-
-    fn click_at(ui: &mut StandaloneUi, state: &mut DeviceEventState, pos: [f32; 2], env: FrameEnv) {
-        let moved = state
-            .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
-                event: Some(MouseInput::Moved { position: pos }),
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-            }))
-            .expect("moved");
-        let _ = ui.input(&moved, env);
-
-        let pressed = state
-            .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
-                event: Some(MouseInput::ButtonInput {
-                    state: ElementState::Pressed(0),
-                    button: PhysicalMouseButton::Left,
-                }),
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-            }))
-            .expect("pressed");
-        let _ = ui.input(&pressed, env);
-
-        let released = state
-            .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
-                event: Some(MouseInput::ButtonInput {
-                    state: ElementState::Released(0),
-                    button: PhysicalMouseButton::Left,
-                }),
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-            }))
-            .expect("released");
-        let _ = ui.input(&released, env);
-    }
 
     fn key_escape(modifiers: Modifiers) -> DeviceEvent {
         let mut snapshot = KeyboardState::new();
@@ -762,8 +670,8 @@ mod tests {
         });
         update_and_sync(&mut ui, &view, viewport, env);
         click_at(
-            &mut ui,
             &mut DeviceEventState::default(),
+            &mut ui,
             [380.0, 280.0],
             env,
         );
@@ -855,7 +763,7 @@ mod tests {
         ui.layout(viewport, env);
 
         // Click on the background button outside the popover panel -> dismisses without hitting background button.
-        click_at(&mut ui, &mut event_state, [270.0, 32.0], env);
+        click_at(&mut event_state, &mut ui, [270.0, 32.0], env);
         assert_eq!(dismissals.load(Ordering::Relaxed), 1);
         assert_eq!(bg_clicks.load(Ordering::Relaxed), 0);
     }
@@ -901,7 +809,7 @@ mod tests {
         let _ = ui.poll(env);
         ui.layout(viewport, env);
 
-        click_at(&mut ui, &mut event_state, [270.0, 32.0], env);
+        click_at(&mut event_state, &mut ui, [270.0, 32.0], env);
         assert_eq!(dismissals.load(Ordering::Relaxed), 0);
         assert_eq!(bg_clicks.load(Ordering::Relaxed), 1);
     }
@@ -944,12 +852,12 @@ mod tests {
         ui.layout(viewport, env);
 
         // Click on the panel padding (inside panel, outside button) -> no dismiss.
-        click_at(&mut ui, &mut event_state, [24.0, 60.0], env);
+        click_at(&mut event_state, &mut ui, [24.0, 60.0], env);
         assert_eq!(dismissals.load(Ordering::Relaxed), 0);
         assert_eq!(content_clicks.load(Ordering::Relaxed), 0);
 
         // Click on the button inside content -> fires button callback, does NOT dismiss.
-        click_at(&mut ui, &mut event_state, [55.0, 80.0], env);
+        click_at(&mut event_state, &mut ui, [55.0, 80.0], env);
         assert_eq!(content_clicks.load(Ordering::Relaxed), 1);
         assert_eq!(dismissals.load(Ordering::Relaxed), 0);
     }
@@ -1074,33 +982,6 @@ mod tests {
         assert_eq!(dark.max_width, 320.0);
     }
 
-    fn key_event(logical_key: Key, state: ElementState, modifiers: Modifiers) -> DeviceEvent {
-        let mut snapshot = KeyboardState::new();
-        snapshot.modifiers_changed(modifiers);
-        DeviceEvent::stateless(DeviceEventData::Keyboard(KeyInput {
-            physical_key: Code::Unidentified,
-            logical_key,
-            text: None,
-            location: Location::Standard,
-            state,
-            repeat: false,
-            snapshot,
-        }))
-    }
-
-    fn press_key(
-        ui: &mut StandaloneUi,
-        logical_key: Key,
-        modifiers: Modifiers,
-        env: FrameEnv,
-    ) -> InputEffect {
-        let down = key_event(logical_key.clone(), ElementState::Pressed(1), modifiers);
-        let eff = ui.input(&down, env);
-        let up = key_event(logical_key, ElementState::Released(1), modifiers);
-        let _ = ui.input(&up, env);
-        eff
-    }
-
     fn update_and_sync<V: View>(ui: &mut StandaloneUi, view: &V, viewport: Bounds, env: FrameEnv) {
         ui.update(view, env);
         let _ = ui.poll(env);
@@ -1156,7 +1037,7 @@ mod tests {
         update_and_sync(&mut ui, &root, viewport, env);
 
         // Initial focus lands on the first TabStop ("Action 1") inside the popover.
-        let _ = press_key(
+        let _ = tap_key(
             &mut ui,
             Key::Named(NamedKey::Enter),
             Modifiers::empty(),
@@ -1165,8 +1046,8 @@ mod tests {
         assert_eq!(action1_clicks.load(Ordering::Relaxed), 1);
 
         // Tab -> "Action 2"
-        let _ = press_key(&mut ui, Key::Named(NamedKey::Tab), Modifiers::empty(), env);
-        let _ = press_key(
+        let _ = tap_key(&mut ui, Key::Named(NamedKey::Tab), Modifiers::empty(), env);
+        let _ = tap_key(
             &mut ui,
             Key::Named(NamedKey::Enter),
             Modifiers::empty(),
@@ -1175,8 +1056,8 @@ mod tests {
         assert_eq!(action2_clicks.load(Ordering::Relaxed), 1);
 
         // Tab wraps back to "Action 1" (trapped; never escapes to Trigger or Background).
-        let _ = press_key(&mut ui, Key::Named(NamedKey::Tab), Modifiers::empty(), env);
-        let _ = press_key(
+        let _ = tap_key(&mut ui, Key::Named(NamedKey::Tab), Modifiers::empty(), env);
+        let _ = tap_key(
             &mut ui,
             Key::Named(NamedKey::Enter),
             Modifiers::empty(),
@@ -1185,8 +1066,8 @@ mod tests {
         assert_eq!(action1_clicks.load(Ordering::Relaxed), 2);
 
         // Shift+Tab wraps back to "Action 2".
-        let _ = press_key(&mut ui, Key::Named(NamedKey::Tab), Modifiers::SHIFT, env);
-        let _ = press_key(
+        let _ = tap_key(&mut ui, Key::Named(NamedKey::Tab), Modifiers::SHIFT, env);
+        let _ = tap_key(
             &mut ui,
             Key::Named(NamedKey::Enter),
             Modifiers::empty(),
@@ -1234,12 +1115,12 @@ mod tests {
         update_and_sync(&mut ui, &build(false), viewport, env);
 
         // Focus trigger via pointer click.
-        click_at(&mut ui, &mut event_state, [45.0, 35.0], env);
+        click_at(&mut event_state, &mut ui, [45.0, 35.0], env);
         assert_eq!(trigger_clicks.load(Ordering::Relaxed), 1);
 
         // 1. Escape -> dismisses and restores focus to Trigger.
         update_and_sync(&mut ui, &build(true), viewport, env);
-        let _ = press_key(
+        let _ = tap_key(
             &mut ui,
             Key::Named(NamedKey::Enter),
             Modifiers::empty(),
@@ -1252,7 +1133,7 @@ mod tests {
         assert_eq!(dismissals.load(Ordering::Relaxed), 1);
         update_and_sync(&mut ui, &build(false), viewport, env);
 
-        let _ = press_key(
+        let _ = tap_key(
             &mut ui,
             Key::Named(NamedKey::Enter),
             Modifiers::empty(),
@@ -1262,11 +1143,11 @@ mod tests {
 
         // 2. Backdrop (outside) click -> dismisses and restores focus to Trigger.
         update_and_sync(&mut ui, &build(true), viewport, env);
-        click_at(&mut ui, &mut event_state, [350.0, 250.0], env);
+        click_at(&mut event_state, &mut ui, [350.0, 250.0], env);
         assert_eq!(dismissals.load(Ordering::Relaxed), 2);
         update_and_sync(&mut ui, &build(false), viewport, env);
 
-        let _ = press_key(
+        let _ = tap_key(
             &mut ui,
             Key::Named(NamedKey::Enter),
             Modifiers::empty(),
@@ -1276,7 +1157,7 @@ mod tests {
 
         // 3. Programmatic close while focus is inside -> restores focus to Trigger.
         update_and_sync(&mut ui, &build(true), viewport, env);
-        let _ = press_key(
+        let _ = tap_key(
             &mut ui,
             Key::Named(NamedKey::Enter),
             Modifiers::empty(),
@@ -1285,7 +1166,7 @@ mod tests {
         assert_eq!(inside_clicks.load(Ordering::Relaxed), 2);
         update_and_sync(&mut ui, &build(false), viewport, env);
 
-        let _ = press_key(
+        let _ = tap_key(
             &mut ui,
             Key::Named(NamedKey::Enter),
             Modifiers::empty(),
@@ -1337,15 +1218,15 @@ mod tests {
         update_and_sync(&mut ui, &build_click_out(false), viewport, env);
 
         // Focus trigger -> open popover -> click External button -> close popover.
-        click_at(&mut ui, &mut event_state, [45.0, 35.0], env);
+        click_at(&mut event_state, &mut ui, [45.0, 35.0], env);
         assert_eq!(trigger_clicks.load(Ordering::Relaxed), 1);
 
         update_and_sync(&mut ui, &build_click_out(true), viewport, env);
-        click_at(&mut ui, &mut event_state, [270.0, 32.0], env);
+        click_at(&mut event_state, &mut ui, [270.0, 32.0], env);
         assert_eq!(external_clicks.load(Ordering::Relaxed), 1);
 
         update_and_sync(&mut ui, &build_click_out(false), viewport, env);
-        let _ = press_key(
+        let _ = tap_key(
             &mut ui,
             Key::Named(NamedKey::Enter),
             Modifiers::empty(),
@@ -1392,16 +1273,16 @@ mod tests {
         let mut event_state2 = DeviceEventState::default();
         update_and_sync(&mut ui2, &build_tab_out(false), viewport, env);
 
-        click_at(&mut ui2, &mut event_state2, [45.0, 35.0], env);
+        click_at(&mut event_state2, &mut ui2, [45.0, 35.0], env);
         assert_eq!(trigger_clicks.load(Ordering::Relaxed), 2);
 
         update_and_sync(&mut ui2, &build_tab_out(true), viewport, env);
         // Declaration order of TabStops: Trigger -> Inside (via Overlay under Popover) -> External.
         // Initial focus is on Inside; pressing Tab with `trap_focus(false)` moves to External!
-        let _ = press_key(&mut ui2, Key::Named(NamedKey::Tab), Modifiers::empty(), env);
+        let _ = tap_key(&mut ui2, Key::Named(NamedKey::Tab), Modifiers::empty(), env);
         update_and_sync(&mut ui2, &build_tab_out(false), viewport, env);
 
-        let _ = press_key(
+        let _ = tap_key(
             &mut ui2,
             Key::Named(NamedKey::Enter),
             Modifiers::empty(),
@@ -1413,14 +1294,6 @@ mod tests {
             "focus tabbed out with trap_focus(false) must remain on External after close"
         );
         assert_eq!(trigger_clicks.load(Ordering::Relaxed), 2);
-    }
-
-    fn scene_textures(scene: &render_interface::Scene) -> Vec<render_interface::TextureId> {
-        scene
-            .phases
-            .iter()
-            .flat_map(|p| p.objects.iter().map(|o| o.texture))
-            .collect()
     }
 
     #[test]

@@ -1,72 +1,40 @@
-//! Radio button group selection control ([`RadioGroup`], [`RadioOption`], and [`RadioGroupStyle`]).
+//! Radio button group selection control ([`RadioGroup`], [`ChoiceOption`], and [`RadioGroupStyle`]).
 //!
 //! `RadioGroup` renders a vertical or horizontal list of mutually exclusive radio indicators
 //! paired with text labels. It implements the Active Descendant keyboard model: the group
-//! itself is a single [`FocusPolicy::TabStop`] (while enabled with at least one enabled option),
+//! itself is a single [`matcha_better_tree::widget::FocusPolicy::TabStop`] (while enabled with at least one enabled option),
 //! navigating across enabled options with arrow keys, `Home`, and `End`, and activating via
 //! `Space`, `Enter`, or pointer click.
 
-use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
 
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
-    Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy,
-    InputEffect, InputPolicy, LayoutEffect, MeasureChildren, MouseRay, PointerCapture, PollEffect,
-    Presence, Propagation, TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender,
-    WidgetState,
-};
-use matcha_window::event::device_event::{
-    DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
+    Children, CursorIcon, DeviceEvent, Dirty, Draw, InputEffect, InputPolicy, LayoutEffect,
+    MeasureChildren, MouseRay, TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender,
 };
 use nalgebra::{Matrix4, Vector3};
 
 use crate::function::SharedCallback;
 use crate::metrics::{
-    Axis, sanitize_limit, sanitize_measured, sanitize_non_negative, sanitize_range,
+    Axis, deflate_range, has_positive_xy, rect_hit_test, sanitize_limit, sanitize_measured,
+    sanitize_non_negative,
 };
-use crate::model::resources::has_positive_xy;
-use crate::model::text::TextContent;
-use crate::model::{
-    Color, PaintSink, ShapeStyle, TextAlign, TextStyle, TextVisual, TextWrap, Visual,
-};
+use crate::model::{Color, ShapeStyle, TextStyle, TextVisual};
 
-use super::style::LabelFontVersion;
+use super::choice::{ChoiceItem, ChoiceKind, ChoiceOption, ChoiceState, ItemRect, Selection};
+use super::label::{
+    ControlLabel, LabelFontVersion, LabelWidget, label_dirty, measure_wrapped_text,
+};
 use super::style::{
-    ControlPalette, FOCUS_RING_WIDTH, control_text_style, paint_visual_at, resolve_axis_fit,
+    Appearance, ControlPalette, FOCUS_RING_WIDTH, control_text_style, paint_visual_at,
+    resolve_axis_fit,
 };
 
 const FOCUS_RING_OUTSET: f32 = 3.0;
 const FOCUS_RING_RADIUS: f32 = 6.0;
-
-/// Single selectable option inside a [`RadioGroup`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RadioOption {
-    /// Visible label displayed beside the radio indicator.
-    pub label: String,
-    /// Disables pointer and keyboard selection for this individual option.
-    pub disabled: bool,
-}
-
-impl RadioOption {
-    /// Creates an enabled [`RadioOption`] with `label`.
-    #[must_use]
-    pub fn new(label: impl Into<String>) -> Self {
-        Self {
-            label: label.into(),
-            disabled: false,
-        }
-    }
-
-    /// Sets whether this option is individually disabled.
-    #[must_use]
-    pub const fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = disabled;
-        self
-    }
-}
 
 /// Complete visual and spacing styling descriptor for [`RadioGroup`].
 #[derive(Debug, Clone, PartialEq)]
@@ -133,35 +101,6 @@ impl Default for RadioGroupStyle {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
-enum RadioGroupAppearance {
-    Inherited,
-    Explicit(Arc<RadioGroupStyle>),
-}
-
-impl RadioGroupAppearance {
-    #[must_use]
-    fn layout_style(&self) -> Cow<'_, RadioGroupStyle> {
-        match self {
-            Self::Inherited => Cow::Owned(RadioGroupStyle::default()),
-            Self::Explicit(style) => Cow::Borrowed(style.as_ref()),
-        }
-    }
-
-    #[must_use]
-    fn resolve(&self, ctx: &mut Context<'_>) -> Cow<'_, RadioGroupStyle> {
-        match self {
-            Self::Inherited => {
-                let palette = ctx
-                    .inherited::<ControlPalette>()
-                    .map_or_else(ControlPalette::default, |p| *p);
-                Cow::Owned(RadioGroupStyle::from_palette(&palette))
-            }
-            Self::Explicit(style) => Cow::Borrowed(style.as_ref()),
-        }
-    }
-}
-
 /// Controlled single-choice radio group laid out vertically (default) or horizontally.
 ///
 /// The caller owns the authoritative `selected` index; clicking an enabled option or
@@ -172,7 +111,7 @@ pub struct RadioGroup {
     selected: Option<usize>,
     axis: Axis,
     disabled: bool,
-    appearance: RadioGroupAppearance,
+    appearance: Appearance<RadioGroupStyle>,
     on_change: Option<SharedCallback<usize>>,
     key: Option<u64>,
     label: Option<String>,
@@ -180,22 +119,26 @@ pub struct RadioGroup {
 
 impl RadioGroup {
     /// Creates a `RadioGroup` with `options` and the currently `selected` option index.
+    /// Accepts strings or [ChoiceOption] values. Use [ChoiceOption::disabled] to disable an item.
     #[must_use]
-    pub fn new(options: impl Into<Vec<RadioOption>>, selected: Option<usize>) -> Self {
+    pub fn new<I, O>(options: I, selected: Option<usize>) -> Self
+    where
+        I: IntoIterator<Item = O>,
+        O: Into<ChoiceOption>,
+    {
         Self {
             labels: options
-                .into()
                 .into_iter()
                 .map(|option| RadioLabel {
-                    option,
+                    option: option.into(),
                     group_disabled: false,
-                    appearance: RadioGroupAppearance::Inherited,
+                    appearance: Appearance::Inherited,
                 })
                 .collect(),
             selected,
             axis: Axis::Vertical,
             disabled: false,
-            appearance: RadioGroupAppearance::Inherited,
+            appearance: Appearance::Inherited,
             on_change: None,
             key: None,
             label: None,
@@ -222,7 +165,7 @@ impl RadioGroup {
     /// Replaces the [`RadioGroupStyle`].
     #[must_use]
     pub fn style(mut self, style: RadioGroupStyle) -> Self {
-        self.appearance = RadioGroupAppearance::Explicit(Arc::new(style));
+        self.appearance = Appearance::Explicit(Arc::new(style));
         for label in &mut self.labels {
             label.appearance = self.appearance.clone();
         }
@@ -242,19 +185,7 @@ impl RadioGroup {
         self
     }
 
-    /// Assigns an explicit sibling reconciliation key.
-    #[must_use]
-    pub fn key(mut self, key: u64) -> Self {
-        self.key = Some(key);
-        self
-    }
-
-    /// Assigns a diagnostic label for this node.
-    #[must_use]
-    pub fn label(mut self, label: impl Into<String>) -> Self {
-        self.label = Some(label.into());
-        self
-    }
+    view_builders!(key, label);
 }
 
 fn resolve_option_text_style(style: &RadioGroupStyle, disabled: bool) -> TextStyle {
@@ -284,42 +215,47 @@ impl View for RadioGroup {
     type W = RadioGroupWidget;
     type ChildData = ();
 
-    fn label(&self) -> Option<&str> {
-        self.label.as_deref()
-    }
-
-    fn key(&self) -> Option<u64> {
-        self.key
-    }
+    view_metadata!();
 
     fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        let items: Vec<_> = self
+            .labels
+            .iter()
+            .map(|label| ChoiceItem {
+                disabled: label.option.disabled,
+                data: (),
+            })
+            .collect();
+        let selection = Selection::Single {
+            selected: self.selected,
+            on_select: self.on_change.clone(),
+        };
         let (widget, dirty) = if let Some(mut widget) = widget {
-            let dirty = widget.update(self);
+            let prev_layout = widget.appearance.layout_style();
+            let next_layout = self.appearance.layout_style();
+            let layout_changed = widget.axis != self.axis
+                || widget.choice.items().len() != items.len()
+                || sanitize_non_negative(prev_layout.indicator_size)
+                    != sanitize_non_negative(next_layout.indicator_size)
+                || sanitize_non_negative(prev_layout.item_gap)
+                    != sanitize_non_negative(next_layout.item_gap)
+                || sanitize_non_negative(prev_layout.label_gap)
+                    != sanitize_non_negative(next_layout.label_gap);
+            let redraw = widget.choice.update(items, selection, self.disabled);
+            let dirty = super::dirty_flags(
+                layout_changed,
+                layout_changed || redraw || widget.appearance != self.appearance,
+            );
+            widget.axis = self.axis;
+            widget.appearance = self.appearance.clone();
             (widget, dirty)
         } else {
-            let option_disabled: Vec<bool> = self
-                .labels
-                .iter()
-                .map(|label| label.option.disabled)
-                .collect();
-            let active_index = self
-                .selected
-                .filter(|&i| option_disabled.get(i).is_some_and(|&d| !d));
             (
                 Box::new(RadioGroupWidget {
+                    choice: ChoiceState::new(items, selection, self.disabled),
                     axis: self.axis,
-                    selected: self.selected,
-                    option_disabled,
-                    disabled: self.disabled,
                     appearance: self.appearance.clone(),
-                    on_change: self.on_change.clone(),
                     item_layouts: Vec::new(),
-                    hovered_index: None,
-                    pressed_index: None,
-                    active_index,
-                    focus_presence: Presence::None,
-                    focus_reason: None,
-                    space_pressed: false,
                 }),
                 Dirty::empty(),
             )
@@ -335,9 +271,9 @@ impl View for RadioGroup {
 
 #[derive(Debug, Clone, PartialEq)]
 struct RadioLabel {
-    option: RadioOption,
+    option: ChoiceOption,
     group_disabled: bool,
-    appearance: RadioGroupAppearance,
+    appearance: Appearance<RadioGroupStyle>,
 }
 
 impl RadioLabel {
@@ -347,125 +283,51 @@ impl RadioLabel {
 }
 
 impl View for RadioLabel {
-    type W = RadioLabelWidget;
+    type W = LabelWidget<Self>;
     type ChildData = ();
 
-    fn apply(
-        &self,
-        widget: Option<Box<Self::W>>,
-        mut ctx: TreeContext<'_>,
-    ) -> (Box<Self::W>, Dirty) {
-        if let Some(mut widget) = widget {
-            let font_changed = widget.font_version.changed(&ctx.context());
-            let text_changed = widget.text != self.option.label;
-            let layout_style_changed = widget.appearance.layout_style().text_style
-                != self.appearance.layout_style().text_style;
-            let visual_changed =
-                widget.appearance != self.appearance || widget.disabled != self.disabled();
-            widget.text.clone_from(&self.option.label);
-            widget.disabled = self.disabled();
-            widget.appearance = self.appearance.clone();
-
-            let dirty = if font_changed || text_changed || layout_style_changed {
-                Dirty::LAYOUT | Dirty::RENDER
-            } else if visual_changed {
-                Dirty::RENDER
-            } else {
-                Dirty::empty()
-            };
-            (widget, dirty)
-        } else {
-            let font_version = LabelFontVersion::new(&ctx.context());
-            (
-                Box::new(RadioLabelWidget {
-                    text: self.option.label.clone(),
-                    disabled: self.disabled(),
-                    appearance: self.appearance.clone(),
-                    font_version,
-                }),
-                Dirty::empty(),
-            )
-        }
+    fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        LabelWidget::apply(self, widget, ctx)
     }
 }
 
-struct RadioLabelWidget {
-    text: String,
-    disabled: bool,
-    appearance: RadioGroupAppearance,
-    font_version: LabelFontVersion,
-}
-
-impl Widget for RadioLabelWidget {
-    type V = RadioLabel;
-
-    fn poll(&mut self, state: WidgetState, mut pass: TreeContext<'_>) -> PollEffect {
-        self.font_version.poll(state, &pass.context())
+impl ControlLabel for RadioLabel {
+    fn update_label(&mut self, next: &Self) -> Dirty {
+        let layout_changed = self.option.label != next.option.label
+            || self.appearance.layout_style().text_style
+                != next.appearance.layout_style().text_style;
+        let visual_changed =
+            self.appearance != next.appearance || self.disabled() != next.disabled();
+        self.option.label.clone_from(&next.option.label);
+        self.option.disabled = next.option.disabled;
+        self.group_disabled = next.group_disabled;
+        self.appearance = next.appearance.clone();
+        label_dirty(layout_changed, visual_changed)
     }
 
-    fn measure(
+    fn measure_label(
         &self,
         constraints: Constraints,
-        _children: MeasureChildren<'_, ()>,
+        font: &LabelFontVersion,
         ctx: &mut Context<'_>,
     ) -> Measured {
-        if self.text.is_empty() {
+        if self.option.label.is_empty() {
             return Measured::exact(Bounds::xy(0.0, 0.0));
         }
-        let engine = self.font_version.for_measure(ctx);
+        let engine = font.engine(ctx);
         let style = self.appearance.layout_style();
-        let content = TextContent::Plain(self.text.clone());
-        let mut shaped = engine.shape_content(&content, &style.text_style, TextWrap::Wrap);
-        let max_x = sanitize_limit(constraints.max_x());
-        let hint_w = max_x.is_finite().then_some(max_x);
-        shaped.break_lines(hint_w, TextAlign::Start, None);
-        let [raw_w, raw_h] = shaped.size();
-        let pref_w = sanitize_non_negative(raw_w);
-        let pref_h = sanitize_non_negative(raw_h);
-        let cw = shaped.content_widths();
-        let min_x = sanitize_non_negative(cw.min).min(pref_w);
-        let max_w = sanitize_non_negative(cw.max).max(pref_w);
-        sanitize_measured(
-            Bounds::xy(min_x, pref_h),
-            Bounds::xy(pref_w, pref_h),
-            Bounds::xy(max_w, pref_h),
+        measure_wrapped_text(
+            &engine,
+            &self.option.label,
+            &style.text_style,
+            constraints.max_x(),
         )
     }
-}
 
-impl WidgetInput for RadioLabelWidget {}
-
-impl WidgetRender for RadioLabelWidget {
-    fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
-        let style = self.appearance.resolve(ctx);
-        let text_style = resolve_option_text_style(&style, self.disabled);
-        let visual = TextVisual::new(self.text.clone()).style(text_style);
-        let mut draw = Draw::default();
-        visual.paint(bounds, ctx, &mut PaintSink::new(&mut draw));
-        draw
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct ItemRect {
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-}
-
-impl ItemRect {
-    #[inline]
-    #[must_use]
-    fn contains(self, pos: [f32; 2]) -> bool {
-        self.w > 0.0
-            && self.h > 0.0
-            && pos[0].is_finite()
-            && pos[1].is_finite()
-            && pos[0] >= self.x
-            && pos[0] <= self.x + self.w
-            && pos[1] >= self.y
-            && pos[1] <= self.y + self.h
+    fn visual(&self, ctx: &mut Context<'_>) -> TextVisual {
+        let style = self.appearance.resolve(ctx, RadioGroupStyle::from_palette);
+        let text_style = resolve_option_text_style(&style, self.disabled());
+        TextVisual::new(self.option.label.clone()).style(text_style)
     }
 }
 
@@ -476,19 +338,10 @@ struct RadioItemLayout {
 }
 
 pub struct RadioGroupWidget {
+    choice: ChoiceState,
     axis: Axis,
-    selected: Option<usize>,
-    option_disabled: Vec<bool>,
-    disabled: bool,
-    appearance: RadioGroupAppearance,
-    on_change: Option<SharedCallback<usize>>,
+    appearance: Appearance<RadioGroupStyle>,
     item_layouts: Vec<RadioItemLayout>,
-    hovered_index: Option<usize>,
-    pressed_index: Option<usize>,
-    active_index: Option<usize>,
-    focus_presence: Presence,
-    focus_reason: Option<FocusReason>,
-    space_pressed: bool,
 }
 
 impl RadioGroupWidget {
@@ -509,428 +362,6 @@ impl RadioGroupWidget {
     fn label_gap(&self) -> f32 {
         sanitize_non_negative(self.appearance.layout_style().label_gap)
     }
-
-    #[inline]
-    #[must_use]
-    fn is_option_enabled(&self, index: usize) -> bool {
-        !self.disabled && self.option_disabled.get(index).is_some_and(|&d| !d)
-    }
-
-    #[inline]
-    #[must_use]
-    fn has_enabled_option(&self) -> bool {
-        !self.disabled && self.option_disabled.iter().any(|&d| !d)
-    }
-
-    #[must_use]
-    fn first_enabled(&self) -> Option<usize> {
-        if self.disabled {
-            return None;
-        }
-        self.option_disabled.iter().position(|&d| !d)
-    }
-
-    #[must_use]
-    fn last_enabled(&self) -> Option<usize> {
-        if self.disabled {
-            return None;
-        }
-        self.option_disabled.iter().rposition(|&d| !d)
-    }
-
-    #[must_use]
-    fn next_enabled_wrapping(&self, from: Option<usize>) -> Option<usize> {
-        let len = self.option_disabled.len();
-        if self.disabled || len == 0 {
-            return None;
-        }
-        let Some(start) = from.filter(|&i| i < len) else {
-            return self.first_enabled();
-        };
-        for offset in 1..=len {
-            let idx = (start + offset) % len;
-            if self.is_option_enabled(idx) {
-                return Some(idx);
-            }
-        }
-        None
-    }
-
-    #[must_use]
-    fn prev_enabled_wrapping(&self, from: Option<usize>) -> Option<usize> {
-        let len = self.option_disabled.len();
-        if self.disabled || len == 0 {
-            return None;
-        }
-        let Some(start) = from.filter(|&i| i < len) else {
-            return self.last_enabled();
-        };
-        for offset in 1..=len {
-            let idx = (start + len - offset) % len;
-            if self.is_option_enabled(idx) {
-                return Some(idx);
-            }
-        }
-        None
-    }
-
-    #[must_use]
-    fn effective_active_index(&self) -> Option<usize> {
-        self.active_index
-            .filter(|&i| self.is_option_enabled(i))
-            .or_else(|| self.selected.filter(|&i| self.is_option_enabled(i)))
-            .or_else(|| self.first_enabled())
-    }
-
-    #[inline]
-    #[must_use]
-    fn focus_visible(&self) -> bool {
-        self.has_enabled_option()
-            && self.focus_presence.is_direct()
-            && matches!(self.focus_reason, Some(FocusReason::Keyboard))
-    }
-
-    #[must_use]
-    fn item_at_point(&self, pos: [f32; 2]) -> Option<usize> {
-        self.item_layouts
-            .iter()
-            .position(|layout| layout.hit_rect.contains(pos))
-    }
-
-    #[must_use]
-    fn enabled_item_at_point(&self, pos: [f32; 2]) -> Option<usize> {
-        self.item_at_point(pos)
-            .filter(|&i| self.is_option_enabled(i))
-    }
-
-    fn emit_change(&self, idx: usize) {
-        if let Some(cb) = &self.on_change {
-            cb(idx);
-        }
-    }
-
-    fn handle_mouse(
-        &mut self,
-        event: &DeviceEvent,
-        mouse_event: Option<MouseInput>,
-    ) -> InputEffect {
-        if self.disabled {
-            return InputEffect::default();
-        }
-        if matches!(
-            mouse_event,
-            Some(MouseInput::Scroll { .. } | MouseInput::ScrollRaw { .. })
-        ) {
-            return InputEffect {
-                dirty: Dirty::empty(),
-                propagation: Propagation::Continue,
-                capture: if self.pressed_index.is_some() {
-                    PointerCapture::Shared
-                } else {
-                    PointerCapture::None
-                },
-            };
-        }
-
-        match mouse_event {
-            Some(MouseInput::Click {
-                click_state: ElementState::Pressed(_),
-                button: MouseLogicalButton::Primary,
-            }) => {
-                let Some(pos) = event.mouse_position() else {
-                    return InputEffect::default();
-                };
-                let Some(idx) = self.enabled_item_at_point(pos) else {
-                    return InputEffect::default();
-                };
-                let prev_hover = self.hovered_index;
-                let prev_press = self.pressed_index;
-                self.hovered_index = Some(idx);
-                self.pressed_index = Some(idx);
-                self.active_index = Some(idx);
-                let dirty = if prev_hover != self.hovered_index || prev_press != self.pressed_index
-                {
-                    Dirty::RENDER
-                } else {
-                    Dirty::empty()
-                };
-                InputEffect {
-                    dirty,
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::Shared,
-                }
-            }
-            Some(MouseInput::Click {
-                click_state: ElementState::LongPressed(_),
-                button: MouseLogicalButton::Primary,
-            }) => {
-                if self.pressed_index.is_none() {
-                    return InputEffect::default();
-                }
-                InputEffect {
-                    dirty: Dirty::empty(),
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::Shared,
-                }
-            }
-            Some(MouseInput::Click {
-                click_state: ElementState::Released(_),
-                button: MouseLogicalButton::Primary,
-            }) => {
-                let Some(pressed) = self.pressed_index.take() else {
-                    return InputEffect::default();
-                };
-                let hovered = event
-                    .mouse_position()
-                    .and_then(|pos| self.enabled_item_at_point(pos));
-                self.hovered_index = hovered;
-                if hovered == Some(pressed) && self.is_option_enabled(pressed) {
-                    self.active_index = Some(pressed);
-                    if self.selected != Some(pressed) {
-                        self.emit_change(pressed);
-                    }
-                }
-                InputEffect {
-                    dirty: Dirty::RENDER,
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::None,
-                }
-            }
-            None | Some(MouseInput::Moved { .. }) => {
-                let next_hover = event
-                    .mouse_position()
-                    .and_then(|pos| self.enabled_item_at_point(pos));
-                let dirty = if self.hovered_index != next_hover {
-                    self.hovered_index = next_hover;
-                    Dirty::RENDER
-                } else {
-                    Dirty::empty()
-                };
-                InputEffect {
-                    dirty,
-                    propagation: Propagation::Continue,
-                    capture: if self.pressed_index.is_some() {
-                        PointerCapture::Shared
-                    } else {
-                        PointerCapture::None
-                    },
-                }
-            }
-            _ if self.pressed_index.is_some() => InputEffect {
-                dirty: Dirty::empty(),
-                propagation: Propagation::Continue,
-                capture: PointerCapture::Shared,
-            },
-            _ => InputEffect::default(),
-        }
-    }
-
-    fn handle_keyboard(&mut self, key: &KeyInput) -> InputEffect {
-        if !self.has_enabled_option() || !self.focus_presence.is_direct() {
-            return InputEffect::default();
-        }
-        if key.ctrl_held() || key.alt_held() || key.super_held() {
-            return InputEffect::default();
-        }
-
-        match key.logical_key() {
-            Key::Named(NamedKey::ArrowUp | NamedKey::ArrowLeft)
-                if matches!(key.state(), ElementState::Pressed(_)) =>
-            {
-                let prev = self.effective_active_index();
-                if let Some(target) = self.prev_enabled_wrapping(prev) {
-                    return self.navigate_to(target, prev);
-                }
-                InputEffect {
-                    dirty: Dirty::empty(),
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::None,
-                }
-            }
-            Key::Named(NamedKey::ArrowDown | NamedKey::ArrowRight)
-                if matches!(key.state(), ElementState::Pressed(_)) =>
-            {
-                let prev = self.effective_active_index();
-                if let Some(target) = self.next_enabled_wrapping(prev) {
-                    return self.navigate_to(target, prev);
-                }
-                InputEffect {
-                    dirty: Dirty::empty(),
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::None,
-                }
-            }
-            Key::Named(NamedKey::Home) if matches!(key.state(), ElementState::Pressed(_)) => {
-                let prev = self.effective_active_index();
-                if let Some(target) = self.first_enabled() {
-                    return self.navigate_to(target, prev);
-                }
-                InputEffect {
-                    dirty: Dirty::empty(),
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::None,
-                }
-            }
-            Key::Named(NamedKey::End) if matches!(key.state(), ElementState::Pressed(_)) => {
-                let prev = self.effective_active_index();
-                if let Some(target) = self.last_enabled() {
-                    return self.navigate_to(target, prev);
-                }
-                InputEffect {
-                    dirty: Dirty::empty(),
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::None,
-                }
-            }
-            Key::Named(NamedKey::Enter) if matches!(key.state(), ElementState::Pressed(_)) => {
-                if !key.is_repeat()
-                    && let Some(target) = self.effective_active_index()
-                {
-                    let prev_active = self.active_index;
-                    self.active_index = Some(target);
-                    if self.selected != Some(target) {
-                        self.emit_change(target);
-                    }
-                    let dirty = if prev_active != self.active_index {
-                        Dirty::RENDER
-                    } else {
-                        Dirty::empty()
-                    };
-                    return InputEffect {
-                        dirty,
-                        propagation: Propagation::Stop,
-                        capture: PointerCapture::None,
-                    };
-                }
-                InputEffect {
-                    dirty: Dirty::empty(),
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::None,
-                }
-            }
-            Key::Character(text) if text == " " => match key.state() {
-                ElementState::Pressed(_) => {
-                    if !key.is_repeat() {
-                        self.space_pressed = true;
-                        return InputEffect {
-                            dirty: Dirty::RENDER,
-                            propagation: Propagation::Stop,
-                            capture: PointerCapture::None,
-                        };
-                    } else if self.space_pressed {
-                        return InputEffect {
-                            dirty: Dirty::empty(),
-                            propagation: Propagation::Stop,
-                            capture: PointerCapture::None,
-                        };
-                    }
-                    InputEffect::default()
-                }
-                ElementState::Released(_) if self.space_pressed => {
-                    self.space_pressed = false;
-                    if let Some(target) = self.effective_active_index() {
-                        self.active_index = Some(target);
-                        if self.selected != Some(target) {
-                            self.emit_change(target);
-                        }
-                    }
-                    InputEffect {
-                        dirty: Dirty::RENDER,
-                        propagation: Propagation::Stop,
-                        capture: PointerCapture::None,
-                    }
-                }
-                _ => InputEffect::default(),
-            },
-            _ => InputEffect::default(),
-        }
-    }
-
-    fn navigate_to(&mut self, target: usize, prev_active: Option<usize>) -> InputEffect {
-        let active_changed = self.active_index != Some(target);
-        self.active_index = Some(target);
-        if self.selected != Some(target) || prev_active != Some(target) {
-            self.emit_change(target);
-        }
-        InputEffect {
-            dirty: if active_changed {
-                Dirty::RENDER
-            } else {
-                Dirty::empty()
-            },
-            propagation: Propagation::Stop,
-            capture: PointerCapture::None,
-        }
-    }
-}
-
-impl RadioGroupWidget {
-    fn update(&mut self, view: &RadioGroup) -> Dirty {
-        let next_disabled: Vec<bool> = view
-            .labels
-            .iter()
-            .map(|label| label.option.disabled)
-            .collect();
-        let prev_layout = self.appearance.layout_style();
-        let next_layout = view.appearance.layout_style();
-        let layout_changed = self.axis != view.axis
-            || self.option_disabled.len() != next_disabled.len()
-            || sanitize_non_negative(prev_layout.indicator_size)
-                != sanitize_non_negative(next_layout.indicator_size)
-            || sanitize_non_negative(prev_layout.item_gap)
-                != sanitize_non_negative(next_layout.item_gap)
-            || sanitize_non_negative(prev_layout.label_gap)
-                != sanitize_non_negative(next_layout.label_gap);
-
-        let selected_changed = self.selected != view.selected;
-        let render_changed = selected_changed
-            || self.disabled != view.disabled
-            || self.option_disabled != next_disabled
-            || self.appearance != view.appearance;
-
-        self.axis = view.axis;
-        self.selected = view.selected;
-        self.option_disabled = next_disabled;
-        self.disabled = view.disabled;
-        self.appearance = view.appearance.clone();
-        self.on_change = view.on_change.clone();
-
-        if selected_changed {
-            self.active_index = self.selected.filter(|&i| self.is_option_enabled(i));
-        } else if self
-            .active_index
-            .is_some_and(|i| !self.is_option_enabled(i))
-        {
-            self.active_index = None;
-        }
-
-        if self.disabled {
-            self.hovered_index = None;
-            self.pressed_index = None;
-            self.space_pressed = false;
-        } else {
-            if self
-                .hovered_index
-                .is_some_and(|i| !self.is_option_enabled(i))
-            {
-                self.hovered_index = None;
-            }
-            if self
-                .pressed_index
-                .is_some_and(|i| !self.is_option_enabled(i))
-            {
-                self.pressed_index = None;
-            }
-        }
-
-        let mut dirty = Dirty::empty();
-        if layout_changed {
-            dirty |= Dirty::LAYOUT | Dirty::RENDER;
-        } else if render_changed {
-            dirty |= Dirty::RENDER;
-        }
-        dirty
-    }
 }
 
 impl Widget for RadioGroupWidget {
@@ -949,18 +380,11 @@ impl Widget for RadioGroupWidget {
         let indicator = self.indicator_size();
         let prefix = indicator + self.label_gap();
         let gap = self.item_gap();
-        let [cx_min, cx_max] = sanitize_range(constraints.x);
 
         match self.axis {
             Axis::Vertical => {
-                let child_x_min = (cx_min - prefix).max(0.0);
-                let child_x_max = if cx_max.is_finite() {
-                    (cx_max - prefix).max(0.0)
-                } else {
-                    Constraints::UNBOUNDED
-                };
                 let child_constraints = Constraints::new(
-                    [child_x_min.min(child_x_max), child_x_max],
+                    deflate_range(constraints.x, prefix),
                     [0.0, Constraints::UNBOUNDED],
                     constraints.z,
                 );
@@ -1156,101 +580,52 @@ impl WidgetInput for RadioGroupWidget {
         event: &DeviceEvent,
         _ctx: &mut Context<'_>,
     ) -> InputEffect {
-        match event.event() {
-            DeviceEventData::MouseInput {
-                event: mouse_event, ..
-            } => self.handle_mouse(event, *mouse_event),
-            DeviceEventData::Keyboard(key) => self.handle_keyboard(key),
-            _ => InputEffect::default(),
-        }
+        self.choice.input(ChoiceKind::Radio, event, |pos| {
+            self.item_layouts
+                .iter()
+                .position(|rect| rect.hit_rect.contains(pos))
+        })
     }
 
     fn notify(&mut self, event: WidgetEvent, _ctx: &mut Context<'_>) -> Dirty {
-        match event {
-            WidgetEvent::AppLifecycle(_) => Dirty::empty(),
-            WidgetEvent::HoverChanged(presence) => {
-                if !presence.is_within() && self.hovered_index.take().is_some() {
-                    return Dirty::RENDER;
-                }
-                Dirty::empty()
-            }
-            WidgetEvent::FocusChanged { presence, reason } => {
-                let prev_ring = self.focus_visible();
-                self.focus_presence = presence;
-                self.focus_reason = if presence.is_within() {
-                    Some(reason)
-                } else {
-                    None
-                };
-                if !presence.is_direct() {
-                    self.space_pressed = false;
-                }
-                if self.focus_visible() != prev_ring {
-                    Dirty::RENDER
-                } else {
-                    Dirty::empty()
-                }
-            }
-            WidgetEvent::CaptureLost => {
-                if self.pressed_index.take().is_some() {
-                    Dirty::RENDER
-                } else {
-                    Dirty::empty()
-                }
-            }
-            WidgetEvent::PressedChanged(_) => Dirty::empty(),
-        }
+        self.choice.notify(event)
     }
 
     fn input_policy(&self) -> InputPolicy {
-        InputPolicy {
-            hit: HitPolicy::OPAQUE,
-            focus: if self.has_enabled_option() {
-                FocusPolicy::TabStop
-            } else {
-                FocusPolicy::None
-            },
-            ..Default::default()
-        }
+        self.choice.input_policy()
     }
 
     fn cursor(&self, _bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> Option<CursorIcon> {
-        if self.disabled {
-            return None;
-        }
-        let pos = ray.intersect_xy()?;
-        self.enabled_item_at_point(pos)
-            .map(|_| CursorIcon::Pointer)
+        self.choice.cursor(ray, |pos| {
+            self.item_layouts
+                .iter()
+                .position(|rect| rect.hit_rect.contains(pos))
+        })
     }
 
     fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> bool {
-        has_positive_xy(bounds)
-            && bounds.z >= 0.0
-            && ray.intersect_xy().is_some_and(|[x, y]| {
-                (0.0..=bounds.x).contains(&x) && (0.0..=bounds.y).contains(&y)
-            })
+        rect_hit_test(bounds, ray)
     }
 }
 
 impl WidgetRender for RadioGroupWidget {
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         let mut draw = Draw::default();
-        let style = self.appearance.resolve(ctx);
+        let style = self.appearance.resolve(ctx, RadioGroupStyle::from_palette);
         let indicator = sanitize_non_negative(style.indicator_size);
         if !has_positive_xy(bounds) || indicator <= 0.0 || self.item_layouts.is_empty() {
             return draw;
         }
 
         let dot = sanitize_non_negative(style.dot_size).min(indicator);
-        let focus_visible = self.focus_visible();
-        let active = self.effective_active_index();
+        let focus_visible = self.choice.focus_visible();
+        let active = self.choice.active();
 
         for (i, item) in self.item_layouts.iter().enumerate() {
-            let is_disabled = !self.is_option_enabled(i);
-            let is_selected = self.selected == Some(i);
-            let is_hovered = !is_disabled && self.hovered_index == Some(i);
-            let is_pressed = !is_disabled
-                && (self.pressed_index == Some(i) || (self.space_pressed && active == Some(i)));
+            let is_disabled = !self.choice.enabled(i);
+            let is_selected = self.choice.selected(i);
+            let is_hovered = !is_disabled && self.choice.hovered(i);
+            let is_pressed = !is_disabled && self.choice.pressed(i, active);
             let is_focused_item = focus_visible && active == Some(i);
 
             if is_focused_item && item.hit_rect.w > 0.0 && item.hit_rect.h > 0.0 {
@@ -1330,96 +705,35 @@ impl WidgetRender for RadioGroupWidget {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{
+        click_at, first_phase_textures, key_event, move_mouse, setup_ui, setup_with_font,
+    };
+    use matcha_better_tree::widget::Propagation;
     use std::sync::Mutex;
 
-    use matcha_better_tree::StandaloneUi;
-    use matcha_better_tree::env::FrameEnv;
-    use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
     use matcha_window::event::device_event::{
-        Code, DeviceEventData, DeviceEventState, ElementState, Key, KeyInput, KeyboardState,
-        Location, Modifiers, MouseInput, NamedKey,
+        DeviceEventState, ElementState, Key, Modifiers, NamedKey,
     };
 
     use crate::function::KeyArea;
 
-    fn setup_ui<V: View>(view: &V, bounds: Bounds) -> (StandaloneUi, FrameEnv) {
-        let env = FrameEnv::default();
-        let mut ui = StandaloneUi::new();
-        ui.update(view, env);
-        let _ = ui.poll(env);
-        ui.layout(bounds, env);
-        let _ = ui.sync_input_state(env);
-        (ui, env)
-    }
+    #[test]
+    fn radio_group_navigation_before_the_parent_updates_selection() {
+        let changes = Arc::new(Mutex::new(Vec::new()));
+        let log = changes.clone();
+        let view = RadioGroup::new(["A", "B"], Some(0))
+            .on_change(move |i| log.lock().expect("lock").push(i));
+        let (mut ui, env) = setup_ui(&view, Bounds::xy(240.0, 120.0));
 
-    fn move_mouse(
-        device: &mut DeviceEventState,
-        ui: &mut StandaloneUi,
-        pos: [f32; 2],
-        env: FrameEnv,
-    ) {
-        let ev = device
-            .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-                event: Some(MouseInput::Moved { position: pos }),
-            }))
-            .expect("move");
-        let _ = ui.input(&ev, env);
-    }
-
-    fn click_at(
-        device: &mut DeviceEventState,
-        ui: &mut StandaloneUi,
-        pos: [f32; 2],
-        env: FrameEnv,
-    ) {
-        for ev_data in [
-            DeviceEventData::MouseInput {
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-                event: Some(MouseInput::Moved { position: pos }),
-            },
-            DeviceEventData::MouseInput {
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-                event: Some(MouseInput::ButtonInput {
-                    state: ElementState::Pressed(0),
-                    button: PhysicalMouseButton::Left,
-                }),
-            },
-            DeviceEventData::MouseInput {
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-                event: Some(MouseInput::ButtonInput {
-                    state: ElementState::Released(0),
-                    button: PhysicalMouseButton::Left,
-                }),
-            },
-        ] {
-            let ev = device
-                .process(DeviceEvent::stateless(ev_data))
-                .expect("mouse event");
-            let _ = ui.input(&ev, env);
+        for key in [NamedKey::Tab, NamedKey::ArrowLeft, NamedKey::ArrowDown] {
+            let event = key_event(
+                Key::Named(key),
+                ElementState::Pressed(1),
+                Modifiers::empty(),
+            );
+            let _ = ui.input(&event, env);
         }
-    }
-
-    fn key_event(logical_key: Key, state: ElementState, mods: Modifiers) -> DeviceEvent {
-        let mut snapshot = KeyboardState::new();
-        snapshot.modifiers_changed(mods);
-        DeviceEvent::stateless(DeviceEventData::Keyboard(KeyInput {
-            physical_key: Code::Unidentified,
-            logical_key,
-            text: None,
-            location: Location::Standard,
-            state,
-            repeat: false,
-            snapshot,
-        }))
+        assert_eq!(*changes.lock().expect("lock"), vec![1, 0]);
     }
 
     #[test]
@@ -1429,9 +743,9 @@ mod tests {
 
         let group = RadioGroup::new(
             vec![
-                RadioOption::new("Small"),
-                RadioOption::new("Medium").disabled(true),
-                RadioOption::new("Large"),
+                ChoiceOption::new("Small"),
+                ChoiceOption::new("Medium").disabled(true),
+                ChoiceOption::new("Large"),
             ],
             Some(0),
         )
@@ -1482,10 +796,10 @@ mod tests {
             KeyArea::new(
                 RadioGroup::new(
                     vec![
-                        RadioOption::new("Alpha"),
-                        RadioOption::new("Beta").disabled(true),
-                        RadioOption::new("Gamma"),
-                        RadioOption::new("Delta"),
+                        ChoiceOption::new("Alpha"),
+                        ChoiceOption::new("Beta").disabled(true),
+                        ChoiceOption::new("Gamma"),
+                        ChoiceOption::new("Delta"),
                     ],
                     selected,
                 )
@@ -1558,12 +872,9 @@ mod tests {
         assert_eq!(RadioGroupStyle::default(), dark);
         assert_ne!(dark.bg, light.bg);
 
-        let group = RadioGroup::new(
-            vec![RadioOption::new("One"), RadioOption::new("Two")],
-            Some(1),
-        )
-        .axis(Axis::Horizontal)
-        .palette(&ControlPalette::light());
+        let group = RadioGroup::new(["One", "Two"], Some(1))
+            .axis(Axis::Horizontal)
+            .palette(&ControlPalette::light());
 
         let (mut ui, env) = setup_ui(&group, Bounds::xy(240.0, 40.0));
         let scene = ui.render(env).expect("render");
@@ -1573,7 +884,7 @@ mod tests {
         // Disabled group ignores clicks and produces valid render.
         let emitted = Arc::new(Mutex::new(Vec::new()));
         let emitted_c = Arc::clone(&emitted);
-        let disabled = RadioGroup::new(vec![RadioOption::new("A"), RadioOption::new("B")], None)
+        let disabled = RadioGroup::new(["A", "B"], None)
             .disabled(true)
             .on_change(move |i| emitted_c.lock().expect("lock").push(i));
         ui.update(&disabled, env);
@@ -1586,82 +897,33 @@ mod tests {
 
     #[test]
     fn radio_group_inherits_provided_control_palette_and_respects_explicit_override() {
-        use std::path::Path;
-
         use matcha_better_tree::provide::Provide;
 
-        use crate::model::{GenericFamily, TextEngine};
-
-        let setup_with_font = |view: &Provide<ControlPalette, RadioGroup>| {
-            let env = FrameEnv::default();
-            let mut ui = StandaloneUi::new();
-            let font_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../matcha-web/src/assets/NotoSansJP-VF.ttf");
-            let engine = if let Ok(bytes) = std::fs::read(&font_path) {
-                let engine = TextEngine::empty();
-                assert!(engine.register_font_bytes(bytes) > 0);
-                assert!(engine.set_generic_family(GenericFamily::SansSerif, "Noto Sans JP"));
-                engine
-            } else {
-                TextEngine::new()
-            };
-            ui.resources_mut().insert_resource(engine);
-            ui.update(view, env);
-            let _ = ui.poll(env);
-            ui.layout(Bounds::xy(200.0, 80.0), env);
-            (ui, env)
-        };
+        let bounds = Bounds::xy(200.0, 80.0);
 
         let dark = ControlPalette::dark();
         let light = ControlPalette::light();
 
-        let make_inherited = || {
-            RadioGroup::new(
-                vec![RadioOption::new("Small"), RadioOption::new("Large")],
-                Some(0),
-            )
-        };
-        let (mut ui, env) = setup_with_font(&Provide::new(dark, make_inherited()));
-        let dark_textures: Vec<_> = ui.render(env).expect("dark").phases[0]
-            .objects
-            .iter()
-            .map(|o| o.texture)
-            .collect();
+        let make_inherited = || RadioGroup::new(["Small", "Large"], Some(0));
+        let (mut ui, env) = setup_with_font(&Provide::new(dark, make_inherited()), bounds);
+        let dark_textures = first_phase_textures(&ui.render(env).expect("dark"));
         // 2 circles (fill+border) + 1 dot + 2 text labels = 7 objects.
         assert_eq!(dark_textures.len(), 7);
 
         ui.update(&Provide::new(light, make_inherited()), env);
         let _ = ui.poll(env);
-        let light_textures: Vec<_> = ui.render(env).expect("light").phases[0]
-            .objects
-            .iter()
-            .map(|o| o.texture)
-            .collect();
+        let light_textures = first_phase_textures(&ui.render(env).expect("light"));
         assert_eq!(light_textures.len(), 7);
         assert_ne!(light_textures[0], dark_textures[0], "indicator fill must update");
         assert_ne!(light_textures[5], dark_textures[5], "first option label must update");
         assert_ne!(light_textures[6], dark_textures[6], "second option label must update");
 
-        let make_explicit = || {
-            RadioGroup::new(
-                vec![RadioOption::new("Small"), RadioOption::new("Large")],
-                Some(0),
-            )
-            .palette(&dark)
-        };
-        let (mut ov_ui, ov_env) = setup_with_font(&Provide::new(light, make_explicit()));
-        let ov_1: Vec<_> = ov_ui.render(ov_env).expect("ov1").phases[0]
-            .objects
-            .iter()
-            .map(|o| o.texture)
-            .collect();
+        let make_explicit = || RadioGroup::new(["Small", "Large"], Some(0)).palette(&dark);
+        let (mut ov_ui, ov_env) = setup_with_font(&Provide::new(light, make_explicit()), bounds);
+        let ov_1 = first_phase_textures(&ov_ui.render(ov_env).expect("ov1"));
         ov_ui.update(&Provide::new(dark, make_explicit()), ov_env);
         let _ = ov_ui.poll(ov_env);
-        let ov_2: Vec<_> = ov_ui.render(ov_env).expect("ov2").phases[0]
-            .objects
-            .iter()
-            .map(|o| o.texture)
-            .collect();
+        let ov_2 = first_phase_textures(&ov_ui.render(ov_env).expect("ov2"));
         assert_eq!(ov_1, ov_2, "explicit .palette() must override Provide");
     }
 }
