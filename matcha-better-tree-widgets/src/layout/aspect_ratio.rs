@@ -159,64 +159,37 @@ impl<V: View> Widget for AspectRatioWidget<V> {
         let [min_x, max_x] = sanitize_range(constraints.x);
         let [min_y, max_y] = sanitize_range(constraints.y);
 
-        let (w, h, child_m) = match (max_x.is_finite(), max_y.is_finite()) {
-            (true, true) => {
-                let (w, h) = fit_box(max_x, max_y, self.ratio);
-                let child_m = measure_content(
-                    &mut children,
-                    Constraints::new([w, w], [h, h], constraints.z),
-                    ctx,
-                );
-                (w, h, child_m)
-            }
-            (true, false) => {
-                let w = max_x;
-                let h = sanitize_non_negative(w / self.ratio);
-                let child_m = measure_content(
-                    &mut children,
-                    Constraints::new([w, w], [h, h], constraints.z),
-                    ctx,
-                );
-                (w, h, child_m)
-            }
-            (false, true) => {
-                let h = max_y;
-                let w = sanitize_non_negative(h * self.ratio);
-                let child_m = measure_content(
-                    &mut children,
-                    Constraints::new([w, w], [h, h], constraints.z),
-                    ctx,
-                );
-                (w, h, child_m)
-            }
+        let ((w, h), probe) = match (max_x.is_finite(), max_y.is_finite()) {
+            (true, true) => (fit_box(max_x, max_y, self.ratio), None),
+            (true, false) => ((max_x, sanitize_non_negative(max_x / self.ratio)), None),
+            (false, true) => ((sanitize_non_negative(max_y * self.ratio), max_y), None),
             (false, false) => {
-                let probe_m = measure_content(
+                let natural = measure_content(
                     &mut children,
-                    Constraints::new(
-                        [min_x, Constraints::UNBOUNDED],
-                        [min_y, Constraints::UNBOUNDED],
-                        constraints.z,
-                    ),
+                    Constraints::new([min_x, max_x], [min_y, max_y], constraints.z),
                     ctx,
                 );
-                let (w, h) = project_enclosing(
-                    probe_m.preferred.x.max(min_x),
-                    probe_m.preferred.y.max(min_y),
+                let size = project_enclosing(
+                    natural.preferred.x.max(min_x),
+                    natural.preferred.y.max(min_y),
                     self.ratio,
                 );
-                let final_m = if (w - probe_m.preferred.x).abs() > EPSILON
-                    || (h - probe_m.preferred.y).abs() > EPSILON
-                {
-                    measure_content(
-                        &mut children,
-                        Constraints::new([w, w], [h, h], constraints.z),
-                        ctx,
-                    )
-                } else {
-                    probe_m
-                };
-                (w, h, final_m)
+                (size, Some(natural))
             }
+        };
+
+        // Reuse the natural measurement only when the ratio left its size unchanged.
+        let child_m = match probe {
+            Some(m)
+                if (w - m.preferred.x).abs() <= EPSILON && (h - m.preferred.y).abs() <= EPSILON =>
+            {
+                m
+            }
+            _ => measure_content(
+                &mut children,
+                Constraints::new([w, w], [h, h], constraints.z),
+                ctx,
+            ),
         };
 
         sanitize_measured(
