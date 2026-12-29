@@ -246,20 +246,18 @@ impl TextVisual {
             && self.style.same_layout_as(&other.style)
             && content_same_layout(&self.content, &other.content)
     }
-}
 
-impl Visual for TextVisual {
-    fn paint(&self, bounds: Bounds, ctx: &mut Context<'_>, sink: &mut PaintSink<'_>) {
-        if !has_positive_xy(bounds)
-            || self.opacity <= 0.0
-            || self.content.is_empty()
-            || self.max_lines == Some(0)
-        {
-            return;
-        }
+    fn has_content(&self) -> bool {
+        !self.content.is_empty() && self.max_lines != Some(0)
+    }
 
-        let engine = ctx.get_or_init_resource(TextEngine::new);
-        let layout = if self.ellipsis
+    fn layout_in(
+        &self,
+        bounds: Bounds,
+        engine: &TextEngine,
+        shape: impl FnOnce() -> TextLayout,
+    ) -> TextLayout {
+        if self.ellipsis
             && let Some(ellipsized) = engine.shape_ellipsized(
                 &self.content,
                 &self.style,
@@ -268,16 +266,27 @@ impl Visual for TextVisual {
                 self.align,
                 self.max_lines,
                 Some(bounds.y),
-            ) {
-            ellipsized
-        } else {
-            let mut layout = engine.shape_content(&self.content, &self.style, self.wrap);
-            // Always supply `bounds.x` so `TextAlign::Center` / `End` position `NoWrap` lines
-            // inside `bounds.x` (soft wrapping is already disabled via `TextWrapMode::NoWrap`).
-            layout.break_lines(Some(bounds.x), self.align, self.max_lines);
-            layout
-        };
+            )
+        {
+            return ellipsized;
+        }
+        // NoWrap disables soft breaks, but Center and End still need the available width.
+        let mut layout = shape();
+        layout.break_lines(Some(bounds.x), self.align, self.max_lines);
+        layout
+    }
+}
 
+impl Visual for TextVisual {
+    fn paint(&self, bounds: Bounds, ctx: &mut Context<'_>, sink: &mut PaintSink<'_>) {
+        if !has_positive_xy(bounds) || self.opacity <= 0.0 || !self.has_content() {
+            return;
+        }
+
+        let engine = ctx.get_or_init_resource(TextEngine::new);
+        let layout = self.layout_in(bounds, &engine, || {
+            engine.shape_content(&self.content, &self.style, self.wrap)
+        });
         if let Some(paint) = build_text_paint(&layout, self.opacity, ctx) {
             sink.push(paint);
         }
@@ -476,9 +485,9 @@ struct TextLayoutCache {
     notified_version: Option<(u64, u64)>,
     shaped_version: Option<(u64, u64)>,
     shaped: Option<TextLayout>,
-    laid_out: Option<CachedLayout>,
+    // Keep an empty result for zero bounds and empty text.
+    laid_out: Option<(LayoutKey, Option<CachedLayout>)>,
     laid_out_version: Option<(u64, u64)>,
-    last_layout_key: Option<LayoutKey>,
 }
 
 impl TextLayoutCache {
@@ -486,23 +495,17 @@ impl TextLayoutCache {
         Self {
             notified_version: initial_version,
             shaped_version: initial_version,
-            shaped: None,
-            laid_out: None,
-            laid_out_version: None,
-            last_layout_key: None,
+            ..Self::default()
         }
     }
 
     fn invalidate(&mut self) {
         self.shaped = None;
         self.laid_out = None;
-        self.last_layout_key = None;
     }
 
     fn has_stale_version(&self, current: (u64, u64)) -> bool {
-        let has_work = self.shaped.is_some()
-            || self.laid_out.is_some()
-            || self.laid_out_version.is_some();
+        let has_work = self.shaped.is_some() || self.laid_out_version.is_some();
         has_work && self.notified_version != Some(current)
     }
 
@@ -541,41 +544,21 @@ impl TextLayoutCache {
             .is_some_and(|prev| prev != current);
         let key = LayoutKey::from_bounds(bounds);
 
-        if self.last_layout_key == Some(key) && !version_changed {
-            return (self.laid_out.clone(), false);
+        if !version_changed
+            && let Some((previous, layout)) = &self.laid_out
+            && *previous == key
+        {
+            return (layout.clone(), false);
         }
 
-
-        if !has_positive_xy(bounds) || visual.content.is_empty() || visual.max_lines == Some(0) {
-            self.laid_out = None;
-            self.laid_out_version = Some(current);
-            self.last_layout_key = Some(key);
-            return (None, version_changed);
-        }
-
-        let laid_out = if visual.ellipsis
-            && let Some(ellipsized) = engine.shape_ellipsized(
-                &visual.content,
-                &visual.style,
-                bounds.x,
-                visual.wrap,
-                visual.align,
-                visual.max_lines,
-                Some(bounds.y),
-            ) {
-            ellipsized
-        } else {
-            let mut layout = self.ensure_shaped(visual, engine).clone();
-            // Always align within `bounds.x`; `TextWrap::NoWrap` already disabled soft breaks.
-            layout.break_lines(Some(bounds.x), visual.align, visual.max_lines);
-            layout
-        };
-
-        let shared = CachedLayout::new(laid_out);
-        self.laid_out = Some(shared.clone());
+        let layout = (has_positive_xy(bounds) && visual.has_content()).then(|| {
+            CachedLayout::new(visual.layout_in(bounds, engine, || {
+                self.ensure_shaped(visual, engine).clone()
+            }))
+        });
+        self.laid_out = Some((key, layout.clone()));
         self.laid_out_version = Some(current);
-        self.last_layout_key = Some(key);
-        (Some(shared), version_changed)
+        (layout, version_changed)
     }
 }
 
@@ -652,7 +635,7 @@ impl Widget for TextWidget {
         _children: MeasureChildren<'_, ()>,
         ctx: &mut Context<'_>,
     ) -> Measured {
-        if self.visual.content.is_empty() || self.visual.max_lines == Some(0) {
+        if !self.visual.has_content() {
             return Measured::exact(Bounds::xy(0.0, 0.0));
         }
 
@@ -719,11 +702,7 @@ impl WidgetRender for TextWidget {
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         let mut draw = Draw::default();
         let opacity = self.visual.opacity_value();
-        if !has_positive_xy(bounds)
-            || opacity <= 0.0
-            || self.visual.content.is_empty()
-            || self.visual.max_lines == Some(0)
-        {
+        if !has_positive_xy(bounds) || opacity <= 0.0 || !self.visual.has_content() {
             return draw;
         }
 
