@@ -18,16 +18,14 @@ use matcha_better_tree::widget::{
     View, Widget, WidgetEvent, WidgetInput, WidgetRender,
 };
 use matcha_window::event::device_event::{
-    DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
+    DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton,
 };
 
 use crate::metrics::{rect_hit_test, sanitize_finite, sanitize_non_negative};
 
-use super::slider_track::{SliderStyle, SliderTrack, Thumb, TrackFill};
+use super::slider_track::{SliderScale, SliderStyle, SliderTrack, Thumb, TrackFill};
 use super::style::ControlPalette;
 
-const KEYBOARD_PAGE_MULTIPLIER: f32 = 10.0;
-const DEFAULT_KEYBOARD_DIVISIONS: f32 = 100.0;
 const TIE_EPSILON: f32 = 1e-4;
 
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
@@ -46,9 +44,7 @@ type RangeCallback = Arc<dyn Fn(f32, f32) + 'static>;
 pub struct RangeSlider {
     low: f32,
     high: f32,
-    min: f32,
-    max: f32,
-    step: Option<f32>,
+    scale: SliderScale,
     min_gap: f32,
     disabled: bool,
     style: Option<SliderStyle>,
@@ -63,9 +59,9 @@ impl fmt::Debug for RangeSlider {
         f.debug_struct("RangeSlider")
             .field("low", &self.low)
             .field("high", &self.high)
-            .field("min", &self.min)
-            .field("max", &self.max)
-            .field("step", &self.step)
+            .field("min", &self.scale.min)
+            .field("max", &self.scale.max)
+            .field("step", &self.scale.step)
             .field("min_gap", &self.min_gap)
             .field("disabled", &self.disabled)
             .field("style", &self.style)
@@ -85,14 +81,12 @@ impl RangeSlider {
     /// and ordered so `low <= high`.
     #[must_use]
     pub fn new(low: f32, high: f32, range: RangeInclusive<f32>) -> Self {
-        let (min, max) = sanitize_slider_range(range);
-        let (low, high) = normalize_endpoints(low, high, min, max, 0.0);
+        let scale = SliderScale::new(range);
+        let (low, high) = normalize_endpoints(low, high, scale, 0.0);
         Self {
             low,
             high,
-            min,
-            max,
-            step: None,
+            scale,
             min_gap: 0.0,
             disabled: false,
             style: None,
@@ -108,7 +102,7 @@ impl RangeSlider {
     /// Non-finite or non-positive values disable discrete snapping.
     #[must_use]
     pub fn step(mut self, step: f32) -> Self {
-        self.step = (step.is_finite() && step > 0.0).then_some(step);
+        self.scale.set_step(step);
         self
     }
 
@@ -118,11 +112,9 @@ impl RangeSlider {
     /// clamp to `max - min`. Existing endpoints are re-normalized to satisfy the gap.
     #[must_use]
     pub fn min_gap(mut self, gap: f32) -> Self {
-        let span = (self.max - self.min).max(0.0);
+        let span = (self.scale.max - self.scale.min).max(0.0);
         self.min_gap = sanitize_non_negative(gap).min(span);
-        let (low, high) = normalize_endpoints(self.low, self.high, self.min, self.max, self.min_gap);
-        self.low = low;
-        self.high = high;
+        (self.low, self.high) = normalize_endpoints(self.low, self.high, self.scale, self.min_gap);
         self
     }
 
@@ -185,9 +177,7 @@ impl View for RangeSlider {
                 Box::new(RangeSliderWidget {
                     low: self.low,
                     high: self.high,
-                    min: self.min,
-                    max: self.max,
-                    step: self.step,
+                    scale: self.scale,
                     min_gap: self.min_gap,
                     disabled: self.disabled,
                     style: self.style,
@@ -233,9 +223,7 @@ struct RangeDrag {
 pub struct RangeSliderWidget {
     low: f32,
     high: f32,
-    min: f32,
-    max: f32,
-    step: Option<f32>,
+    scale: SliderScale,
     min_gap: f32,
     disabled: bool,
     style: Option<SliderStyle>,
@@ -273,24 +261,14 @@ impl RangeSliderWidget {
     }
 
     #[must_use]
-    fn fraction_of(&self, value: f32) -> f32 {
-        let span = self.max - self.min;
-        if span > 0.0 && span.is_finite() {
-            ((value - self.min) / span).clamp(0.0, 1.0)
-        } else {
-            0.0
-        }
-    }
-
-    #[must_use]
     fn pick_thumb(&self, bounds: Bounds, local_x: f32) -> ActiveThumb {
         let style = self.layout_style();
         let Some(geom) = SliderTrack::new(bounds, &style) else {
             return self.active_thumb;
         };
         let x = geom.local_x(local_x);
-        let low_cx = geom.thumb_x(self.fraction_of(self.low));
-        let high_cx = geom.thumb_x(self.fraction_of(self.high));
+        let low_cx = geom.thumb_x(self.scale.fraction(self.low));
+        let high_cx = geom.thumb_x(self.scale.fraction(self.high));
         let dist_low = (x - low_cx).abs();
         let dist_high = (x - high_cx).abs();
 
@@ -298,7 +276,7 @@ impl RangeSliderWidget {
             let mid = (low_cx + high_cx) * 0.5;
             if (x - mid).abs() <= TIE_EPSILON {
                 // Coincident thumbs at max can only move Low leftward; otherwise prefer High.
-                if (self.high - self.max).abs() <= TIE_EPSILON && self.low > self.min {
+                if (self.high - self.scale.max).abs() <= TIE_EPSILON && self.low > self.scale.min {
                     ActiveThumb::Low
                 } else {
                     ActiveThumb::High
@@ -317,44 +295,25 @@ impl RangeSliderWidget {
 
     #[must_use]
     fn raw_value_from_local_x(&self, bounds: Bounds, local_x: f32) -> f32 {
-        let span = self.max - self.min;
-        if !span.is_finite() || span <= 0.0 {
-            return self.min;
-        }
-        let style = self.layout_style();
-        let Some(geom) = SliderTrack::new(bounds, &style) else {
-            return self.min;
-        };
-        let t = geom.fraction_at(local_x);
-        self.min + t * span
+        self.scale
+            .value_at(bounds, &self.layout_style(), local_x)
+            .unwrap_or(self.scale.min)
     }
 
     #[must_use]
     fn propose_for_thumb(&self, thumb: ActiveThumb, raw: f32) -> (f32, f32) {
+        let SliderScale { min, max, step } = self.scale;
         match thumb {
             ActiveThumb::Low => {
-                let upper = (self.high - self.min_gap).clamp(self.min, self.max);
-                let next_low = snap_within(raw, self.min, self.min, upper, self.step);
+                let upper = (self.high - self.min_gap).clamp(min, max);
+                let next_low = snap_within(raw, min, min, upper, step);
                 (next_low, self.high)
             }
             ActiveThumb::High => {
-                let lower = (self.low + self.min_gap).clamp(self.min, self.max);
-                let next_high = snap_within(raw, self.min, lower, self.max, self.step);
+                let lower = (self.low + self.min_gap).clamp(min, max);
+                let next_high = snap_within(raw, min, lower, max, step);
                 (self.low, next_high)
             }
-        }
-    }
-
-    #[must_use]
-    fn keyboard_increment(&self) -> f32 {
-        if let Some(step) = self.step {
-            return step;
-        }
-        let span = self.max - self.min;
-        if span > 0.0 && span.is_finite() {
-            span / DEFAULT_KEYBOARD_DIVISIONS
-        } else {
-            1.0
         }
     }
 
@@ -533,21 +492,11 @@ impl RangeSliderWidget {
             ActiveThumb::Low => self.low,
             ActiveThumb::High => self.high,
         };
-        let inc = self.keyboard_increment();
-        let raw = match key.logical_key() {
-            Key::Named(NamedKey::ArrowLeft | NamedKey::ArrowDown) => current - inc,
-            Key::Named(NamedKey::ArrowRight | NamedKey::ArrowUp) => current + inc,
-            Key::Named(NamedKey::PageDown) => current - inc * KEYBOARD_PAGE_MULTIPLIER,
-            Key::Named(NamedKey::PageUp) => current + inc * KEYBOARD_PAGE_MULTIPLIER,
-            Key::Named(NamedKey::Home) => self.min,
-            Key::Named(NamedKey::End) => self.max,
-            _ => {
-                return InputEffect {
-                    dirty: Dirty::empty(),
-                    propagation: Propagation::Continue,
-                    capture: self.current_capture(),
-                };
-            }
+        let Some(raw) = self.scale.keyboard_target(current, key.logical_key()) else {
+            return InputEffect {
+                capture: self.current_capture(),
+                ..InputEffect::default()
+            };
         };
 
         let (next_low, next_high) = self.propose_for_thumb(self.active_thumb, raw);
@@ -570,7 +519,6 @@ impl RangeSliderWidget {
 
 impl RangeSliderWidget {
     fn update(&mut self, view: &RangeSlider) -> Dirty {
-        self.step = view.step;
         self.on_change = view.on_change.clone();
         self.on_commit = view.on_commit.clone();
 
@@ -580,8 +528,8 @@ impl RangeSliderWidget {
 
         let render_changed = self.low != view.low
             || self.high != view.high
-            || self.min != view.min
-            || self.max != view.max
+            || self.scale.min != view.scale.min
+            || self.scale.max != view.scale.max
             || self.min_gap != view.min_gap
             || self.disabled != view.disabled
             || self.style != view.style;
@@ -593,8 +541,7 @@ impl RangeSliderWidget {
 
         self.low = view.low;
         self.high = view.high;
-        self.min = view.min;
-        self.max = view.max;
+        self.scale = view.scale;
         self.min_gap = view.min_gap;
         self.disabled = view.disabled;
         self.style = view.style;
@@ -713,8 +660,8 @@ impl WidgetRender for RangeSliderWidget {
         let Some(track) = SliderTrack::new(bounds, &style) else {
             return Draw::default();
         };
-        let low = track.thumb_x(self.fraction_of(self.low));
-        let high = track.thumb_x(self.fraction_of(self.high));
+        let low = track.thumb_x(self.scale.fraction(self.low));
+        let high = track.thumb_x(self.scale.fraction(self.high));
         let thumb = |id| Thumb {
             x: match id {
                 ActiveThumb::Low => low,
@@ -735,17 +682,8 @@ impl WidgetRender for RangeSliderWidget {
     }
 }
 
-fn sanitize_slider_range(range: RangeInclusive<f32>) -> (f32, f32) {
-    let start = sanitize_finite(*range.start(), 0.0);
-    let end = sanitize_finite(*range.end(), start);
-    if start <= end {
-        (start, end)
-    } else {
-        (end, start)
-    }
-}
-
-fn normalize_endpoints(low: f32, high: f32, min: f32, max: f32, min_gap: f32) -> (f32, f32) {
+fn normalize_endpoints(low: f32, high: f32, scale: SliderScale, min_gap: f32) -> (f32, f32) {
+    let SliderScale { min, max, .. } = scale;
     let low = sanitize_finite(low, min).clamp(min, max);
     let high = sanitize_finite(high, max).clamp(min, max);
     let (mut lo, mut hi) = if low <= high {
@@ -765,7 +703,7 @@ fn snap_within(raw: f32, grid_origin: f32, lo: f32, hi: f32, step: Option<f32>) 
     let lo = lo.min(hi);
     let clamped = sanitize_finite(raw, lo).clamp(lo, hi);
     match step {
-        Some(s) if s.is_finite() && s > 0.0 => {
+        Some(s) => {
             let steps = ((clamped - grid_origin) / s).round();
             let mut candidate = grid_origin + steps * s;
             if candidate > hi {
@@ -777,7 +715,7 @@ fn snap_within(raw: f32, grid_origin: f32, lo: f32, hi: f32, step: Option<f32>) 
             }
             sanitize_finite(candidate, lo).clamp(lo, hi)
         }
-        _ => clamped,
+        None => clamped,
     }
 }
 
@@ -792,7 +730,7 @@ mod tests {
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
     use matcha_window::event::device_event::{
-        Code, DeviceEventState, KeyboardState, Location, Modifiers,
+        Code, DeviceEventState, KeyboardState, Location, Modifiers, NamedKey,
     };
 
     fn press_key(
@@ -822,11 +760,11 @@ mod tests {
             .step(-5.0)
             .key(12)
             .label("price-range");
-        assert_eq!(slider.min, 0.0);
-        assert_eq!(slider.max, 100.0);
+        assert_eq!(slider.scale.min, 0.0);
+        assert_eq!(slider.scale.max, 100.0);
         assert_eq!(slider.low, 20.0);
         assert_eq!(slider.high, 80.0);
-        assert_eq!(slider.step, None);
+        assert_eq!(slider.scale.step, None);
         assert_eq!(View::key(&slider), Some(12));
         assert_eq!(View::label(&slider), Some("price-range"));
         assert!(format!("{slider:?}").contains("RangeSlider"));

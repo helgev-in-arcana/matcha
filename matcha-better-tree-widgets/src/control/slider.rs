@@ -24,11 +24,8 @@ use matcha_window::event::device_event::{
 use crate::function::SharedCallback;
 use crate::metrics::{rect_hit_test, sanitize_finite};
 
-use super::slider_track::{SliderStyle, SliderTrack, Thumb, TrackFill};
+use super::slider_track::{SliderScale, SliderStyle, SliderTrack, Thumb, TrackFill};
 use super::style::ControlPalette;
-
-const KEYBOARD_PAGE_MULTIPLIER: f32 = 10.0;
-const DEFAULT_KEYBOARD_DIVISIONS: f32 = 100.0;
 
 /// Controlled horizontal slider leaf [`View`].
 ///
@@ -37,9 +34,7 @@ const DEFAULT_KEYBOARD_DIVISIONS: f32 = 100.0;
 #[derive(Clone)]
 pub struct Slider {
     value: f32,
-    min: f32,
-    max: f32,
-    step: Option<f32>,
+    scale: SliderScale,
     disabled: bool,
     style: Option<SliderStyle>,
     on_change: Option<SharedCallback<f32>>,
@@ -52,9 +47,9 @@ impl fmt::Debug for Slider {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Slider")
             .field("value", &self.value)
-            .field("min", &self.min)
-            .field("max", &self.max)
-            .field("step", &self.step)
+            .field("min", &self.scale.min)
+            .field("max", &self.scale.max)
+            .field("step", &self.scale.step)
             .field("disabled", &self.disabled)
             .field("style", &self.style)
             .field("has_on_change", &self.on_change.is_some())
@@ -72,13 +67,11 @@ impl Slider {
     /// normalized so `min <= max`, and `value` is clamped into `[min, max]`.
     #[must_use]
     pub fn new(value: f32, range: RangeInclusive<f32>) -> Self {
-        let (min, max) = sanitize_slider_range(range);
-        let value = clamp_slider_value(value, min, max);
+        let scale = SliderScale::new(range);
+        let value = clamp_slider_value(value, scale.min, scale.max);
         Self {
             value,
-            min,
-            max,
-            step: None,
+            scale,
             disabled: false,
             style: None,
             on_change: None,
@@ -93,7 +86,7 @@ impl Slider {
     /// Non-finite or non-positive values disable discrete snapping.
     #[must_use]
     pub fn step(mut self, step: f32) -> Self {
-        self.step = (step.is_finite() && step > 0.0).then_some(step);
+        self.scale.set_step(step);
         self
     }
 
@@ -149,9 +142,7 @@ impl View for Slider {
             (
                 Box::new(SliderWidget {
                     value: self.value,
-                    min: self.min,
-                    max: self.max,
-                    step: self.step,
+                    scale: self.scale,
                     disabled: self.disabled,
                     style: self.style,
                     on_change: self.on_change.clone(),
@@ -175,9 +166,7 @@ struct SliderDrag {
 
 pub struct SliderWidget {
     value: f32,
-    min: f32,
-    max: f32,
-    step: Option<f32>,
+    scale: SliderScale,
     disabled: bool,
     style: Option<SliderStyle>,
     on_change: Option<SharedCallback<f32>>,
@@ -211,42 +200,19 @@ impl SliderWidget {
         }
     }
 
-    #[must_use]
-    fn normalized_fraction(&self) -> f32 {
-        let span = self.max - self.min;
-        if span > 0.0 && span.is_finite() {
-            ((self.value - self.min) / span).clamp(0.0, 1.0)
-        } else {
-            0.0
-        }
+    fn snap(&self, raw: f32) -> f32 {
+        let SliderScale { min, max, step } = self.scale;
+        let clamped = clamp_slider_value(raw, min, max);
+        let Some(step) = step else { return clamped };
+        let steps = ((clamped - min) / step).round();
+        let snapped = (min + steps * step).clamp(min, max);
+        clamp_slider_value(snapped, min, max)
     }
 
-    #[must_use]
     fn value_from_local_x(&self, bounds: Bounds, local_x: f32) -> f32 {
-        let span = self.max - self.min;
-        if !span.is_finite() || span <= 0.0 {
-            return self.min;
-        }
-        let style = self.layout_style();
-        let Some(geom) = SliderTrack::new(bounds, &style) else {
-            return self.value;
-        };
-        let t = geom.fraction_at(local_x);
-        let raw = self.min + t * span;
-        snap_and_clamp(raw, self.min, self.max, self.step)
-    }
-
-    #[must_use]
-    fn keyboard_increment(&self) -> f32 {
-        if let Some(step) = self.step {
-            return step;
-        }
-        let span = self.max - self.min;
-        if span > 0.0 && span.is_finite() {
-            span / DEFAULT_KEYBOARD_DIVISIONS
-        } else {
-            1.0
-        }
+        self.scale
+            .value_at(bounds, &self.layout_style(), local_x)
+            .map_or(self.value, |raw| self.snap(raw))
     }
 
     fn handle_mouse(
@@ -376,35 +342,16 @@ impl SliderWidget {
             };
         }
 
-        let inc = self.keyboard_increment();
+        let Some(raw) = self.scale.keyboard_target(self.value, key.logical_key()) else {
+            return InputEffect {
+                capture: self.current_capture(),
+                ..InputEffect::default()
+            };
+        };
+        // Home and End can reach an endpoint even when it falls between steps.
         let next = match key.logical_key() {
-            Key::Named(NamedKey::ArrowLeft | NamedKey::ArrowDown) => {
-                snap_and_clamp(self.value - inc, self.min, self.max, self.step)
-            }
-            Key::Named(NamedKey::ArrowRight | NamedKey::ArrowUp) => {
-                snap_and_clamp(self.value + inc, self.min, self.max, self.step)
-            }
-            Key::Named(NamedKey::PageDown) => snap_and_clamp(
-                self.value - inc * KEYBOARD_PAGE_MULTIPLIER,
-                self.min,
-                self.max,
-                self.step,
-            ),
-            Key::Named(NamedKey::PageUp) => snap_and_clamp(
-                self.value + inc * KEYBOARD_PAGE_MULTIPLIER,
-                self.min,
-                self.max,
-                self.step,
-            ),
-            Key::Named(NamedKey::Home) => self.min,
-            Key::Named(NamedKey::End) => self.max,
-            _ => {
-                return InputEffect {
-                    dirty: Dirty::empty(),
-                    propagation: Propagation::Continue,
-                    capture: self.current_capture(),
-                };
-            }
+            Key::Named(NamedKey::Home | NamedKey::End) => raw,
+            _ => self.snap(raw),
         };
 
         if next != self.value {
@@ -426,7 +373,6 @@ impl SliderWidget {
 
 impl SliderWidget {
     fn update(&mut self, view: &Slider) -> Dirty {
-        self.step = view.step;
         self.on_change = view.on_change.clone();
         self.on_commit = view.on_commit.clone();
 
@@ -435,8 +381,8 @@ impl SliderWidget {
         let layout_changed = !prev_layout.same_layout(&next_layout);
 
         let render_changed = self.value != view.value
-            || self.min != view.min
-            || self.max != view.max
+            || self.scale.min != view.scale.min
+            || self.scale.max != view.scale.max
             || self.disabled != view.disabled
             || self.style != view.style;
 
@@ -445,8 +391,7 @@ impl SliderWidget {
         }
 
         self.value = view.value;
-        self.min = view.min;
-        self.max = view.max;
+        self.scale = view.scale;
         self.disabled = view.disabled;
         self.style = view.style;
 
@@ -561,7 +506,7 @@ impl WidgetRender for SliderWidget {
         let Some(track) = SliderTrack::new(bounds, &style) else {
             return Draw::default();
         };
-        let fraction = self.normalized_fraction();
+        let fraction = self.scale.fraction(self.value);
         let x = track.thumb_x(fraction);
         let thumb = Thumb {
             x,
@@ -578,30 +523,8 @@ impl WidgetRender for SliderWidget {
     }
 }
 
-fn sanitize_slider_range(range: RangeInclusive<f32>) -> (f32, f32) {
-    let start = sanitize_finite(*range.start(), 0.0);
-    let end = sanitize_finite(*range.end(), start);
-    if start <= end {
-        (start, end)
-    } else {
-        (end, start)
-    }
-}
-
 fn clamp_slider_value(value: f32, min: f32, max: f32) -> f32 {
     sanitize_finite(value, min).clamp(min, max)
-}
-
-fn snap_and_clamp(raw: f32, min: f32, max: f32, step: Option<f32>) -> f32 {
-    let clamped = clamp_slider_value(raw, min, max);
-    let snapped = match step {
-        Some(s) if s.is_finite() && s > 0.0 => {
-            let steps = ((clamped - min) / s).round();
-            (min + steps * s).clamp(min, max)
-        }
-        _ => clamped,
-    };
-    sanitize_finite(snapped, min).clamp(min, max)
 }
 
 #[cfg(test)]
@@ -642,16 +565,16 @@ mod tests {
             .step(-2.0)
             .key(7)
             .label("volume");
-        assert_eq!(inverted.min, 0.0);
-        assert_eq!(inverted.max, 10.0);
+        assert_eq!(inverted.scale.min, 0.0);
+        assert_eq!(inverted.scale.max, 10.0);
         assert_eq!(inverted.value, 10.0);
-        assert_eq!(inverted.step, None);
+        assert_eq!(inverted.scale.step, None);
         assert_eq!(View::key(&inverted), Some(7));
         assert_eq!(View::label(&inverted), Some("volume"));
 
         let nan_val = Slider::new(f32::NAN, 5.0..=20.0).step(f32::NAN);
         assert_eq!(nan_val.value, 5.0);
-        assert_eq!(nan_val.step, None);
+        assert_eq!(nan_val.scale.step, None);
         assert!(format!("{nan_val:?}").contains("Slider"));
     }
 

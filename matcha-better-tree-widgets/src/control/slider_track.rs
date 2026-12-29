@@ -1,7 +1,11 @@
-//! Shared dimensions, pointer mapping and paint order of the two slider controls.
+//! Value mapping, dimensions and painting shared by the two slider controls.
+
+use std::ops::RangeInclusive;
+
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::Draw;
+use matcha_window::event::device_event::{Key, NamedKey};
 
 use crate::metrics::{has_positive_xy, sanitize_finite, sanitize_measured, sanitize_non_negative};
 use crate::model::{Color, ShapeStyle};
@@ -10,6 +14,72 @@ use super::style::{ControlPalette, FOCUS_RING_WIDTH, paint_visual_at};
 
 const THUMB_BORDER_WIDTH: f32 = 2.0;
 const FOCUS_RING_OUTSET: f32 = 3.0;
+
+const KEYBOARD_PAGE_MULTIPLIER: f32 = 10.0;
+const DEFAULT_KEYBOARD_DIVISIONS: f32 = 100.0;
+
+/// Shared value mapping. Each slider applies its own snapping and endpoint rules.
+#[derive(Clone, Copy)]
+pub(super) struct SliderScale {
+    pub min: f32,
+    pub max: f32,
+    pub step: Option<f32>,
+}
+
+impl SliderScale {
+    pub fn new(range: RangeInclusive<f32>) -> Self {
+        let start = sanitize_finite(*range.start(), 0.0);
+        let end = sanitize_finite(*range.end(), start);
+        let (min, max) = if start <= end {
+            (start, end)
+        } else {
+            (end, start)
+        };
+        Self {
+            min,
+            max,
+            step: None,
+        }
+    }
+
+    pub fn set_step(&mut self, step: f32) {
+        self.step = (step.is_finite() && step > 0.0).then_some(step);
+    }
+
+    fn span(self) -> Option<f32> {
+        let span = self.max - self.min;
+        (span > 0.0 && span.is_finite()).then_some(span)
+    }
+
+    pub fn fraction(self, value: f32) -> f32 {
+        self.span()
+            .map_or(0.0, |span| ((value - self.min) / span).clamp(0.0, 1.0))
+    }
+
+    pub fn value_at(self, bounds: Bounds, style: &SliderStyle, local_x: f32) -> Option<f32> {
+        let Some(span) = self.span() else {
+            return Some(self.min);
+        };
+        let track = SliderTrack::new(bounds, style)?;
+        Some(self.min + track.fraction_at(local_x) * span)
+    }
+
+    pub fn keyboard_target(self, current: f32, key: &Key) -> Option<f32> {
+        let inc = self.step.unwrap_or_else(|| {
+            self.span()
+                .map_or(1.0, |span| span / DEFAULT_KEYBOARD_DIVISIONS)
+        });
+        Some(match key {
+            Key::Named(NamedKey::ArrowLeft | NamedKey::ArrowDown) => current - inc,
+            Key::Named(NamedKey::ArrowRight | NamedKey::ArrowUp) => current + inc,
+            Key::Named(NamedKey::PageDown) => current - inc * KEYBOARD_PAGE_MULTIPLIER,
+            Key::Named(NamedKey::PageUp) => current + inc * KEYBOARD_PAGE_MULTIPLIER,
+            Key::Named(NamedKey::Home) => self.min,
+            Key::Named(NamedKey::End) => self.max,
+            _ => return None,
+        })
+    }
+}
 
 /// Visual and dimensional styling for [`Slider`](super::Slider) and [`RangeSlider`](super::RangeSlider).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -251,5 +321,48 @@ impl<'a> SliderTrack<'a> {
             );
         }
         draw
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use matcha_better_tree::widget::View;
+    use matcha_window::event::device_event::{ElementState, Key, Modifiers, NamedKey};
+
+    use super::Bounds;
+    use crate::control::{RangeSlider, Slider};
+    use crate::test_support::{key_event, setup_ui};
+
+    #[test]
+    fn end_reaches_the_single_limit_but_respects_the_range_grid_and_gap() {
+        fn press_end(view: &impl View) {
+            let (mut ui, env) = setup_ui(view, Bounds::xy(218.0, 28.0));
+            for key in [NamedKey::Tab, NamedKey::End] {
+                let event = key_event(
+                    Key::Named(key),
+                    ElementState::Pressed(0),
+                    Modifiers::empty(),
+                );
+                let _ = ui.input(&event, env);
+            }
+        }
+
+        let commits = Arc::new(Mutex::new(Vec::new()));
+        let single = Arc::clone(&commits);
+        let range = Arc::clone(&commits);
+        press_end(
+            &Slider::new(0.0, 0.0..=10.0)
+                .step(3.0)
+                .on_commit(move |value| single.lock().expect("single").push(value)),
+        );
+        press_end(
+            &RangeSlider::new(0.0, 10.0, 0.0..=10.0)
+                .step(3.0)
+                .min_gap(2.0)
+                .on_commit(move |lo, _| range.lock().expect("range").push(lo)),
+        );
+        assert_eq!(*commits.lock().expect("values"), [10.0, 6.0]);
     }
 }
