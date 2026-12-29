@@ -13,8 +13,7 @@ use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, InputEffect, InputPolicy, LayoutEffect,
-    MeasureChildren, MouseRay, PollEffect, TreeContext, View, Widget, WidgetEvent, WidgetInput,
-    WidgetRender, WidgetState,
+    MeasureChildren, MouseRay, TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender,
 };
 use nalgebra::{Matrix4, Vector3};
 
@@ -23,10 +22,10 @@ use crate::metrics::{
     Axis, has_positive_xy, rect_hit_test, sanitize_limit, sanitize_measured, sanitize_non_negative,
     sanitize_range,
 };
-use crate::model::{Color, PaintSink, ShapeStyle, TextStyle, TextVisual, Visual};
+use crate::model::{Color, ShapeStyle, TextStyle, TextVisual};
 
 use super::choice::{ChoiceItem, ChoiceKind, ChoiceState, ItemRect, Selection};
-use super::label::{LabelFontVersion, measure_wrapped_text};
+use super::label::{ControlLabel, LabelFontVersion, LabelWidget, label_dirty, measure_wrapped_text};
 use super::style::{
     Appearance, ControlPalette, FOCUS_RING_WIDTH, control_text_style, paint_visual_at,
     resolve_axis_fit,
@@ -308,87 +307,51 @@ impl RadioLabel {
 }
 
 impl View for RadioLabel {
-    type W = RadioLabelWidget;
+    type W = LabelWidget<Self>;
     type ChildData = ();
 
-    fn apply(
-        &self,
-        widget: Option<Box<Self::W>>,
-        mut ctx: TreeContext<'_>,
-    ) -> (Box<Self::W>, Dirty) {
-        if let Some(mut widget) = widget {
-            let font_changed = widget.font_version.changed(&ctx.context());
-            let text_changed = widget.text != self.option.label;
-            let layout_style_changed = widget.appearance.layout_style().text_style
-                != self.appearance.layout_style().text_style;
-            let visual_changed =
-                widget.appearance != self.appearance || widget.disabled != self.disabled();
-            widget.text.clone_from(&self.option.label);
-            widget.disabled = self.disabled();
-            widget.appearance = self.appearance.clone();
-
-            let dirty = if font_changed || text_changed || layout_style_changed {
-                Dirty::LAYOUT | Dirty::RENDER
-            } else if visual_changed {
-                Dirty::RENDER
-            } else {
-                Dirty::empty()
-            };
-            (widget, dirty)
-        } else {
-            let font_version = LabelFontVersion::new(&ctx.context());
-            (
-                Box::new(RadioLabelWidget {
-                    text: self.option.label.clone(),
-                    disabled: self.disabled(),
-                    appearance: self.appearance.clone(),
-                    font_version,
-                }),
-                Dirty::empty(),
-            )
-        }
+    fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        LabelWidget::apply(self, widget, ctx)
     }
 }
 
-struct RadioLabelWidget {
-    text: String,
-    disabled: bool,
-    appearance: Appearance<Arc<RadioGroupStyle>>,
-    font_version: LabelFontVersion,
-}
-
-impl Widget for RadioLabelWidget {
-    type V = RadioLabel;
-
-    fn poll(&mut self, state: WidgetState, mut pass: TreeContext<'_>) -> PollEffect {
-        self.font_version.poll(state, &pass.context())
+impl ControlLabel for RadioLabel {
+    fn update_label(&mut self, next: &Self) -> Dirty {
+        let layout_changed = self.option.label != next.option.label
+            || self.appearance.layout_style().text_style
+                != next.appearance.layout_style().text_style;
+        let visual_changed =
+            self.appearance != next.appearance || self.disabled() != next.disabled();
+        self.option.label.clone_from(&next.option.label);
+        self.option.disabled = next.option.disabled;
+        self.group_disabled = next.group_disabled;
+        self.appearance = next.appearance.clone();
+        label_dirty(layout_changed, visual_changed)
     }
 
-    fn measure(
+    fn measure_label(
         &self,
         constraints: Constraints,
-        _children: MeasureChildren<'_, ()>,
+        font: &LabelFontVersion,
         ctx: &mut Context<'_>,
     ) -> Measured {
-        if self.text.is_empty() {
+        if self.option.label.is_empty() {
             return Measured::exact(Bounds::xy(0.0, 0.0));
         }
-        let engine = self.font_version.for_measure(ctx);
+        let engine = font.for_measure(ctx);
         let style = self.appearance.layout_style();
-        measure_wrapped_text(&engine, &self.text, &style.text_style, constraints.max_x())
+        measure_wrapped_text(
+            &engine,
+            &self.option.label,
+            &style.text_style,
+            constraints.max_x(),
+        )
     }
-}
 
-impl WidgetInput for RadioLabelWidget {}
-
-impl WidgetRender for RadioLabelWidget {
-    fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
+    fn visual(&self, ctx: &mut Context<'_>) -> TextVisual {
         let style = self.appearance.resolve(ctx, RadioGroupStyle::from_palette);
-        let text_style = resolve_option_text_style(&style, self.disabled);
-        let visual = TextVisual::new(self.text.clone()).style(text_style);
-        let mut draw = Draw::default();
-        visual.paint(bounds, ctx, &mut PaintSink::new(&mut draw));
-        draw
+        let text_style = resolve_option_text_style(&style, self.disabled());
+        TextVisual::new(self.option.label.clone()).style(text_style)
     }
 }
 

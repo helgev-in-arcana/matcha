@@ -5,8 +5,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
-    Dirty, Draw, Mask, MeasureChildren, NextPoll, PollEffect, View, Widget, WidgetInput,
-    WidgetRender, WidgetState,
+    Dirty, Draw, Mask, MeasureChildren, NextPoll, PollEffect, TreeContext, View, Widget,
+    WidgetInput, WidgetRender, WidgetState,
 };
 use nalgebra::{Matrix4, Vector3};
 
@@ -105,12 +105,91 @@ pub(super) fn layout_font_changes(previous: &mut Option<(u64, u64)>, ctx: &Conte
     Dirty::empty()
 }
 
+/// Control labels carry their own styling data and keep a font baseline
+/// across view updates. Only the control knows which changes affect sizing.
+pub(super) trait ControlLabel: Clone + View<W = LabelWidget<Self>, ChildData = ()> {
+    fn update_label(&mut self, next: &Self) -> Dirty;
+    fn measure_label(
+        &self,
+        constraints: Constraints,
+        font: &LabelFontVersion,
+        ctx: &mut Context<'_>,
+    ) -> Measured;
+    fn visual(&self, ctx: &mut Context<'_>) -> TextVisual;
+}
+
+pub(super) struct LabelWidget<V> {
+    label: V,
+    font: LabelFontVersion,
+}
+
+impl<V: ControlLabel> LabelWidget<V> {
+    pub fn apply(
+        view: &V,
+        widget: Option<Box<Self>>,
+        mut ctx: TreeContext<'_>,
+    ) -> (Box<Self>, Dirty) {
+        if let Some(mut widget) = widget {
+            let dirty = widget.font.poll(&ctx.context()) | widget.label.update_label(view);
+            (widget, dirty)
+        } else {
+            let font = LabelFontVersion::new(&ctx.context());
+            (
+                Box::new(Self {
+                    label: view.clone(),
+                    font,
+                }),
+                Dirty::empty(),
+            )
+        }
+    }
+}
+
+impl<V: ControlLabel> Widget for LabelWidget<V> {
+    type V = V;
+
+    fn poll(&mut self, state: WidgetState, mut pass: TreeContext<'_>) -> PollEffect {
+        state.effect(self.font.poll(&pass.context()), NextPoll::Wait)
+    }
+
+    fn measure(
+        &self,
+        constraints: Constraints,
+        _: MeasureChildren<'_>,
+        ctx: &mut Context<'_>,
+    ) -> Measured {
+        self.label.measure_label(constraints, &self.font, ctx)
+    }
+}
+
+impl<V: ControlLabel> WidgetInput for LabelWidget<V> {}
+
+impl<V: ControlLabel> WidgetRender for LabelWidget<V> {
+    fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
+        let mut draw = Draw::default();
+        self.label
+            .visual(ctx)
+            .paint(bounds, ctx, &mut PaintSink::new(&mut draw));
+        draw
+    }
+}
+
+pub(super) fn label_dirty(layout_changed: bool, visual_changed: bool) -> Dirty {
+    if layout_changed {
+        Dirty::LAYOUT | Dirty::RENDER
+    } else if visual_changed {
+        Dirty::RENDER
+    } else {
+        Dirty::empty()
+    }
+}
+
 /// A label may mount before the text engine exists. Its first measurement
 /// establishes the baseline without scheduling an extra layout.
 pub(super) struct LabelFontVersion(Mutex<Option<(u64, u64)>>);
 
 impl LabelFontVersion {
-    pub fn new(ctx: &Context<'_>) -> Self {
+    fn new(ctx: &Context<'_>) -> Self {
         let version = ctx.resource::<TextEngine>().map(|engine| engine.version());
         Self(Mutex::new(version))
     }
@@ -122,20 +201,16 @@ impl LabelFontVersion {
         engine
     }
 
-    pub fn changed(&mut self, ctx: &Context<'_>) -> bool {
+    fn poll(&mut self, ctx: &Context<'_>) -> Dirty {
         let Some(engine) = ctx.resource::<TextEngine>() else {
-            return false;
+            return Dirty::empty();
         };
         let current = engine.version();
         let version = self.0.get_mut().unwrap_or_else(PoisonError::into_inner);
-        version.replace(current).is_some_and(|old| old != current)
-    }
-
-    pub fn poll(&mut self, state: WidgetState, ctx: &Context<'_>) -> PollEffect {
-        if self.changed(ctx) {
-            state.effect(Dirty::LAYOUT | Dirty::RENDER, NextPoll::Wait)
+        if version.replace(current).is_some_and(|old| old != current) {
+            Dirty::LAYOUT | Dirty::RENDER
         } else {
-            state.default_effect()
+            Dirty::empty()
         }
     }
 }

@@ -13,16 +13,16 @@ use std::sync::Arc;
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
-    Children, Dirty, Draw, FocusPolicy, HitPolicy, InputPolicy, LayoutEffect, MeasureChildren,
-    MouseRay, PollEffect, TreeContext, View, Widget, WidgetInput, WidgetRender, WidgetState,
+    Children, Dirty, FocusPolicy, HitPolicy, InputPolicy, LayoutEffect, MeasureChildren, MouseRay,
+    TreeContext, View, Widget, WidgetInput, WidgetRender,
 };
 use nalgebra::{Matrix4, Vector3};
 
 use crate::metrics::{sanitize_limit, sanitize_measured, sanitize_non_negative, sanitize_range};
 use crate::model::text::TextContent;
-use crate::model::{Color, PaintSink, TextSpan, TextStyle, TextVisual, TextWrap, Visual};
+use crate::model::{Color, TextSpan, TextStyle, TextVisual, TextWrap};
 
-use super::label::{LabelFontVersion, measure_wrapped};
+use super::label::{ControlLabel, LabelFontVersion, LabelWidget, label_dirty, measure_wrapped};
 use super::style::{Appearance, ControlPalette, caption_text_style, label_text_style};
 
 const FIELD_LABEL_KEY: u64 = 1;
@@ -526,7 +526,7 @@ struct FieldTextSlot {
 }
 
 impl View for FieldTextSlot {
-    type W = FieldTextSlotWidget;
+    type W = LabelWidget<Self>;
     type ChildData = ();
 
     fn key(&self) -> Option<u64> {
@@ -536,61 +536,27 @@ impl View for FieldTextSlot {
         })
     }
 
-    fn apply(
-        &self,
-        widget: Option<Box<Self::W>>,
-        mut ctx: TreeContext<'_>,
-    ) -> (Box<Self::W>, Dirty) {
-        if let Some(mut widget) = widget {
-            let font_changed = widget.font_version.changed(&ctx.context());
-            let kind_changed = widget.kind != self.kind;
-            let appearance_changed = widget.appearance != self.appearance;
-            let layout_style_changed =
-                widget.appearance.layout_style() != self.appearance.layout_style();
-            if kind_changed {
-                widget.kind = self.kind.clone();
-            }
-            widget.appearance = self.appearance.clone();
+    fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        LabelWidget::apply(self, widget, ctx)
+    }
+}
 
-            let dirty = if font_changed || kind_changed || layout_style_changed {
-                Dirty::LAYOUT | Dirty::RENDER
-            } else if appearance_changed {
-                Dirty::RENDER
-            } else {
-                Dirty::empty()
-            };
-            (widget, dirty)
-        } else {
-            let font_version = LabelFontVersion::new(&ctx.context());
-            (
-                Box::new(FieldTextSlotWidget {
-                    kind: self.kind.clone(),
-                    appearance: self.appearance.clone(),
-                    font_version,
-                }),
-                Dirty::empty(),
-            )
+impl ControlLabel for FieldTextSlot {
+    fn update_label(&mut self, next: &Self) -> Dirty {
+        let kind_changed = self.kind != next.kind;
+        let appearance_changed = self.appearance != next.appearance;
+        let layout_changed = self.appearance.layout_style() != next.appearance.layout_style();
+        if kind_changed {
+            self.kind = next.kind.clone();
         }
-    }
-}
-
-struct FieldTextSlotWidget {
-    kind: FieldTextKind,
-    appearance: Appearance<Arc<FieldStyle>>,
-    font_version: LabelFontVersion,
-}
-
-impl Widget for FieldTextSlotWidget {
-    type V = FieldTextSlot;
-
-    fn poll(&mut self, state: WidgetState, mut pass: TreeContext<'_>) -> PollEffect {
-        self.font_version.poll(state, &pass.context())
+        self.appearance = next.appearance.clone();
+        label_dirty(kind_changed || layout_changed, appearance_changed)
     }
 
-    fn measure(
+    fn measure_label(
         &self,
         constraints: Constraints,
-        _children: MeasureChildren<'_, ()>,
+        font: &LabelFontVersion,
         ctx: &mut Context<'_>,
     ) -> Measured {
         let style = self.appearance.layout_style();
@@ -598,23 +564,16 @@ impl Widget for FieldTextSlotWidget {
         if content.is_empty() {
             return Measured::exact(Bounds::xy(0.0, 0.0));
         }
-        let engine = self.font_version.for_measure(ctx);
+        let engine = font.for_measure(ctx);
         measure_wrapped(
             engine.shape_content(&content, text_style, TextWrap::Wrap),
             constraints.max_x(),
         )
     }
-}
 
-impl WidgetInput for FieldTextSlotWidget {}
-
-impl WidgetRender for FieldTextSlotWidget {
-    fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
+    fn visual(&self, ctx: &mut Context<'_>) -> TextVisual {
         let style = self.appearance.resolve(ctx, FieldStyle::from_palette);
-        let visual = self.kind.build_visual(&style);
-        let mut draw = Draw::default();
-        visual.paint(bounds, ctx, &mut PaintSink::new(&mut draw));
-        draw
+        self.kind.build_visual(&style)
     }
 }
 

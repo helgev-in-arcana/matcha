@@ -13,8 +13,8 @@ use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, HitPolicy, InputEffect, InputPolicy,
-    LayoutEffect, MeasureChildren, MouseRay, PollEffect, TreeContext, View, Widget, WidgetEvent,
-    WidgetInput, WidgetRender, WidgetState,
+    LayoutEffect, MeasureChildren, MouseRay, TreeContext, View, Widget, WidgetEvent, WidgetInput,
+    WidgetRender,
 };
 use nalgebra::{Matrix4, Vector3};
 
@@ -25,7 +25,7 @@ use crate::model::{
     Visual,
 };
 
-use super::label::{LabelFontVersion, measure_single_line};
+use super::label::{ControlLabel, LabelFontVersion, LabelWidget, label_dirty, measure_single_line};
 use super::press::PressableState;
 use super::style::{
     ControlPalette, FOCUS_RING_WIDTH, control_text_style, paint_visual_at, resolve_axis_fit,
@@ -432,85 +432,45 @@ struct ThemedButtonLabel {
 }
 
 impl View for ThemedButtonLabel {
-    type W = ThemedButtonLabelWidget;
+    type W = LabelWidget<Self>;
     type ChildData = ();
 
-    fn apply(
-        &self,
-        widget: Option<Box<Self::W>>,
-        mut ctx: TreeContext<'_>,
-    ) -> (Box<Self::W>, Dirty) {
-        if let Some(mut widget) = widget {
-            let font_changed = widget.font_version.changed(&ctx.context());
-            let text_changed = widget.text != self.text;
-            let visual_changed = widget.props != self.props;
-            widget.text.clone_from(&self.text);
-            if visual_changed {
-                widget.props.clone_from(&self.props);
-            }
+    fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        LabelWidget::apply(self, widget, ctx)
+    }
+}
 
-            let dirty = if font_changed || text_changed {
-                Dirty::LAYOUT | Dirty::RENDER
-            } else if visual_changed {
-                Dirty::RENDER
-            } else {
-                Dirty::empty()
-            };
-            (widget, dirty)
-        } else {
-            let font_version = LabelFontVersion::new(&ctx.context());
-            (
-                Box::new(ThemedButtonLabelWidget {
-                    text: self.text.clone(),
-                    props: self.props.clone(),
-                    font_version,
-                }),
-                Dirty::empty(),
-            )
+impl ControlLabel for ThemedButtonLabel {
+    fn update_label(&mut self, next: &Self) -> Dirty {
+        let text_changed = self.text != next.text;
+        let visual_changed = self.props != next.props;
+        self.text.clone_from(&next.text);
+        if visual_changed {
+            self.props.clone_from(&next.props);
         }
-    }
-}
-
-struct ThemedButtonLabelWidget {
-    text: String,
-    props: ButtonProps,
-    font_version: LabelFontVersion,
-}
-
-impl Widget for ThemedButtonLabelWidget {
-    type V = ThemedButtonLabel;
-
-    fn poll(&mut self, state: WidgetState, mut pass: TreeContext<'_>) -> PollEffect {
-        self.font_version.poll(state, &pass.context())
+        label_dirty(text_changed, visual_changed)
     }
 
-    fn measure(
+    fn measure_label(
         &self,
         _constraints: Constraints,
-        _children: MeasureChildren<'_, ()>,
+        font: &LabelFontVersion,
         ctx: &mut Context<'_>,
     ) -> Measured {
         if self.text.is_empty() {
             return Measured::exact(Bounds::xy(0.0, 0.0));
         }
-        let engine = self.font_version.for_measure(ctx);
+        let engine = font.for_measure(ctx);
         let style = control_text_style(Color::WHITE).font_weight(FontWeight::MEDIUM);
         measure_single_line(&engine, &self.text, &style, TextAlign::Start)
     }
-}
 
-impl WidgetInput for ThemedButtonLabelWidget {}
-
-impl WidgetRender for ThemedButtonLabelWidget {
-    fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
+    fn visual(&self, ctx: &mut Context<'_>) -> TextVisual {
         let (style, _) = self.props.appearance.resolve_with_ctx(ctx);
         let fg = self.props.foreground(&style);
-        let visual = TextVisual::new(self.text.clone())
+        TextVisual::new(self.text.clone())
             .style(control_text_style(fg).font_weight(FontWeight::MEDIUM))
-            .wrap(TextWrap::NoWrap);
-        let mut draw = Draw::default();
-        visual.paint(bounds, ctx, &mut PaintSink::new(&mut draw));
-        draw
+            .wrap(TextWrap::NoWrap)
     }
 }
 

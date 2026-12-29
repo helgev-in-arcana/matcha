@@ -12,8 +12,8 @@ use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, HitPolicy, InputEffect, InputPolicy,
-    LayoutEffect, MeasureChildren, MouseRay, Paint, PollEffect, TreeContext, View, Widget,
-    WidgetEvent, WidgetInput, WidgetRender, WidgetState,
+    LayoutEffect, MeasureChildren, MouseRay, Paint, TreeContext, View, Widget, WidgetEvent,
+    WidgetInput, WidgetRender,
 };
 use nalgebra::{Matrix4, Vector3};
 
@@ -22,10 +22,10 @@ use crate::metrics::{
     has_positive_xy, rect_hit_test, sanitize_limit, sanitize_measured, sanitize_non_negative,
     sanitize_range,
 };
-use crate::model::{Color, CornerRadius, PaintSink, ShapeStyle, TextStyle, TextVisual, Visual};
+use crate::model::{Color, CornerRadius, ShapeStyle, TextStyle, TextVisual};
 
 use super::icon::build_mitered_polyline_paint;
-use super::label::{LabelFontVersion, measure_wrapped_text};
+use super::label::{ControlLabel, LabelFontVersion, LabelWidget, label_dirty, measure_wrapped_text};
 use super::press::PressableState;
 use super::style::{
     Appearance, ControlPalette, FOCUS_RING_WIDTH, control_text_style, paint_visual_at,
@@ -277,92 +277,49 @@ struct CheckboxLabel {
 }
 
 impl View for CheckboxLabel {
-    type W = CheckboxLabelWidget;
+    type W = LabelWidget<Self>;
     type ChildData = ();
 
-    fn apply(
-        &self,
-        widget: Option<Box<Self::W>>,
-        mut ctx: TreeContext<'_>,
-    ) -> (Box<Self::W>, Dirty) {
-        if let Some(mut widget) = widget {
-            let font_changed = widget.font_version.changed(&ctx.context());
-            let text = self.text.as_deref().unwrap_or_default();
-            let text_changed = widget.text != text;
-            let layout_style_changed = widget.appearance.layout_style().text_style
-                != self.appearance.layout_style().text_style;
-            let visual_changed =
-                widget.appearance != self.appearance || widget.disabled != self.disabled;
-            text.clone_into(&mut widget.text);
-            widget.disabled = self.disabled;
-            widget.appearance = self.appearance.clone();
-
-            let dirty = if font_changed || text_changed || layout_style_changed {
-                Dirty::LAYOUT | Dirty::RENDER
-            } else if visual_changed {
-                Dirty::RENDER
-            } else {
-                Dirty::empty()
-            };
-            (widget, dirty)
-        } else {
-            let font_version = LabelFontVersion::new(&ctx.context());
-            (
-                Box::new(CheckboxLabelWidget {
-                    text: self.text.clone().unwrap_or_default(),
-                    disabled: self.disabled,
-                    appearance: self.appearance.clone(),
-                    font_version,
-                }),
-                Dirty::empty(),
-            )
-        }
+    fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+        LabelWidget::apply(self, widget, ctx)
     }
 }
 
-struct CheckboxLabelWidget {
-    text: String,
-    disabled: bool,
-    appearance: Appearance<Box<CheckboxStyle>>,
-    font_version: LabelFontVersion,
-}
-
-impl Widget for CheckboxLabelWidget {
-    type V = CheckboxLabel;
-
-    fn poll(&mut self, state: WidgetState, mut pass: TreeContext<'_>) -> PollEffect {
-        self.font_version.poll(state, &pass.context())
+impl ControlLabel for CheckboxLabel {
+    fn update_label(&mut self, next: &Self) -> Dirty {
+        let layout_changed = self.text != next.text
+            || self.appearance.layout_style().text_style
+                != next.appearance.layout_style().text_style;
+        let visual_changed = self.appearance != next.appearance || self.disabled != next.disabled;
+        self.text.clone_from(&next.text);
+        self.disabled = next.disabled;
+        self.appearance = next.appearance.clone();
+        label_dirty(layout_changed, visual_changed)
     }
 
-    fn measure(
+    fn measure_label(
         &self,
         constraints: Constraints,
-        _children: MeasureChildren<'_, ()>,
+        font: &LabelFontVersion,
         ctx: &mut Context<'_>,
     ) -> Measured {
-        if self.text.is_empty() {
+        let text = self.text.as_deref().unwrap_or_default();
+        if text.is_empty() {
             return Measured::exact(Bounds::xy(0.0, 0.0));
         }
-        let engine = self.font_version.for_measure(ctx);
+        let engine = font.for_measure(ctx);
         let style = self.appearance.layout_style();
-        measure_wrapped_text(&engine, &self.text, &style.text_style, constraints.max_x())
+        measure_wrapped_text(&engine, text, &style.text_style, constraints.max_x())
     }
-}
 
-impl WidgetInput for CheckboxLabelWidget {}
-
-impl WidgetRender for CheckboxLabelWidget {
-    fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
+    fn visual(&self, ctx: &mut Context<'_>) -> TextVisual {
         let style = self.appearance.resolve(ctx, CheckboxStyle::from_palette);
         let text_style = if self.disabled {
             style.text_style.clone().color(style.disabled_text_color)
         } else {
             style.text_style.clone()
         };
-        let visual = TextVisual::new(self.text.clone()).style(text_style);
-        let mut draw = Draw::default();
-        visual.paint(bounds, ctx, &mut PaintSink::new(&mut draw));
-        draw
+        TextVisual::new(self.text.as_deref().unwrap_or_default()).style(text_style)
     }
 }
 
