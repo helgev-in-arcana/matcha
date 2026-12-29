@@ -1,13 +1,13 @@
 //! Pointer and keyboard activation of controls.
 use matcha_better_tree::widget::{
-    CursorIcon, DeviceEvent, Dirty, FocusPolicy, FocusReason, HitPolicy, InputEffect, InputPolicy,
-    MouseRay, PointerCapture, Presence, Propagation, WidgetEvent,
+    CursorIcon, DeviceEvent, Dirty, FocusPolicy, HitPolicy, InputEffect, InputPolicy, MouseRay,
+    PointerCapture, Propagation, WidgetEvent,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
 };
 
-use crate::function::{ClickState, SharedCallback};
+use crate::function::{ClickState, FocusChange, SharedCallback};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 enum PointerPress {
@@ -24,8 +24,7 @@ pub(super) struct PressableState {
     disabled: bool,
     hovered: bool,
     pointer: PointerPress,
-    focus_presence: Presence,
-    focus_visible: bool,
+    focus: Option<FocusChange>,
     space_pressed: bool,
 }
 
@@ -44,18 +43,15 @@ impl PressableState {
     pub fn click_state(&self) -> ClickState {
         if self.disabled {
             return ClickState {
-                hovered: false,
-                pressed: false,
-                focused: false,
-                focus_visible: false,
                 disabled: true,
+                ..ClickState::default()
             };
         }
         ClickState {
             hovered: self.hovered,
             pressed: self.space_pressed || self.pointer == PointerPress::Inside,
-            focused: self.focus_presence.is_within(),
-            focus_visible: self.focus_visible,
+            focused: self.focus.is_some(),
+            focus_visible: self.focus.is_some_and(FocusChange::is_focus_visible),
             disabled: false,
         }
     }
@@ -101,8 +97,8 @@ impl PressableState {
             }
             WidgetEvent::PressedChanged(_) => {}
             WidgetEvent::FocusChanged { presence, reason } => {
-                self.focus_presence = presence;
-                self.focus_visible = presence.is_within() && reason == FocusReason::Keyboard;
+                let change = FocusChange::new(presence, reason);
+                self.focus = change.is_focused().then_some(change);
                 if !presence.is_direct() {
                     self.space_pressed = false;
                 }
@@ -213,7 +209,7 @@ impl PressableState {
         activation_keys: &[NamedKey],
         on_activate: impl FnOnce(),
     ) -> InputEffect {
-        if self.disabled || !self.focus_presence.is_direct() {
+        if self.disabled || !self.focus.is_some_and(FocusChange::is_direct) {
             return InputEffect::default();
         }
         let prev = self.click_state();

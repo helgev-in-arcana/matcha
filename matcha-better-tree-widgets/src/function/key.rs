@@ -17,9 +17,8 @@ use std::sync::Arc;
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::Bounds;
 use matcha_better_tree::widget::{
-    DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy, InputEffect, InputPolicy,
-    MouseRay, PointerCapture, Presence, Propagation, TreeContext, View, Widget, WidgetEvent,
-    WidgetInput, WidgetRender,
+    DeviceEvent, Dirty, Draw, FocusPolicy, HitPolicy, InputEffect, InputPolicy, MouseRay,
+    PointerCapture, Propagation, TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender,
 };
 use matcha_window::event::device_event::{DeviceEventData, ElementState, KeyInput, Modifiers};
 
@@ -277,8 +276,7 @@ impl<V: View, R: Visual> View for KeyArea<V, R> {
                     hit_policy: self.hit_policy,
                     disabled: self.disabled,
                     clip: self.clip,
-                    focus_presence: Presence::None,
-                    focus_reason: None,
+                    focus: None,
                     visual: VisualSlot::build(self.visual.clone(), initial_state),
                     on_preview_key_down: self.on_preview_key_down.clone(),
                     on_key_down: self.on_key_down.clone(),
@@ -300,8 +298,7 @@ pub struct KeyAreaWidget<V: View, R: Visual> {
     hit_policy: HitPolicy,
     disabled: bool,
     clip: bool,
-    focus_presence: Presence,
-    focus_reason: Option<FocusReason>,
+    focus: Option<FocusChange>,
     visual: VisualSlot<KeyState, R>,
     on_preview_key_down: Option<KeyCallback>,
     on_key_down: Option<KeyCallback>,
@@ -314,19 +311,10 @@ pub struct KeyAreaWidget<V: View, R: Visual> {
 impl<V: View, R: Visual> KeyAreaWidget<V, R> {
     #[must_use]
     fn current_state(&self) -> KeyState {
-        if self.disabled {
-            KeyState {
-                focused: false,
-                focus_visible: false,
-                disabled: true,
-            }
-        } else {
-            let focused = self.focus_presence.is_within();
-            KeyState {
-                focused,
-                focus_visible: focused && matches!(self.focus_reason, Some(FocusReason::Keyboard)),
-                disabled: false,
-            }
+        KeyState {
+            focused: !self.disabled && self.focus.is_some(),
+            focus_visible: !self.disabled && self.focus.is_some_and(FocusChange::is_focus_visible),
+            disabled: self.disabled,
         }
     }
 }
@@ -422,10 +410,10 @@ impl<V: View, R: Visual> WidgetInput for KeyAreaWidget<V, R> {
 
     fn notify(&mut self, event: WidgetEvent, _ctx: &mut Context<'_>) -> Dirty {
         if let WidgetEvent::FocusChanged { presence, reason } = event {
-            self.focus_presence = presence;
-            self.focus_reason = Some(reason);
+            let change = FocusChange::new(presence, reason);
+            self.focus = change.is_focused().then_some(change);
             if let Some(cb) = &self.on_focus_change {
-                cb(FocusChange::new(presence, reason));
+                cb(change);
             }
             return self.visual.sync_state(self.current_state());
         }

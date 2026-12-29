@@ -15,8 +15,7 @@ use matcha_better_tree::layer::Overlay;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
     Children, Dirty, Draw, HitPolicy, InputPolicy, LayoutEffect, MeasureChildren, NextPoll,
-    PollEffect, Presence, TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender,
-    WidgetState,
+    PollEffect, TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender, WidgetState,
 };
 use web_time::Instant;
 
@@ -245,7 +244,7 @@ impl<T: View> View for Tooltip<T> {
             (
                 Box::new(TooltipWidget::<T> {
                     disabled: self.props.disabled,
-                    hover_presence: Presence::None,
+                    hovered: false,
                     shared: Arc::new(Mutex::new(TooltipShared::default())),
                     _marker: PhantomData,
                 }),
@@ -263,14 +262,14 @@ impl<T: View> View for Tooltip<T> {
 
 pub struct TooltipWidget<T: View> {
     disabled: bool,
-    hover_presence: Presence,
+    hovered: bool,
     shared: Arc<Mutex<TooltipShared>>,
     _marker: PhantomData<fn() -> T>,
 }
 
 impl<T: View> TooltipWidget<T> {
     fn sync_hover_state(&self, ctx: &mut Context<'_>) -> bool {
-        let hovered = !self.disabled && self.hover_presence.is_within();
+        let hovered = !self.disabled && self.hovered;
         let mut shared = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
         if hovered == shared.hovered {
             return false;
@@ -315,7 +314,7 @@ impl<T: View> WidgetInput for TooltipWidget<T> {
 
     fn notify(&mut self, event: WidgetEvent, ctx: &mut Context<'_>) -> Dirty {
         if let WidgetEvent::HoverChanged(presence) = event {
-            self.hover_presence = presence;
+            self.hovered = presence.is_within();
             if self.sync_hover_state(ctx) {
                 return Dirty::RENDER;
             }

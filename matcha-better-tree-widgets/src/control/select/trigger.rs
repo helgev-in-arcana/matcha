@@ -5,16 +5,17 @@ use std::sync::Arc;
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
-    Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy,
-    InputEffect, InputPolicy, LayoutEffect, MeasureChildren, MouseRay, NextPoll, PointerCapture,
-    PollEffect, Presence, Propagation, TreeContext, UiId, View, Widget, WidgetEvent, WidgetInput,
-    WidgetRender, WidgetState,
+    Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, HitPolicy, InputEffect,
+    InputPolicy, LayoutEffect, MeasureChildren, MouseRay, NextPoll, PointerCapture, PollEffect,
+    Propagation, TreeContext, UiId, View, Widget, WidgetEvent, WidgetInput, WidgetRender,
+    WidgetState,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
 };
 use nalgebra::{Matrix4, Vector3};
 
+use crate::function::FocusChange;
 use crate::metrics::{
     has_positive_xy, rect_hit_test, sanitize_measured, sanitize_non_negative, sanitize_range,
 };
@@ -68,9 +69,8 @@ pub struct SelectWidget {
     explicit_palette: bool,
     popup: PopupState,
     last_open: bool,
-    hover_presence: Presence,
-    focus_presence: Presence,
-    focus_reason: Option<FocusReason>,
+    hovered: bool,
+    focus: Option<FocusChange>,
     pressed: bool,
     font_version: Option<(u64, u64)>,
 }
@@ -90,9 +90,8 @@ impl SelectWidget {
             explicit_palette: view.explicit_palette,
             popup,
             last_open: false,
-            hover_presence: Presence::None,
-            focus_presence: Presence::None,
-            focus_reason: None,
+            hovered: false,
+            focus: None,
             pressed: false,
             font_version: None,
         }
@@ -119,15 +118,13 @@ impl SelectWidget {
     #[inline]
     #[must_use]
     fn is_hovered(&self) -> bool {
-        !self.disabled && self.hover_presence.is_within()
+        !self.disabled && self.hovered
     }
 
     #[inline]
     #[must_use]
     fn is_focus_visible(&self) -> bool {
-        !self.disabled
-            && self.focus_presence.is_within()
-            && matches!(self.focus_reason, Some(FocusReason::Keyboard))
+        !self.disabled && self.focus.is_some_and(FocusChange::is_focus_visible)
     }
 
     fn resolve_background(&self, style: &SelectStyle) -> Color {
@@ -220,7 +217,7 @@ impl SelectWidget {
 
     fn handle_keyboard(&mut self, key: &KeyInput) -> InputEffect {
         if self.disabled
-            || !self.focus_presence.is_direct()
+            || !self.focus.is_some_and(FocusChange::is_direct)
             || has_command_modifier(key)
             || !matches!(key.state(), ElementState::Pressed(_))
         {
@@ -381,11 +378,11 @@ impl WidgetInput for SelectWidget {
         match event {
             WidgetEvent::AppLifecycle(_) => return Dirty::empty(),
             WidgetEvent::HoverChanged(presence) => {
-                self.hover_presence = presence;
+                self.hovered = presence.is_within();
             }
             WidgetEvent::FocusChanged { presence, reason } => {
-                self.focus_presence = presence;
-                self.focus_reason = presence.is_within().then_some(reason);
+                let change = FocusChange::new(presence, reason);
+                self.focus = change.is_focused().then_some(change);
             }
             WidgetEvent::CaptureLost => {
                 self.pressed = false;

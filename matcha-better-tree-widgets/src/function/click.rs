@@ -17,9 +17,9 @@ use std::sync::Arc;
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::Bounds;
 use matcha_better_tree::widget::{
-    CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy, InputEffect,
-    InputPolicy, MouseRay, PointerCapture, Presence, Propagation, TreeContext, View, Widget,
-    WidgetEvent, WidgetInput, WidgetRender,
+    CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, HitPolicy, InputEffect, InputPolicy,
+    MouseRay, PointerCapture, Presence, Propagation, TreeContext, View, Widget, WidgetEvent,
+    WidgetInput, WidgetRender,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -288,11 +288,10 @@ impl<V: View, M: Visual, R: Visual> View for ClickArea<V, M, R> {
                     on_hover_change: self.on_hover_change.clone(),
                     on_active_change: self.on_active_change.clone(),
                     on_focus_change: self.on_focus_change.clone(),
-                    hover_presence: Presence::None,
+                    hovered: false,
                     press_count: None,
                     pointer_inside_while_pressed: false,
-                    focus_presence: Presence::None,
-                    focus_reason: None,
+                    focus: None,
                     space_pressed: false,
                     _marker: PhantomData,
                 }),
@@ -317,11 +316,10 @@ pub struct ClickAreaWidget<V: View, M: Visual, R: Visual> {
     on_hover_change: Option<SharedCallback<Presence>>,
     on_active_change: Option<SharedCallback<Presence>>,
     on_focus_change: Option<SharedCallback<FocusChange>>,
-    hover_presence: Presence,
+    hovered: bool,
     press_count: Option<u32>,
     pointer_inside_while_pressed: bool,
-    focus_presence: Presence,
-    focus_reason: Option<FocusReason>,
+    focus: Option<FocusChange>,
     space_pressed: bool,
     _marker: PhantomData<fn() -> V>,
 }
@@ -330,20 +328,16 @@ impl<V: View, M: Visual, R: Visual> ClickAreaWidget<V, M, R> {
     fn current_state(&self) -> ClickState {
         if self.disabled {
             return ClickState {
-                hovered: false,
-                pressed: false,
-                focused: false,
-                focus_visible: false,
                 disabled: true,
+                ..ClickState::default()
             };
         }
-        let focused = self.focus_presence.is_within();
         ClickState {
-            hovered: self.hover_presence.is_within(),
+            hovered: self.hovered,
             pressed: self.space_pressed
                 || (self.press_count.is_some() && self.pointer_inside_while_pressed),
-            focused,
-            focus_visible: focused && matches!(self.focus_reason, Some(FocusReason::Keyboard)),
+            focused: self.focus.is_some(),
+            focus_visible: self.focus.is_some_and(FocusChange::is_focus_visible),
             disabled: false,
         }
     }
@@ -455,7 +449,7 @@ impl<V: View, M: Visual, R: Visual> ClickAreaWidget<V, M, R> {
     }
 
     fn handle_keyboard(&mut self, key: &KeyInput) -> InputEffect {
-        if self.disabled || !self.focus_presence.is_direct() {
+        if self.disabled || !self.focus.is_some_and(FocusChange::is_direct) {
             return InputEffect::default();
         }
         let no_cmd_mods = !key.ctrl_held() && !key.alt_held() && !key.super_held();
@@ -574,7 +568,7 @@ impl<V: View, M: Visual, R: Visual> WidgetInput for ClickAreaWidget<V, M, R> {
         match event {
             WidgetEvent::AppLifecycle(_) => Dirty::empty(),
             WidgetEvent::HoverChanged(presence) => {
-                self.hover_presence = presence;
+                self.hovered = presence.is_within();
                 if let Some(cb) = &self.on_hover_change {
                     cb(presence);
                 }
@@ -587,17 +581,13 @@ impl<V: View, M: Visual, R: Visual> WidgetInput for ClickAreaWidget<V, M, R> {
                 Dirty::empty()
             }
             WidgetEvent::FocusChanged { presence, reason } => {
-                self.focus_presence = presence;
-                self.focus_reason = if presence.is_within() {
-                    Some(reason)
-                } else {
-                    None
-                };
+                let change = FocusChange::new(presence, reason);
+                self.focus = change.is_focused().then_some(change);
                 if !presence.is_direct() {
                     self.space_pressed = false;
                 }
                 if let Some(cb) = &self.on_focus_change {
-                    cb(FocusChange::new(presence, reason));
+                    cb(change);
                 }
                 self.visual.sync_state(self.current_state())
             }
