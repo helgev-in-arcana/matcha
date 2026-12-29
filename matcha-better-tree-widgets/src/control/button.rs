@@ -10,26 +10,20 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 
 use matcha_better_tree::context::Context;
-use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
+use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, InputEffect, InputPolicy, LayoutEffect,
     MeasureChildren, MouseRay, TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender,
 };
-use nalgebra::{Matrix4, Vector3};
 
 use crate::function::SharedCallback;
 use crate::layout::measure_padded;
 use crate::metrics::{EdgeInsets, sanitize_non_negative};
-use crate::model::{
-    Color, CornerRadius, FontWeight, PaintSink, ShapeStyle, Text, TextAlign, TextVisual, TextWrap,
-    Visual,
-};
+use crate::model::{Color, CornerRadius, PaintSink, ShapeStyle, Text, Visual};
 
-use super::label::{ControlLabel, LabelFontVersion, LabelWidget, label_dirty, measure_single_line};
+use super::button_content::{ButtonContent, ButtonLabel, ButtonLabelProps, layout_button_content};
 use super::press::PressableState;
-use super::style::{
-    ControlPalette, FOCUS_RING_WIDTH, control_text_style, paint_visual_at, resolve_axis_fit,
-};
+use super::style::{ControlPalette, FOCUS_RING_WIDTH, paint_visual_at};
 
 /// Semantic emphasis variant for [`Button`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -233,16 +227,10 @@ fn link_underline_for(palette: ControlPalette, variant: ButtonVariant) -> Option
 /// takes a zero-argument callback compatible with [`crate::function::EventSenderExt::emit`].
 #[derive(Clone)]
 pub struct Button<V: View> {
-    content: ButtonContent<V>,
+    content: ButtonContent<V, ButtonProps>,
     on_click: Option<SharedCallback<()>>,
     key: Option<u64>,
     label: Option<String>,
-}
-
-#[derive(Debug, Clone)]
-enum ButtonContent<V> {
-    Label(ThemedButtonLabel),
-    Custom(V, ButtonProps),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -268,6 +256,15 @@ impl ButtonProps {
     }
 }
 
+impl ButtonLabelProps for ButtonProps {
+    const DEBUG_NAME: &'static str = "ThemedButtonLabel";
+
+    fn label_color(&self, ctx: &mut Context<'_>) -> Color {
+        let (style, _) = self.appearance.resolve_with_ctx(ctx);
+        self.foreground(&style)
+    }
+}
+
 impl Button<Text> {
     /// Creates a labeled text button styled with [`ButtonVariant::Secondary`] and the
     /// nearest inherited [`ControlPalette`] (defaulting to [`ControlPalette::dark`]).
@@ -277,7 +274,7 @@ impl Button<Text> {
     #[must_use]
     pub fn new(label: impl Into<String>) -> Self {
         Self {
-            content: ButtonContent::Label(ThemedButtonLabel {
+            content: ButtonContent::Label(ButtonLabel {
                 text: label.into(),
                 props: ButtonProps::new(),
             }),
@@ -305,7 +302,7 @@ impl<V: View> Button<V> {
     /// Selects a semantic [`ButtonVariant`], preserving any previously chosen palette.
     #[must_use]
     pub fn variant(mut self, variant: ButtonVariant) -> Self {
-        let props = self.props_mut();
+        let props = self.content.props_mut();
         props.appearance = match props.appearance {
             ButtonAppearance::Inherited(_) | ButtonAppearance::Custom(_) => {
                 ButtonAppearance::Inherited(variant)
@@ -320,7 +317,7 @@ impl<V: View> Button<V> {
     /// Applies `palette`, preserving any previously chosen [`ButtonVariant`].
     #[must_use]
     pub fn palette(mut self, palette: &ControlPalette) -> Self {
-        let props = self.props_mut();
+        let props = self.content.props_mut();
         let variant = match props.appearance {
             ButtonAppearance::Inherited(variant) | ButtonAppearance::Palette { variant, .. } => {
                 variant
@@ -337,14 +334,14 @@ impl<V: View> Button<V> {
     /// Overrides the full [`ButtonStyle`] explicitly.
     #[must_use]
     pub fn style(mut self, style: ButtonStyle) -> Self {
-        self.props_mut().appearance = ButtonAppearance::Custom(style);
+        self.content.props_mut().appearance = ButtonAppearance::Custom(style);
         self
     }
 
     /// Disables pointer clicks, keyboard activation, focusability, and hover states.
     #[must_use]
     pub fn disabled(mut self, disabled: bool) -> Self {
-        self.props_mut().disabled = disabled;
+        self.content.props_mut().disabled = disabled;
         self
     }
 
@@ -356,20 +353,6 @@ impl<V: View> Button<V> {
     }
 
     view_builders!(key, label);
-
-    fn props(&self) -> &ButtonProps {
-        match &self.content {
-            ButtonContent::Label(label) => &label.props,
-            ButtonContent::Custom(_, props) => props,
-        }
-    }
-
-    fn props_mut(&mut self) -> &mut ButtonProps {
-        match &mut self.content {
-            ButtonContent::Label(label) => &mut label.props,
-            ButtonContent::Custom(_, props) => props,
-        }
-    }
 }
 
 impl<V: View + fmt::Debug> fmt::Debug for Button<V> {
@@ -390,7 +373,7 @@ impl<V: View> View for Button<V> {
     view_metadata!();
 
     fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
-        let props = self.props();
+        let props = self.content.props();
         let (widget, dirty) = if let Some(mut widget) = widget {
             let layout_changed =
                 widget.appearance.resolve().padding != props.appearance.resolve().padding;
@@ -412,60 +395,8 @@ impl<V: View> View for Button<V> {
                 Dirty::empty(),
             )
         };
-        ctx.children(|children| match &self.content {
-            ButtonContent::Label(label) => children.child(label),
-            ButtonContent::Custom(child, _) => children.child(child),
-        });
+        self.content.declare(ctx);
         (widget, dirty)
-    }
-}
-
-#[derive(Debug, Clone, PartialEq)]
-struct ThemedButtonLabel {
-    text: String,
-    props: ButtonProps,
-}
-
-impl View for ThemedButtonLabel {
-    type W = LabelWidget<Self>;
-    type ChildData = ();
-
-    fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
-        LabelWidget::apply(self, widget, ctx)
-    }
-}
-
-impl ControlLabel for ThemedButtonLabel {
-    fn update_label(&mut self, next: &Self) -> Dirty {
-        let text_changed = self.text != next.text;
-        let visual_changed = self.props != next.props;
-        self.text.clone_from(&next.text);
-        if visual_changed {
-            self.props.clone_from(&next.props);
-        }
-        label_dirty(text_changed, visual_changed)
-    }
-
-    fn measure_label(
-        &self,
-        _constraints: Constraints,
-        font: &LabelFontVersion,
-        ctx: &mut Context<'_>,
-    ) -> Measured {
-        if self.text.is_empty() {
-            return Measured::exact(Bounds::xy(0.0, 0.0));
-        }
-        let engine = font.for_measure(ctx);
-        let style = control_text_style(Color::WHITE).font_weight(FontWeight::MEDIUM);
-        measure_single_line(&engine, &self.text, &style, TextAlign::Start)
-    }
-
-    fn visual(&self, ctx: &mut Context<'_>) -> TextVisual {
-        let (style, _) = self.props.appearance.resolve_with_ctx(ctx);
-        let fg = self.props.foreground(&style);
-        TextVisual::new(self.text.clone())
-            .style(control_text_style(fg).font_weight(FontWeight::MEDIUM))
-            .wrap(TextWrap::NoWrap)
     }
 }
 
@@ -533,31 +464,6 @@ impl<V: View> Widget for ButtonWidget<V> {
         let padding = self.appearance.resolve().padding;
         layout_button_content(padding, bounds, children, ctx)
     }
-}
-
-/// A button fits each child to the padded area and centers it within that area.
-pub(super) fn layout_button_content(
-    padding: EdgeInsets,
-    bounds: Bounds,
-    mut children: Children<'_>,
-    ctx: &mut Context<'_>,
-) -> LayoutEffect {
-    let inner = padding.deflate_bounds(bounds);
-    children.for_each(|_, mut child| {
-        let measured = child.measure(Constraints::from_max_bounds(inner), ctx);
-        let width = resolve_axis_fit(inner.x, measured.min.x, measured.max.x);
-        let height = resolve_axis_fit(inner.y, measured.min.y, measured.max.y);
-        let x = padding.left() + (inner.x - width) * 0.5;
-        let y = padding.top() + (inner.y - height) * 0.5;
-        child.layout(
-            Position {
-                bounds: Bounds::new(width, height, measured.preferred.z),
-                affine: Matrix4::new_translation(&Vector3::new(x, y, 0.0)),
-            },
-            ctx,
-        );
-    });
-    LayoutEffect::Unchanged
 }
 
 impl<V: View> WidgetInput for ButtonWidget<V> {
@@ -717,11 +623,18 @@ mod tests {
         assert_eq!(count.load(Ordering::Relaxed), 0);
 
         let light = ControlPalette::light();
-        let a = Button::new("Ok").palette(&light).variant(ButtonVariant::Primary);
-        let b = Button::new("Ok").variant(ButtonVariant::Primary).palette(&light);
-        assert_eq!(a.props().appearance.resolve(), b.props().appearance.resolve());
+        let a = Button::new("Ok")
+            .palette(&light)
+            .variant(ButtonVariant::Primary);
+        let b = Button::new("Ok")
+            .variant(ButtonVariant::Primary)
+            .palette(&light);
         assert_eq!(
-            a.props().appearance.resolve(),
+            a.content.props().appearance.resolve(),
+            b.content.props().appearance.resolve()
+        );
+        assert_eq!(
+            a.content.props().appearance.resolve(),
             ButtonStyle::from_palette(&light, ButtonVariant::Primary)
         );
 

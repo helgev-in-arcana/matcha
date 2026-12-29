@@ -27,6 +27,7 @@ mod accordion;
 mod alert;
 mod badge;
 mod button;
+mod button_content;
 mod card;
 mod checkbox;
 mod choice;
