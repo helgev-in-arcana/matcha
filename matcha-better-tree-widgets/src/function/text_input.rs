@@ -767,7 +767,7 @@ impl TextInputWidget {
             Err((text, selection, revision)) => {
                 binding.seen_revision = revision;
                 let display_changed = self.buffer.is_composing() || self.buffer.text() != text;
-                self.buffer.replace_external(text, Some(selection));
+                self.buffer.replace_external(Some(text), Some(selection));
                 if display_changed {
                     self.cache().text.invalidate();
                 }
@@ -791,21 +791,23 @@ impl TextInputWidget {
         let Some(binding) = &mut self.shared else {
             return Dirty::empty();
         };
-        if binding.state.revision() == binding.seen_revision {
+        let Some(update) = binding.state.changes_since(binding.seen_revision) else {
             return Dirty::empty();
-        }
-        let (text, selection, revision) = binding.state.snapshot();
-        binding.seen_revision = revision;
-        self.apply_shared_snapshot(text, selection, ctx)
+        };
+        binding.seen_revision = update.revision;
+        self.apply_shared_snapshot(update.text, update.selection, ctx)
     }
 
     fn apply_shared_snapshot(
         &mut self,
-        text: String,
+        text: Option<String>,
         selection: TextSelection,
         ctx: &mut Context<'_>,
     ) -> Dirty {
-        let display_changed = self.buffer.is_composing() || self.buffer.text() != text;
+        let display_changed = self.buffer.is_composing()
+            || text
+                .as_deref()
+                .is_some_and(|text| self.buffer.text() != text);
         if !self.buffer.replace_external(text, Some(selection)) {
             return Dirty::empty();
         }
@@ -1410,7 +1412,7 @@ impl TextInputWidget {
             TextSource::Always(value) => {
                 self.shared = None;
                 if value.as_str() != self.buffer.text()
-                    && self.buffer.replace_external(value.clone(), None)
+                    && self.buffer.replace_external(Some(value.clone()), None)
                 {
                     self.cache().text.invalidate();
                     self.needs_caret_scroll = true;
@@ -1431,7 +1433,7 @@ impl TextInputWidget {
                         state: new_state.clone(),
                         seen_revision,
                     });
-                    dirty |= self.apply_shared_snapshot(text, selection, ctx);
+                    dirty |= self.apply_shared_snapshot(Some(text), selection, ctx);
                 }
             }
         }

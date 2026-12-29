@@ -105,25 +105,20 @@ impl TextEditBuffer {
         &self.text[self.selection.range()]
     }
 
-    /// Synchronizes externally supplied text and optional selection into this buffer.
-    ///
-    /// Clears `preedit` only when the text actually changed, and resets `desired_x` and `affinity`
-    /// whenever either text or selection actually changed. Returns `true` if either text or
-    /// selection changed.
+    /// Missing text means the shared selection changed on the current text.
+    /// Preserve composition unless the text itself changed.
     pub(super) fn replace_external(
         &mut self,
-        text: String,
+        text: Option<String>,
         selection: Option<TextSelection>,
     ) -> bool {
-        let text_changed = self.text != text;
-        if text_changed {
+        let replacement = text.filter(|text| *text != self.text);
+        let text_changed = replacement.is_some();
+        if let Some(text) = replacement {
             self.text = text;
             self.preedit = None;
         }
-        let target_selection = match selection {
-            Some(sel) => sel.clamped(&self.text),
-            None => self.selection.clamped(&self.text),
-        };
+        let target_selection = selection.unwrap_or(self.selection).clamped(&self.text);
         let selection_changed = self.selection != target_selection;
         if selection_changed {
             self.selection = target_selection;
@@ -717,16 +712,20 @@ mod tests {
 
         // replace_external with identical text & None selection is a no-op and preserves preedit.
         assert!(buf.set_preedit("ん".to_owned(), Some((0, 3))));
-        assert!(!buf.replace_external("あいう".to_owned(), None));
+        assert!(!buf.replace_external(Some("あいう".to_owned()), None));
         assert!(buf.is_composing());
 
         // replace_external with same text and new selection updates selection without clearing preedit.
-        assert!(buf.replace_external("あいう".to_owned(), Some(TextSelection::new(3, 9))));
+        assert!(buf.replace_external(Some("あいう".to_owned()), Some(TextSelection::new(3, 9))));
         assert_eq!(buf.selection(), TextSelection::new(3, 9));
         assert!(buf.is_composing());
 
+        assert!(buf.replace_external(None, Some(TextSelection::collapsed(0))));
+        assert!(buf.is_composing());
+        assert!(buf.replace_external(None, Some(TextSelection::new(3, 9))));
+
         // replace_external with new text clears preedit and clamps selection.
-        assert!(buf.replace_external("え".to_owned(), None));
+        assert!(buf.replace_external(Some("え".to_owned()), None));
         assert_eq!(buf.text(), "え");
         assert_eq!(buf.selection(), TextSelection::new(3, 3));
         assert!(!buf.is_composing());
@@ -1069,12 +1068,12 @@ mod tests {
         buf.affinity = TextAffinity::Upstream;
 
         // Identical echo preserves desired_x and affinity.
-        assert!(!buf.replace_external("hello".to_owned(), Some(TextSelection::collapsed(5))));
+        assert!(!buf.replace_external(Some("hello".to_owned()), Some(TextSelection::collapsed(5))));
         assert_eq!(buf.desired_x, Some(80.0));
         assert_eq!(buf.affinity(), TextAffinity::Upstream);
 
         // External selection change resets desired_x and affinity even when text is unchanged.
-        assert!(buf.replace_external("hello".to_owned(), Some(TextSelection::collapsed(2))));
+        assert!(buf.replace_external(Some("hello".to_owned()), Some(TextSelection::collapsed(2))));
         assert_eq!(buf.selection(), TextSelection::collapsed(2));
         assert!(buf.desired_x.is_none());
         assert_eq!(buf.affinity(), TextAffinity::Downstream);
