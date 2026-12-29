@@ -221,196 +221,16 @@ impl<V: View> WidgetRender for AspectRatioWidget<V> {}
 
 #[cfg(test)]
 mod tests {
-    use crate::test_support::{object_xy, probe_draw, run_layout_and_render};
-    use std::sync::{Arc, Mutex};
-
+    use crate::test_support::{BoxLeaf, measure_and_render, object_xy, run_layout_and_render};
     use matcha_better_tree::StandaloneUi;
-    use matcha_better_tree::context::Context;
     use matcha_better_tree::env::FrameEnv;
-    use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
-    use matcha_better_tree::widget::{
-        Children, Dirty, Draw, LayoutEffect, MeasureChildren, TreeContext, View, Widget,
-    };
-    use nalgebra::Matrix4;
+    use matcha_better_tree::metrics::{Bounds, Constraints};
+    use matcha_better_tree::widget::View;
 
     use super::*;
     use crate::function::ScrollView;
     use crate::layout::{Empty, column};
     use crate::metrics::CrossAlign;
-
-    #[derive(Default)]
-    struct ProbeState {
-        measured_constraints: Vec<Constraints>,
-        layout_bounds: Vec<Bounds>,
-        parent_measured: Vec<Measured>,
-    }
-
-    #[derive(Clone)]
-    struct ProbeLeaf {
-        key: u64,
-        reported: Measured,
-        state: Arc<Mutex<ProbeState>>,
-    }
-
-    impl ProbeLeaf {
-        fn new(key: u64, reported: Measured, state: Arc<Mutex<ProbeState>>) -> Self {
-            Self {
-                key,
-                reported,
-                state,
-            }
-        }
-    }
-
-    impl View for ProbeLeaf {
-        type W = Self;
-        type ChildData = ();
-
-        fn key(&self) -> Option<u64> {
-            Some(self.key)
-        }
-
-        fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
-            if let Some(mut widget) = widget {
-                let changed = widget.reported != self.reported;
-                widget.reported = self.reported;
-                widget.state = Arc::clone(&self.state);
-                let dirty = if changed {
-                    Dirty::LAYOUT
-                } else {
-                    Dirty::empty()
-                };
-                (widget, dirty)
-            } else {
-                (Box::new(self.clone()), Dirty::empty())
-            }
-        }
-    }
-
-    impl Widget for ProbeLeaf {
-        type V = Self;
-
-        fn measure(
-            &self,
-            constraints: Constraints,
-            _: MeasureChildren<'_, ()>,
-            _: &mut Context<'_>,
-        ) -> Measured {
-            self.state
-                .lock()
-                .expect("probe lock")
-                .measured_constraints
-                .push(constraints);
-            self.reported
-        }
-
-        fn layout(
-            &mut self,
-            bounds: Bounds,
-            _: Children<'_, ()>,
-            _: &mut Context<'_>,
-        ) -> LayoutEffect {
-            self.state
-                .lock()
-                .expect("probe lock")
-                .layout_bounds
-                .push(bounds);
-            LayoutEffect::Unchanged
-        }
-    }
-
-    impl WidgetInput for ProbeLeaf {}
-
-    impl WidgetRender for ProbeLeaf {
-        fn render(&self, _: Bounds, _: &mut Context<'_>) -> Draw {
-            probe_draw(self.key)
-        }
-    }
-
-    struct MeasureDriver<V: View> {
-        constraints: Constraints,
-        state: Arc<Mutex<ProbeState>>,
-        child: V,
-    }
-
-    struct MeasureDriverWidget<V: View> {
-        constraints: Constraints,
-        state: Arc<Mutex<ProbeState>>,
-        _marker: std::marker::PhantomData<fn() -> V>,
-    }
-
-    impl<V: View> View for MeasureDriver<V> {
-        type W = MeasureDriverWidget<V>;
-        type ChildData = ();
-
-        fn apply(
-            &self,
-            widget: Option<Box<Self::W>>,
-            ctx: TreeContext<'_>,
-        ) -> (Box<Self::W>, Dirty) {
-            let (widget, dirty) = if let Some(mut widget) = widget {
-                widget.constraints = self.constraints;
-                widget.state = Arc::clone(&self.state);
-                (widget, Dirty::LAYOUT)
-            } else {
-                (
-                    Box::new(MeasureDriverWidget::<V> {
-                        constraints: self.constraints,
-                        state: Arc::clone(&self.state),
-                        _marker: std::marker::PhantomData,
-                    }),
-                    Dirty::empty(),
-                )
-            };
-            ctx.children(|children| children.child(&self.child));
-            (widget, dirty)
-        }
-    }
-
-    impl<V: View> Widget for MeasureDriverWidget<V> {
-        type V = MeasureDriver<V>;
-
-        fn measure(
-            &self,
-            _: Constraints,
-            mut children: MeasureChildren<'_, ()>,
-            ctx: &mut Context<'_>,
-        ) -> Measured {
-            let mut out = Measured::default();
-            children.for_each(|_, mut child| {
-                out = child.measure(self.constraints, ctx);
-            });
-            out
-        }
-
-        fn layout(
-            &mut self,
-            bounds: Bounds,
-            mut children: Children<'_, ()>,
-            ctx: &mut Context<'_>,
-        ) -> LayoutEffect {
-            children.for_each(|_, mut child| {
-                let m = child.measure(self.constraints, ctx);
-                self.state
-                    .lock()
-                    .expect("probe lock")
-                    .parent_measured
-                    .push(m);
-                child.layout(
-                    Position {
-                        bounds,
-                        affine: Matrix4::identity(),
-                    },
-                    ctx,
-                );
-            });
-            LayoutEffect::Unchanged
-        }
-    }
-
-    impl<V: View> WidgetInput for MeasureDriverWidget<V> {}
-
-    impl<V: View> WidgetRender for MeasureDriverWidget<V> {}
 
     #[test]
     fn sanitizes_invalid_ratios_and_preserves_key_label() {
@@ -428,48 +248,39 @@ mod tests {
 
     #[test]
     fn finite_width_unbounded_height_and_unbounded_width_finite_height() {
-        let z_reported = Measured::new(
-            Bounds::new(0.0, 0.0, 1.0),
-            Bounds::new(0.0, 0.0, 3.0),
-            Bounds::new(0.0, 0.0, 5.0),
-        );
+        let z_leaf = |key| {
+            BoxLeaf::ranged(
+                key,
+                Bounds::new(0.0, 0.0, 1.0),
+                Bounds::new(0.0, 0.0, 3.0),
+                Bounds::new(0.0, 0.0, 5.0),
+            )
+        };
 
         // Finite width 320, unbounded height, ratio 16:9 -> 320 x 180.
-        let state_w = Arc::new(Mutex::new(ProbeState::default()));
-        let driver_w = MeasureDriver {
-            constraints: Constraints::new(
-                [0.0, 320.0],
-                [0.0, Constraints::UNBOUNDED],
-                [0.0, 10.0],
-            ),
-            state: Arc::clone(&state_w),
-            child: AspectRatio::new(16.0 / 9.0, ProbeLeaf::new(1, z_reported, Arc::clone(&state_w))),
-        };
-        let _ = run_layout_and_render(&driver_w, Bounds::new(320.0, 180.0, 10.0));
+        let (leaf, log) = z_leaf(1);
+        let (m_w, _) = measure_and_render(
+            AspectRatio::new(16.0 / 9.0, leaf),
+            Constraints::new([0.0, 320.0], [0.0, Constraints::UNBOUNDED], [0.0, 10.0]),
+            Bounds::new(320.0, 180.0, 10.0),
+        );
         {
-            let guard = state_w.lock().expect("lock");
-            let m_w = guard.parent_measured[0];
+            let guard = log.lock().expect("lock");
             assert!((m_w.preferred.x - 320.0).abs() < 1e-3);
             assert!((m_w.preferred.y - 180.0).abs() < 1e-3);
             assert_eq!(m_w.preferred.z, 3.0);
-            assert!((guard.measured_constraints[0].x[0] - 320.0).abs() < 1e-3);
-            assert!((guard.measured_constraints[0].y[0] - 180.0).abs() < 1e-3);
-            assert_eq!(guard.measured_constraints[0].z, [0.0, 10.0]);
+            assert!((guard.measures[0].x[0] - 320.0).abs() < 1e-3);
+            assert!((guard.measures[0].y[0] - 180.0).abs() < 1e-3);
+            assert_eq!(guard.measures[0].z, [0.0, 10.0]);
         }
 
         // Unbounded width, finite height 180, ratio 16:9 -> 320 x 180.
-        let state_h = Arc::new(Mutex::new(ProbeState::default()));
-        let driver_h = MeasureDriver {
-            constraints: Constraints::new(
-                [0.0, Constraints::UNBOUNDED],
-                [0.0, 180.0],
-                [0.0, 10.0],
-            ),
-            state: Arc::clone(&state_h),
-            child: AspectRatio::new(16.0 / 9.0, ProbeLeaf::new(2, z_reported, Arc::clone(&state_h))),
-        };
-        let _ = run_layout_and_render(&driver_h, Bounds::new(320.0, 180.0, 10.0));
-        let m_h = state_h.lock().expect("lock").parent_measured[0];
+        let (leaf, _) = z_leaf(2);
+        let (m_h, _) = measure_and_render(
+            AspectRatio::new(16.0 / 9.0, leaf),
+            Constraints::new([0.0, Constraints::UNBOUNDED], [0.0, 180.0], [0.0, 10.0]),
+            Bounds::new(320.0, 180.0, 10.0),
+        );
         assert!((m_h.preferred.x - 320.0).abs() < 1e-3);
         assert!((m_h.preferred.y - 180.0).abs() < 1e-3);
         assert_eq!(m_h.preferred.z, 3.0);
@@ -478,42 +289,34 @@ mod tests {
     #[test]
     fn tight_bounds_fits_largest_ratio_box_and_centers_child() {
         // 320 x 200 container with 16:9 ratio -> 320 x 180 centered at (0, 10).
-        let state_a = Arc::new(Mutex::new(ProbeState::default()));
-        let driver_a = MeasureDriver {
-            constraints: Constraints::new([320.0, 320.0], [200.0, 200.0], [0.0, 0.0]),
-            state: Arc::clone(&state_a),
-            child: AspectRatio::new(
-                16.0 / 9.0,
-                ProbeLeaf::new(1, Measured::default(), Arc::clone(&state_a)),
-            ),
-        };
-        let scene_a = run_layout_and_render(&driver_a, Bounds::xy(320.0, 200.0));
+        let (leaf, log) = BoxLeaf::fixed(1, 0.0, 0.0);
+        let (measured, scene_a) = measure_and_render(
+            AspectRatio::new(16.0 / 9.0, leaf),
+            Constraints::new([320.0, 320.0], [200.0, 200.0], [0.0, 0.0]),
+            Bounds::xy(320.0, 200.0),
+        );
         {
-            let guard = state_a.lock().expect("lock");
-            assert!((guard.parent_measured[0].preferred.x - 320.0).abs() < 1e-3);
-            assert!((guard.parent_measured[0].preferred.y - 180.0).abs() < 1e-3);
-            assert!((guard.layout_bounds[0].x - 320.0).abs() < 1e-3);
-            assert!((guard.layout_bounds[0].y - 180.0).abs() < 1e-3);
+            let guard = log.lock().expect("lock");
+            assert!((measured.preferred.x - 320.0).abs() < 1e-3);
+            assert!((measured.preferred.y - 180.0).abs() < 1e-3);
+            assert!((guard.layouts[0].x - 320.0).abs() < 1e-3);
+            assert!((guard.layouts[0].y - 180.0).abs() < 1e-3);
         }
         let (x_a, y_a, _) = object_xy(&scene_a, 0);
         assert!((x_a - 0.0).abs() < 1e-3);
         assert!((y_a - 10.0).abs() < 1e-3);
 
         // 400 x 100 container with 2:1 ratio -> 200 x 100 centered at (100, 0).
-        let state_b = Arc::new(Mutex::new(ProbeState::default()));
-        let driver_b = MeasureDriver {
-            constraints: Constraints::new([400.0, 400.0], [100.0, 100.0], [0.0, 0.0]),
-            state: Arc::clone(&state_b),
-            child: AspectRatio::new(
-                2.0,
-                ProbeLeaf::new(2, Measured::default(), Arc::clone(&state_b)),
-            ),
-        };
-        let scene_b = run_layout_and_render(&driver_b, Bounds::xy(400.0, 100.0));
+        let (leaf, log) = BoxLeaf::fixed(2, 0.0, 0.0);
+        let (_, scene_b) = measure_and_render(
+            AspectRatio::new(2.0, leaf),
+            Constraints::new([400.0, 400.0], [100.0, 100.0], [0.0, 0.0]),
+            Bounds::xy(400.0, 100.0),
+        );
         {
-            let guard = state_b.lock().expect("lock");
-            assert!((guard.layout_bounds[0].x - 200.0).abs() < 1e-3);
-            assert!((guard.layout_bounds[0].y - 100.0).abs() < 1e-3);
+            let guard = log.lock().expect("lock");
+            assert!((guard.layouts[0].x - 200.0).abs() < 1e-3);
+            assert!((guard.layouts[0].y - 100.0).abs() < 1e-3);
         }
         let (x_b, y_b, _) = object_xy(&scene_b, 0);
         assert!((x_b - 100.0).abs() < 1e-3);
@@ -522,31 +325,22 @@ mod tests {
 
     #[test]
     fn unbounded_both_axes_projects_child_preferred_onto_ratio() {
-        let state = Arc::new(Mutex::new(ProbeState::default()));
-        let driver = MeasureDriver {
-            constraints: Constraints::unbounded(),
-            state: Arc::clone(&state),
-            child: AspectRatio::new(
-                2.0,
-                ProbeLeaf::new(
-                    1,
-                    Measured::exact(Bounds::xy(100.0, 80.0)),
-                    Arc::clone(&state),
-                ),
-            ),
-        };
         // Child prefers 100x80; smallest enclosing 2:1 box is 160x80.
-        let _ = run_layout_and_render(&driver, Bounds::xy(160.0, 80.0));
-        let m = state.lock().expect("lock").parent_measured[0];
+        let (leaf, _) = BoxLeaf::fixed(1, 100.0, 80.0);
+        let (m, _) = measure_and_render(
+            AspectRatio::new(2.0, leaf),
+            Constraints::unbounded(),
+            Bounds::xy(160.0, 80.0),
+        );
         assert!((m.preferred.x - 160.0).abs() < 1e-3);
         assert!((m.preferred.y - 80.0).abs() < 1e-3);
     }
 
     #[test]
     fn inside_column_under_scroll_view_does_not_explode_height() {
-        let state_card1 = Arc::new(Mutex::new(ProbeState::default()));
-        let state_card2 = Arc::new(Mutex::new(ProbeState::default()));
-        let state_footer = Arc::new(Mutex::new(ProbeState::default()));
+        let (card1, state_card1) = BoxLeaf::fixed(1, 0.0, 0.0);
+        let (card2, state_card2) = BoxLeaf::fixed(2, 0.0, 0.0);
+        let (footer, _) = BoxLeaf::fixed(3, 320.0, 100.0);
 
         // Viewport width = 320, viewport height = 250.
         // Card 1 (16:9): 320 x 180 at y = 0.
@@ -558,25 +352,25 @@ mod tests {
             column()
                 .cross_align(CrossAlign::Stretch)
                 .gap(10.0)
-                .child(AspectRatio::new(
-                    16.0 / 9.0,
-                    ProbeLeaf::new(1, Measured::default(), Arc::clone(&state_card1)),
-                ))
-                .child(AspectRatio::new(
-                    2.0,
-                    ProbeLeaf::new(2, Measured::default(), Arc::clone(&state_card2)),
-                ))
-                .child(ProbeLeaf::new(
-                    3,
-                    Measured::exact(Bounds::xy(320.0, 100.0)),
-                    Arc::clone(&state_footer),
-                )),
+                .child(AspectRatio::new(16.0 / 9.0, card1))
+                .child(AspectRatio::new(2.0, card2))
+                .child(footer),
         );
 
         let scene = run_layout_and_render(&scroll, Bounds::xy(320.0, 250.0));
 
-        let b1 = *state_card1.lock().expect("lock").layout_bounds.last().expect("card1 layout");
-        let b2 = *state_card2.lock().expect("lock").layout_bounds.last().expect("card2 layout");
+        let b1 = *state_card1
+            .lock()
+            .expect("lock")
+            .layouts
+            .last()
+            .expect("card1 layout");
+        let b2 = *state_card2
+            .lock()
+            .expect("lock")
+            .layouts
+            .last()
+            .expect("card2 layout");
         assert!((b1.x - 320.0).abs() < 1e-3 && (b1.y - 180.0).abs() < 1e-3);
         assert!((b2.x - 320.0).abs() < 1e-3 && (b2.y - 160.0).abs() < 1e-3);
 
@@ -591,8 +385,7 @@ mod tests {
 
     #[test]
     fn update_marks_dirty_only_when_ratio_changes() {
-        let state = Arc::new(Mutex::new(ProbeState::default()));
-        let leaf = ProbeLeaf::new(1, Measured::default(), Arc::clone(&state));
+        let (leaf, state) = BoxLeaf::fixed(1, 0.0, 0.0);
         let mut ui = StandaloneUi::new();
         let env = FrameEnv::default().with_viewport_size([200.0, 200.0]);
 
@@ -600,21 +393,24 @@ mod tests {
         ui.update(&v1, env);
         let _ = ui.poll(env);
         ui.layout(Bounds::xy(200.0, 200.0), env);
-        let layouts_after_v1 = state.lock().expect("lock").layout_bounds.len();
+        let layouts_after_v1 = state.lock().expect("lock").layouts.len();
         assert_eq!(layouts_after_v1, 1);
-        assert_eq!(state.lock().expect("lock").layout_bounds[0], Bounds::xy(200.0, 100.0));
+        assert_eq!(
+            state.lock().expect("lock").layouts[0],
+            Bounds::xy(200.0, 100.0)
+        );
 
         // Same ratio -> Dirty::empty(), no re-layout needed.
         ui.update(&v1, env);
         ui.layout(Bounds::xy(200.0, 200.0), env);
-        assert_eq!(state.lock().expect("lock").layout_bounds.len(), layouts_after_v1);
+        assert_eq!(state.lock().expect("lock").layouts.len(), layouts_after_v1);
 
         // Changed ratio -> Dirty::LAYOUT triggers new layout at 100 x 200.
         let v2 = AspectRatio::new(0.5, leaf);
         ui.update(&v2, env);
         ui.layout(Bounds::xy(200.0, 200.0), env);
         let guard = state.lock().expect("lock");
-        assert_eq!(guard.layout_bounds.len(), layouts_after_v1 + 1);
-        assert_eq!(guard.layout_bounds[layouts_after_v1], Bounds::xy(100.0, 200.0));
+        assert_eq!(guard.layouts.len(), layouts_after_v1 + 1);
+        assert_eq!(guard.layouts[layouts_after_v1], Bounds::xy(100.0, 200.0));
     }
 }
