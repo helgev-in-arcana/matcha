@@ -521,15 +521,13 @@ impl WidgetRender for TextFieldWidget {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{first_phase_textures, press_key_with_text, test_ui};
+    use crate::test_support::{click_at, first_phase_textures, press_key_with_text, test_ui};
     use std::sync::{Arc, Mutex};
 
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
-    use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
     use matcha_window::event::device_event::{
-        Code, DeviceEvent, DeviceEventData, DeviceEventState, ElementState, Key, MouseInput,
-        NamedKey,
+        Code, DeviceEvent, DeviceEventData, DeviceEventState, Key, MouseInput, NamedKey,
     };
 
     fn setup_ui<V: View>(view: &V, bounds: Bounds) -> (StandaloneUi, FrameEnv) {
@@ -540,49 +538,6 @@ mod tests {
         ui.layout(bounds, env);
         let _ = ui.sync_input_state(env);
         (ui, env)
-    }
-
-    fn click_at(
-        device: &mut DeviceEventState,
-        ui: &mut StandaloneUi,
-        pos: [f32; 2],
-        env: FrameEnv,
-    ) {
-        let mv = device
-            .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-                event: Some(MouseInput::Moved { position: pos }),
-            }))
-            .expect("move");
-        let _ = ui.input(&mv, env);
-
-        let down = device
-            .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-                event: Some(MouseInput::ButtonInput {
-                    state: ElementState::Pressed(0),
-                    button: PhysicalMouseButton::Left,
-                }),
-            }))
-            .expect("down");
-        let _ = ui.input(&down, env);
-
-        let up = device
-            .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-                event: Some(MouseInput::ButtonInput {
-                    state: ElementState::Released(0),
-                    button: PhysicalMouseButton::Left,
-                }),
-            }))
-            .expect("up");
-        let _ = ui.input(&up, env);
     }
 
     #[test]

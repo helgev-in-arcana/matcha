@@ -822,48 +822,13 @@ fn build_checkmark_paint(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{MeasureProbe, key_event, setup_ui};
+    use crate::test_support::{MeasureProbe, click_at, key_event, setup_ui};
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
-    use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
-    use matcha_window::event::device_event::{
-        DeviceEventData, DeviceEventState, ElementState, Key, Modifiers, MouseInput, NamedKey,
-    };
-
-    fn click_at(
-        device: &mut DeviceEventState,
-        ui: &mut StandaloneUi,
-        pos: [f32; 2],
-        env: FrameEnv,
-    ) {
-        let moved = device
-            .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-                event: Some(MouseInput::Moved { position: pos }),
-            }))
-            .expect("move event");
-        let _ = ui.input(&moved, env);
-
-        for state in [ElementState::Pressed(0), ElementState::Released(0)] {
-            let ev = device
-                .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
-                    dragging_from_primary: None,
-                    dragging_from_secondary: None,
-                    dragging_from_middle: None,
-                    event: Some(MouseInput::ButtonInput {
-                        state,
-                        button: PhysicalMouseButton::Left,
-                    }),
-                }))
-                .expect("click event");
-            let _ = ui.input(&ev, env);
-        }
-    }
+    use matcha_window::event::device_event::{DeviceEventState, ElementState, Key, Modifiers, NamedKey};
 
     #[test]
     fn alert_variants_and_palette_commute_and_preserve_metadata() {

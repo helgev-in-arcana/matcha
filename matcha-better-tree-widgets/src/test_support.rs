@@ -200,51 +200,45 @@ pub(crate) fn press_key_with_text(
     ui.input(&ev, env)
 }
 
+pub(crate) fn mouse_event(
+    device: &mut DeviceEventState,
+    ui: &mut StandaloneUi,
+    sub: MouseInput,
+    env: FrameEnv,
+) -> InputEffect {
+    let ev = device
+        .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
+            dragging_from_primary: None,
+            dragging_from_secondary: None,
+            dragging_from_middle: None,
+            event: Some(sub),
+        }))
+        .expect("mouse event");
+    ui.input(&ev, env)
+}
+
 pub(crate) fn move_mouse(
     device: &mut DeviceEventState,
     ui: &mut StandaloneUi,
     pos: [f32; 2],
     env: FrameEnv,
 ) {
-    let ev = device
-        .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
-            dragging_from_primary: None,
-            dragging_from_secondary: None,
-            dragging_from_middle: None,
-            event: Some(MouseInput::Moved { position: pos }),
-        }))
-        .expect("move");
-    let _ = ui.input(&ev, env);
+    let _ = mouse_event(device, ui, MouseInput::Moved { position: pos }, env);
+}
+
+fn left_button(state: ElementState) -> MouseInput {
+    MouseInput::ButtonInput {
+        state,
+        button: PhysicalMouseButton::Left,
+    }
 }
 
 pub(crate) fn press_mouse(device: &mut DeviceEventState, ui: &mut StandaloneUi, env: FrameEnv) {
-    let ev = device
-        .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
-            dragging_from_primary: None,
-            dragging_from_secondary: None,
-            dragging_from_middle: None,
-            event: Some(MouseInput::ButtonInput {
-                state: ElementState::Pressed(0),
-                button: PhysicalMouseButton::Left,
-            }),
-        }))
-        .expect("press");
-    let _ = ui.input(&ev, env);
+    let _ = mouse_event(device, ui, left_button(ElementState::Pressed(0)), env);
 }
 
 pub(crate) fn release_mouse(device: &mut DeviceEventState, ui: &mut StandaloneUi, env: FrameEnv) {
-    let ev = device
-        .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
-            dragging_from_primary: None,
-            dragging_from_secondary: None,
-            dragging_from_middle: None,
-            event: Some(MouseInput::ButtonInput {
-                state: ElementState::Released(0),
-                button: PhysicalMouseButton::Left,
-            }),
-        }))
-        .expect("release");
-    let _ = ui.input(&ev, env);
+    let _ = mouse_event(device, ui, left_button(ElementState::Released(0)), env);
 }
 
 pub(crate) fn click_at(
@@ -253,9 +247,19 @@ pub(crate) fn click_at(
     pos: [f32; 2],
     env: FrameEnv,
 ) {
+    let _ = click_effect(device, ui, pos, env);
+}
+
+/// Dispatch the complete click and return the effect of releasing the button.
+pub(crate) fn click_effect(
+    device: &mut DeviceEventState,
+    ui: &mut StandaloneUi,
+    pos: [f32; 2],
+    env: FrameEnv,
+) -> InputEffect {
     move_mouse(device, ui, pos, env);
     press_mouse(device, ui, env);
-    release_mouse(device, ui, env);
+    mouse_event(device, ui, left_button(ElementState::Released(0)), env)
 }
 
 pub(crate) fn run_with_context(f: impl FnOnce(&mut Context<'_>) + utils::MaybeSendSync + 'static) {

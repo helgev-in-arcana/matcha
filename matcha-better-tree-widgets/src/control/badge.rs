@@ -611,50 +611,12 @@ impl WidgetRender for BadgeWidget {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{key_event, setup_ui};
+    use crate::test_support::{click_at, key_event, move_mouse, setup_ui};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
-    use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
-    use matcha_window::event::device_event::{
-        DeviceEventData, DeviceEventState, ElementState, Key, Modifiers, MouseInput, NamedKey,
-    };
-
-    fn move_to(device: &mut DeviceEventState, ui: &mut StandaloneUi, pos: [f32; 2], env: FrameEnv) {
-        let ev = device
-            .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-                event: Some(MouseInput::Moved { position: pos }),
-            }))
-            .expect("move event");
-        let _ = ui.input(&ev, env);
-    }
-
-    fn click_at(
-        device: &mut DeviceEventState,
-        ui: &mut StandaloneUi,
-        pos: [f32; 2],
-        env: FrameEnv,
-    ) {
-        move_to(device, ui, pos, env);
-        for state in [ElementState::Pressed(0), ElementState::Released(0)] {
-            let ev = device
-                .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
-                    dragging_from_primary: None,
-                    dragging_from_secondary: None,
-                    dragging_from_middle: None,
-                    event: Some(MouseInput::ButtonInput {
-                        state,
-                        button: PhysicalMouseButton::Left,
-                    }),
-                }))
-                .expect("click event");
-            let _ = ui.input(&ev, env);
-        }
-    }
+    use matcha_window::event::device_event::{DeviceEventState, ElementState, Key, Modifiers, NamedKey};
 
     #[test]
     fn badge_variants_and_palette_order_commute() {
@@ -706,7 +668,7 @@ mod tests {
 
         // Hovering does not switch cursor to pointer when not removable.
         let mut device = DeviceEventState::default();
-        move_to(&mut device, &mut ui, [55.0, 11.0], env);
+        move_mouse(&mut device, &mut ui, [55.0, 11.0], env);
         assert_eq!(ui.cursor_icon(), CursorIcon::Default);
     }
 
@@ -729,7 +691,7 @@ mod tests {
         let rest_count = scene_rest.phases[0].objects.len();
 
         // Hovering over the close button sets Pointer cursor and adds the hover highlight circle.
-        move_to(&mut device, &mut ui, [69.0, 12.0], env);
+        move_mouse(&mut device, &mut ui, [69.0, 12.0], env);
         assert_eq!(ui.cursor_icon(), CursorIcon::Pointer);
         let scene_hover = ui.render(env).expect("render hover");
         assert_eq!(scene_hover.phases[0].objects.len(), rest_count + 1);

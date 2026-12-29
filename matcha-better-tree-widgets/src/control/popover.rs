@@ -648,59 +648,20 @@ impl<C: View> WidgetRender for PopoverPanelWidget<C> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{scene_textures, tap_key};
+    use crate::test_support::{click_at, scene_textures, tap_key};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
-    use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
     use matcha_window::event::device_event::{
         Code, DeviceEventData, DeviceEventState, ElementState, Key, KeyInput, KeyboardState,
-        Location, Modifiers, MouseInput, NamedKey,
+        Location, Modifiers, NamedKey,
     };
 
     use crate::control::Button;
     use crate::function::{ScrollOffset, ScrollState, ScrollView};
     use crate::layout::{Align, Empty, SizedBox, Stack, column};
     use crate::metrics::Alignment;
-
-    fn click_at(ui: &mut StandaloneUi, state: &mut DeviceEventState, pos: [f32; 2], env: FrameEnv) {
-        let moved = state
-            .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
-                event: Some(MouseInput::Moved { position: pos }),
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-            }))
-            .expect("moved");
-        let _ = ui.input(&moved, env);
-
-        let pressed = state
-            .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
-                event: Some(MouseInput::ButtonInput {
-                    state: ElementState::Pressed(0),
-                    button: PhysicalMouseButton::Left,
-                }),
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-            }))
-            .expect("pressed");
-        let _ = ui.input(&pressed, env);
-
-        let released = state
-            .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
-                event: Some(MouseInput::ButtonInput {
-                    state: ElementState::Released(0),
-                    button: PhysicalMouseButton::Left,
-                }),
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-            }))
-            .expect("released");
-        let _ = ui.input(&released, env);
-    }
 
     fn key_escape(modifiers: Modifiers) -> DeviceEvent {
         let mut snapshot = KeyboardState::new();
@@ -736,8 +697,8 @@ mod tests {
         });
         update_and_sync(&mut ui, &view, viewport, env);
         click_at(
-            &mut ui,
             &mut DeviceEventState::default(),
+            &mut ui,
             [380.0, 280.0],
             env,
         );
@@ -829,7 +790,7 @@ mod tests {
         ui.layout(viewport, env);
 
         // Click on the background button outside the popover panel -> dismisses without hitting background button.
-        click_at(&mut ui, &mut event_state, [270.0, 32.0], env);
+        click_at(&mut event_state, &mut ui, [270.0, 32.0], env);
         assert_eq!(dismissals.load(Ordering::Relaxed), 1);
         assert_eq!(bg_clicks.load(Ordering::Relaxed), 0);
     }
@@ -875,7 +836,7 @@ mod tests {
         let _ = ui.poll(env);
         ui.layout(viewport, env);
 
-        click_at(&mut ui, &mut event_state, [270.0, 32.0], env);
+        click_at(&mut event_state, &mut ui, [270.0, 32.0], env);
         assert_eq!(dismissals.load(Ordering::Relaxed), 0);
         assert_eq!(bg_clicks.load(Ordering::Relaxed), 1);
     }
@@ -918,12 +879,12 @@ mod tests {
         ui.layout(viewport, env);
 
         // Click on the panel padding (inside panel, outside button) -> no dismiss.
-        click_at(&mut ui, &mut event_state, [24.0, 60.0], env);
+        click_at(&mut event_state, &mut ui, [24.0, 60.0], env);
         assert_eq!(dismissals.load(Ordering::Relaxed), 0);
         assert_eq!(content_clicks.load(Ordering::Relaxed), 0);
 
         // Click on the button inside content -> fires button callback, does NOT dismiss.
-        click_at(&mut ui, &mut event_state, [55.0, 80.0], env);
+        click_at(&mut event_state, &mut ui, [55.0, 80.0], env);
         assert_eq!(content_clicks.load(Ordering::Relaxed), 1);
         assert_eq!(dismissals.load(Ordering::Relaxed), 0);
     }
@@ -1181,7 +1142,7 @@ mod tests {
         update_and_sync(&mut ui, &build(false), viewport, env);
 
         // Focus trigger via pointer click.
-        click_at(&mut ui, &mut event_state, [45.0, 35.0], env);
+        click_at(&mut event_state, &mut ui, [45.0, 35.0], env);
         assert_eq!(trigger_clicks.load(Ordering::Relaxed), 1);
 
         // 1. Escape -> dismisses and restores focus to Trigger.
@@ -1209,7 +1170,7 @@ mod tests {
 
         // 2. Backdrop (outside) click -> dismisses and restores focus to Trigger.
         update_and_sync(&mut ui, &build(true), viewport, env);
-        click_at(&mut ui, &mut event_state, [350.0, 250.0], env);
+        click_at(&mut event_state, &mut ui, [350.0, 250.0], env);
         assert_eq!(dismissals.load(Ordering::Relaxed), 2);
         update_and_sync(&mut ui, &build(false), viewport, env);
 
@@ -1284,11 +1245,11 @@ mod tests {
         update_and_sync(&mut ui, &build_click_out(false), viewport, env);
 
         // Focus trigger -> open popover -> click External button -> close popover.
-        click_at(&mut ui, &mut event_state, [45.0, 35.0], env);
+        click_at(&mut event_state, &mut ui, [45.0, 35.0], env);
         assert_eq!(trigger_clicks.load(Ordering::Relaxed), 1);
 
         update_and_sync(&mut ui, &build_click_out(true), viewport, env);
-        click_at(&mut ui, &mut event_state, [270.0, 32.0], env);
+        click_at(&mut event_state, &mut ui, [270.0, 32.0], env);
         assert_eq!(external_clicks.load(Ordering::Relaxed), 1);
 
         update_and_sync(&mut ui, &build_click_out(false), viewport, env);
@@ -1339,7 +1300,7 @@ mod tests {
         let mut event_state2 = DeviceEventState::default();
         update_and_sync(&mut ui2, &build_tab_out(false), viewport, env);
 
-        click_at(&mut ui2, &mut event_state2, [45.0, 35.0], env);
+        click_at(&mut event_state2, &mut ui2, [45.0, 35.0], env);
         assert_eq!(trigger_clicks.load(Ordering::Relaxed), 2);
 
         update_and_sync(&mut ui2, &build_tab_out(true), viewport, env);

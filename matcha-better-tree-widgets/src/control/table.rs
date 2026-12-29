@@ -1257,7 +1257,7 @@ fn build_sort_triangle_paint(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::setup_ui;
+    use crate::test_support::{click_at, setup_ui};
     use matcha_better_tree::widget::{Children, LayoutEffect};
     use std::sync::Mutex;
 
@@ -1266,8 +1266,8 @@ mod tests {
     use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
     use nalgebra::Matrix4;
     use matcha_window::event::device_event::{
-        Code, DeviceEventData, DeviceEventState, ElementState, Key, KeyInput, KeyboardState, Location,
-        Modifiers, MouseInput, NamedKey,
+        Code, DeviceEventData, DeviceEventState, ElementState, Key, KeyInput, KeyboardState,
+        Location, Modifiers, MouseInput, NamedKey,
     };
 
     use crate::function::KeyArea;
@@ -1311,42 +1311,6 @@ mod tests {
             .process(DeviceEvent::stateless(ev_data))
             .expect("mouse event");
         let _ = ui.input(&ev, env);
-    }
-
-    fn click_at(
-        device: &mut DeviceEventState,
-        ui: &mut StandaloneUi,
-        pos: [f32; 2],
-        env: FrameEnv,
-    ) {
-        for ev_data in [
-            DeviceEventData::MouseInput {
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-                event: Some(MouseInput::Moved { position: pos }),
-            },
-            DeviceEventData::MouseInput {
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-                event: Some(MouseInput::ButtonInput {
-                    state: ElementState::Pressed(0),
-                    button: PhysicalMouseButton::Left,
-                }),
-            },
-            DeviceEventData::MouseInput {
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-                event: Some(MouseInput::ButtonInput {
-                    state: ElementState::Released(0),
-                    button: PhysicalMouseButton::Left,
-                }),
-            },
-        ] {
-            send_mouse(device, ui, ev_data, env);
-        }
     }
 
     fn key_event(logical_key: Key, state: ElementState, modifiers: Modifiers) -> DeviceEvent {

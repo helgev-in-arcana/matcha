@@ -1,5 +1,5 @@
 use super::*;
-use crate::test_support::scene_textures;
+use crate::test_support::{click_at, mouse_event, move_mouse, scene_textures};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -13,7 +13,7 @@ use matcha_better_tree::widget::{
     MeasureChildren, NextPoll, PointerCapture, Propagation, TreeContext, View, Widget, WidgetInput,
     WidgetRender,
 };
-use matcha_window::event::device_event::mouse_input::{PhysicalMouseButton, ScrollDelta};
+use matcha_window::event::device_event::mouse_input::ScrollDelta;
 use matcha_window::event::device_event::{
     Code, DeviceEventData, DeviceEventState, ElementState, Key, KeyInput, KeyboardState, Location,
     Modifiers, MouseInput, MouseLogicalButton, NamedKey,
@@ -198,40 +198,6 @@ fn settle_frame(ui: &mut StandaloneUi, viewport: Bounds, env: FrameEnv) -> PollS
     summary
 }
 
-fn click_at(device: &mut DeviceEventState, ui: &mut StandaloneUi, pos: [f32; 2], env: FrameEnv) {
-    for ev_data in [
-        DeviceEventData::MouseInput {
-            dragging_from_primary: None,
-            dragging_from_secondary: None,
-            dragging_from_middle: None,
-            event: Some(MouseInput::Moved { position: pos }),
-        },
-        DeviceEventData::MouseInput {
-            dragging_from_primary: None,
-            dragging_from_secondary: None,
-            dragging_from_middle: None,
-            event: Some(MouseInput::ButtonInput {
-                state: ElementState::Pressed(0),
-                button: PhysicalMouseButton::Left,
-            }),
-        },
-        DeviceEventData::MouseInput {
-            dragging_from_primary: None,
-            dragging_from_secondary: None,
-            dragging_from_middle: None,
-            event: Some(MouseInput::ButtonInput {
-                state: ElementState::Released(0),
-                button: PhysicalMouseButton::Left,
-            }),
-        },
-    ] {
-        let ev = device
-            .process(DeviceEvent::stateless(ev_data))
-            .expect("mouse event");
-        let _ = ui.input(&ev, env);
-    }
-}
-
 fn scroll_at(
     device: &mut DeviceEventState,
     ui: &mut StandaloneUi,
@@ -239,27 +205,15 @@ fn scroll_at(
     delta: [f32; 2],
     env: FrameEnv,
 ) {
-    let move_ev = device
-        .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
-            dragging_from_primary: None,
-            dragging_from_secondary: None,
-            dragging_from_middle: None,
-            event: Some(MouseInput::Moved { position: pos }),
-        }))
-        .expect("move");
-    let _ = ui.input(&move_ev, env);
-
-    let scroll_ev = device
-        .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
-            dragging_from_primary: None,
-            dragging_from_secondary: None,
-            dragging_from_middle: None,
-            event: Some(MouseInput::ScrollRaw {
-                delta: ScrollDelta::PixelDelta(delta),
-            }),
-        }))
-        .expect("scroll");
-    let _ = ui.input(&scroll_ev, env);
+    move_mouse(device, ui, pos, env);
+    let _ = mouse_event(
+        device,
+        ui,
+        MouseInput::ScrollRaw {
+            delta: ScrollDelta::PixelDelta(delta),
+        },
+        env,
+    );
 }
 
 fn key_event(logical_key: Key, state: ElementState, mods: Modifiers) -> DeviceEvent {

@@ -1498,7 +1498,8 @@ fn format_number(value: f64, precision: Option<usize>) -> String {
 mod tests {
     use super::*;
     use crate::test_support::{
-        first_phase_textures, move_mouse, press_key_with_text, press_mouse, release_mouse, test_ui,
+        click_at, first_phase_textures, move_mouse, press_key_with_text, press_mouse,
+        release_mouse, test_ui,
     };
 
     use matcha_better_tree::StandaloneUi;
@@ -1513,17 +1514,6 @@ mod tests {
         ui.layout(bounds, env);
         let _ = ui.sync_input_state(env);
         (ui, env)
-    }
-
-    fn click_at(
-        device: &mut DeviceEventState,
-        ui: &mut StandaloneUi,
-        pos: [f32; 2],
-        env: FrameEnv,
-    ) {
-        move_mouse(device, ui, pos, env);
-        press_mouse(device, ui, env);
-        release_mouse(device, ui, env);
     }
 
     #[test]

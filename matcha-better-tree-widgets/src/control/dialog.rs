@@ -1050,7 +1050,9 @@ fn measure_wrapped_height(engine: &TextEngine, text: &str, style: &TextStyle, wi
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{key_event, scene_textures, tap_key};
+    use crate::test_support::{
+        click_effect as click_at, key_event, mouse_event, scene_textures, tap_key,
+    };
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -1261,50 +1263,6 @@ mod tests {
         ui.layout(bounds, env);
         let _ = ui.sync_input_state(env);
         (ui, env)
-    }
-
-    fn mouse_event(
-        device: &mut DeviceEventState,
-        ui: &mut StandaloneUi,
-        sub: MouseInput,
-        env: FrameEnv,
-    ) -> InputEffect {
-        let ev = device
-            .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
-                dragging_from_primary: None,
-                dragging_from_secondary: None,
-                dragging_from_middle: None,
-                event: Some(sub),
-            }))
-            .expect("mouse event");
-        ui.input(&ev, env)
-    }
-
-    fn click_at(
-        device: &mut DeviceEventState,
-        ui: &mut StandaloneUi,
-        pos: [f32; 2],
-        env: FrameEnv,
-    ) -> InputEffect {
-        let _ = mouse_event(device, ui, MouseInput::Moved { position: pos }, env);
-        let _ = mouse_event(
-            device,
-            ui,
-            MouseInput::ButtonInput {
-                state: ElementState::Pressed(0),
-                button: PhysicalMouseButton::Left,
-            },
-            env,
-        );
-        mouse_event(
-            device,
-            ui,
-            MouseInput::ButtonInput {
-                state: ElementState::Released(0),
-                button: PhysicalMouseButton::Left,
-            },
-            env,
-        )
     }
 
     #[test]
