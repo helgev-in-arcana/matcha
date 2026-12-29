@@ -17,7 +17,7 @@ mod state;
 
 use std::borrow::Cow;
 use std::fmt;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use matcha_better_tree::context::Context;
@@ -660,27 +660,8 @@ impl TextInputWidget {
         }
     }
 
-    fn invalidate_text_cache(&self) {
-        self.cache
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .text
-            .invalidate();
-    }
-
-    fn invalidate_placeholder_cache(&self) {
-        self.cache
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .placeholder
-            .invalidate();
-    }
-
-    fn invalidate_all_cache(&self) {
-        self.cache
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .invalidate_all();
+    fn cache(&self) -> MutexGuard<'_, TextInputCache> {
+        self.cache.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn check_font_generation(&self, ctx: &Context<'_>) -> bool {
@@ -688,10 +669,7 @@ impl TextInputWidget {
             return false;
         };
         let current = engine.version();
-        let mut cache = self
-            .cache
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut cache = self.cache();
         if cache.has_stale_version(current) {
             cache.notified_version = Some(current);
             cache.sync_shaped_version(current);
@@ -745,10 +723,7 @@ impl TextInputWidget {
         ctx: &mut Context<'_>,
     ) -> (Option<CachedLayout>, bool) {
         let engine = ctx.get_or_init_resource(TextEngine::new);
-        let mut cache = self
-            .cache
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut cache = self.cache();
         let style = self.layout_text_style(cache.text.color);
         cache.ensure_laid_out(
             InputContent::Text(&self.buffer),
@@ -762,10 +737,7 @@ impl TextInputWidget {
 
     fn resolve_fallback_line_height(&self, ctx: &mut Context<'_>) -> f32 {
         let engine = ctx.get_or_init_resource(TextEngine::new);
-        let mut cache = self
-            .cache
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut cache = self.cache();
         cache.ensure_fallback_line_height(&self.style, &engine)
     }
 
@@ -845,7 +817,7 @@ impl TextInputWidget {
         let text_differs = self.buffer.text() != latest_text;
         let _ = self.buffer.replace_external(latest_text, Some(latest_sel));
         if text_differs || was_composing {
-            self.invalidate_text_cache();
+            self.cache().text.invalidate();
         }
         self.needs_caret_scroll = true;
         self.blink_anchor = None;
@@ -873,7 +845,7 @@ impl TextInputWidget {
             self.blink_anchor = None;
             let display_changed = text_differs || was_composing;
             if display_changed {
-                self.invalidate_text_cache();
+                self.cache().text.invalidate();
                 self.needs_caret_scroll = true;
                 Dirty::LAYOUT | Dirty::RENDER
             } else if has_positive_xy(self.last_bounds) {
@@ -893,7 +865,7 @@ impl TextInputWidget {
     /// resets blink, commits to `TextState` (releasing its lock), fires `on_change`, and
     /// immediately pulls back any reentrant `TextState` mutation performed inside the callback.
     fn after_text_edit(&mut self, ctx: &mut Context<'_>) -> Dirty {
-        self.invalidate_text_cache();
+        self.cache().text.invalidate();
         self.needs_caret_scroll = true;
         self.reset_blink(ctx);
         // DEADLOCK RULE: release `TextState`'s lock inside `commit_shared_text` before user callbacks.
@@ -1008,7 +980,7 @@ impl TextInputWidget {
                 };
                 let preedit_cleared = self.buffer.clear_preedit();
                 if preedit_cleared {
-                    self.invalidate_text_cache();
+                    self.cache().text.invalidate();
                 }
 
                 let (layout, _) = self.ensure_text_layout(bounds, ctx);
@@ -1392,7 +1364,7 @@ impl TextInputWidget {
                     let blink_changed = self.reset_blink(ctx);
                     let mut dirty = Dirty::empty();
                     if was_composing {
-                        self.invalidate_text_cache();
+                        self.cache().text.invalidate();
                         self.needs_caret_scroll = true;
                         dirty |= Dirty::LAYOUT | Dirty::RENDER;
                     }
@@ -1420,7 +1392,7 @@ impl TextInputWidget {
     fn after_preedit(&mut self, changed: bool, ctx: &mut Context<'_>) -> Dirty {
         let blink_changed = self.reset_blink(ctx);
         if changed {
-            self.invalidate_text_cache();
+            self.cache().text.invalidate();
             self.needs_caret_scroll = true;
             Dirty::LAYOUT | Dirty::RENDER
         } else if blink_changed {
@@ -1449,7 +1421,7 @@ impl TextInputWidget {
                 self.blink_anchor = None;
                 self.caret_visible = false;
                 if self.buffer.clear_preedit() {
-                    self.invalidate_text_cache();
+                    self.cache().text.invalidate();
                     dirty |= Dirty::LAYOUT;
                 }
             }
@@ -1462,7 +1434,7 @@ impl TextInputWidget {
                 self.blink_anchor = None;
                 self.caret_visible = false;
                 if self.buffer.clear_preedit() {
-                    self.invalidate_text_cache();
+                    self.cache().text.invalidate();
                     dirty |= Dirty::LAYOUT;
                 }
             } else if self.focused && !self.disabled {
@@ -1474,7 +1446,7 @@ impl TextInputWidget {
         if self.multiline != view.multiline || self.align != view.align {
             self.multiline = view.multiline;
             self.align = view.align;
-            self.invalidate_all_cache();
+            self.cache().invalidate_all();
             self.needs_caret_scroll = true;
             dirty |= Dirty::LAYOUT | Dirty::RENDER;
         }
@@ -1482,7 +1454,7 @@ impl TextInputWidget {
         if self.style != view.style {
             let same_layout = self.style.same_layout_as(&view.style);
             self.style = view.style.clone();
-            self.invalidate_all_cache();
+            self.cache().invalidate_all();
             dirty |= if same_layout {
                 Dirty::RENDER
             } else {
@@ -1493,11 +1465,11 @@ impl TextInputWidget {
         if self.placeholder != view.placeholder {
             self.placeholder.clone_from(&view.placeholder);
             self.placeholder_color = view.placeholder_color;
-            self.invalidate_placeholder_cache();
+            self.cache().placeholder.invalidate();
             dirty |= Dirty::LAYOUT | Dirty::RENDER;
         } else if self.placeholder_color != view.placeholder_color {
             self.placeholder_color = view.placeholder_color;
-            self.invalidate_placeholder_cache();
+            self.cache().placeholder.invalidate();
             dirty |= Dirty::RENDER;
         }
 
@@ -1532,7 +1504,7 @@ impl TextInputWidget {
                 if value.as_str() != self.buffer.text()
                     && self.buffer.replace_external(value.clone(), None)
                 {
-                    self.invalidate_text_cache();
+                    self.cache().text.invalidate();
                     self.needs_caret_scroll = true;
                     self.blink_anchor = None;
                     dirty |= Dirty::LAYOUT | Dirty::RENDER;
@@ -1557,7 +1529,7 @@ impl TextInputWidget {
                     if changed {
                         self.blink_anchor = None;
                         if text_differs || was_composing {
-                            self.invalidate_text_cache();
+                            self.cache().text.invalidate();
                             self.needs_caret_scroll = true;
                             dirty |= Dirty::LAYOUT | Dirty::RENDER;
                         } else if has_positive_xy(self.last_bounds) {
@@ -1632,10 +1604,7 @@ impl Widget for TextInputWidget {
         ctx: &mut Context<'_>,
     ) -> Measured {
         let engine = ctx.get_or_init_resource(TextEngine::new);
-        let mut cache = self
-            .cache
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut cache = self.cache();
         let fallback_h = cache.ensure_fallback_line_height(&self.style, &engine);
         let text_style = self.layout_text_style(cache.text.color);
         let ph_color = self.layout_placeholder_color(cache.placeholder.color);
@@ -1696,10 +1665,7 @@ impl Widget for TextInputWidget {
 
         let engine = ctx.get_or_init_resource(TextEngine::new);
         let (text_layout, font_gen_changed) = {
-            let mut cache = self
-                .cache
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut cache = self.cache();
             let text_style = self.layout_text_style(cache.text.color);
             let ph_color = self.layout_placeholder_color(cache.placeholder.color);
             let result = cache.ensure_laid_out(
@@ -1842,7 +1808,7 @@ impl WidgetInput for TextInputWidget {
                     self.blink_anchor = None;
                     self.caret_visible = false;
                     if self.buffer.clear_preedit() {
-                        self.invalidate_text_cache();
+                        self.cache().text.invalidate();
                         self.needs_caret_scroll = true;
                         dirty |= Dirty::LAYOUT;
                     }
@@ -1900,10 +1866,7 @@ impl WidgetRender for TextInputWidget {
         let engine = ctx.get_or_init_resource(TextEngine::new);
         let empty = self.display_is_empty();
         let displayed = {
-            let mut cache = self
-                .cache
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut cache = self.cache();
             let content = if !empty {
                 Some(InputContent::Text(&self.buffer))
             } else if !self.placeholder.is_empty() {

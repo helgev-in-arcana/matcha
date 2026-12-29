@@ -5,7 +5,7 @@
 //! with `layout` containers without special-casing. Retained shaping and line-breaking caches
 //! stay private inside `TextWidget`.
 
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
@@ -566,15 +566,16 @@ pub struct TextWidget {
 }
 
 impl TextWidget {
+    fn cache(&self) -> MutexGuard<'_, TextLayoutCache> {
+        self.cache.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn check_font_generation(&self, ctx: &Context<'_>) -> bool {
         let Some(engine) = ctx.resource::<TextEngine>() else {
             return false;
         };
         let current = engine.version();
-        let mut cache = self
-            .cache
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut cache = self.cache();
         if cache.has_stale_version(current) {
             cache.notified_version = Some(current);
             cache.sync_shaped_version(current);
@@ -583,9 +584,7 @@ impl TextWidget {
             false
         }
     }
-}
 
-impl TextWidget {
     fn update(&mut self, view: &Text, ctx: &mut Context<'_>) -> Dirty {
         let font_changed = self.check_font_generation(ctx);
         if self.visual == view.visual {
@@ -603,10 +602,7 @@ impl TextWidget {
 
         let layout_unchanged = !font_changed && self.visual.same_layout_as(&view.visual);
         self.visual = view.visual.clone();
-        self.cache
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .invalidate();
+        self.cache().invalidate();
 
         if layout_unchanged {
             Dirty::RENDER
@@ -638,10 +634,7 @@ impl Widget for TextWidget {
         }
 
         let engine = ctx.get_or_init_resource(TextEngine::new);
-        let mut cache = self
-            .cache
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut cache = self.cache();
         let shaped = cache.ensure_shaped(&self.visual, &engine);
 
         match self.visual.wrap {
@@ -661,11 +654,7 @@ impl Widget for TextWidget {
         ctx: &mut Context<'_>,
     ) -> LayoutEffect {
         let engine = ctx.get_or_init_resource(TextEngine::new);
-        let (_, font_gen_changed) = self
-            .cache
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .ensure_laid_out(&self.visual, bounds, &engine);
+        let (_, font_gen_changed) = self.cache().ensure_laid_out(&self.visual, bounds, &engine);
 
         if font_gen_changed {
             LayoutEffect::RenderChanged
@@ -690,11 +679,7 @@ impl WidgetRender for TextWidget {
         }
 
         let engine = ctx.get_or_init_resource(TextEngine::new);
-        let (layout, _) = self
-            .cache
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .ensure_laid_out(&self.visual, bounds, &engine);
+        let (layout, _) = self.cache().ensure_laid_out(&self.visual, bounds, &engine);
         if let Some(mut paint) = layout.and_then(|layout| layout.paint(ctx)) {
             paint.opacity = opacity;
             draw.color.push(paint);
