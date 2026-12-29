@@ -919,38 +919,15 @@ fn resolve_first_extent(usable: f32, ratio: f32, min_first: f32, min_second: f32
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{move_mouse, press_mouse, release_mouse, setup_ui};
+    use crate::test_support::{move_mouse, press_key, press_mouse, release_mouse, setup_ui};
     use std::sync::Mutex;
 
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
-    use matcha_window::event::device_event::{
-        Code, DeviceEventState, KeyboardState, Location, Modifiers,
-    };
+    use matcha_window::event::device_event::{Code, DeviceEventState, Modifiers};
 
     use crate::layout::{Empty, SizedBox};
     use crate::metrics::Length;
-
-    fn press_key(
-        device: &mut DeviceEventState,
-        ui: &mut StandaloneUi,
-        code: Code,
-        logical_key: Key,
-        env: FrameEnv,
-    ) -> InputEffect {
-        let ev = device
-            .process(DeviceEvent::stateless(DeviceEventData::Keyboard(KeyInput {
-                physical_key: code,
-                logical_key,
-                text: None,
-                location: Location::Standard,
-                state: ElementState::Pressed(0),
-                repeat: false,
-                snapshot: KeyboardState::default(),
-            })))
-            .expect("key");
-        ui.input(&ev, env)
-    }
 
     #[test]
     fn geometry_clamps_mins_and_falls_back_proportionally_when_narrow() {

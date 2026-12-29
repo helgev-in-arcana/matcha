@@ -6,7 +6,8 @@ use matcha_better_tree::context::Context;
 use matcha_better_tree::env::FrameEnv;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
-    DeviceEvent, Dirty, MeasureChildren, TreeContext, View, Widget, WidgetInput, WidgetRender,
+    DeviceEvent, Dirty, InputEffect, MeasureChildren, TreeContext, View, Widget, WidgetInput,
+    WidgetRender,
 };
 use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
 use matcha_window::event::device_event::{
@@ -100,6 +101,53 @@ pub(crate) fn key_event(logical_key: Key, state: ElementState, mods: Modifiers) 
         repeat: false,
         snapshot,
     }))
+}
+
+pub(crate) fn tap_key(
+    ui: &mut StandaloneUi,
+    logical_key: Key,
+    modifiers: Modifiers,
+    env: FrameEnv,
+) -> InputEffect {
+    let down = key_event(logical_key.clone(), ElementState::Pressed(1), modifiers);
+    let eff = ui.input(&down, env);
+    let up = key_event(logical_key, ElementState::Released(1), modifiers);
+    let _ = ui.input(&up, env);
+    eff
+}
+
+pub(crate) fn press_key(
+    device: &mut DeviceEventState,
+    ui: &mut StandaloneUi,
+    code: Code,
+    logical_key: Key,
+    env: FrameEnv,
+) -> InputEffect {
+    press_key_with_text(device, ui, code, logical_key, None, env)
+}
+
+pub(crate) fn press_key_with_text(
+    device: &mut DeviceEventState,
+    ui: &mut StandaloneUi,
+    code: Code,
+    logical_key: Key,
+    text: Option<&str>,
+    env: FrameEnv,
+) -> InputEffect {
+    let ev = device
+        .process(DeviceEvent::stateless(DeviceEventData::Keyboard(
+            KeyInput {
+                physical_key: code,
+                logical_key,
+                text: text.map(str::to_owned),
+                location: Location::Standard,
+                state: ElementState::Pressed(0),
+                repeat: false,
+                snapshot: KeyboardState::default(),
+            },
+        )))
+        .expect("key");
+    ui.input(&ev, env)
 }
 
 pub(crate) fn move_mouse(

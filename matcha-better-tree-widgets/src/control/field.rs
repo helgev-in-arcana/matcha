@@ -629,14 +629,13 @@ fn add_limits(a: f32, b: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{first_phase_textures, test_ui};
+    use crate::test_support::{first_phase_textures, press_key_with_text, test_ui};
     use std::sync::{Arc, Mutex};
 
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
     use matcha_window::event::device_event::{
-        Code, DeviceEvent, DeviceEventData, DeviceEventState, ElementState, Key, KeyInput,
-        KeyboardState, Location, NamedKey,
+        Code, DeviceEvent, DeviceEventData, DeviceEventState, ElementState, Key, NamedKey,
     };
 
     use super::super::text_field::TextField;
@@ -649,28 +648,6 @@ mod tests {
         ui.layout(bounds, env);
         let _ = ui.sync_input_state(env);
         (ui, env)
-    }
-
-    fn press_key(
-        device: &mut DeviceEventState,
-        ui: &mut StandaloneUi,
-        code: Code,
-        logical_key: Key,
-        text: Option<&str>,
-        env: FrameEnv,
-    ) {
-        let ev = device
-            .process(DeviceEvent::stateless(DeviceEventData::Keyboard(KeyInput {
-                physical_key: code,
-                logical_key,
-                text: text.map(str::to_owned),
-                location: Location::Standard,
-                state: ElementState::Pressed(0),
-                repeat: false,
-                snapshot: KeyboardState::default(),
-            })))
-            .expect("key");
-        let _ = ui.input(&ev, env);
     }
 
     #[test]
@@ -735,7 +712,7 @@ mod tests {
         let mut device = DeviceEventState::default();
 
         // Tab focuses the inner TextInput.
-        press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::Tab,
@@ -744,7 +721,7 @@ mod tests {
             env,
         );
         // Type 'd' into uncontrolled buffer -> "abcd".
-        press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::KeyD,
@@ -772,7 +749,7 @@ mod tests {
         let _ = ui.sync_input_state(env);
 
         // Continue typing without re-focusing: proves focus and buffer ("abcd") survived!
-        press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::KeyE,
@@ -795,7 +772,7 @@ mod tests {
         ui.layout(Bounds::xy(260.0, 120.0), env);
         let _ = ui.sync_input_state(env);
 
-        press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::KeyF,
@@ -917,7 +894,7 @@ mod tests {
         click_at(&mut device, &mut ui, [12.0, 6.0], env);
         assert_eq!(events.lock().expect("events").len(), 1);
         assert_eq!(events.lock().expect("events")[0].presence, Presence::Descendant);
-        press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::KeyA,
@@ -935,7 +912,7 @@ mod tests {
             "clicking label while already focused must produce zero blur flicker (got {:?})",
             *events.lock().expect("events")
         );
-        press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::KeyB,
@@ -948,7 +925,7 @@ mod tests {
         // Blur via empty space below control, then verify clicking the wrapped TextField directly
         // still works normally (HitPolicy::OPAQUE does not clip children).
         click_at(&mut device, &mut ui, [12.0, 145.0], env);
-        press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::KeyX,
@@ -961,7 +938,7 @@ mod tests {
         // Fresh DeviceEventState avoids synthetic sub-millisecond multi-click word selection.
         let mut click_device = DeviceEventState::default();
         click_at(&mut click_device, &mut ui, [40.0, 36.0], env);
-        press_key(
+        let _ = press_key_with_text(
             &mut click_device,
             &mut ui,
             Code::KeyC,
@@ -1016,7 +993,7 @@ mod tests {
             1,
             "helper caption click must pass through Field without hitting Field"
         );
-        press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::KeyX,
@@ -1039,7 +1016,7 @@ mod tests {
             2,
             "error caption click must pass through Field without hitting Field"
         );
-        press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::KeyY,
@@ -1056,7 +1033,7 @@ mod tests {
             3,
             "empty space click must pass through Field without hitting Field"
         );
-        press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::KeyZ,
@@ -1073,7 +1050,7 @@ mod tests {
             3,
             "label click must be absorbed by Field and not pass to background"
         );
-        press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::KeyK,
@@ -1118,7 +1095,7 @@ mod tests {
         let mut device = DeviceEventState::default();
 
         click_at(&mut device, &mut ui, [12.0, 6.0], env);
-        press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::KeyA,

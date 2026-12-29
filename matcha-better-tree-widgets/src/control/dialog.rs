@@ -1050,16 +1050,14 @@ fn measure_wrapped_height(engine: &TextEngine, text: &str, style: &TextStyle, wi
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::scene_textures;
+    use crate::test_support::{key_event, scene_textures, tap_key};
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
     use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
-    use matcha_window::event::device_event::{
-        Code, DeviceEventState, KeyboardState, Location, Modifiers,
-    };
+    use matcha_window::event::device_event::{DeviceEventState, Modifiers};
 
     use crate::control::Button;
     use crate::layout::{Empty, Stack, Transform, column, row};
@@ -1307,20 +1305,6 @@ mod tests {
             },
             env,
         )
-    }
-
-    fn key_event(logical_key: Key, state: ElementState, modifiers: Modifiers) -> DeviceEvent {
-        let mut snapshot = KeyboardState::new();
-        snapshot.modifiers_changed(modifiers);
-        DeviceEvent::stateless(DeviceEventData::Keyboard(KeyInput {
-            physical_key: Code::Unidentified,
-            logical_key,
-            text: None,
-            location: Location::Standard,
-            state,
-            repeat: false,
-            snapshot,
-        }))
     }
 
     #[test]
@@ -1769,19 +1753,6 @@ mod tests {
         }
     }
 
-    fn press_key(
-        ui: &mut StandaloneUi,
-        logical_key: Key,
-        modifiers: Modifiers,
-        env: FrameEnv,
-    ) -> InputEffect {
-        let down = key_event(logical_key.clone(), ElementState::Pressed(1), modifiers);
-        let eff = ui.input(&down, env);
-        let up = key_event(logical_key, ElementState::Released(1), modifiers);
-        let _ = ui.input(&up, env);
-        eff
-    }
-
     fn update_and_sync<V: View>(ui: &mut StandaloneUi, view: &V, bounds: Bounds, env: FrameEnv) {
         ui.update(view, env);
         let _ = ui.poll(env);
@@ -1825,7 +1796,7 @@ mod tests {
         let (mut ui, env) = setup_ui(&root, VIEWPORT);
 
         // Initial focus lands on the first TabStop ("First") via `request_focus_within()`.
-        let _ = press_key(
+        let _ = tap_key(
             &mut ui,
             Key::Named(NamedKey::Enter),
             Modifiers::empty(),
@@ -1834,8 +1805,8 @@ mod tests {
         assert_eq!(first_clicks.load(Ordering::Relaxed), 1);
 
         // Tab -> "Second"
-        let _ = press_key(&mut ui, Key::Named(NamedKey::Tab), Modifiers::empty(), env);
-        let _ = press_key(
+        let _ = tap_key(&mut ui, Key::Named(NamedKey::Tab), Modifiers::empty(), env);
+        let _ = tap_key(
             &mut ui,
             Key::Named(NamedKey::Enter),
             Modifiers::empty(),
@@ -1844,8 +1815,8 @@ mod tests {
         assert_eq!(second_clicks.load(Ordering::Relaxed), 1);
 
         // Tab wraps back to "First" (never escapes to "Background")
-        let _ = press_key(&mut ui, Key::Named(NamedKey::Tab), Modifiers::empty(), env);
-        let _ = press_key(
+        let _ = tap_key(&mut ui, Key::Named(NamedKey::Tab), Modifiers::empty(), env);
+        let _ = tap_key(
             &mut ui,
             Key::Named(NamedKey::Enter),
             Modifiers::empty(),
@@ -1854,8 +1825,8 @@ mod tests {
         assert_eq!(first_clicks.load(Ordering::Relaxed), 2);
 
         // Shift+Tab wraps backwards to "Second"
-        let _ = press_key(&mut ui, Key::Named(NamedKey::Tab), Modifiers::SHIFT, env);
-        let _ = press_key(
+        let _ = tap_key(&mut ui, Key::Named(NamedKey::Tab), Modifiers::SHIFT, env);
+        let _ = tap_key(
             &mut ui,
             Key::Named(NamedKey::Enter),
             Modifiers::empty(),
@@ -1886,19 +1857,19 @@ mod tests {
             }));
 
         let (mut empty_ui, env) = setup_ui(&empty_root, VIEWPORT);
-        let _ = press_key(
+        let _ = tap_key(
             &mut empty_ui,
             Key::Named(NamedKey::Tab),
             Modifiers::empty(),
             env,
         );
-        let _ = press_key(
+        let _ = tap_key(
             &mut empty_ui,
             Key::Named(NamedKey::Tab),
             Modifiers::SHIFT,
             env,
         );
-        let _ = press_key(
+        let _ = tap_key(
             &mut empty_ui,
             Key::Named(NamedKey::Enter),
             Modifiers::empty(),
@@ -1906,7 +1877,7 @@ mod tests {
         );
         assert_eq!(bg_empty_clicks.load(Ordering::Relaxed), 0);
 
-        let esc_res = press_key(
+        let esc_res = tap_key(
             &mut empty_ui,
             Key::Named(NamedKey::Escape),
             Modifiers::empty(),
@@ -1959,7 +1930,7 @@ mod tests {
 
         // 1. Close via Escape -> restores focus to trigger.
         update_and_sync(&mut ui, &build(true), VIEWPORT, env);
-        let _ = press_key(
+        let _ = tap_key(
             &mut ui,
             Key::Named(NamedKey::Enter),
             Modifiers::empty(),
@@ -1967,7 +1938,7 @@ mod tests {
         );
         assert_eq!(inside_clicks.load(Ordering::Relaxed), 1);
 
-        let _ = press_key(
+        let _ = tap_key(
             &mut ui,
             Key::Named(NamedKey::Escape),
             Modifiers::empty(),
@@ -1976,7 +1947,7 @@ mod tests {
         assert_eq!(dismissals.load(Ordering::Relaxed), 1);
         update_and_sync(&mut ui, &build(false), VIEWPORT, env);
 
-        let _ = press_key(
+        let _ = tap_key(
             &mut ui,
             Key::Named(NamedKey::Enter),
             Modifiers::empty(),
@@ -2013,7 +1984,7 @@ mod tests {
         assert_eq!(dismissals.load(Ordering::Relaxed), 2);
         update_and_sync(&mut ui, &build_with_known_close(false), VIEWPORT, env);
 
-        let _ = press_key(
+        let _ = tap_key(
             &mut ui,
             Key::Named(NamedKey::Enter),
             Modifiers::empty(),
@@ -2027,7 +1998,7 @@ mod tests {
         assert_eq!(dismissals.load(Ordering::Relaxed), 3);
         update_and_sync(&mut ui, &build(false), VIEWPORT, env);
 
-        let _ = press_key(
+        let _ = tap_key(
             &mut ui,
             Key::Named(NamedKey::Enter),
             Modifiers::empty(),
@@ -2086,7 +2057,7 @@ mod tests {
 
         // Open outer dialog -> focuses "Inner Trigger".
         update_and_sync(&mut ui, &build(true, false), VIEWPORT, env);
-        let _ = press_key(
+        let _ = tap_key(
             &mut ui,
             Key::Named(NamedKey::Enter),
             Modifiers::empty(),
@@ -2096,7 +2067,7 @@ mod tests {
 
         // Open nested dialog -> focuses "Inner Confirm".
         update_and_sync(&mut ui, &build(true, true), VIEWPORT, env);
-        let _ = press_key(
+        let _ = tap_key(
             &mut ui,
             Key::Named(NamedKey::Enter),
             Modifiers::empty(),
@@ -2106,7 +2077,7 @@ mod tests {
 
         // Close nested dialog -> restores focus to "Inner Trigger" inside outer dialog.
         update_and_sync(&mut ui, &build(true, false), VIEWPORT, env);
-        let _ = press_key(
+        let _ = tap_key(
             &mut ui,
             Key::Named(NamedKey::Enter),
             Modifiers::empty(),
@@ -2117,7 +2088,7 @@ mod tests {
 
         // Close outer dialog -> restores focus to "Outside Trigger".
         update_and_sync(&mut ui, &build(false, false), VIEWPORT, env);
-        let _ = press_key(
+        let _ = tap_key(
             &mut ui,
             Key::Named(NamedKey::Enter),
             Modifiers::empty(),

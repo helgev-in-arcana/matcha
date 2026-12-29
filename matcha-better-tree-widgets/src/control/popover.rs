@@ -648,7 +648,7 @@ impl<C: View> WidgetRender for PopoverPanelWidget<C> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::scene_textures;
+    use crate::test_support::{scene_textures, tap_key};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use matcha_better_tree::StandaloneUi;
@@ -1048,33 +1048,6 @@ mod tests {
         assert_eq!(dark.max_width, 320.0);
     }
 
-    fn key_event(logical_key: Key, state: ElementState, modifiers: Modifiers) -> DeviceEvent {
-        let mut snapshot = KeyboardState::new();
-        snapshot.modifiers_changed(modifiers);
-        DeviceEvent::stateless(DeviceEventData::Keyboard(KeyInput {
-            physical_key: Code::Unidentified,
-            logical_key,
-            text: None,
-            location: Location::Standard,
-            state,
-            repeat: false,
-            snapshot,
-        }))
-    }
-
-    fn press_key(
-        ui: &mut StandaloneUi,
-        logical_key: Key,
-        modifiers: Modifiers,
-        env: FrameEnv,
-    ) -> InputEffect {
-        let down = key_event(logical_key.clone(), ElementState::Pressed(1), modifiers);
-        let eff = ui.input(&down, env);
-        let up = key_event(logical_key, ElementState::Released(1), modifiers);
-        let _ = ui.input(&up, env);
-        eff
-    }
-
     fn update_and_sync<V: View>(ui: &mut StandaloneUi, view: &V, viewport: Bounds, env: FrameEnv) {
         ui.update(view, env);
         let _ = ui.poll(env);
@@ -1130,7 +1103,7 @@ mod tests {
         update_and_sync(&mut ui, &root, viewport, env);
 
         // Initial focus lands on the first TabStop ("Action 1") inside the popover.
-        let _ = press_key(
+        let _ = tap_key(
             &mut ui,
             Key::Named(NamedKey::Enter),
             Modifiers::empty(),
@@ -1139,8 +1112,8 @@ mod tests {
         assert_eq!(action1_clicks.load(Ordering::Relaxed), 1);
 
         // Tab -> "Action 2"
-        let _ = press_key(&mut ui, Key::Named(NamedKey::Tab), Modifiers::empty(), env);
-        let _ = press_key(
+        let _ = tap_key(&mut ui, Key::Named(NamedKey::Tab), Modifiers::empty(), env);
+        let _ = tap_key(
             &mut ui,
             Key::Named(NamedKey::Enter),
             Modifiers::empty(),
@@ -1149,8 +1122,8 @@ mod tests {
         assert_eq!(action2_clicks.load(Ordering::Relaxed), 1);
 
         // Tab wraps back to "Action 1" (trapped; never escapes to Trigger or Background).
-        let _ = press_key(&mut ui, Key::Named(NamedKey::Tab), Modifiers::empty(), env);
-        let _ = press_key(
+        let _ = tap_key(&mut ui, Key::Named(NamedKey::Tab), Modifiers::empty(), env);
+        let _ = tap_key(
             &mut ui,
             Key::Named(NamedKey::Enter),
             Modifiers::empty(),
@@ -1159,8 +1132,8 @@ mod tests {
         assert_eq!(action1_clicks.load(Ordering::Relaxed), 2);
 
         // Shift+Tab wraps back to "Action 2".
-        let _ = press_key(&mut ui, Key::Named(NamedKey::Tab), Modifiers::SHIFT, env);
-        let _ = press_key(
+        let _ = tap_key(&mut ui, Key::Named(NamedKey::Tab), Modifiers::SHIFT, env);
+        let _ = tap_key(
             &mut ui,
             Key::Named(NamedKey::Enter),
             Modifiers::empty(),
@@ -1213,7 +1186,7 @@ mod tests {
 
         // 1. Escape -> dismisses and restores focus to Trigger.
         update_and_sync(&mut ui, &build(true), viewport, env);
-        let _ = press_key(
+        let _ = tap_key(
             &mut ui,
             Key::Named(NamedKey::Enter),
             Modifiers::empty(),
@@ -1226,7 +1199,7 @@ mod tests {
         assert_eq!(dismissals.load(Ordering::Relaxed), 1);
         update_and_sync(&mut ui, &build(false), viewport, env);
 
-        let _ = press_key(
+        let _ = tap_key(
             &mut ui,
             Key::Named(NamedKey::Enter),
             Modifiers::empty(),
@@ -1240,7 +1213,7 @@ mod tests {
         assert_eq!(dismissals.load(Ordering::Relaxed), 2);
         update_and_sync(&mut ui, &build(false), viewport, env);
 
-        let _ = press_key(
+        let _ = tap_key(
             &mut ui,
             Key::Named(NamedKey::Enter),
             Modifiers::empty(),
@@ -1250,7 +1223,7 @@ mod tests {
 
         // 3. Programmatic close while focus is inside -> restores focus to Trigger.
         update_and_sync(&mut ui, &build(true), viewport, env);
-        let _ = press_key(
+        let _ = tap_key(
             &mut ui,
             Key::Named(NamedKey::Enter),
             Modifiers::empty(),
@@ -1259,7 +1232,7 @@ mod tests {
         assert_eq!(inside_clicks.load(Ordering::Relaxed), 2);
         update_and_sync(&mut ui, &build(false), viewport, env);
 
-        let _ = press_key(
+        let _ = tap_key(
             &mut ui,
             Key::Named(NamedKey::Enter),
             Modifiers::empty(),
@@ -1319,7 +1292,7 @@ mod tests {
         assert_eq!(external_clicks.load(Ordering::Relaxed), 1);
 
         update_and_sync(&mut ui, &build_click_out(false), viewport, env);
-        let _ = press_key(
+        let _ = tap_key(
             &mut ui,
             Key::Named(NamedKey::Enter),
             Modifiers::empty(),
@@ -1372,10 +1345,10 @@ mod tests {
         update_and_sync(&mut ui2, &build_tab_out(true), viewport, env);
         // Declaration order of TabStops: Trigger -> Inside (via Overlay under Popover) -> External.
         // Initial focus is on Inside; pressing Tab with `trap_focus(false)` moves to External!
-        let _ = press_key(&mut ui2, Key::Named(NamedKey::Tab), Modifiers::empty(), env);
+        let _ = tap_key(&mut ui2, Key::Named(NamedKey::Tab), Modifiers::empty(), env);
         update_and_sync(&mut ui2, &build_tab_out(false), viewport, env);
 
-        let _ = press_key(
+        let _ = tap_key(
             &mut ui2,
             Key::Named(NamedKey::Enter),
             Modifiers::empty(),

@@ -89,7 +89,7 @@ impl<V: View> WidgetRender for FocusTargetWidget<V> {}
 
 #[cfg(test)]
 mod tests {
-    use crate::test_support::test_ui;
+    use crate::test_support::{press_key_with_text, test_ui};
     use matcha_better_tree::context::Context;
     use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
     use matcha_better_tree::widget::{Children, FocusPolicy, HitPolicy, LayoutEffect, MeasureChildren};
@@ -102,8 +102,8 @@ mod tests {
     use matcha_better_tree::widget::AnyView;
     use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
     use matcha_window::event::device_event::{
-        Code, DeviceEvent, DeviceEventData, DeviceEventState, ElementState, Key, KeyInput,
-        KeyboardState, Location, MouseInput, NamedKey,
+        Code, DeviceEvent, DeviceEventData, DeviceEventState, ElementState, Key, MouseInput,
+        NamedKey,
     };
     use nalgebra::Vector3;
 
@@ -305,28 +305,6 @@ mod tests {
         let _ = ui.sync_input_state(env);
     }
 
-    fn press_key(
-        device: &mut DeviceEventState,
-        ui: &mut StandaloneUi,
-        code: Code,
-        logical_key: Key,
-        text: Option<&str>,
-        env: FrameEnv,
-    ) {
-        let ev = device
-            .process(DeviceEvent::stateless(DeviceEventData::Keyboard(KeyInput {
-                physical_key: code,
-                logical_key,
-                text: text.map(str::to_owned),
-                location: Location::Standard,
-                state: ElementState::Pressed(0),
-                repeat: false,
-                snapshot: KeyboardState::default(),
-            })))
-            .expect("key");
-        let _ = ui.input(&ev, env);
-    }
-
     fn click_at(
         device: &mut DeviceEventState,
         ui: &mut StandaloneUi,
@@ -430,7 +408,7 @@ mod tests {
             &build_root(1, FocusCommand::Request(tf_handle)),
             env,
         );
-        press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::KeyA,
@@ -447,7 +425,7 @@ mod tests {
             &build_root(2, FocusCommand::Request(field_handle)),
             env,
         );
-        press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::KeyB,
@@ -464,7 +442,7 @@ mod tests {
             &build_root(3, FocusCommand::Request(btn_handle)),
             env,
         );
-        press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::Enter,
@@ -512,7 +490,7 @@ mod tests {
             &build_root(1, FocusCommand::Transfer(target_handle), false),
             env,
         );
-        press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::KeyX,
@@ -533,7 +511,7 @@ mod tests {
             &build_root(2, FocusCommand::Transfer(target_handle), false),
             env,
         );
-        press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::KeyZ,
@@ -550,7 +528,7 @@ mod tests {
         // Pointer click on the FocusTarget-wrapped Button still fires on_click normally,
         // and clicking empty space outside (290, 290) blurs without FocusTarget intercepting.
         click_at(&mut device, &mut ui, [290.0, 290.0], env);
-        press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::KeyQ,

@@ -1497,13 +1497,13 @@ fn format_number(value: f64, precision: Option<usize>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{first_phase_textures, move_mouse, press_mouse, release_mouse, test_ui};
+    use crate::test_support::{
+        first_phase_textures, move_mouse, press_key_with_text, press_mouse, release_mouse, test_ui,
+    };
 
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
-    use matcha_window::event::device_event::{
-        Code, DeviceEventState, KeyboardState, Location, Modifiers,
-    };
+    use matcha_window::event::device_event::{Code, DeviceEventState, Modifiers};
 
     fn setup_ui<V: View>(view: &V, bounds: Bounds) -> (StandaloneUi, FrameEnv) {
         let env = FrameEnv::default();
@@ -1524,28 +1524,6 @@ mod tests {
         move_mouse(device, ui, pos, env);
         press_mouse(device, ui, env);
         release_mouse(device, ui, env);
-    }
-
-    fn press_key(
-        device: &mut DeviceEventState,
-        ui: &mut StandaloneUi,
-        code: Code,
-        logical_key: Key,
-        text: Option<&str>,
-        env: FrameEnv,
-    ) -> InputEffect {
-        let ev = device
-            .process(DeviceEvent::stateless(DeviceEventData::Keyboard(KeyInput {
-                physical_key: code,
-                logical_key,
-                text: text.map(str::to_owned),
-                location: Location::Standard,
-                state: ElementState::Pressed(0),
-                repeat: false,
-                snapshot: KeyboardState::default(),
-            })))
-            .expect("key");
-        ui.input(&ev, env)
     }
 
     #[test]
@@ -1596,9 +1574,24 @@ mod tests {
 
         for (ui, code, digit) in [(&mut a, Code::Digit2, "2"), (&mut b, Code::Digit3, "3")] {
             let device = &mut DeviceEventState::default();
-            let _ = press_key(device, ui, Code::Tab, Key::Named(NamedKey::Tab), None, env);
-            let _ = press_key(device, ui, code, Key::Character(digit.into()), Some(digit), env);
-            let _ = press_key(device, ui, Code::Enter, Key::Named(NamedKey::Enter), None, env);
+            let _ =
+                press_key_with_text(device, ui, Code::Tab, Key::Named(NamedKey::Tab), None, env);
+            let _ = press_key_with_text(
+                device,
+                ui,
+                code,
+                Key::Character(digit.into()),
+                Some(digit),
+                env,
+            );
+            let _ = press_key_with_text(
+                device,
+                ui,
+                Code::Enter,
+                Key::Named(NamedKey::Enter),
+                None,
+                env,
+            );
         }
         assert_eq!(receiver.try_iter().collect::<Vec<_>>(), [("a", 52.0), ("initial", 53.0)]);
     }
@@ -1661,7 +1654,7 @@ mod tests {
         let mut device = DeviceEventState::default();
 
         // Tab focuses the embedded TextInput.
-        let _ = press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::Tab,
@@ -1671,7 +1664,7 @@ mod tests {
         );
 
         // ArrowUp increments 5.0 -> 7.5 and commits immediately.
-        let up_eff = press_key(
+        let up_eff = press_key_with_text(
             &mut device,
             &mut ui,
             Code::ArrowUp,
@@ -1689,7 +1682,7 @@ mod tests {
         let _ = device.process(DeviceEvent::stateless(DeviceEventData::ModifiersChanged(
             Modifiers::ALT,
         )));
-        let _ = press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::ArrowUp,
@@ -1698,7 +1691,7 @@ mod tests {
             env,
         );
         assert_eq!(*changes.lock().expect("changes"), vec![7.5]);
-        let alt_shortcut_eff = press_key(
+        let alt_shortcut_eff = press_key_with_text(
             &mut device,
             &mut ui,
             Code::Digit1,
@@ -1720,7 +1713,7 @@ mod tests {
         let _ = device.process(DeviceEvent::stateless(DeviceEventData::ModifiersChanged(
             primary_mod,
         )));
-        let _ = press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::KeyA,
@@ -1731,7 +1724,7 @@ mod tests {
         let _ = device.process(DeviceEvent::stateless(DeviceEventData::ModifiersChanged(
             Modifiers::empty(),
         )));
-        let _ = press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::Minus,
@@ -1748,7 +1741,7 @@ mod tests {
             (Code::Period, "."),
             (Code::Digit5, "5"),
         ] {
-            let _ = press_key(
+            let _ = press_key_with_text(
                 &mut device,
                 &mut ui,
                 code,
@@ -1757,7 +1750,7 @@ mod tests {
                 env,
             );
         }
-        let _ = press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::Enter,
@@ -1772,7 +1765,7 @@ mod tests {
         let _ = device.process(DeviceEvent::stateless(DeviceEventData::ModifiersChanged(
             primary_mod,
         )));
-        let _ = press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::KeyA,
@@ -1783,7 +1776,7 @@ mod tests {
         let _ = device.process(DeviceEvent::stateless(DeviceEventData::ModifiersChanged(
             Modifiers::empty(),
         )));
-        let _ = press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::KeyX,
@@ -1791,7 +1784,7 @@ mod tests {
             Some("x"),
             env,
         );
-        let _ = press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::Enter,
@@ -1819,7 +1812,7 @@ mod tests {
         let mut device = DeviceEventState::default();
 
         // Focus via Tab, select all, type "250" (exceeds max=100), then click outside to blur.
-        let _ = press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::Tab,
@@ -1836,7 +1829,7 @@ mod tests {
         let _ = device.process(DeviceEvent::stateless(DeviceEventData::ModifiersChanged(
             primary_mod,
         )));
-        let _ = press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::KeyA,
@@ -1848,7 +1841,7 @@ mod tests {
             Modifiers::empty(),
         )));
         for (code, ch) in [(Code::Digit2, "2"), (Code::Digit5, "5"), (Code::Digit0, "0")] {
-            let _ = press_key(
+            let _ = press_key_with_text(
                 &mut device,
                 &mut ui,
                 code,

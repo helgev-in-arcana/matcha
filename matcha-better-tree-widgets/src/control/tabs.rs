@@ -1138,7 +1138,7 @@ fn measure_nowrap_text(engine: &TextEngine, text: &str, style: &TextStyle) -> Bo
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{click_at, scene_textures, setup_ui};
+    use crate::test_support::{click_at, press_key, scene_textures, setup_ui};
     use std::marker::PhantomData;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1147,8 +1147,7 @@ mod tests {
     use matcha_better_tree::env::FrameEnv;
     use matcha_better_tree::provide::Provide;
     use matcha_window::event::device_event::{
-        Code, DeviceEventData, DeviceEventState, ElementState, Key, KeyInput, KeyboardState, Location,
-        Modifiers, NamedKey,
+        Code, DeviceEventData, DeviceEventState, Key, Modifiers, NamedKey,
     };
 
     use crate::model::Text;
@@ -1274,27 +1273,6 @@ mod tests {
     impl<V: View> WidgetInput for MeasureProbeWidget<V> {}
 
     impl<V: View> WidgetRender for MeasureProbeWidget<V> {}
-
-    fn press_key(
-        device: &mut DeviceEventState,
-        ui: &mut StandaloneUi,
-        code: Code,
-        logical: Key,
-        env: FrameEnv,
-    ) -> InputEffect {
-        let ev = device
-            .process(DeviceEvent::stateless(DeviceEventData::Keyboard(KeyInput {
-                physical_key: code,
-                logical_key: logical,
-                text: None,
-                location: Location::Standard,
-                state: ElementState::Pressed(0),
-                repeat: false,
-                snapshot: KeyboardState::default(),
-            })))
-            .expect("key event");
-        ui.input(&ev, env)
-    }
 
     #[test]
     fn tabs_style_metadata_and_empty_tabs_behave_cleanly() {

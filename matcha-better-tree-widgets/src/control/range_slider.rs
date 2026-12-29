@@ -471,37 +471,15 @@ mod tests {
     use super::*;
     use crate::control::RangeSliderStyle;
     use crate::model::Color;
-    use crate::test_support::{move_mouse, press_mouse, release_mouse, setup_ui};
+    use crate::test_support::{move_mouse, press_key, press_mouse, release_mouse, setup_ui};
     use std::sync::Mutex;
 
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
     use matcha_better_tree::widget::Propagation;
     use matcha_window::event::device_event::{
-        Code, DeviceEventData, DeviceEventState, ElementState, KeyboardState, Location, Modifiers,
-        NamedKey,
+        Code, DeviceEventData, DeviceEventState, Modifiers, NamedKey,
     };
-
-    fn press_key(
-        device: &mut DeviceEventState,
-        ui: &mut StandaloneUi,
-        code: Code,
-        logical_key: Key,
-        env: FrameEnv,
-    ) -> InputEffect {
-        let ev = device
-            .process(DeviceEvent::stateless(DeviceEventData::Keyboard(KeyInput {
-                physical_key: code,
-                logical_key,
-                text: None,
-                location: Location::Standard,
-                state: ElementState::Pressed(0),
-                repeat: false,
-                snapshot: KeyboardState::default(),
-            })))
-            .expect("key");
-        ui.input(&ev, env)
-    }
 
     #[test]
     fn sanitizes_inverted_range_reversed_endpoints_nan_and_min_gap() {

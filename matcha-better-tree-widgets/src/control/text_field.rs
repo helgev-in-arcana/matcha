@@ -521,15 +521,15 @@ impl WidgetRender for TextFieldWidget {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{first_phase_textures, test_ui};
+    use crate::test_support::{first_phase_textures, press_key_with_text, test_ui};
     use std::sync::{Arc, Mutex};
 
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
     use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
     use matcha_window::event::device_event::{
-        Code, DeviceEvent, DeviceEventData, DeviceEventState, ElementState, Key, KeyInput,
-        KeyboardState, Location, MouseInput, NamedKey,
+        Code, DeviceEvent, DeviceEventData, DeviceEventState, ElementState, Key, MouseInput,
+        NamedKey,
     };
 
     fn setup_ui<V: View>(view: &V, bounds: Bounds) -> (StandaloneUi, FrameEnv) {
@@ -583,28 +583,6 @@ mod tests {
             }))
             .expect("up");
         let _ = ui.input(&up, env);
-    }
-
-    fn press_key(
-        device: &mut DeviceEventState,
-        ui: &mut StandaloneUi,
-        code: Code,
-        logical_key: Key,
-        text: Option<&str>,
-        env: FrameEnv,
-    ) {
-        let ev = device
-            .process(DeviceEvent::stateless(DeviceEventData::Keyboard(KeyInput {
-                physical_key: code,
-                logical_key,
-                text: text.map(str::to_owned),
-                location: Location::Standard,
-                state: ElementState::Pressed(0),
-                repeat: false,
-                snapshot: KeyboardState::default(),
-            })))
-            .expect("key");
-        let _ = ui.input(&ev, env);
     }
 
     #[test]
@@ -666,7 +644,7 @@ mod tests {
         );
 
         // Typing updates shared TextState and invokes on_change; Enter invokes on_submit.
-        press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::KeyA,
@@ -674,7 +652,7 @@ mod tests {
             Some("!"),
             env,
         );
-        press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::Enter,
@@ -695,7 +673,7 @@ mod tests {
         let mut device = DeviceEventState::default();
 
         // Tab focuses the inner TextInput.
-        press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::Tab,
@@ -704,7 +682,7 @@ mod tests {
             env,
         );
         // Type 'd' into uncontrolled buffer -> "abcd".
-        press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::KeyD,
@@ -736,7 +714,7 @@ mod tests {
         );
 
         // Continue typing without re-focusing: proves focus and uncontrolled buffer ("abcd") survived!
-        press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::KeyE,
@@ -758,7 +736,7 @@ mod tests {
         let (mut ui, env) = setup_ui(&controlled, Bounds::xy(240.0, 44.0));
         let mut device = DeviceEventState::default();
 
-        press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::Tab,
@@ -766,7 +744,7 @@ mod tests {
             None,
             env,
         );
-        press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::KeyX,
@@ -791,7 +769,7 @@ mod tests {
         ui.layout(Bounds::xy(240.0, 44.0), env);
         let _ = ui.sync_input_state(env);
 
-        press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::KeyY,
@@ -892,7 +870,7 @@ mod tests {
         );
         assert_eq!(events.lock().expect("events")[0].presence, Presence::Descendant);
 
-        press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::KeyD,
@@ -912,7 +890,7 @@ mod tests {
             *events.lock().expect("events")
         );
 
-        press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui,
             Code::KeyE,
@@ -937,7 +915,7 @@ mod tests {
         let (mut ui_d, env_d) = setup_ui(&disabled_view, Bounds::xy(240.0, 44.0));
         click_at(&mut device, &mut ui_d, [3.0, 3.0], env_d);
         click_at(&mut device, &mut ui_d, [40.0, 18.0], env_d);
-        press_key(
+        let _ = press_key_with_text(
             &mut device,
             &mut ui_d,
             Code::KeyZ,

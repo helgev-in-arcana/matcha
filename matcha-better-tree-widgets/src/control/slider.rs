@@ -307,7 +307,7 @@ fn clamp_slider_value(value: f32, min: f32, max: f32) -> f32 {
 mod tests {
     use super::*;
     use crate::model::Color;
-    use crate::test_support::{move_mouse, press_mouse, release_mouse, setup_ui};
+    use crate::test_support::{move_mouse, press_key, press_mouse, release_mouse, setup_ui};
     use std::sync::Mutex;
 
     use matcha_better_tree::StandaloneUi;
@@ -316,27 +316,6 @@ mod tests {
     use matcha_window::event::device_event::{
         Code, DeviceEventData, DeviceEventState, ElementState, KeyboardState, Location,
     };
-
-    fn press_key(
-        device: &mut DeviceEventState,
-        ui: &mut StandaloneUi,
-        code: Code,
-        logical_key: Key,
-        env: FrameEnv,
-    ) {
-        let ev = device
-            .process(DeviceEvent::stateless(DeviceEventData::Keyboard(KeyInput {
-                physical_key: code,
-                logical_key,
-                text: None,
-                location: Location::Standard,
-                state: ElementState::Pressed(0),
-                repeat: false,
-                snapshot: KeyboardState::default(),
-            })))
-            .expect("key");
-        let _ = ui.input(&ev, env);
-    }
 
     #[test]
     fn sanitizes_inverted_range_nan_value_and_invalid_step() {
@@ -416,7 +395,7 @@ mod tests {
 
         // Tab focuses the slider with FocusReason::Keyboard (triggers focus ring in render).
         let scene_unfocused = ui.render(env).expect("render");
-        press_key(
+        let _ = press_key(
             &mut device,
             &mut ui,
             Code::Tab,
@@ -430,7 +409,7 @@ mod tests {
         );
 
         // ArrowRight -> 25.0
-        press_key(
+        let _ = press_key(
             &mut device,
             &mut ui,
             Code::ArrowRight,
@@ -439,7 +418,7 @@ mod tests {
         );
         // Sync controlled value to 25.0 before PageUp -> 75.0
         ui.update(&make_slider(25.0), env);
-        press_key(
+        let _ = press_key(
             &mut device,
             &mut ui,
             Code::PageUp,
@@ -448,7 +427,7 @@ mod tests {
         );
         // Sync to 75.0 before Home -> 0.0 and End -> 100.0
         ui.update(&make_slider(75.0), env);
-        press_key(
+        let _ = press_key(
             &mut device,
             &mut ui,
             Code::Home,
@@ -456,7 +435,7 @@ mod tests {
             env,
         );
         ui.update(&make_slider(0.0), env);
-        press_key(
+        let _ = press_key(
             &mut device,
             &mut ui,
             Code::End,
@@ -484,14 +463,14 @@ mod tests {
         assert_eq!(ui.cursor_icon(), CursorIcon::Default);
         press_mouse(&mut device, &mut ui, env);
         release_mouse(&mut device, &mut ui, env);
-        press_key(
+        let _ = press_key(
             &mut device,
             &mut ui,
             Code::Tab,
             Key::Named(NamedKey::Tab),
             env,
         );
-        press_key(
+        let _ = press_key(
             &mut device,
             &mut ui,
             Code::ArrowRight,
@@ -520,7 +499,7 @@ mod tests {
         let mut device = DeviceEventState::default();
 
         // Focus slider via Tab.
-        press_key(
+        let _ = press_key(
             &mut device,
             &mut ui,
             Code::Tab,
