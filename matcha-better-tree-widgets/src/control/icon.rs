@@ -9,13 +9,21 @@ use render_interface::Vertex;
 use crate::model::Color;
 use crate::model::resources::{mesh_from_triangles, solid_texture};
 
-fn icon_paint(
-    vertices: Vec<Vertex>,
+pub(super) fn icon_paint(
+    points: &[[f32; 2]],
     indices: Vec<u32>,
-    bounds: [[f32; 3]; 2],
+    bounds: [[f32; 2]; 2],
     color: Color,
     ctx: &mut Context<'_>,
 ) -> Option<Paint> {
+    let vertices = points
+        .iter()
+        .map(|&[x, y]| Vertex {
+            position: [x, y, 0.0],
+            uv: [0.5, 0.5],
+        })
+        .collect();
+    let bounds = bounds.map(|[x, y]| [x, y, 0.0]);
     let mesh = mesh_from_triangles(vertices, indices, Some(bounds), true)?;
     Some(Paint {
         mesh,
@@ -27,31 +35,8 @@ fn icon_paint(
     })
 }
 
-fn box_icon(
-    points: &[[f32; 2]],
-    indices: Vec<u32>,
-    origin: [f32; 2],
-    box_size: f32,
-    color: Color,
-    ctx: &mut Context<'_>,
-) -> Option<Paint> {
-    let vertices = points
-        .iter()
-        .map(|&[x, y]| Vertex {
-            position: [x, y, 0.0],
-            uv: [0.5, 0.5],
-        })
-        .collect();
-    icon_paint(
-        vertices,
-        indices,
-        [
-            [origin[0], origin[1], 0.0],
-            [origin[0] + box_size, origin[1] + box_size, 0.0],
-        ],
-        color,
-        ctx,
-    )
+fn box_bounds([x, y]: [f32; 2], size: f32) -> [[f32; 2]; 2] {
+    [[x, y], [x + size, y + size]]
 }
 
 /// Tessellates a crisp, strictly non-overlapping 12-vertex `×` cross centered at `center`.
@@ -94,22 +79,15 @@ pub(super) fn build_cross_paint(
     let mut max_x = f32::NEG_INFINITY;
     let mut max_y = f32::NEG_INFINITY;
 
-    let vertices: Vec<Vertex> = local_pts
-        .into_iter()
-        .map(|[lx, ly]| {
-            let x = center[0] + (lx - ly) * FRAC_1_SQRT_2;
-            let y = center[1] + (lx + ly) * FRAC_1_SQRT_2;
-            min_x = min_x.min(x);
-            min_y = min_y.min(y);
-            max_x = max_x.max(x);
-            max_y = max_y.max(y);
-            Vertex {
-                position: [x, y, 0.0],
-                uv: [0.5, 0.5],
-            }
-        })
-        .collect();
-
+    let points = local_pts.map(|[lx, ly]| {
+        let x = center[0] + (lx - ly) * FRAC_1_SQRT_2;
+        let y = center[1] + (lx + ly) * FRAC_1_SQRT_2;
+        min_x = min_x.min(x);
+        min_y = min_y.min(y);
+        max_x = max_x.max(x);
+        max_y = max_y.max(y);
+        [x, y]
+    });
     let indices = vec![
         0, 1, 2, 0, 2, 3, // center square
         4, 5, 1, 4, 1, 0, // top arm
@@ -119,9 +97,9 @@ pub(super) fn build_cross_paint(
     ];
 
     icon_paint(
-        vertices,
+        &points,
         indices,
-        [[min_x, min_y, 0.0], [max_x, max_y, 0.0]],
+        [[min_x, min_y], [max_x, max_y]],
         color,
         ctx,
     )
@@ -171,11 +149,10 @@ pub(super) fn build_mitered_polyline_paint(
         [p2[0] - n2[0] * half_w, p2[1] - n2[1] * half_w],
     ];
 
-    box_icon(
+    icon_paint(
         &pts,
         vec![0, 2, 3, 0, 3, 1, 2, 4, 5, 2, 5, 3],
-        origin,
-        box_size,
+        box_bounds(origin, box_size),
         color,
         ctx,
     )
@@ -212,5 +189,11 @@ pub(super) fn build_chevron_paint(
         ]
     };
 
-    box_icon(&pts, vec![0, 1, 2], origin, box_size, color, ctx)
+    icon_paint(
+        &pts,
+        vec![0, 1, 2],
+        box_bounds(origin, box_size),
+        color,
+        ctx,
+    )
 }

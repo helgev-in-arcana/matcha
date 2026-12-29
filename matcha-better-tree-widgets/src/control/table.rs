@@ -20,16 +20,14 @@ use matcha_better_tree::widget::{
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
 };
-use nalgebra::Matrix4;
-use render_interface::Vertex;
 
 use crate::function::SharedCallback;
 use crate::metrics::{
     has_positive_xy, rect_hit_test, sanitize_finite, sanitize_measured, sanitize_non_negative,
 };
-use crate::model::resources::{mesh_from_triangles, solid_texture};
 use crate::model::{Color, CornerRadius, ShapeStyle, TextAlign, TextStyle, Visual};
 
+use super::icon::icon_paint;
 use super::label::paint_clipped_single_line_text;
 use super::style::{
     ControlPalette, FOCUS_RING_WIDTH, control_text_style, label_text_style, paint_visual_at,
@@ -1357,27 +1355,13 @@ fn build_sort_triangle_paint(
             [cx, cy + hh],
         ],
     };
-    let vertices: Vec<Vertex> = pts
-        .into_iter()
-        .map(|[x, y]| Vertex {
-            position: [x, y, 0.0],
-            uv: [0.5, 0.5],
-        })
-        .collect();
-    let mesh = mesh_from_triangles(
-        vertices,
+    icon_paint(
+        &pts,
         vec![0, 1, 2],
-        Some([[cx - hw, cy - hh, 0.0], [cx + hw, cy + hh, 0.0]]),
-        true,
-    )?;
-    Some(Paint {
-        mesh,
-        texture: solid_texture(color, ctx),
-        transform: Matrix4::identity(),
-        opacity: 1.0,
-        mask: None,
-        reads_backdrop: false,
-    })
+        [[cx - hw, cy - hh], [cx + hw, cy + hh]],
+        color,
+        ctx,
+    )
 }
 
 #[cfg(test)]
@@ -1390,6 +1374,7 @@ mod tests {
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
     use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
+    use nalgebra::Matrix4;
     use matcha_window::event::device_event::{
         Code, DeviceEventData, DeviceEventState, ElementState, Key, KeyInput, KeyboardState, Location,
         Modifiers, MouseInput, NamedKey,
