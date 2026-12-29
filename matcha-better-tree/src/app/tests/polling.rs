@@ -7,6 +7,8 @@ use web_time::Instant;
 use super::*;
 use crate::widget::{NextPoll, PollEffect, WidgetState};
 
+type SharedState = Arc<Mutex<State>>;
+
 struct State {
     next_poll: NextPoll,
     expire_timer_during_build: bool,
@@ -22,7 +24,7 @@ struct State {
 }
 
 impl State {
-    fn new(next_poll: NextPoll) -> Arc<Mutex<Self>> {
+    fn new(next_poll: NextPoll) -> SharedState {
         Arc::new(Mutex::new(Self {
             next_poll,
             expire_timer_during_build: false,
@@ -40,7 +42,7 @@ impl State {
 }
 
 #[derive(Clone)]
-struct Probe(Arc<Mutex<State>>);
+struct Probe(SharedState);
 
 impl View for Probe {
     type W = Self;
@@ -152,28 +154,21 @@ impl WidgetRender for Probe {
 
 enum ProbeMsg {
     Clear,
-    ReplaceFirst(Arc<Mutex<State>>),
+    ReplaceFirst(SharedState),
 }
 
-struct ProbeRootProps {
-    states: Vec<Arc<Mutex<State>>>,
-    control: mpsc::Sender<EventSender<ProbeMsg>>,
-}
-
+#[derive(Clone)]
 struct ProbeRoot {
-    states: Vec<Arc<Mutex<State>>>,
+    states: Vec<SharedState>,
     control: mpsc::Sender<EventSender<ProbeMsg>>,
 }
 
 impl Component for ProbeRoot {
-    type Props = ProbeRootProps;
+    type Props = Self;
     type Message = ProbeMsg;
 
-    fn new(props: &ProbeRootProps) -> Self {
-        Self {
-            states: props.states.clone(),
-            control: props.control.clone(),
-        }
+    fn new(props: &Self) -> Self {
+        props.clone()
     }
 
     fn init(&mut self, _: &mut Context, events: &EventSender<ProbeMsg>) {
@@ -205,8 +200,8 @@ impl Component for ProbeRoot {
     }
 }
 
-fn setup(
-    states: &[Arc<Mutex<State>>],
+fn setup<const N: usize>(
+    states: [&SharedState; N],
 ) -> (
     App<ComponentView<ProbeRoot>>,
     HeadlessEventLoop,
@@ -215,8 +210,8 @@ fn setup(
     let event_loop = HeadlessEventLoop::new();
     let (tx, rx) = mpsc::channel();
     let mut app = App::new(
-        ComponentView::<ProbeRoot>::new(ProbeRootProps {
-            states: states.to_vec(),
+        ComponentView::<ProbeRoot>::new(ProbeRoot {
+            states: states.into_iter().cloned().collect(),
             control: tx,
         }),
         noop_gpu(),
@@ -232,7 +227,7 @@ fn expired_during_build_wakes_one_more_frame_without_reentering_poll() {
     let first = State::new(NextPoll::Wait);
     let second = State::new(NextPoll::Wait);
     second.lock().unwrap().expire_timer_during_build = true;
-    let (mut app, event_loop, _) = setup(&[first.clone(), second.clone()]);
+    let (mut app, event_loop, _) = setup([&first, &second]);
     let id = event_loop.created_window_ids()[1];
     assert!(second.lock().unwrap().polls.is_empty());
     app.render(id);
@@ -249,7 +244,7 @@ fn expired_during_build_wakes_one_more_frame_without_reentering_poll() {
 fn early_resize_and_redraw_keep_the_absolute_deadline() {
     let deadline = Instant::now() + Duration::from_secs(3_600);
     let state = State::new(NextPoll::WaitUntil(deadline));
-    let (mut app, event_loop, _) = setup(&[Arc::clone(&state)]);
+    let (mut app, event_loop, _) = setup([&state]);
     let window = event_loop.created_window_ids()[0];
     app.window_event(
         &event_loop,
@@ -278,7 +273,7 @@ fn deadlines_are_replaced_and_only_due_windows_are_polled() {
     let later = now + Duration::from_secs(10_800);
     let first = State::new(NextPoll::WaitUntil(first_deadline));
     let second = State::new(NextPoll::WaitUntil(second_deadline));
-    let (mut app, event_loop, _) = setup(&[Arc::clone(&first), Arc::clone(&second)]);
+    let (mut app, event_loop, _) = setup([&first, &second]);
     let windows = event_loop.created_window_ids();
     for &id in &windows {
         app.render_at(id, now);
@@ -318,7 +313,7 @@ fn shared_deadline_wakes_both_windows_and_only_changed_widgets_repaint() {
     let changed = State::new(NextPoll::WaitUntil(deadline));
     let unchanged = State::new(NextPoll::WaitUntil(deadline));
     unchanged.lock().unwrap().deadline_update = Dirty::empty();
-    let (mut app, event_loop, _) = setup(&[changed.clone(), unchanged.clone()]);
+    let (mut app, event_loop, _) = setup([&changed, &unchanged]);
     let windows: [_; 2] = event_loop.created_window_ids().try_into().unwrap();
     let redraw_counts = || windows.map(|id| event_loop.redraw_request_count(id).unwrap());
 
@@ -352,7 +347,7 @@ fn shared_deadline_wakes_both_windows_and_only_changed_widgets_repaint() {
 #[test]
 fn event_loop_wakes_coalesce_until_a_render_callback() {
     let state = State::new(NextPoll::Poll);
-    let (mut app, event_loop, _) = setup(&[Arc::clone(&state)]);
+    let (mut app, event_loop, _) = setup([&state]);
     let id = event_loop.created_window_ids()[0];
     app.render(id);
     app.about_to_wait(&event_loop);
@@ -369,7 +364,7 @@ fn event_loop_wakes_coalesce_until_a_render_callback() {
 #[test]
 fn poll_invalidation_is_applied_before_layout_and_render_with_one_timestamp() {
     let state = State::new(NextPoll::Wait);
-    let (mut app, event_loop, _) = setup(&[Arc::clone(&state)]);
+    let (mut app, event_loop, _) = setup([&state]);
     let window = event_loop.created_window_ids()[0];
     app.render(window);
     state.lock().unwrap().update = Dirty::LAYOUT | Dirty::RENDER;
@@ -384,7 +379,7 @@ fn poll_invalidation_is_applied_before_layout_and_render_with_one_timestamp() {
 #[test]
 fn input_uses_presented_layout_and_schedules_its_deadline_on_redraw() {
     let state = State::new(NextPoll::Wait);
-    let (mut app, event_loop, _) = setup(&[Arc::clone(&state)]);
+    let (mut app, event_loop, _) = setup([&state]);
     let window = event_loop.created_window_ids()[0];
     app.render(window);
     let deadline = Instant::now() + Duration::from_secs(3_600);
@@ -424,7 +419,7 @@ fn input_uses_presented_layout_and_schedules_its_deadline_on_redraw() {
 fn suspension_and_window_removal_discard_requests_and_resume_rediscovers_them() {
     let deadline = Instant::now() + Duration::from_secs(3_600);
     let state = State::new(NextPoll::WaitUntil(deadline));
-    let (mut app, event_loop, control) = setup(&[Arc::clone(&state)]);
+    let (mut app, event_loop, control) = setup([&state]);
     let id = event_loop.created_window_ids()[0];
     app.render(id);
     app.destroy_surface(&event_loop);
@@ -484,7 +479,7 @@ fn failed_open_retries_on_its_own_deadline_and_stops_after_success() {
 #[test]
 fn failed_attachment_retries_before_consuming_the_declaration_or_accepting_input() {
     let state = State::new(NextPoll::Wait);
-    let (mut app, events, _) = setup(std::slice::from_ref(&state));
+    let (mut app, events, _) = setup([&state]);
     let id = events.created_window_ids()[0];
     let now = Instant::now();
     app.presentation.fail_next_attach = true;
@@ -511,7 +506,7 @@ fn failed_attachment_retries_before_consuming_the_declaration_or_accepting_input
 #[test]
 fn hidden_and_zero_size_windows_wait_for_a_drawable_frame() {
     let state = State::new(NextPoll::Wait);
-    let (mut app, events, _) = setup(&[state.clone()]);
+    let (mut app, events, _) = setup([&state]);
     let id = events.created_window_ids()[0];
     app.window_event(&events, id, WindowEvent::Occluded(true));
     app.render(id);
@@ -559,7 +554,7 @@ fn movement() -> DeviceEvent {
 fn input_between_declaration_and_redraw_reaches_the_presented_widget() {
     let old = State::new(NextPoll::Wait);
     let new = State::new(NextPoll::Wait);
-    let (mut app, events, control) = setup(&[old.clone()]);
+    let (mut app, events, control) = setup([&old]);
     let id = events.created_window_ids()[0];
     app.render(id);
     control.try_emit(ProbeMsg::ReplaceFirst(new.clone())).unwrap();
@@ -579,7 +574,7 @@ fn input_between_declaration_and_redraw_reaches_the_presented_widget() {
 fn oscillating_hover_only_advances_once_per_presented_frame() {
     let probe = State::new(NextPoll::Wait);
     probe.lock().unwrap().toggle_hit_on_hover = true;
-    let (mut app, events, _) = setup(&[probe.clone()]);
+    let (mut app, events, _) = setup([&probe]);
     let id = events.created_window_ids()[0];
     app.render(id);
     app.device_event(&events, id, movement());
