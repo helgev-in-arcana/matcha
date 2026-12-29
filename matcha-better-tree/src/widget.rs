@@ -109,7 +109,9 @@ pub trait Widget: Any + utils::MaybeSendSync + WidgetInput + WidgetRender {
     /// A child declaration here replaces the full list from apply.
     /// Hidden subtrees still poll. Read time through `ctx.context().frame_time()` and
     /// repeat any outstanding deadline on every poll, including early polls.
-    /// `WaitUntil` requests a wakeup. Execution may occur later.
+    /// [NextPoll::WaitUntil] requests a wakeup. Execution may occur later.
+    /// Scheduling a poll leaves cached draws intact. Return [Dirty::RENDER] when
+    /// advancing an animation changes this widget's drawing.
     ///
     /// New widgets in window content and standalone trees start inactive.
     /// [WidgetState::effect] and [WidgetState::default_effect] activate declared
@@ -242,6 +244,8 @@ pub trait WidgetRender {
     /// IDs and retains them while the draw cache is valid. Generators must capture immutable
     /// parameters; mutable external resources require an explicit update result.
     /// Any color generator reading the phase-start snapshot must mark `Color::reads_backdrop`.
+    /// Reading [Context::frame_time] here does not invalidate the cached draw on
+    /// later frames. See [Widget::poll] for time-based updates.
     /// The default draws nothing locally. Children still render normally.
     fn render(&self, _bounds: Bounds, _ctx: &mut Context) -> Draw {
         Draw::default()

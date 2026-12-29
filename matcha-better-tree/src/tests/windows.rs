@@ -589,6 +589,66 @@ pub(super) fn present(ui: &mut WindowedUi, id: WindowId, now: Instant) {
 }
 
 #[test]
+fn frame_time_read_in_render_reuses_the_draw_until_poll_requests_render() {
+    use std::time::Duration;
+
+    #[derive(Clone)]
+    struct Clock {
+        deadline: Instant,
+        draws: Arc<Mutex<Vec<Instant>>>,
+    }
+
+    impl View for Clock {
+        type W = Self;
+        type ChildData = ();
+
+        fn apply(&self, widget: Option<Box<Self>>, _: TreeContext<'_>) -> (Box<Self>, Dirty) {
+            apply_widget(widget, || self.clone(), |_| Dirty::empty())
+        }
+    }
+
+    impl Widget for Clock {
+        type V = Self;
+
+        fn poll(&mut self, state: WidgetState, mut ctx: TreeContext<'_>) -> PollEffect {
+            if ctx.context().frame_time() < self.deadline {
+                state.effect(Dirty::empty(), NextPoll::WaitUntil(self.deadline))
+            } else {
+                state.effect(Dirty::RENDER, NextPoll::Wait)
+            }
+        }
+    }
+
+    impl WidgetInput for Clock {}
+
+    impl WidgetRender for Clock {
+        fn render(&self, _: Bounds, ctx: &mut Context) -> Draw {
+            self.draws.lock().expect("draws").push(ctx.frame_time());
+            Draw::default()
+        }
+    }
+
+    let events = HeadlessEventLoop::new();
+    let mut ui = WindowedUi::new();
+    let start = Instant::now();
+    let deadline = start + Duration::from_millis(100);
+    let draws = Arc::new(Mutex::new(Vec::new()));
+    let window = Window::new(Clock {
+        deadline,
+        draws: Arc::clone(&draws),
+    });
+    ui.try_update(&window, start, &mut headless_factory(&events))
+        .expect("open clock window");
+    let id = ui.window_ids()[0];
+
+    present(&mut ui, id, start);
+    present(&mut ui, id, start + Duration::from_millis(50));
+    assert_eq!(*draws.lock().expect("draws"), [start]);
+    present(&mut ui, id, deadline);
+    assert_eq!(*draws.lock().expect("draws"), [start, deadline]);
+}
+
+#[test]
 fn input_keeps_the_presented_viewport_until_the_next_successful_frame() {
     let events = HeadlessEventLoop::new();
     let log = Arc::new(Mutex::new(Observations::default()));
