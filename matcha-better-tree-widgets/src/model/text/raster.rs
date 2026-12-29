@@ -511,6 +511,160 @@ fn preflight_texture_alloc(
     Ok((pixel_count, f16_bytes))
 }
 
+enum Ink<'a> {
+    Decoration {
+        x0: f32,
+        y0: f32,
+        x1: f32,
+        y1: f32,
+        color: Color,
+    },
+    Glyph {
+        x: i32,
+        y: i32,
+        image: &'a CachedGlyph,
+        premul_color: [f32; 4],
+        alpha: f32,
+    },
+}
+
+/// Bounds and rasterization must agree on visible clusters, decoration metrics
+/// and subpixel placement. Paint the underline before glyphs and strike after.
+fn visit_ink(
+    layout: &TextLayout,
+    store: &GlyphRasterStore,
+    origin: [f32; 2],
+    [scale_x, scale_y]: [f32; 2],
+    mut visit: impl FnMut(Ink<'_>),
+) {
+    let aspect_x = if scale_y > 0.0 {
+        scale_x / scale_y
+    } else {
+        1.0
+    };
+    let visible_limit = layout.visible_line_limit();
+    let mut run_invisible: Vec<bool> = Vec::new();
+
+    for line in layout.parley_layout().lines().take(visible_limit) {
+        let mut prev_run_index: Option<usize> = None;
+        let mut run_glyph_cursor: usize = 0;
+
+        for item in line.items() {
+            let PositionedLayoutItem::GlyphRun(glyph_run) = item else {
+                continue;
+            };
+            let run = glyph_run.run();
+            let run_idx = run.index();
+            if prev_run_index != Some(run_idx) {
+                prev_run_index = Some(run_idx);
+                run_glyph_cursor = 0;
+                collect_run_invisible_flags(run, &mut run_invisible);
+            }
+
+            let style = glyph_run.style();
+            let run_metrics = run.metrics();
+            let run_x0 = glyph_run.offset();
+            let run_x1 = run_x0 + glyph_run.advance();
+            let baseline = glyph_run.baseline();
+
+            // 1. Underline sits beneath glyphs.
+            let decoration = |offset: f32, size: f32, color: Color| {
+                if !(run_x1 > run_x0 && offset.is_finite() && size.is_finite() && size > 0.0)
+                    || color.is_transparent()
+                {
+                    return None;
+                }
+                let y = baseline - offset;
+                Some(Ink::Decoration {
+                    x0: (run_x0 - origin[0]) * scale_x,
+                    y0: (y - origin[1]) * scale_y,
+                    x1: (run_x1 - origin[0]) * scale_x,
+                    y1: (y + size - origin[1]) * scale_y,
+                    color,
+                })
+            };
+
+            if let Some(line) = &style.underline
+                && let Some(rect) = decoration(
+                    line.offset.unwrap_or(run_metrics.underline_offset),
+                    line.size.unwrap_or(run_metrics.underline_size),
+                    line.brush.0,
+                )
+            {
+                visit(rect);
+            }
+
+            let font_size = run.font_size();
+            let glyph_color = style.brush.0;
+            if !glyph_color.is_transparent() && font_size.is_finite() && font_size > 0.0 {
+                let font = run.font();
+                let font_id = font.data.id();
+                let font_bytes = font.data.as_ref();
+                let font_index = font.index;
+                let coords = run.normalized_coords();
+                let synthesis = run.synthesis();
+                let scaled_font_size = font_size * scale_y;
+                let premul_color = glyph_color.to_premultiplied_linear_f32();
+                let fg_srgb = color_to_srgb_u8(glyph_color);
+
+                for glyph in glyph_run.positioned_glyphs() {
+                    let invisible = run_invisible
+                        .get(run_glyph_cursor)
+                        .copied()
+                        .unwrap_or(false);
+                    run_glyph_cursor += 1;
+                    if invisible || !glyph.x.is_finite() || !glyph.y.is_finite() {
+                        continue;
+                    }
+                    let Ok(glyph_id) = u16::try_from(glyph.id) else {
+                        continue;
+                    };
+                    let gx = (glyph.x - origin[0]) * scale_x;
+                    let gy = (glyph.y - origin[1]) * scale_y;
+                    let (gx_floor, subpixel_bin) = quantize_subpixel_x(gx);
+                    let cached = store.get_or_rasterize(&GlyphRequest {
+                        font_id,
+                        font_data: font_bytes,
+                        font_index,
+                        glyph_id,
+                        scaled_font_size,
+                        aspect_x,
+                        subpixel_x_bin: subpixel_bin,
+                        coords,
+                        synthesis,
+                        foreground_srgb: fg_srgb,
+                    });
+                    if cached.is_empty() {
+                        continue;
+                    }
+                    let dst_x = gx_floor.saturating_add(cached.left);
+                    let dst_y = (gy.round() as i32).saturating_sub(cached.top);
+                    visit(Ink::Glyph {
+                        x: dst_x,
+                        y: dst_y,
+                        image: &cached,
+                        premul_color,
+                        alpha: glyph_color.a(),
+                    });
+                }
+            } else {
+                run_glyph_cursor += glyph_run.glyphs().count();
+            }
+
+            // 3. Strikethrough crosses over glyphs.
+            if let Some(line) = &style.strikethrough
+                && let Some(rect) = decoration(
+                    line.offset.unwrap_or(run_metrics.strikethrough_offset),
+                    line.size.unwrap_or(run_metrics.strikethrough_size),
+                    line.brush.0,
+                )
+            {
+                visit(rect);
+            }
+        }
+    }
+}
+
 /// Tight logical bounding box covering all visible ink (glyphs and decorations) in `layout`.
 ///
 /// Returns `None` when the visible lines produce no visible ink (for example, empty text,
@@ -542,108 +696,19 @@ fn compute_ink_bounds(layout: &TextLayout, store: &GlyphRasterStore) -> Option<[
         }
     };
 
-    let mut run_invisible: Vec<bool> = Vec::new();
-    for line in layout.parley_layout().lines().take(visible_limit) {
-        let mut prev_run_index: Option<usize> = None;
-        let mut run_glyph_cursor: usize = 0;
-
-        for item in line.items() {
-            let PositionedLayoutItem::GlyphRun(glyph_run) = item else {
-                continue;
-            };
-            let run = glyph_run.run();
-            let run_idx = run.index();
-            if prev_run_index != Some(run_idx) {
-                prev_run_index = Some(run_idx);
-                run_glyph_cursor = 0;
-                collect_run_invisible_flags(run, &mut run_invisible);
-            }
-
-            let style = glyph_run.style();
-            let run_metrics = run.metrics();
-            let run_x0 = glyph_run.offset();
-            let run_x1 = run_x0 + glyph_run.advance();
-            let baseline = glyph_run.baseline();
-
-            if run_x1 > run_x0 {
-                if let Some(underline) = &style.underline
-                    && !underline.brush.0.is_transparent()
-                {
-                    let offset = underline.offset.unwrap_or(run_metrics.underline_offset);
-                    let size = underline.size.unwrap_or(run_metrics.underline_size);
-                    if offset.is_finite() && size.is_finite() && size > 0.0 {
-                        let y0 = baseline - offset;
-                        expand(run_x0, y0, run_x1, y0 + size);
-                    }
-                }
-                if let Some(strikethrough) = &style.strikethrough
-                    && !strikethrough.brush.0.is_transparent()
-                {
-                    let offset = strikethrough
-                        .offset
-                        .unwrap_or(run_metrics.strikethrough_offset);
-                    let size = strikethrough.size.unwrap_or(run_metrics.strikethrough_size);
-                    if offset.is_finite() && size.is_finite() && size > 0.0 {
-                        let y0 = baseline - offset;
-                        expand(run_x0, y0, run_x1, y0 + size);
-                    }
-                }
-            }
-
-            let font_size = run.font_size();
-            let glyph_color = style.brush.0;
-            let skip_glyphs =
-                glyph_color.is_transparent() || !font_size.is_finite() || font_size <= 0.0;
-            if skip_glyphs {
-                run_glyph_cursor += glyph_run.glyphs().count();
-                continue;
-            }
-
-            let font = run.font();
-            let font_id = font.data.id();
-            let font_bytes = font.data.as_ref();
-            let font_index = font.index;
-            let coords = run.normalized_coords();
-            let synthesis = run.synthesis();
-            let fg_srgb = color_to_srgb_u8(glyph_color);
-
-            for glyph in glyph_run.positioned_glyphs() {
-                let invisible = run_invisible.get(run_glyph_cursor).copied().unwrap_or(false);
-                run_glyph_cursor += 1;
-                if invisible || !glyph.x.is_finite() || !glyph.y.is_finite() {
-                    continue;
-                }
-                let Ok(glyph_id) = u16::try_from(glyph.id) else {
-                    continue;
-                };
-                let (gx_floor, subpixel_bin) = quantize_subpixel_x(glyph.x);
-                let cached = store.get_or_rasterize(&GlyphRequest {
-                    font_id,
-                    font_data: font_bytes,
-                    font_index,
-                    glyph_id,
-                    scaled_font_size: font_size,
-                    aspect_x: 1.0,
-                    subpixel_x_bin: subpixel_bin,
-                    coords,
-                    synthesis,
-                    foreground_srgb: fg_srgb,
-                });
-                if cached.is_empty() {
-                    continue;
-                }
-
-                let left = gx_floor.saturating_add(cached.left) as f32;
-                let top = (glyph.y.round() as i32).saturating_sub(cached.top) as f32;
-                expand(
-                    left,
-                    top,
-                    left + cached.width as f32,
-                    top + cached.height as f32,
-                );
-            }
+    visit_ink(layout, store, [0.0; 2], [1.0; 2], |ink| match ink {
+        Ink::Decoration { x0, y0, x1, y1, .. } => expand(x0, y0, x1, y1),
+        Ink::Glyph { x, y, image, .. } => {
+            let left = x as f32;
+            let top = y as f32;
+            expand(
+                left,
+                top,
+                left + image.width as f32,
+                top + image.height as f32,
+            );
         }
-    }
+    });
 
     let bbox = bbox?;
     let origin_x = (bbox.min_x - LOGICAL_BBOX_PADDING).floor();
@@ -745,138 +810,22 @@ fn rasterize_layout_to_rgba_f32(
 
     let scale_x = phys_size[0] as f32 / logical_size[0];
     let scale_y = phys_size[1] as f32 / logical_size[1];
-    let aspect_x = if scale_y > 0.0 { scale_x / scale_y } else { 1.0 };
-    let visible_limit = layout.visible_line_limit();
-    let mut run_invisible: Vec<bool> = Vec::new();
-
-    for line in layout.parley_layout().lines().take(visible_limit) {
-        let mut prev_run_index: Option<usize> = None;
-        let mut run_glyph_cursor: usize = 0;
-
-        for item in line.items() {
-            let PositionedLayoutItem::GlyphRun(glyph_run) = item else {
-                continue;
-            };
-            let run = glyph_run.run();
-            let run_idx = run.index();
-            if prev_run_index != Some(run_idx) {
-                prev_run_index = Some(run_idx);
-                run_glyph_cursor = 0;
-                collect_run_invisible_flags(run, &mut run_invisible);
-            }
-
-            let style = glyph_run.style();
-            let run_metrics = run.metrics();
-            let run_x0 = glyph_run.offset();
-            let run_x1 = run_x0 + glyph_run.advance();
-            let baseline = glyph_run.baseline();
-
-            // 1. Underline sits beneath glyphs.
-            if run_x1 > run_x0
-                && let Some(underline) = &style.underline
-                && !underline.brush.0.is_transparent()
-            {
-                let offset = underline.offset.unwrap_or(run_metrics.underline_offset);
-                let size = underline.size.unwrap_or(run_metrics.underline_size);
-                if offset.is_finite() && size.is_finite() && size > 0.0 {
-                    let y0 = baseline - offset;
-                    draw_rect_aa(
-                        &mut accum,
-                        phys_w,
-                        phys_h,
-                        (run_x0 - origin[0]) * scale_x,
-                        (y0 - origin[1]) * scale_y,
-                        (run_x1 - origin[0]) * scale_x,
-                        (y0 + size - origin[1]) * scale_y,
-                        underline.brush.0,
-                    );
-                }
-            }
-
-            // 2. Glyphs.
-            let font_size = run.font_size();
-            let glyph_color = style.brush.0;
-            if !glyph_color.is_transparent() && font_size.is_finite() && font_size > 0.0 {
-                let font = run.font();
-                let font_id = font.data.id();
-                let font_bytes = font.data.as_ref();
-                let font_index = font.index;
-                let coords = run.normalized_coords();
-                let synthesis = run.synthesis();
-                let scaled_font_size = font_size * scale_y;
-                let premul_color = glyph_color.to_premultiplied_linear_f32();
-                let fg_srgb = color_to_srgb_u8(glyph_color);
-
-                for glyph in glyph_run.positioned_glyphs() {
-                    let invisible = run_invisible.get(run_glyph_cursor).copied().unwrap_or(false);
-                    run_glyph_cursor += 1;
-                    if invisible || !glyph.x.is_finite() || !glyph.y.is_finite() {
-                        continue;
-                    }
-                    let Ok(glyph_id) = u16::try_from(glyph.id) else {
-                        continue;
-                    };
-                    let gx = (glyph.x - origin[0]) * scale_x;
-                    let gy = (glyph.y - origin[1]) * scale_y;
-                    let (gx_floor, subpixel_bin) = quantize_subpixel_x(gx);
-                    let cached = store.get_or_rasterize(&GlyphRequest {
-                        font_id,
-                        font_data: font_bytes,
-                        font_index,
-                        glyph_id,
-                        scaled_font_size,
-                        aspect_x,
-                        subpixel_x_bin: subpixel_bin,
-                        coords,
-                        synthesis,
-                        foreground_srgb: fg_srgb,
-                    });
-                    if cached.is_empty() {
-                        continue;
-                    }
-                    let dst_x = gx_floor.saturating_add(cached.left);
-                    let dst_y = (gy.round() as i32).saturating_sub(cached.top);
-                    composite_glyph(
-                        &mut accum,
-                        phys_w,
-                        phys_h,
-                        dst_x,
-                        dst_y,
-                        &cached,
-                        premul_color,
-                        glyph_color.a(),
-                    );
-                }
-            } else {
-                run_glyph_cursor += glyph_run.glyphs().count();
-            }
-
-            // 3. Strikethrough crosses over glyphs.
-            if run_x1 > run_x0
-                && let Some(strikethrough) = &style.strikethrough
-                && !strikethrough.brush.0.is_transparent()
-            {
-                let offset = strikethrough
-                    .offset
-                    .unwrap_or(run_metrics.strikethrough_offset);
-                let size = strikethrough.size.unwrap_or(run_metrics.strikethrough_size);
-                if offset.is_finite() && size.is_finite() && size > 0.0 {
-                    let y0 = baseline - offset;
-                    draw_rect_aa(
-                        &mut accum,
-                        phys_w,
-                        phys_h,
-                        (run_x0 - origin[0]) * scale_x,
-                        (y0 - origin[1]) * scale_y,
-                        (run_x1 - origin[0]) * scale_x,
-                        (y0 + size - origin[1]) * scale_y,
-                        strikethrough.brush.0,
-                    );
-                }
-            }
-        }
-    }
-
+    visit_ink(layout, store, origin, [scale_x, scale_y], |ink| match ink {
+        Ink::Decoration {
+            x0,
+            y0,
+            x1,
+            y1,
+            color,
+        } => draw_rect_aa(&mut accum, phys_w, phys_h, x0, y0, x1, y1, color),
+        Ink::Glyph {
+            x,
+            y,
+            image,
+            premul_color,
+            alpha,
+        } => composite_glyph(&mut accum, phys_w, phys_h, x, y, image, premul_color, alpha),
+    });
     Ok(accum)
 }
 
