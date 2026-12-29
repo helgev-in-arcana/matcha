@@ -14,25 +14,23 @@ use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
     CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy, InputEffect,
-    InputPolicy, Mask, MeasureChildren, MouseRay, Paint, PointerCapture, Presence, Propagation,
+    InputPolicy, MeasureChildren, MouseRay, Paint, PointerCapture, Presence, Propagation,
     TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
 };
-use nalgebra::{Matrix4, Vector3};
+use nalgebra::Matrix4;
 use render_interface::Vertex;
 
 use crate::function::SharedCallback;
 use crate::metrics::{
     has_positive_xy, rect_hit_test, sanitize_finite, sanitize_measured, sanitize_non_negative,
 };
-use crate::model::resources::{mesh_from_triangles, solid_mask_source, solid_texture};
-use crate::model::text::{TextContent, build_text_paint};
-use crate::model::{
-    Color, CornerRadius, ShapeStyle, TextAlign, TextEngine, TextStyle, TextWrap, Visual,
-};
+use crate::model::resources::{mesh_from_triangles, solid_texture};
+use crate::model::{Color, CornerRadius, ShapeStyle, TextAlign, TextStyle, Visual};
 
+use super::label::paint_clipped_single_line_text;
 use super::style::{
     ControlPalette, FOCUS_RING_WIDTH, control_text_style, label_text_style, paint_visual_at,
 };
@@ -1344,54 +1342,6 @@ impl WidgetRender for TableWidget {
 
         draw
     }
-}
-
-/// Shapes, ellipsizes, vertically centers, and clips a single line of text to `rect` (`[x, y, w, h]`).
-fn paint_clipped_single_line_text(
-    text: &str,
-    style: &TextStyle,
-    align: TextAlign,
-    rect: [f32; 4],
-    ctx: &mut Context<'_>,
-    out: &mut Draw,
-) {
-    let [x, y, w, h] = rect;
-    if text.is_empty() || !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0 {
-        return;
-    }
-
-    let engine = ctx.get_or_init_resource(TextEngine::new);
-    let content = TextContent::Plain(text.to_owned());
-    let layout = if let Some(ellipsized) = engine.shape_ellipsized(
-        &content,
-        style,
-        w,
-        TextWrap::NoWrap,
-        align,
-        Some(1),
-        Some(h),
-    ) {
-        ellipsized
-    } else {
-        let mut layout = engine.shape_content(&content, style, TextWrap::NoWrap);
-        layout.break_lines(Some(w), align, Some(1));
-        layout
-    };
-
-    let Some(mut paint) = build_text_paint(&layout, 1.0, ctx) else {
-        return;
-    };
-    let text_h = layout.size()[1];
-    let offset_y = y + ((h - text_h) * 0.5).max(0.0);
-    let translation = Matrix4::new_translation(&Vector3::new(x, offset_y, 0.0));
-    paint.transform = translation * paint.transform;
-    paint.mask = Some(Mask {
-        mesh: render_interface::unit_quad(),
-        mask: solid_mask_source(),
-        transform: Matrix4::new_translation(&Vector3::new(x, y, 0.0))
-            * Matrix4::new_nonuniform_scaling(&Vector3::new(w, h, 1.0)),
-    });
-    out.color.push(paint);
 }
 
 /// Tessellates a crisp clockwise triangle (`▲` for `Ascending`, `▼` for `Descending`) centered at `center`.

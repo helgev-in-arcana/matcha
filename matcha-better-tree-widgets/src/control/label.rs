@@ -1,11 +1,15 @@
-//! Shared text measurement for control labels.
+//! Shared measurement and painting for control labels.
 use std::sync::{Arc, Mutex, PoisonError};
 
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Measured};
-use matcha_better_tree::widget::{Dirty, NextPoll, PollEffect, WidgetState};
+use matcha_better_tree::widget::{Dirty, Draw, Mask, NextPoll, PollEffect, WidgetState};
+
+use nalgebra::{Matrix4, Vector3};
 
 use crate::metrics::{sanitize_bounds, sanitize_limit, sanitize_measured, sanitize_non_negative};
+use crate::model::resources::solid_mask_source;
+use crate::model::text::{TextContent, build_text_paint};
 use crate::model::{TextAlign, TextEngine, TextLayout, TextStyle, TextWrap};
 
 /// A label may mount before the text engine exists. Its first measurement
@@ -94,4 +98,52 @@ pub(super) fn measure_single_line(
     shaped.break_lines(None, align, None);
     let [w, h] = shaped.size();
     Measured::exact(sanitize_bounds(Bounds::xy(w, h)))
+}
+
+/// Shapes, ellipsizes, vertically centers, and clips a single line of text to `rect` (`[x, y, w, h]`).
+pub(super) fn paint_clipped_single_line_text(
+    text: &str,
+    style: &TextStyle,
+    align: TextAlign,
+    rect: [f32; 4],
+    ctx: &mut Context<'_>,
+    out: &mut Draw,
+) {
+    let [x, y, w, h] = rect;
+    if text.is_empty() || !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0 {
+        return;
+    }
+
+    let engine = ctx.get_or_init_resource(TextEngine::new);
+    let content = TextContent::Plain(text.to_owned());
+    let layout = if let Some(ellipsized) = engine.shape_ellipsized(
+        &content,
+        style,
+        w,
+        TextWrap::NoWrap,
+        align,
+        Some(1),
+        Some(h),
+    ) {
+        ellipsized
+    } else {
+        let mut layout = engine.shape_content(&content, style, TextWrap::NoWrap);
+        layout.break_lines(Some(w), align, Some(1));
+        layout
+    };
+
+    let Some(mut paint) = build_text_paint(&layout, 1.0, ctx) else {
+        return;
+    };
+    let text_h = layout.size()[1];
+    let offset_y = y + ((h - text_h) * 0.5).max(0.0);
+    let translation = Matrix4::new_translation(&Vector3::new(x, offset_y, 0.0));
+    paint.transform = translation * paint.transform;
+    paint.mask = Some(Mask {
+        mesh: render_interface::unit_quad(),
+        mask: solid_mask_source(),
+        transform: Matrix4::new_translation(&Vector3::new(x, y, 0.0))
+            * Matrix4::new_nonuniform_scaling(&Vector3::new(w, h, 1.0)),
+    });
+    out.color.push(paint);
 }
