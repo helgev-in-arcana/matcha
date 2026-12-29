@@ -21,7 +21,9 @@ use crate::model::{Color, CornerRadius, ShapeStyle, TextStyle};
 
 use super::icon::build_mitered_polyline_paint;
 use super::press::{PressableState, delegate_pressable};
-use super::style::{Appearance, ControlPalette, FOCUS_RING_WIDTH, control_text_style, paint_visual_at};
+use super::style::{
+    Appearance, ControlPalette, FOCUS_RING_WIDTH, control_text_style, paint_visual_at,
+};
 use super::toggle::{ToggleLabel, ToggleLayout, ToggleStyle};
 
 /// Explicit tri-state value for [`Checkbox`], preventing invalid multi-boolean combinations.

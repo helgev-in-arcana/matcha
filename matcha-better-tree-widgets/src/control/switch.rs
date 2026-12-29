@@ -19,7 +19,9 @@ use crate::metrics::{has_positive_xy, rect_hit_test, sanitize_non_negative};
 use crate::model::{Color, ShapeStyle, TextStyle};
 
 use super::press::{PressableState, delegate_pressable};
-use super::style::{Appearance, ControlPalette, FOCUS_RING_WIDTH, control_text_style, paint_visual_at};
+use super::style::{
+    Appearance, ControlPalette, FOCUS_RING_WIDTH, control_text_style, paint_visual_at,
+};
 use super::toggle::{ToggleLabel, ToggleLayout, ToggleStyle};
 
 /// Complete visual styling descriptor for [`Switch`].

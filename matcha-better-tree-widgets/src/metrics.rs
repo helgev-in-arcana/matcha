@@ -12,7 +12,9 @@ pub use geometry::{
     AxisMeasured, loosen_xy, sanitize_bounds, sanitize_finite, sanitize_limit, sanitize_measured,
     sanitize_non_negative, sanitize_range,
 };
-pub(crate) use geometry::{has_positive_xy, measure_flexible_viewport, measure_viewport, rect_hit_test};
+pub(crate) use geometry::{
+    has_positive_xy, measure_flexible_viewport, measure_viewport, rect_hit_test,
+};
 pub use length::Length;
 pub(crate) use space::deflate_range;
 pub use space::{Alignment, Axis, AxisAlign, CrossAlign, EdgeInsets, MainAlign, MainDistribution};

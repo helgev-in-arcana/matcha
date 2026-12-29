@@ -2,13 +2,17 @@
 
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
-use matcha_better_tree::widget::{Children, Dirty, LayoutEffect, MeasureChildren, TreeContext, View};
+use matcha_better_tree::widget::{
+    Children, Dirty, LayoutEffect, MeasureChildren, TreeContext, View,
+};
 use nalgebra::{Matrix4, Vector3};
 
 use crate::metrics::{deflate_range, sanitize_limit, sanitize_measured, sanitize_non_negative};
 use crate::model::{Color, TextStyle, TextVisual};
 
-use super::label::{ControlLabel, LabelFontVersion, LabelWidget, label_dirty, measure_wrapped_text};
+use super::label::{
+    ControlLabel, LabelFontVersion, LabelWidget, label_dirty, measure_wrapped_text,
+};
 use super::style::{Appearance, ControlPalette, resolve_axis_fit};
 
 #[derive(Clone, Copy, PartialEq)]
