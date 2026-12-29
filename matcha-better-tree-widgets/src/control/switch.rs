@@ -195,13 +195,8 @@ impl View for Switch {
             widget.appearance = self.content.appearance.clone();
             widget.on_change = self.on_change.clone();
 
-            let mut dirty = widget.pressable.set_disabled(self.content.disabled);
-            if layout_changed {
-                dirty |= Dirty::LAYOUT;
-            }
-            if render_changed {
-                dirty |= Dirty::RENDER;
-            }
+            let dirty = widget.pressable.set_disabled(self.content.disabled)
+                | super::dirty_flags(layout_changed, render_changed);
             (widget, dirty)
         } else {
             (

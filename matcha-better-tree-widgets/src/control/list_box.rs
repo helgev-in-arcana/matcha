@@ -448,13 +448,10 @@ impl View for ListBox {
                     != style_row_padding(self.style.as_ref())
                 || style_row_gap(widget.style.as_ref()) != style_row_gap(self.style.as_ref());
             let redraw = widget.choice.update(items, selection, self.disabled);
-            let dirty = if layout_changed {
-                Dirty::LAYOUT | Dirty::RENDER
-            } else if redraw || widget.style != self.style {
-                Dirty::RENDER
-            } else {
-                Dirty::empty()
-            };
+            let dirty = super::dirty_flags(
+                layout_changed,
+                layout_changed || redraw || widget.style != self.style,
+            );
 
             widget.style = self.style.clone();
             (widget, dirty)

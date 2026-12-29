@@ -398,13 +398,8 @@ impl<V: View> View for Button<V> {
             widget.appearance = props.appearance;
             widget.on_click = self.on_click.clone();
 
-            let mut dirty = widget.pressable.set_disabled(props.disabled);
-            if layout_changed {
-                dirty |= Dirty::LAYOUT;
-            }
-            if render_changed {
-                dirty |= Dirty::RENDER;
-            }
+            let dirty = widget.pressable.set_disabled(props.disabled)
+                | super::dirty_flags(layout_changed, render_changed);
             (widget, dirty)
         } else {
             (

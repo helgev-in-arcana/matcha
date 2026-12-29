@@ -483,14 +483,7 @@ impl AlertWidget {
         self.has_title = next_has_title;
         self.close.update(view.on_dismiss.clone());
 
-        let mut dirty = Dirty::empty();
-        if layout_changed {
-            dirty |= Dirty::LAYOUT;
-        }
-        if render_changed {
-            dirty |= Dirty::RENDER;
-        }
-        dirty
+        super::dirty_flags(layout_changed, render_changed)
     }
 }
 

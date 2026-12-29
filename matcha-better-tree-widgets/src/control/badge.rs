@@ -427,14 +427,7 @@ impl BadgeWidget {
         self.appearance = view.appearance.clone();
         self.close.update(view.on_remove.clone());
 
-        let mut dirty = Dirty::empty();
-        if layout_changed {
-            dirty |= Dirty::LAYOUT;
-        }
-        if render_changed {
-            dirty |= Dirty::RENDER;
-        }
-        dirty
+        super::dirty_flags(layout_changed, render_changed)
     }
 }
 

@@ -287,14 +287,7 @@ impl SelectWidget {
         self.style = view.style;
         self.explicit_palette = view.explicit_palette;
 
-        let mut dirty = Dirty::empty();
-        if layout_changed {
-            dirty |= Dirty::LAYOUT;
-        }
-        if render_changed {
-            dirty |= Dirty::RENDER;
-        }
-        dirty
+        super::super::dirty_flags(layout_changed, render_changed)
     }
 }
 

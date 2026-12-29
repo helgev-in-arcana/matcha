@@ -899,14 +899,7 @@ impl AccordionWidget {
             self.hovered_header = None;
         }
 
-        let mut dirty = Dirty::empty();
-        if layout_changed {
-            dirty |= Dirty::LAYOUT;
-        }
-        if render_changed {
-            dirty |= Dirty::RENDER;
-        }
-        dirty
+        super::dirty_flags(layout_changed, render_changed)
     }
 }
 

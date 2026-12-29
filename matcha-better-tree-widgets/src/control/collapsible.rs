@@ -195,14 +195,7 @@ impl<C: View> View for Collapsible<C> {
 
             widget.explicit_style = self.header.explicit_style.clone();
 
-            let mut dirty = Dirty::empty();
-            if layout_changed {
-                dirty |= Dirty::LAYOUT;
-            }
-            if render_changed {
-                dirty |= Dirty::RENDER;
-            }
-            (widget, dirty)
+            (widget, super::dirty_flags(layout_changed, render_changed))
         } else {
             (
                 Box::new(CollapsibleWidget::<C> {
@@ -479,14 +472,8 @@ impl CollapsibleHeaderWidget {
         self.explicit_style = view.explicit_style.clone();
         self.on_toggle = view.on_toggle.clone();
 
-        let mut dirty = self.pressable.set_disabled(view.disabled);
-        if layout_changed {
-            dirty |= Dirty::LAYOUT;
-        }
-        if render_changed {
-            dirty |= Dirty::RENDER;
-        }
-        dirty
+        self.pressable.set_disabled(view.disabled)
+            | super::dirty_flags(layout_changed, render_changed)
     }
 }
 

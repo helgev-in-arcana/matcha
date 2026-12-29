@@ -251,13 +251,10 @@ impl View for SegmentedControl {
                     != sanitize_non_negative(next_layout.padding)
                 || prev_layout.segment_padding != next_layout.segment_padding;
             let redraw = widget.choice.update(items, selection, self.disabled);
-            let dirty = if layout_changed {
-                Dirty::LAYOUT | Dirty::RENDER
-            } else if redraw || widget.appearance != self.appearance {
-                Dirty::RENDER
-            } else {
-                Dirty::empty()
-            };
+            let dirty = super::dirty_flags(
+                layout_changed,
+                layout_changed || redraw || widget.appearance != self.appearance,
+            );
 
             widget.appearance = self.appearance.clone();
             (widget, dirty)

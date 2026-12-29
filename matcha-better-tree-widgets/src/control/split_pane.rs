@@ -608,13 +608,7 @@ impl<A: View, B: View> SplitPaneWidget<A, B> {
         self.min_second = view.min_second;
         self.style = view.style;
 
-        let mut dirty = Dirty::empty();
-        if layout_changed {
-            dirty |= Dirty::LAYOUT | Dirty::RENDER;
-        } else if render_changed {
-            dirty |= Dirty::RENDER;
-        }
-        dirty
+        super::dirty_flags(layout_changed, layout_changed || render_changed)
     }
 }
 

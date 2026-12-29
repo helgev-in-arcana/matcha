@@ -328,14 +328,7 @@ impl SpinnerWidget {
         self.appearance = view.appearance;
         self.running = view.running;
 
-        let mut dirty = Dirty::empty();
-        if size_changed || stroke_changed {
-            dirty |= Dirty::LAYOUT;
-        }
-        if render_changed {
-            dirty |= Dirty::RENDER;
-        }
-        dirty
+        super::dirty_flags(size_changed || stroke_changed, render_changed)
     }
 }
 

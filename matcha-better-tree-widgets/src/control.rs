@@ -20,6 +20,8 @@
 //! [`ScrollState`](crate::function::ScrollState) or
 //! [`TextState`](crate::function::TextState).
 
+use matcha_better_tree::widget::Dirty;
+
 mod accordion;
 mod alert;
 mod badge;
@@ -88,3 +90,11 @@ pub use text_field::{TextField, TextFieldStyle};
 pub use toggle_button::{ToggleButton, ToggleButtonStyle};
 pub use tooltip::{Tooltip, TooltipStyle};
 pub use tree_view::{TreeNode, TreeView, TreeViewStyle};
+
+/// A control can invalidate its geometry and its own draw independently.
+fn dirty_flags(layout: bool, render: bool) -> Dirty {
+    let mut dirty = Dirty::empty();
+    dirty.set(Dirty::LAYOUT, layout);
+    dirty.set(Dirty::RENDER, render);
+    dirty
+}

@@ -175,13 +175,7 @@ impl<V: ControlLabel> WidgetRender for LabelWidget<V> {
 }
 
 pub(super) fn label_dirty(layout_changed: bool, visual_changed: bool) -> Dirty {
-    if layout_changed {
-        Dirty::LAYOUT | Dirty::RENDER
-    } else if visual_changed {
-        Dirty::RENDER
-    } else {
-        Dirty::empty()
-    }
+    super::dirty_flags(layout_changed, layout_changed || visual_changed)
 }
 
 /// A label may mount before the text engine exists. Its first measurement

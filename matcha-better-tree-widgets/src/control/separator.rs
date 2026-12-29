@@ -205,14 +205,7 @@ impl View for Separator {
             widget.margin = margin;
             widget.explicit_color = explicit_color;
 
-            let mut dirty = Dirty::empty();
-            if layout_changed {
-                dirty |= Dirty::LAYOUT;
-            }
-            if render_changed {
-                dirty |= Dirty::RENDER;
-            }
-            (widget, dirty)
+            (widget, super::dirty_flags(layout_changed, render_changed))
         } else {
             (
                 Box::new(SeparatorWidget {

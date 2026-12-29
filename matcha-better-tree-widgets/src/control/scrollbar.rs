@@ -475,13 +475,10 @@ impl ScrollbarWidget {
             self.last_metrics = metrics;
         }
 
-        let mut dirty = Dirty::empty();
-        if layout_changed {
-            dirty |= Dirty::LAYOUT | Dirty::RENDER;
-        } else if style_or_hide_changed || metrics_changed {
-            dirty |= Dirty::RENDER;
-        }
-        dirty
+        super::dirty_flags(
+            layout_changed,
+            layout_changed || style_or_hide_changed || metrics_changed,
+        )
     }
 }
 

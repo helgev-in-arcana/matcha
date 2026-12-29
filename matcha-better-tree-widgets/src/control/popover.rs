@@ -466,14 +466,7 @@ impl<C: View> View for PopoverPanel<C> {
             widget.style = self.style;
             widget.explicit_palette = self.explicit_palette;
 
-            let mut dirty = Dirty::empty();
-            if layout_changed {
-                dirty |= Dirty::LAYOUT;
-            }
-            if render_changed {
-                dirty |= Dirty::RENDER;
-            }
-            (widget, dirty)
+            (widget, super::dirty_flags(layout_changed, render_changed))
         } else {
             (
                 Box::new(PopoverPanelWidget::<C> {

@@ -305,13 +305,10 @@ impl View for TextField {
             widget.disabled = self.input.is_disabled();
             widget.invalid = self.invalid;
 
-            let mut dirty = Dirty::empty();
-            if padding_changed {
-                dirty |= Dirty::LAYOUT | Dirty::RENDER;
-            } else if render_changed {
-                dirty |= Dirty::RENDER;
-            }
-            (widget, dirty)
+            (
+                widget,
+                super::dirty_flags(padding_changed, padding_changed || render_changed),
+            )
         } else {
             (
                 Box::new(TextFieldWidget {
