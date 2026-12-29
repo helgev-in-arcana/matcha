@@ -891,7 +891,7 @@ impl TextInputWidget {
     /// Finalizes a user-driven text mutation: invalidates text cache, schedules caret scroll,
     /// resets blink, commits to `TextState` (releasing its lock), fires `on_change`, and
     /// immediately pulls back any reentrant `TextState` mutation performed inside the callback.
-    fn after_text_edit(&mut self, ctx: &mut Context<'_>) {
+    fn after_text_edit(&mut self, ctx: &mut Context<'_>) -> Dirty {
         self.invalidate_text_cache();
         self.needs_caret_scroll = true;
         self.reset_blink(ctx);
@@ -903,6 +903,7 @@ impl TextInputWidget {
         if !self.sync_from_shared(ctx).is_empty() {
             self.reset_blink(ctx);
         }
+        Dirty::LAYOUT | Dirty::RENDER
     }
 
     fn apply_insert_text(
@@ -915,8 +916,7 @@ impl TextInputWidget {
         let prev_sel = self.buffer.selection();
         let text_changed = self.buffer.insert_text(raw, multiline);
         if text_changed {
-            self.after_text_edit(ctx);
-            Some(Dirty::LAYOUT | Dirty::RENDER)
+            Some(self.after_text_edit(ctx))
         } else if self.buffer.selection() != prev_sel {
             let (layout, _) = self.ensure_text_layout(bounds, ctx);
             self.ensure_caret_visible(bounds, layout.as_deref());
@@ -1174,6 +1174,11 @@ impl TextInputWidget {
         let shift = key.shift_held();
         let alt = key.alt_held();
         let capture = self.current_capture();
+        let handled = |dirty| InputEffect {
+            dirty,
+            propagation: Propagation::Stop,
+            capture,
+        };
 
         // Tab is delegated to framework Tab traversal.
         if *key.logical_key() == Key::Named(NamedKey::Tab) {
@@ -1205,158 +1210,92 @@ impl TextInputWidget {
                     } else {
                         Dirty::empty()
                     };
-                return InputEffect {
-                    dirty,
-                    propagation: Propagation::Stop,
-                    capture,
-                };
+                return handled(dirty);
             }
             if ch.eq_ignore_ascii_case("c") {
                 let selected = self.buffer.selected_text();
                 if !selected.is_empty() {
                     ctx.clipboard().set_text(selected);
                 }
-                return InputEffect {
-                    dirty: Dirty::empty(),
-                    propagation: Propagation::Stop,
-                    capture,
-                };
+                return handled(Dirty::empty());
             }
             if ch.eq_ignore_ascii_case("x") {
                 if !self.read_only && !self.buffer.selection().is_collapsed() {
                     let selected = self.buffer.selected_text().to_owned();
                     if ctx.clipboard().set_text(selected) && self.buffer.cut().is_some() {
-                        self.after_text_edit(ctx);
-                        return InputEffect {
-                            dirty: Dirty::LAYOUT | Dirty::RENDER,
-                            propagation: Propagation::Stop,
-                            capture,
-                        };
+                        return handled(self.after_text_edit(ctx));
                     }
                 }
-                return InputEffect {
-                    dirty: Dirty::empty(),
-                    propagation: Propagation::Stop,
-                    capture,
-                };
+                return handled(Dirty::empty());
             }
             if ch.eq_ignore_ascii_case("v") {
                 if !self.read_only
                     && let Some(pasted) = ctx.clipboard().get_text()
                     && let Some(dirty) = self.apply_insert_text(bounds, &pasted, self.multiline, ctx)
                 {
-                    return InputEffect {
-                        dirty,
-                        propagation: Propagation::Stop,
-                        capture,
-                    };
+                    return handled(dirty);
                 }
-                return InputEffect {
-                    dirty: Dirty::empty(),
-                    propagation: Propagation::Stop,
-                    capture,
-                };
+                return handled(Dirty::empty());
             }
         }
 
         match key.logical_key() {
             Key::Named(NamedKey::ArrowLeft) => {
-                let (layout, _) = self.ensure_text_layout(bounds, ctx);
-                let moved = if primary_mod {
-                    self.buffer.move_word_left(shift)
-                } else {
-                    self.buffer.move_left(layout.as_deref(), shift)
-                };
-                return self.finish_navigation(bounds, layout.as_deref(), moved, ctx);
+                return self.navigate(bounds, ctx, |buffer, layout| {
+                    if primary_mod {
+                        buffer.move_word_left(shift)
+                    } else {
+                        buffer.move_left(layout, shift)
+                    }
+                });
             }
             Key::Named(NamedKey::ArrowRight) => {
-                let (layout, _) = self.ensure_text_layout(bounds, ctx);
-                let moved = if primary_mod {
-                    self.buffer.move_word_right(shift)
-                } else {
-                    self.buffer.move_right(layout.as_deref(), shift)
-                };
-                return self.finish_navigation(bounds, layout.as_deref(), moved, ctx);
+                return self.navigate(bounds, ctx, |buffer, layout| {
+                    if primary_mod {
+                        buffer.move_word_right(shift)
+                    } else {
+                        buffer.move_right(layout, shift)
+                    }
+                });
             }
             Key::Named(NamedKey::ArrowUp) => {
-                let (layout, _) = self.ensure_text_layout(bounds, ctx);
-                let moved = layout
-                    .as_deref()
-                    .is_some_and(|l| self.buffer.move_up(l, shift));
-                return self.finish_navigation(bounds, layout.as_deref(), moved, ctx);
+                return self.navigate(bounds, ctx, |buffer, layout| {
+                    layout.is_some_and(|l| buffer.move_up(l, shift))
+                });
             }
             Key::Named(NamedKey::ArrowDown) => {
-                let (layout, _) = self.ensure_text_layout(bounds, ctx);
-                let moved = layout
-                    .as_deref()
-                    .is_some_and(|l| self.buffer.move_down(l, shift));
-                return self.finish_navigation(bounds, layout.as_deref(), moved, ctx);
+                return self.navigate(bounds, ctx, |buffer, layout| {
+                    layout.is_some_and(|l| buffer.move_down(l, shift))
+                });
             }
             Key::Named(NamedKey::Home) => {
-                let (layout, _) = self.ensure_text_layout(bounds, ctx);
-                let moved = if primary_mod {
-                    self.buffer.move_doc_start(shift)
-                } else if let Some(l) = layout.as_deref() {
-                    self.buffer.move_line_start(l, shift)
-                } else {
-                    self.buffer.move_doc_start(shift)
-                };
-                return self.finish_navigation(bounds, layout.as_deref(), moved, ctx);
+                return self.navigate(bounds, ctx, |buffer, layout| match layout {
+                    Some(line) if !primary_mod => buffer.move_line_start(line, shift),
+                    _ => buffer.move_doc_start(shift),
+                });
             }
             Key::Named(NamedKey::End) => {
-                let (layout, _) = self.ensure_text_layout(bounds, ctx);
-                let moved = if primary_mod {
-                    self.buffer.move_doc_end(shift)
-                } else if let Some(l) = layout.as_deref() {
-                    self.buffer.move_line_end(l, shift)
+                return self.navigate(bounds, ctx, |buffer, layout| match layout {
+                    Some(line) if !primary_mod => buffer.move_line_end(line, shift),
+                    _ => buffer.move_doc_end(shift),
+                });
+            }
+            Key::Named(direction @ (NamedKey::Backspace | NamedKey::Delete)) => {
+                if self.read_only {
+                    return handled(Dirty::empty());
+                }
+                let backward = *direction == NamedKey::Backspace;
+                let changed = match (backward, primary_mod) {
+                    (true, true) => self.buffer.delete_word_backward(),
+                    (true, false) => self.buffer.backspace(),
+                    (false, true) => self.buffer.delete_word_forward(),
+                    (false, false) => self.buffer.delete_forward(),
+                };
+                return handled(if changed {
+                    self.after_text_edit(ctx)
                 } else {
-                    self.buffer.move_doc_end(shift)
-                };
-                return self.finish_navigation(bounds, layout.as_deref(), moved, ctx);
-            }
-            Key::Named(NamedKey::Backspace) => {
-                if !self.read_only {
-                    let changed = if primary_mod {
-                        self.buffer.delete_word_backward()
-                    } else {
-                        self.buffer.backspace()
-                    };
-                    if changed {
-                        self.after_text_edit(ctx);
-                        return InputEffect {
-                            dirty: Dirty::LAYOUT | Dirty::RENDER,
-                            propagation: Propagation::Stop,
-                            capture,
-                        };
-                    }
-                }
-                return InputEffect {
-                    dirty: Dirty::empty(),
-                    propagation: Propagation::Stop,
-                    capture,
-                };
-            }
-            Key::Named(NamedKey::Delete) => {
-                if !self.read_only {
-                    let changed = if primary_mod {
-                        self.buffer.delete_word_forward()
-                    } else {
-                        self.buffer.delete_forward()
-                    };
-                    if changed {
-                        self.after_text_edit(ctx);
-                        return InputEffect {
-                            dirty: Dirty::LAYOUT | Dirty::RENDER,
-                            propagation: Propagation::Stop,
-                            capture,
-                        };
-                    }
-                }
-                return InputEffect {
-                    dirty: Dirty::empty(),
-                    propagation: Propagation::Stop,
-                    capture,
-                };
+                    Dirty::empty()
+                });
             }
             Key::Named(NamedKey::Enter) => {
                 if !self.multiline {
@@ -1371,26 +1310,14 @@ impl TextInputWidget {
                             self.reset_blink(ctx);
                         }
                     }
-                    return InputEffect {
-                        dirty,
-                        propagation: Propagation::Stop,
-                        capture,
-                    };
+                    return handled(dirty);
                 }
                 if !self.read_only
                     && let Some(dirty) = self.apply_insert_text(bounds, "\n", true, ctx)
                 {
-                    return InputEffect {
-                        dirty,
-                        propagation: Propagation::Stop,
-                        capture,
-                    };
+                    return handled(dirty);
                 }
-                return InputEffect {
-                    dirty: Dirty::empty(),
-                    propagation: Propagation::Stop,
-                    capture,
-                };
+                return handled(Dirty::empty());
             }
             _ => {}
         }
@@ -1410,11 +1337,7 @@ impl TextInputWidget {
             if let Some(raw) = text_input
                 && let Some(dirty) = self.apply_insert_text(bounds, raw, self.multiline, ctx)
             {
-                return InputEffect {
-                    dirty,
-                    propagation: Propagation::Stop,
-                    capture,
-                };
+                return handled(dirty);
             }
         }
 
@@ -1425,13 +1348,15 @@ impl TextInputWidget {
         }
     }
 
-    fn finish_navigation(
+    fn navigate(
         &mut self,
         bounds: Bounds,
-        layout: Option<&TextLayout>,
-        moved: bool,
         ctx: &mut Context<'_>,
+        move_cursor: impl FnOnce(&mut TextEditBuffer, Option<&TextLayout>) -> bool,
     ) -> InputEffect {
+        let (layout, _) = self.ensure_text_layout(bounds, ctx);
+        let layout = layout.as_deref();
+        let moved = move_cursor(&mut self.buffer, layout);
         let scroll_changed = self.ensure_caret_visible(bounds, layout);
         let blink_changed = self.reset_blink(ctx);
         let conflict_dirty = if moved {
@@ -1462,41 +1387,22 @@ impl TextInputWidget {
             return InputEffect::default();
         }
         let capture = self.current_capture();
-        match ime_event {
-            ImeEvent::Enabled => InputEffect {
-                dirty: Dirty::empty(),
-                propagation: Propagation::Stop,
-                capture,
-            },
+        let dirty = match ime_event {
+            ImeEvent::Enabled => Dirty::empty(),
             ImeEvent::Preedit { text, cursor } => {
                 let changed = self.buffer.set_preedit(text.clone(), *cursor);
-                let blink_changed = self.reset_blink(ctx);
-                let dirty = if changed {
-                    self.invalidate_text_cache();
-                    self.needs_caret_scroll = true;
-                    Dirty::LAYOUT | Dirty::RENDER
-                } else if blink_changed {
-                    Dirty::RENDER
-                } else {
-                    Dirty::empty()
-                };
-                InputEffect {
-                    dirty,
-                    propagation: Propagation::Stop,
-                    capture,
-                }
+                self.after_preedit(changed, ctx)
+            }
+            ImeEvent::Disabled => {
+                let changed = self.buffer.clear_preedit();
+                self.after_preedit(changed, ctx)
             }
             ImeEvent::Commit { text } => {
                 let was_composing = self.buffer.is_composing();
                 let prev_sel = self.buffer.selection();
                 let text_changed = self.buffer.commit_ime(text, self.multiline);
                 if text_changed {
-                    self.after_text_edit(ctx);
-                    InputEffect {
-                        dirty: Dirty::LAYOUT | Dirty::RENDER,
-                        propagation: Propagation::Stop,
-                        capture,
-                    }
+                    self.after_text_edit(ctx)
                 } else {
                     let sel_changed = self.buffer.selection() != prev_sel;
                     let blink_changed = self.reset_blink(ctx);
@@ -1516,31 +1422,27 @@ impl TextInputWidget {
                     } else if blink_changed {
                         dirty |= Dirty::RENDER;
                     }
-                    InputEffect {
-                        dirty,
-                        propagation: Propagation::Stop,
-                        capture,
-                    }
+                    dirty
                 }
             }
-            ImeEvent::Disabled => {
-                let cleared = self.buffer.clear_preedit();
-                let blink_changed = self.reset_blink(ctx);
-                let dirty = if cleared {
-                    self.invalidate_text_cache();
-                    self.needs_caret_scroll = true;
-                    Dirty::LAYOUT | Dirty::RENDER
-                } else if blink_changed {
-                    Dirty::RENDER
-                } else {
-                    Dirty::empty()
-                };
-                InputEffect {
-                    dirty,
-                    propagation: Propagation::Stop,
-                    capture,
-                }
-            }
+        };
+        InputEffect {
+            dirty,
+            propagation: Propagation::Stop,
+            capture,
+        }
+    }
+
+    fn after_preedit(&mut self, changed: bool, ctx: &mut Context<'_>) -> Dirty {
+        let blink_changed = self.reset_blink(ctx);
+        if changed {
+            self.invalidate_text_cache();
+            self.needs_caret_scroll = true;
+            Dirty::LAYOUT | Dirty::RENDER
+        } else if blink_changed {
+            Dirty::RENDER
+        } else {
+            Dirty::empty()
         }
     }
 }
