@@ -16,9 +16,34 @@ mod stack;
 mod transform;
 mod wrap;
 
-use matcha_better_tree::widget::View;
+use matcha_better_tree::widget::{AnyView, TreeContext, View};
 
 use crate::metrics::{Alignment, EdgeInsets, Length};
+
+// The parent owns the placement hints alongside each heterogeneous view.
+struct LayoutChild<P> {
+    view: Box<dyn AnyView>,
+    item: P,
+    z_index: i32,
+}
+
+impl<P> LayoutChild<P> {
+    fn new(view: impl View, item: P, z_index: i32) -> Self {
+        Self {
+            view: Box::new(view),
+            item,
+            z_index,
+        }
+    }
+}
+
+fn declare_children<P: Copy + PartialEq>(ctx: TreeContext<'_, P>, items: &[LayoutChild<P>]) {
+    ctx.children(|children| {
+        for child in items {
+            children.child_with_z_index(&*child.view, child.item, child.z_index);
+        }
+    });
+}
 
 pub use align::Align;
 pub use anchored::{AnchorPlacement, Anchored};

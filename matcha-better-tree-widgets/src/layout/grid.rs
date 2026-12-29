@@ -4,11 +4,12 @@
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
-    AnyView, Children, Dirty, LayoutEffect, MeasureChildren, TreeContext, View, Widget,
-    WidgetInput, WidgetRender,
+    Children, Dirty, LayoutEffect, MeasureChildren, TreeContext, View, Widget, WidgetInput,
+    WidgetRender,
 };
 use nalgebra::{Matrix4, Vector3};
 
+use super::{LayoutChild, declare_children};
 use crate::metrics::{
     AxisMeasured, CrossAlign, sanitize_limit, sanitize_measured, sanitize_non_negative,
 };
@@ -103,12 +104,6 @@ impl GridItem {
     }
 }
 
-struct GridChild {
-    view: Box<dyn AnyView>,
-    item: GridItem,
-    z_index: i32,
-}
-
 /// Declarative 2D grid container placing children into column and row tracks.
 ///
 /// Children are auto-placed left-to-right, top-to-bottom while skipping cells occupied by
@@ -121,7 +116,7 @@ pub struct Grid {
     row_gap: f32,
     align_x: CrossAlign,
     align_y: CrossAlign,
-    children: Vec<GridChild>,
+    children: Vec<LayoutChild<GridItem>>,
     key: Option<u64>,
     label: Option<String>,
 }
@@ -227,11 +222,7 @@ impl Grid {
     /// Appends a child with explicit [`GridItem`] metadata and stacking `z_index`.
     #[must_use]
     pub fn child_with_z(mut self, view: impl View, item: GridItem, z_index: i32) -> Self {
-        self.children.push(GridChild {
-            view: Box::new(view),
-            item,
-            z_index,
-        });
+        self.children.push(LayoutChild::new(view, item, z_index));
         self
     }
 
@@ -281,11 +272,7 @@ impl View for Grid {
                 Dirty::empty(),
             )
         };
-        ctx.children(|children| {
-            for child in &self.children {
-                children.child_with_z_index(&*child.view, child.item, child.z_index);
-            }
-        });
+        declare_children(ctx, &self.children);
         (widget, dirty)
     }
 }

@@ -3,11 +3,12 @@
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
-    AnyView, Children, Dirty, LayoutEffect, MeasureChildren, TreeContext, View, Widget,
-    WidgetInput, WidgetRender,
+    Children, Dirty, LayoutEffect, MeasureChildren, TreeContext, View, Widget, WidgetInput,
+    WidgetRender,
 };
 use nalgebra::{Matrix4, Vector3};
 
+use super::{LayoutChild, declare_children};
 use crate::metrics::{Alignment, loosen_xy, sanitize_bounds, sanitize_finite, sanitize_measured};
 
 /// Placement mode for an individual child inside [`Stack`].
@@ -72,16 +73,10 @@ impl StackItem {
     }
 }
 
-struct StackChild {
-    view: Box<dyn AnyView>,
-    item: StackItem,
-    z_index: i32,
-}
-
 /// Declarative container overlaying children in declaration / `z_index` order.
 pub struct Stack {
     alignment: Alignment,
-    children: Vec<StackChild>,
+    children: Vec<LayoutChild<StackItem>>,
     key: Option<u64>,
     label: Option<String>,
 }
@@ -145,11 +140,7 @@ impl Stack {
     /// Appends a child with explicit [`StackItem`] metadata and stacking `z_index`.
     #[must_use]
     pub fn child_with_z(mut self, view: impl View, item: StackItem, z_index: i32) -> Self {
-        self.children.push(StackChild {
-            view: Box::new(view),
-            item,
-            z_index,
-        });
+        self.children.push(LayoutChild::new(view, item, z_index));
         self
     }
 
@@ -184,11 +175,7 @@ impl View for Stack {
                 Dirty::empty(),
             )
         };
-        ctx.children(|children| {
-            for child in &self.children {
-                children.child_with_z_index(&*child.view, child.item, child.z_index);
-            }
-        });
+        declare_children(ctx, &self.children);
         (widget, dirty)
     }
 }

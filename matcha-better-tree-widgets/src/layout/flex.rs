@@ -5,11 +5,12 @@
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
-    AnyView, Children, Dirty, LayoutEffect, MeasureChildren, TreeContext, View, Widget,
-    WidgetInput, WidgetRender,
+    Children, Dirty, LayoutEffect, MeasureChildren, TreeContext, View, Widget, WidgetInput,
+    WidgetRender,
 };
 use nalgebra::{Matrix4, Vector3};
 
+use super::{LayoutChild, declare_children};
 use crate::metrics::{
     Axis, AxisMeasured, CrossAlign, MainAlign, sanitize_limit, sanitize_measured,
     sanitize_non_negative,
@@ -129,19 +130,13 @@ impl FlexItem {
     }
 }
 
-struct FlexChild {
-    view: Box<dyn AnyView>,
-    item: FlexItem,
-    z_index: i32,
-}
-
 /// Declarative linear container arranging children along [`Axis::Horizontal`] or [`Axis::Vertical`].
 pub struct Flex {
     axis: Axis,
     gap: f32,
     main_align: MainAlign,
     cross_align: CrossAlign,
-    children: Vec<FlexChild>,
+    children: Vec<LayoutChild<FlexItem>>,
     key: Option<u64>,
     label: Option<String>,
 }
@@ -215,11 +210,7 @@ impl Flex {
     /// Appends a child with explicit [`FlexItem`] settings and stacking `z_index`.
     #[must_use]
     pub fn child_with_z(mut self, view: impl View, item: FlexItem, z_index: i32) -> Self {
-        self.children.push(FlexChild {
-            view: Box::new(view),
-            item,
-            z_index,
-        });
+        self.children.push(LayoutChild::new(view, item, z_index));
         self
     }
 
@@ -263,11 +254,7 @@ impl View for Flex {
                 (w, Dirty::LAYOUT)
             }
         };
-        ctx.children(|children| {
-            for child in &self.children {
-                children.child_with_z_index(&*child.view, child.item, child.z_index);
-            }
-        });
+        declare_children(ctx, &self.children);
         (widget, dirty)
     }
 }

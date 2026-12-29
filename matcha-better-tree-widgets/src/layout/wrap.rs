@@ -4,22 +4,18 @@
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
-    AnyView, Children, Dirty, LayoutEffect, MeasureChildren, TreeContext, View, Widget,
-    WidgetInput, WidgetRender,
+    Children, Dirty, LayoutEffect, MeasureChildren, TreeContext, View, Widget, WidgetInput,
+    WidgetRender,
 };
 use nalgebra::{Matrix4, Vector3};
 
+use super::{LayoutChild, declare_children};
 use crate::metrics::{
     Axis, AxisMeasured, CrossAlign, MainAlign, sanitize_limit, sanitize_measured,
     sanitize_non_negative,
 };
 
 const EPSILON: f32 = 1e-4;
-
-struct WrapChild {
-    view: Box<dyn AnyView>,
-    z_index: i32,
-}
 
 /// Declarative wrapping flow container along [`Axis::Horizontal`] or [`Axis::Vertical`].
 ///
@@ -32,7 +28,7 @@ pub struct Wrap {
     run_spacing: f32,
     main_align: MainAlign,
     cross_align: CrossAlign,
-    children: Vec<WrapChild>,
+    children: Vec<LayoutChild<()>>,
     key: Option<u64>,
     label: Option<String>,
 }
@@ -123,10 +119,7 @@ impl Wrap {
     /// Appends a child with explicit stacking `z_index`.
     #[must_use]
     pub fn child_with_z(mut self, view: impl View, z_index: i32) -> Self {
-        self.children.push(WrapChild {
-            view: Box::new(view),
-            z_index,
-        });
+        self.children.push(LayoutChild::new(view, (), z_index));
         self
     }
 
@@ -169,11 +162,7 @@ impl View for Wrap {
                 Dirty::empty(),
             )
         };
-        ctx.children(|children| {
-            for child in &self.children {
-                children.child_with_z_index(&*child.view, (), child.z_index);
-            }
-        });
+        declare_children(ctx, &self.children);
         (widget, dirty)
     }
 }
