@@ -11,13 +11,11 @@ use std::sync::Arc;
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
-    Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy,
-    InputEffect, InputPolicy, LayoutEffect, Mask, MeasureChildren, MouseRay, Paint, PointerCapture,
-    Presence, Propagation, TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender,
+    Children, CursorIcon, DeviceEvent, Dirty, Draw, InputEffect, InputPolicy, LayoutEffect, Mask,
+    MeasureChildren, MouseRay, Paint, TreeContext, View, Widget, WidgetEvent, WidgetInput,
+    WidgetRender,
 };
-use matcha_window::event::device_event::{
-    DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
-};
+use matcha_window::event::device_event::NamedKey;
 use nalgebra::{Matrix4, Vector3};
 
 use crate::function::SharedCallback;
@@ -30,6 +28,7 @@ use crate::model::{
 
 use super::icon::{build_cross_paint, build_mitered_polyline_paint};
 use super::label::measure_wrapped_text;
+use super::press::CloseButton;
 use super::style::{
     ControlPalette, FOCUS_RING_WIDTH, control_text_style, label_text_style, paint_visual_at,
 };
@@ -465,13 +464,7 @@ impl View for Alert {
                 Box::new(AlertWidget {
                     appearance: self.appearance.clone(),
                     has_title: self.title.is_some(),
-                    on_dismiss: self.on_dismiss.clone(),
-                    close_hovered: false,
-                    press_count: None,
-                    pointer_inside_close_while_pressed: false,
-                    focus_presence: Presence::None,
-                    focus_reason: None,
-                    space_pressed: false,
+                    close: CloseButton::new(self.on_dismiss.clone()),
                 }),
                 Dirty::empty(),
             )
@@ -486,30 +479,13 @@ impl View for Alert {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct AlertVisualState {
-    close_highlighted: bool,
-    focus_visible: bool,
-}
-
 pub struct AlertWidget {
     appearance: AlertAppearance,
     has_title: bool,
-    on_dismiss: Option<SharedCallback<()>>,
-    close_hovered: bool,
-    press_count: Option<u32>,
-    pointer_inside_close_while_pressed: bool,
-    focus_presence: Presence,
-    focus_reason: Option<FocusReason>,
-    space_pressed: bool,
+    close: CloseButton,
 }
 
 impl AlertWidget {
-    #[must_use]
-    fn is_dismissible(&self) -> bool {
-        self.on_dismiss.is_some()
-    }
-
     #[must_use]
     fn accent_bar_width(&self) -> f32 {
         self.appearance.accent_bar_width()
@@ -523,37 +499,11 @@ impl AlertWidget {
     #[must_use]
     fn content_right(&self) -> f32 {
         self.appearance.padding().right()
-            + if self.is_dismissible() {
+            + if self.close.visible() {
                 CLOSE_GAP + CLOSE_BUTTON_SIZE
             } else {
                 0.0
             }
-    }
-
-    #[must_use]
-    fn visual_state(&self) -> AlertVisualState {
-        if !self.is_dismissible() {
-            return AlertVisualState {
-                close_highlighted: false,
-                focus_visible: false,
-            };
-        }
-        let close_pressed = self.space_pressed
-            || (self.press_count.is_some() && self.pointer_inside_close_while_pressed);
-        let focus_visible = self.focus_presence.is_within()
-            && matches!(self.focus_reason, Some(FocusReason::Keyboard));
-        AlertVisualState {
-            close_highlighted: self.close_hovered || close_pressed,
-            focus_visible,
-        }
-    }
-
-    fn dirty_since(&self, prev: AlertVisualState) -> Dirty {
-        if self.visual_state() != prev {
-            Dirty::RENDER
-        } else {
-            Dirty::empty()
-        }
     }
 
     #[must_use]
@@ -571,7 +521,7 @@ impl AlertWidget {
 
     #[must_use]
     fn hit_close_button(&self, bounds: Bounds, ray: MouseRay) -> bool {
-        if !self.is_dismissible() || !has_positive_xy(bounds) || bounds.z < 0.0 {
+        if !self.close.visible() || !has_positive_xy(bounds) || bounds.z < 0.0 {
             return false;
         }
         let [cx, cy, cw, ch] = self.close_button_rect(bounds);
@@ -583,157 +533,9 @@ impl AlertWidget {
         })
     }
 
-    fn handle_mouse(
-        &mut self,
-        bounds: Bounds,
-        event: &DeviceEvent,
-        mouse_event: Option<MouseInput>,
-    ) -> InputEffect {
-        let prev = self.visual_state();
-        match mouse_event {
-            Some(MouseInput::Click {
-                click_state: ElementState::Pressed(count),
-                button: MouseLogicalButton::Primary,
-            }) => {
-                if !event
-                    .mouse_ray()
-                    .is_some_and(|ray| self.hit_close_button(bounds, ray))
-                {
-                    return InputEffect::default();
-                }
-                self.press_count = Some(count);
-                self.pointer_inside_close_while_pressed = true;
-                self.close_hovered = true;
-                InputEffect {
-                    dirty: self.dirty_since(prev),
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::Shared,
-                }
-            }
-            Some(MouseInput::Click {
-                click_state: ElementState::LongPressed(_),
-                button: MouseLogicalButton::Primary,
-            }) => {
-                if self.press_count.is_none() {
-                    return InputEffect::default();
-                }
-                InputEffect {
-                    dirty: Dirty::empty(),
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::Shared,
-                }
-            }
-            Some(MouseInput::Click {
-                click_state: ElementState::Released(_),
-                button: MouseLogicalButton::Primary,
-            }) => {
-                if self.press_count.take().is_none() {
-                    return InputEffect::default();
-                }
-                let hit = event
-                    .mouse_ray()
-                    .is_some_and(|ray| self.hit_close_button(bounds, ray));
-                self.pointer_inside_close_while_pressed = false;
-                self.close_hovered = hit;
-                let dirty = self.dirty_since(prev);
-                if hit && let Some(cb) = &self.on_dismiss {
-                    cb(());
-                }
-                InputEffect {
-                    dirty,
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::None,
-                }
-            }
-            _ => {
-                if matches!(mouse_event, None | Some(MouseInput::Moved { .. })) {
-                    let over = event
-                        .mouse_ray()
-                        .is_some_and(|ray| self.hit_close_button(bounds, ray));
-                    self.close_hovered = over;
-                    if self.press_count.is_some() {
-                        self.pointer_inside_close_while_pressed = over;
-                    }
-                }
-                let capture = if self.press_count.is_some() {
-                    PointerCapture::Shared
-                } else {
-                    PointerCapture::None
-                };
-                InputEffect {
-                    dirty: self.dirty_since(prev),
-                    propagation: Propagation::Continue,
-                    capture,
-                }
-            }
-        }
-    }
-
-    fn handle_keyboard(&mut self, key: &KeyInput) -> InputEffect {
-        if !self.is_dismissible() || !self.focus_presence.is_direct() {
-            return InputEffect::default();
-        }
-        // Always let modified global shortcuts pass through.
-        if key.ctrl_held() || key.alt_held() || key.super_held() {
-            return InputEffect::default();
-        }
-        let prev = self.visual_state();
-        match key.logical_key() {
-            Key::Named(NamedKey::Enter) => {
-                if matches!(key.state(), ElementState::Pressed(_)) {
-                    if !key.is_repeat()
-                        && let Some(cb) = &self.on_dismiss
-                    {
-                        cb(());
-                    }
-                    return InputEffect {
-                        dirty: Dirty::empty(),
-                        propagation: Propagation::Stop,
-                        capture: PointerCapture::None,
-                    };
-                }
-            }
-            Key::Character(text) if text == " " => match key.state() {
-                ElementState::Pressed(_) => {
-                    if !key.is_repeat() {
-                        self.space_pressed = true;
-                        return InputEffect {
-                            dirty: self.dirty_since(prev),
-                            propagation: Propagation::Stop,
-                            capture: PointerCapture::None,
-                        };
-                    } else if self.space_pressed {
-                        return InputEffect {
-                            dirty: Dirty::empty(),
-                            propagation: Propagation::Stop,
-                            capture: PointerCapture::None,
-                        };
-                    }
-                }
-                ElementState::Released(_) if self.space_pressed => {
-                    self.space_pressed = false;
-                    let dirty = self.dirty_since(prev);
-                    if let Some(cb) = &self.on_dismiss {
-                        cb(());
-                    }
-                    return InputEffect {
-                        dirty,
-                        propagation: Propagation::Stop,
-                        capture: PointerCapture::None,
-                    };
-                }
-                _ => {}
-            },
-            _ => {}
-        }
-        InputEffect::default()
-    }
-}
-
-impl AlertWidget {
     fn update(&mut self, view: &Alert) -> Dirty {
         let next_has_title = view.title.is_some();
-        let was_dismissible = self.is_dismissible();
+        let was_dismissible = self.close.visible();
         let now_dismissible = view.on_dismiss.is_some();
 
         let layout_changed = self.appearance.padding() != view.appearance.padding()
@@ -744,14 +546,7 @@ impl AlertWidget {
 
         self.appearance = view.appearance.clone();
         self.has_title = next_has_title;
-        self.on_dismiss = view.on_dismiss.clone();
-
-        if was_dismissible && !now_dismissible {
-            self.close_hovered = false;
-            self.press_count = None;
-            self.pointer_inside_close_while_pressed = false;
-            self.space_pressed = false;
-        }
+        self.close.update(view.on_dismiss.clone());
 
         let mut dirty = Dirty::empty();
         if layout_changed {
@@ -827,7 +622,7 @@ impl Widget for AlertWidget {
                 )
             };
 
-        let min_content_h = ICON_SIZE.max(if self.is_dismissible() {
+        let min_content_h = ICON_SIZE.max(if self.close.visible() {
             CLOSE_BUTTON_SIZE
         } else {
             0.0
@@ -892,61 +687,18 @@ impl WidgetInput for AlertWidget {
         event: &DeviceEvent,
         _ctx: &mut Context<'_>,
     ) -> InputEffect {
-        if !self.is_dismissible() {
-            return InputEffect::default();
-        }
-        match event.event() {
-            DeviceEventData::MouseInput {
-                event: mouse_event, ..
-            } => self.handle_mouse(bounds, event, *mouse_event),
-            DeviceEventData::Keyboard(key) => self.handle_keyboard(key),
-            _ => InputEffect::default(),
-        }
+        let hit = event
+            .mouse_ray()
+            .is_some_and(|ray| self.hit_close_button(bounds, ray));
+        self.close.input(event, hit, &[NamedKey::Enter])
     }
 
     fn notify(&mut self, event: WidgetEvent, _ctx: &mut Context<'_>) -> Dirty {
-        let prev = self.visual_state();
-        match event {
-            WidgetEvent::AppLifecycle(_) => return Dirty::empty(),
-            WidgetEvent::HoverChanged(presence) => {
-                if !presence.is_within() {
-                    self.close_hovered = false;
-                }
-            }
-            WidgetEvent::PressedChanged(_) => {}
-            WidgetEvent::FocusChanged { presence, reason } => {
-                self.focus_presence = presence;
-                self.focus_reason = if presence.is_within() {
-                    Some(reason)
-                } else {
-                    None
-                };
-                if !presence.is_direct() {
-                    self.space_pressed = false;
-                }
-            }
-            WidgetEvent::CaptureLost => {
-                self.press_count = None;
-                self.pointer_inside_close_while_pressed = false;
-            }
-        }
-        self.dirty_since(prev)
+        self.close.notify(event)
     }
 
     fn input_policy(&self) -> InputPolicy {
-        InputPolicy {
-            hit: if self.is_dismissible() {
-                HitPolicy::OPAQUE
-            } else {
-                HitPolicy::PASSTHROUGH
-            },
-            focus: if self.is_dismissible() {
-                FocusPolicy::TabStop
-            } else {
-                FocusPolicy::None
-            },
-            ..Default::default()
-        }
+        self.close.input_policy()
     }
 
     fn cursor(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> Option<CursorIcon> {
@@ -1020,10 +772,10 @@ impl WidgetRender for AlertWidget {
         }
 
         // Optional top-right dismiss button.
-        if self.is_dismissible() {
+        if self.close.visible() {
             let [cx, cy, cw, ch] = self.close_button_rect(bounds);
             if cw > 0.0 && ch > 0.0 {
-                let visual = self.visual_state();
+                let visual = self.close.visual();
                 if visual.close_highlighted || visual.focus_visible {
                     let mut btn_shape = ShapeStyle::rounded(4.0);
                     if visual.close_highlighted && !style.close_hover_bg.is_transparent() {

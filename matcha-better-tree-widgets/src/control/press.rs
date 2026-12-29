@@ -1,13 +1,13 @@
 //! Pointer and keyboard activation of controls.
 use matcha_better_tree::widget::{
-    CursorIcon, DeviceEvent, Dirty, FocusPolicy, FocusReason, InputEffect, MouseRay,
-    PointerCapture, Presence, Propagation, WidgetEvent,
+    CursorIcon, DeviceEvent, Dirty, FocusPolicy, FocusReason, HitPolicy, InputEffect, InputPolicy,
+    MouseRay, PointerCapture, Presence, Propagation, WidgetEvent,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
 };
 
-use crate::function::ClickState;
+use crate::function::{ClickState, SharedCallback};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 enum PointerPress {
@@ -125,7 +125,9 @@ impl PressableState {
             DeviceEventData::MouseInput {
                 event: mouse_event, ..
             } => self.handle_mouse(event, *mouse_event, hit_test, on_activate),
-            DeviceEventData::Keyboard(key) => self.handle_keyboard(key, on_activate),
+            DeviceEventData::Keyboard(key) => {
+                self.handle_keyboard(key, &[NamedKey::Enter], on_activate)
+            }
             _ => InputEffect::default(),
         }
     }
@@ -205,14 +207,19 @@ impl PressableState {
         }
     }
 
-    fn handle_keyboard(&mut self, key: &KeyInput, on_activate: impl FnOnce()) -> InputEffect {
+    fn handle_keyboard(
+        &mut self,
+        key: &KeyInput,
+        activation_keys: &[NamedKey],
+        on_activate: impl FnOnce(),
+    ) -> InputEffect {
         if self.disabled || !self.focus_presence.is_direct() {
             return InputEffect::default();
         }
         let prev = self.click_state();
         let no_cmd_mods = !key.ctrl_held() && !key.alt_held() && !key.super_held();
         match key.logical_key() {
-            Key::Named(NamedKey::Enter) => {
+            Key::Named(named) if activation_keys.contains(named) => {
                 if matches!(key.state(), ElementState::Pressed(_)) && no_cmd_mods {
                     if !key.is_repeat() {
                         on_activate();
@@ -265,5 +272,119 @@ impl PressableState {
         } else {
             Dirty::empty()
         }
+    }
+}
+
+#[derive(Default, PartialEq, Eq)]
+pub(super) struct CloseVisual {
+    pub close_highlighted: bool,
+    pub focus_visible: bool,
+}
+
+/// The containing widget owns focus, but only its close icon responds to clicks.
+pub(super) struct CloseButton {
+    action: Option<SharedCallback<()>>,
+    press: PressableState,
+}
+
+impl CloseButton {
+    pub fn new(action: Option<SharedCallback<()>>) -> Self {
+        Self {
+            action,
+            press: PressableState::default(),
+        }
+    }
+
+    pub fn visible(&self) -> bool {
+        self.action.is_some()
+    }
+
+    pub fn update(&mut self, action: Option<SharedCallback<()>>) {
+        if action.is_none() {
+            self.press.hovered = false;
+            self.press.pointer = PointerPress::Idle;
+            self.press.space_pressed = false;
+        }
+        self.action = action;
+    }
+
+    pub fn visual(&self) -> CloseVisual {
+        if !self.visible() {
+            return CloseVisual::default();
+        }
+        let state = self.press.click_state();
+        CloseVisual {
+            close_highlighted: state.hovered || state.pressed,
+            focus_visible: state.focus_visible,
+        }
+    }
+
+    fn dirty_since(&self, prev: CloseVisual) -> Dirty {
+        if self.visual() != prev {
+            Dirty::RENDER
+        } else {
+            Dirty::empty()
+        }
+    }
+
+    pub fn notify(&mut self, event: WidgetEvent) -> Dirty {
+        // Entering the parent alone does not imply hovering its close icon.
+        if matches!(event, WidgetEvent::HoverChanged(presence) if presence.is_within()) {
+            return Dirty::empty();
+        }
+        let prev = self.visual();
+        let _ = self.press.handle_notify(event);
+        self.dirty_since(prev)
+    }
+
+    pub fn input_policy(&self) -> InputPolicy {
+        if !self.visible() {
+            return InputPolicy::default();
+        }
+        InputPolicy {
+            hit: HitPolicy::OPAQUE,
+            focus: FocusPolicy::TabStop,
+            ..Default::default()
+        }
+    }
+
+    pub fn input(
+        &mut self,
+        event: &DeviceEvent,
+        hit: bool,
+        activation_keys: &[NamedKey],
+    ) -> InputEffect {
+        let Some(action) = &self.action else {
+            return InputEffect::default();
+        };
+        let prev = self.visual();
+        let mut effect = match event.event() {
+            DeviceEventData::MouseInput { event: mouse, .. } => {
+                match mouse {
+                    None | Some(MouseInput::Moved { .. }) => self.press.hovered = hit,
+                    Some(MouseInput::Click {
+                        button: MouseLogicalButton::Primary,
+                        click_state: ElementState::Pressed(_),
+                    }) if hit => self.press.hovered = true,
+                    Some(MouseInput::Click {
+                        button: MouseLogicalButton::Primary,
+                        click_state: ElementState::Released(_),
+                    }) if self.press.pointer != PointerPress::Idle => self.press.hovered = hit,
+                    _ => {}
+                }
+                self.press
+                    .handle_mouse(event, *mouse, |_| hit, || action(()))
+            }
+            DeviceEventData::Keyboard(key)
+                if !key.ctrl_held() && !key.alt_held() && !key.super_held() =>
+            {
+                self.press
+                    .handle_keyboard(key, activation_keys, || action(()))
+            }
+            _ => return InputEffect::default(),
+        };
+        // A press and a hover have the same appearance here.
+        effect.dirty = self.dirty_since(prev);
+        effect
     }
 }

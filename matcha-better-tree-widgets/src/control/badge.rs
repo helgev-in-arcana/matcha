@@ -4,7 +4,7 @@
 //! `Badge` displays a single-line pill label styled by semantic [`BadgeVariant`]. When
 //! [`Badge::on_remove`] is registered, it becomes a removable tag/chip with an interactive
 //! `×` close icon button on the right, hover highlight, [`CursorIcon::Pointer`],
-//! [`FocusPolicy::TabStop`], and `Enter` / `Space` / `Backspace` / `Delete` activation.
+//! [`matcha_better_tree::widget::FocusPolicy::TabStop`], and `Enter` / `Space` / `Backspace` / `Delete` activation.
 
 use std::fmt;
 use std::sync::Arc;
@@ -12,13 +12,10 @@ use std::sync::Arc;
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
-    Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy,
-    InputEffect, InputPolicy, LayoutEffect, MeasureChildren, MouseRay, PointerCapture, Presence,
-    Propagation, TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender,
+    Children, CursorIcon, DeviceEvent, Dirty, Draw, InputEffect, InputPolicy, LayoutEffect,
+    MeasureChildren, MouseRay, TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender,
 };
-use matcha_window::event::device_event::{
-    DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
-};
+use matcha_window::event::device_event::NamedKey;
 use nalgebra::{Matrix4, Vector3};
 
 use crate::function::SharedCallback;
@@ -33,6 +30,7 @@ use crate::model::{
 
 use super::icon::build_cross_paint;
 use super::label::measure_single_line;
+use super::press::CloseButton;
 use super::style::{
     ControlPalette, FOCUS_RING_WIDTH, caption_text_style, paint_visual_at, resolve_axis_fit,
 };
@@ -424,13 +422,7 @@ impl View for Badge {
             (
                 Box::new(BadgeWidget {
                     appearance: self.appearance.clone(),
-                    on_remove: self.on_remove.clone(),
-                    close_hovered: false,
-                    press_count: None,
-                    pointer_inside_close_while_pressed: false,
-                    focus_presence: Presence::None,
-                    focus_reason: None,
-                    space_pressed: false,
+                    close: CloseButton::new(self.on_remove.clone()),
                 }),
                 Dirty::empty(),
             )
@@ -440,55 +432,12 @@ impl View for Badge {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct BadgeVisualState {
-    close_highlighted: bool,
-    focus_visible: bool,
-}
-
 pub struct BadgeWidget {
     appearance: BadgeAppearance,
-    on_remove: Option<SharedCallback<()>>,
-    close_hovered: bool,
-    press_count: Option<u32>,
-    pointer_inside_close_while_pressed: bool,
-    focus_presence: Presence,
-    focus_reason: Option<FocusReason>,
-    space_pressed: bool,
+    close: CloseButton,
 }
 
 impl BadgeWidget {
-    #[must_use]
-    fn is_removable(&self) -> bool {
-        self.on_remove.is_some()
-    }
-
-    #[must_use]
-    fn visual_state(&self) -> BadgeVisualState {
-        if !self.is_removable() {
-            return BadgeVisualState {
-                close_highlighted: false,
-                focus_visible: false,
-            };
-        }
-        let close_pressed = self.space_pressed
-            || (self.press_count.is_some() && self.pointer_inside_close_while_pressed);
-        let focus_visible = self.focus_presence.is_within()
-            && matches!(self.focus_reason, Some(FocusReason::Keyboard));
-        BadgeVisualState {
-            close_highlighted: self.close_hovered || close_pressed,
-            focus_visible,
-        }
-    }
-
-    fn dirty_since(&self, prev: BadgeVisualState) -> Dirty {
-        if self.visual_state() != prev {
-            Dirty::RENDER
-        } else {
-            Dirty::empty()
-        }
-    }
-
     #[must_use]
     fn close_button_rect(&self, bounds: Bounds) -> [f32; 4] {
         let size = CLOSE_BUTTON_SIZE.min(bounds.y).min(bounds.x).max(0.0);
@@ -499,7 +448,7 @@ impl BadgeWidget {
 
     #[must_use]
     fn hit_close_button(&self, bounds: Bounds, ray: MouseRay) -> bool {
-        if !self.is_removable() || !has_positive_xy(bounds) || bounds.z < 0.0 {
+        if !self.close.visible() || !has_positive_xy(bounds) || bounds.z < 0.0 {
             return false;
         }
         let [cx, cy, cw, ch] = self.close_button_rect(bounds);
@@ -516,7 +465,7 @@ impl BadgeWidget {
 
     #[must_use]
     fn pill_shape(&self, style: &BadgeStyle) -> ShapeStyle {
-        let visual = self.visual_state();
+        let visual = self.close.visual();
         let mut shape = ShapeStyle::rounded_corners(style.radius).fill(style.background);
         if visual.focus_visible {
             shape = shape.stroke(FOCUS_RING_WIDTH, style.focus_ring_color);
@@ -529,156 +478,8 @@ impl BadgeWidget {
         shape
     }
 
-    fn handle_mouse(
-        &mut self,
-        bounds: Bounds,
-        event: &DeviceEvent,
-        mouse_event: Option<MouseInput>,
-    ) -> InputEffect {
-        let prev = self.visual_state();
-        match mouse_event {
-            Some(MouseInput::Click {
-                click_state: ElementState::Pressed(count),
-                button: MouseLogicalButton::Primary,
-            }) => {
-                if !event
-                    .mouse_ray()
-                    .is_some_and(|ray| self.hit_close_button(bounds, ray))
-                {
-                    return InputEffect::default();
-                }
-                self.press_count = Some(count);
-                self.pointer_inside_close_while_pressed = true;
-                self.close_hovered = true;
-                InputEffect {
-                    dirty: self.dirty_since(prev),
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::Shared,
-                }
-            }
-            Some(MouseInput::Click {
-                click_state: ElementState::LongPressed(_),
-                button: MouseLogicalButton::Primary,
-            }) => {
-                if self.press_count.is_none() {
-                    return InputEffect::default();
-                }
-                InputEffect {
-                    dirty: Dirty::empty(),
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::Shared,
-                }
-            }
-            Some(MouseInput::Click {
-                click_state: ElementState::Released(_),
-                button: MouseLogicalButton::Primary,
-            }) => {
-                if self.press_count.take().is_none() {
-                    return InputEffect::default();
-                }
-                let hit = event
-                    .mouse_ray()
-                    .is_some_and(|ray| self.hit_close_button(bounds, ray));
-                self.pointer_inside_close_while_pressed = false;
-                self.close_hovered = hit;
-                let dirty = self.dirty_since(prev);
-                if hit && let Some(cb) = &self.on_remove {
-                    cb(());
-                }
-                InputEffect {
-                    dirty,
-                    propagation: Propagation::Stop,
-                    capture: PointerCapture::None,
-                }
-            }
-            _ => {
-                if matches!(mouse_event, None | Some(MouseInput::Moved { .. })) {
-                    let over = event
-                        .mouse_ray()
-                        .is_some_and(|ray| self.hit_close_button(bounds, ray));
-                    self.close_hovered = over;
-                    if self.press_count.is_some() {
-                        self.pointer_inside_close_while_pressed = over;
-                    }
-                }
-                let capture = if self.press_count.is_some() {
-                    PointerCapture::Shared
-                } else {
-                    PointerCapture::None
-                };
-                InputEffect {
-                    dirty: self.dirty_since(prev),
-                    propagation: Propagation::Continue,
-                    capture,
-                }
-            }
-        }
-    }
-
-    fn handle_keyboard(&mut self, key: &KeyInput) -> InputEffect {
-        if !self.is_removable() || !self.focus_presence.is_direct() {
-            return InputEffect::default();
-        }
-        // Always let modified global shortcuts pass through.
-        if key.ctrl_held() || key.alt_held() || key.super_held() {
-            return InputEffect::default();
-        }
-        let prev = self.visual_state();
-        match key.logical_key() {
-            Key::Named(NamedKey::Enter | NamedKey::Backspace | NamedKey::Delete) => {
-                if matches!(key.state(), ElementState::Pressed(_)) {
-                    if !key.is_repeat()
-                        && let Some(cb) = &self.on_remove
-                    {
-                        cb(());
-                    }
-                    return InputEffect {
-                        dirty: Dirty::empty(),
-                        propagation: Propagation::Stop,
-                        capture: PointerCapture::None,
-                    };
-                }
-            }
-            Key::Character(text) if text == " " => match key.state() {
-                ElementState::Pressed(_) => {
-                    if !key.is_repeat() {
-                        self.space_pressed = true;
-                        return InputEffect {
-                            dirty: self.dirty_since(prev),
-                            propagation: Propagation::Stop,
-                            capture: PointerCapture::None,
-                        };
-                    } else if self.space_pressed {
-                        return InputEffect {
-                            dirty: Dirty::empty(),
-                            propagation: Propagation::Stop,
-                            capture: PointerCapture::None,
-                        };
-                    }
-                }
-                ElementState::Released(_) if self.space_pressed => {
-                    self.space_pressed = false;
-                    let dirty = self.dirty_since(prev);
-                    if let Some(cb) = &self.on_remove {
-                        cb(());
-                    }
-                    return InputEffect {
-                        dirty,
-                        propagation: Propagation::Stop,
-                        capture: PointerCapture::None,
-                    };
-                }
-                _ => {}
-            },
-            _ => {}
-        }
-        InputEffect::default()
-    }
-}
-
-impl BadgeWidget {
     fn update(&mut self, view: &Badge) -> Dirty {
-        let was_removable = self.is_removable();
+        let was_removable = self.close.visible();
         let now_removable = view.on_remove.is_some();
 
         let layout_changed =
@@ -686,14 +487,7 @@ impl BadgeWidget {
         let render_changed = layout_changed || self.appearance != view.appearance;
 
         self.appearance = view.appearance.clone();
-        self.on_remove = view.on_remove.clone();
-
-        if was_removable && !now_removable {
-            self.close_hovered = false;
-            self.press_count = None;
-            self.pointer_inside_close_while_pressed = false;
-            self.space_pressed = false;
-        }
+        self.close.update(view.on_remove.clone());
 
         let mut dirty = Dirty::empty();
         if layout_changed {
@@ -716,7 +510,7 @@ impl Widget for BadgeWidget {
         ctx: &mut Context<'_>,
     ) -> Measured {
         let pad = self.appearance.padding();
-        let suffix = if self.is_removable() {
+        let suffix = if self.close.visible() {
             CLOSE_GAP + CLOSE_BUTTON_SIZE
         } else {
             0.0
@@ -742,7 +536,7 @@ impl Widget for BadgeWidget {
 
         let tm = children.measure_passthrough(child_constraints, ctx);
 
-        let min_content_h = if self.is_removable() {
+        let min_content_h = if self.close.visible() {
             CLOSE_BUTTON_SIZE
         } else {
             0.0
@@ -774,7 +568,7 @@ impl Widget for BadgeWidget {
         ctx: &mut Context<'_>,
     ) -> LayoutEffect {
         let pad = self.appearance.padding();
-        let suffix = if self.is_removable() {
+        let suffix = if self.close.visible() {
             CLOSE_GAP + CLOSE_BUTTON_SIZE
         } else {
             0.0
@@ -791,7 +585,7 @@ impl Widget for BadgeWidget {
             let tm = child.measure(child_constraints, ctx);
             let tw = resolve_axis_fit(avail_w, tm.min.x, tm.max.x);
             let th = resolve_axis_fit(avail_h, tm.min.y, tm.max.y);
-            let ox = if self.is_removable() {
+            let ox = if self.close.visible() {
                 pad.left()
             } else {
                 pad.left() + ((avail_w - tw) * 0.5).max(0.0)
@@ -816,61 +610,22 @@ impl WidgetInput for BadgeWidget {
         event: &DeviceEvent,
         _ctx: &mut Context<'_>,
     ) -> InputEffect {
-        if !self.is_removable() {
-            return InputEffect::default();
-        }
-        match event.event() {
-            DeviceEventData::MouseInput {
-                event: mouse_event, ..
-            } => self.handle_mouse(bounds, event, *mouse_event),
-            DeviceEventData::Keyboard(key) => self.handle_keyboard(key),
-            _ => InputEffect::default(),
-        }
+        let hit = event
+            .mouse_ray()
+            .is_some_and(|ray| self.hit_close_button(bounds, ray));
+        self.close.input(
+            event,
+            hit,
+            &[NamedKey::Enter, NamedKey::Backspace, NamedKey::Delete],
+        )
     }
 
     fn notify(&mut self, event: WidgetEvent, _ctx: &mut Context<'_>) -> Dirty {
-        let prev = self.visual_state();
-        match event {
-            WidgetEvent::AppLifecycle(_) => return Dirty::empty(),
-            WidgetEvent::HoverChanged(presence) => {
-                if !presence.is_within() {
-                    self.close_hovered = false;
-                }
-            }
-            WidgetEvent::PressedChanged(_) => {}
-            WidgetEvent::FocusChanged { presence, reason } => {
-                self.focus_presence = presence;
-                self.focus_reason = if presence.is_within() {
-                    Some(reason)
-                } else {
-                    None
-                };
-                if !presence.is_direct() {
-                    self.space_pressed = false;
-                }
-            }
-            WidgetEvent::CaptureLost => {
-                self.press_count = None;
-                self.pointer_inside_close_while_pressed = false;
-            }
-        }
-        self.dirty_since(prev)
+        self.close.notify(event)
     }
 
     fn input_policy(&self) -> InputPolicy {
-        InputPolicy {
-            hit: if self.is_removable() {
-                HitPolicy::OPAQUE
-            } else {
-                HitPolicy::PASSTHROUGH
-            },
-            focus: if self.is_removable() {
-                FocusPolicy::TabStop
-            } else {
-                FocusPolicy::None
-            },
-            ..Default::default()
-        }
+        self.close.input_policy()
     }
 
     fn cursor(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> Option<CursorIcon> {
@@ -897,12 +652,10 @@ impl WidgetRender for BadgeWidget {
         self.pill_shape(&style)
             .paint(bounds, ctx, &mut PaintSink::new(&mut draw));
 
-        if self.is_removable() {
+        if self.close.visible() {
             let [cx, cy, cw, ch] = self.close_button_rect(bounds);
             if cw > 0.0 && ch > 0.0 {
-                if self.visual_state().close_highlighted
-                    && !style.close_hover_bg.is_transparent()
-                {
+                if self.close.visual().close_highlighted && !style.close_hover_bg.is_transparent() {
                     let hover_circle = ShapeStyle::circle().fill(style.close_hover_bg);
                     paint_visual_at(&hover_circle, Bounds::xy(cw, ch), [cx, cy], ctx, &mut draw);
                 }
