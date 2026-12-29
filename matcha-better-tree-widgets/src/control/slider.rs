@@ -16,14 +16,12 @@ use matcha_better_tree::widget::{
     CursorIcon, DeviceEvent, Dirty, Draw, InputEffect, InputPolicy, MeasureChildren, MouseRay,
     TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender,
 };
-use matcha_window::event::device_event::{
-    DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
-};
+use matcha_window::event::device_event::{Key, KeyInput, NamedKey};
 
 use crate::function::SharedCallback;
 use crate::metrics::{rect_hit_test, sanitize_finite};
 
-use super::slider_input::{SliderInput, slider_input_policy};
+use super::slider_input::{SliderAction, SliderInput};
 use super::slider_track::{SliderScale, SliderStyle, SliderTrack, Thumb, TrackFill};
 use super::style::ControlPalette;
 
@@ -143,9 +141,12 @@ impl View for Slider {
                 Box::new(SliderWidget {
                     value: self.value,
                     scale: self.scale,
-                    disabled: self.disabled,
                     style: self.style,
-                    input: SliderInput::new(self.on_change.clone(), self.on_commit.clone()),
+                    input: SliderInput::new(
+                        self.disabled,
+                        self.on_change.clone(),
+                        self.on_commit.clone(),
+                    ),
                 }),
                 Dirty::empty(),
             )
@@ -156,7 +157,6 @@ impl View for Slider {
 pub struct SliderWidget {
     value: f32,
     scale: SliderScale,
-    disabled: bool,
     style: Option<SliderStyle>,
     input: SliderInput<f32>,
 }
@@ -183,71 +183,7 @@ impl SliderWidget {
             .map_or(self.value, |raw| self.snap(raw))
     }
 
-    fn handle_mouse(
-        &mut self,
-        bounds: Bounds,
-        event: &DeviceEvent,
-        mouse_event: Option<MouseInput>,
-        ctx: &mut Context<'_>,
-    ) -> InputEffect {
-        if self.disabled {
-            return InputEffect::default();
-        }
-        if matches!(
-            mouse_event,
-            Some(MouseInput::Scroll { .. } | MouseInput::ScrollRaw { .. })
-        ) {
-            return self.input.pass();
-        }
-
-        match mouse_event {
-            Some(MouseInput::Click {
-                click_state: ElementState::Pressed(_),
-                button: MouseLogicalButton::Primary,
-            }) => {
-                if !event
-                    .mouse_ray()
-                    .is_some_and(|ray| self.hit_test(bounds, ray, ctx))
-                {
-                    return InputEffect::default();
-                }
-                let Some([local_x, _]) = event.mouse_position() else {
-                    return InputEffect::default();
-                };
-                let next = self.value_from_local_x(bounds, local_x);
-                self.input.begin((), self.value, next)
-            }
-            Some(MouseInput::Click {
-                click_state: ElementState::Released(_),
-                button: MouseLogicalButton::Primary,
-            }) => {
-                let next = event
-                    .mouse_position()
-                    .map(|[x, _]| self.value_from_local_x(bounds, x));
-                self.input.release(next)
-            }
-            None | Some(MouseInput::Moved { .. }) if self.input.dragged_thumb().is_some() => {
-                if let Some([x, _]) = event.mouse_position() {
-                    self.input.drag_to(self.value_from_local_x(bounds, x));
-                }
-                self.input.handled(Dirty::empty())
-            }
-            _ if self.input.dragged_thumb().is_some() => self.input.handled(Dirty::empty()),
-            _ => InputEffect::default(),
-        }
-    }
-
-    fn handle_keyboard(&mut self, key: &KeyInput) -> InputEffect {
-        if self.disabled || !self.input.focused() {
-            return InputEffect::default();
-        }
-        if !matches!(key.state(), ElementState::Pressed(_)) {
-            return InputEffect::default();
-        }
-        if key.ctrl_held() || key.alt_held() || key.super_held() {
-            return self.input.pass();
-        }
-
+    fn handle_keyboard(&self, key: &KeyInput) -> InputEffect {
         let Some(raw) = self.scale.keyboard_target(self.value, key.logical_key()) else {
             return self.input.pass();
         };
@@ -259,13 +195,8 @@ impl SliderWidget {
 
         self.input.key_change(self.value, next)
     }
-}
 
-impl SliderWidget {
     fn update(&mut self, view: &Slider) -> Dirty {
-        self.input.on_change = view.on_change.clone();
-        self.input.on_commit = view.on_commit.clone();
-
         let prev_layout = self.layout_style();
         let next_layout = view.style.unwrap_or_default();
         let layout_changed = !prev_layout.same_layout(&next_layout);
@@ -273,16 +204,16 @@ impl SliderWidget {
         let render_changed = self.value != view.value
             || self.scale.min != view.scale.min
             || self.scale.max != view.scale.max
-            || self.disabled != view.disabled
+            || self.input.disabled != view.disabled
             || self.style != view.style;
-
-        if !self.disabled && view.disabled {
-            self.input.disable();
-        }
 
         self.value = view.value;
         self.scale = view.scale;
-        self.disabled = view.disabled;
+        self.input.update(
+            view.disabled,
+            view.on_change.clone(),
+            view.on_commit.clone(),
+        );
         self.style = view.style;
 
         let mut dirty = Dirty::empty();
@@ -310,7 +241,7 @@ impl Widget for SliderWidget {
 
 impl WidgetInput for SliderWidget {
     fn input_policy(&self) -> InputPolicy {
-        slider_input_policy(self.disabled)
+        self.input.input_policy()
     }
 
     fn cursor(
@@ -319,30 +250,35 @@ impl WidgetInput for SliderWidget {
         _ray: MouseRay,
         _ctx: &mut Context<'_>,
     ) -> Option<CursorIcon> {
-        self.input.cursor(self.disabled)
+        self.input.cursor()
     }
 
     fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> bool {
         rect_hit_test(bounds, ray)
     }
 
-    fn input(
-        &mut self,
-        bounds: Bounds,
-        event: &DeviceEvent,
-        ctx: &mut Context<'_>,
-    ) -> InputEffect {
-        match event.event() {
-            DeviceEventData::MouseInput {
-                event: mouse_event, ..
-            } => self.handle_mouse(bounds, event, *mouse_event, ctx),
-            DeviceEventData::Keyboard(key) => self.handle_keyboard(key),
-            _ => InputEffect::default(),
+    fn input(&mut self, bounds: Bounds, event: &DeviceEvent, _: &mut Context<'_>) -> InputEffect {
+        match self.input.action(bounds, event) {
+            SliderAction::Press(x) => {
+                self.input
+                    .begin((), self.value, self.value_from_local_x(bounds, x))
+            }
+            SliderAction::Drag((), x) => {
+                self.input.drag_to(self.value_from_local_x(bounds, x));
+                self.input.handled(Dirty::empty())
+            }
+            SliderAction::Release((), x) => {
+                let next = x.map(|x| self.value_from_local_x(bounds, x));
+                self.input.release(next)
+            }
+            SliderAction::Hover(_) => InputEffect::default(),
+            SliderAction::Key(key) => self.handle_keyboard(key),
+            SliderAction::Done(effect) => effect,
         }
     }
 
     fn notify(&mut self, event: WidgetEvent, _ctx: &mut Context<'_>) -> Dirty {
-        self.input.notify(event, self.disabled)
+        self.input.notify(event)
     }
 }
 
@@ -361,8 +297,8 @@ impl WidgetRender for SliderWidget {
         };
         track.paint(
             TrackFill::Value(fraction),
-            self.disabled,
-            self.input.focus_visible(self.disabled).then_some(x),
+            self.input.disabled,
+            self.input.focus_visible().then_some(x),
             &[thumb],
             ctx,
         )
@@ -383,7 +319,9 @@ mod tests {
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
     use matcha_better_tree::widget::Propagation;
-    use matcha_window::event::device_event::{Code, DeviceEventState, KeyboardState, Location};
+    use matcha_window::event::device_event::{
+        Code, DeviceEventData, DeviceEventState, ElementState, KeyboardState, Location,
+    };
 
     fn press_key(
         device: &mut DeviceEventState,
