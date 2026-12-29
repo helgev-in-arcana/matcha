@@ -21,6 +21,7 @@
 //! [`TextState`](crate::function::TextState).
 
 use matcha_better_tree::widget::Dirty;
+use matcha_window::event::device_event::KeyInput;
 
 mod accordion;
 mod alert;
@@ -97,4 +98,10 @@ fn dirty_flags(layout: bool, render: bool) -> Dirty {
     dirty.set(Dirty::LAYOUT, layout);
     dirty.set(Dirty::RENDER, render);
     dirty
+}
+
+/// Leave Ctrl, Alt and Super combinations available for shortcuts.
+/// Shift alone does not suppress a control's normal keys.
+fn has_command_modifier(key: &KeyInput) -> bool {
+    key.ctrl_held() || key.alt_held() || key.super_held()
 }

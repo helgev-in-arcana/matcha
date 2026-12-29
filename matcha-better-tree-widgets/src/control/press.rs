@@ -213,7 +213,7 @@ impl PressableState {
             return InputEffect::default();
         }
         let prev = self.click_state();
-        let no_cmd_mods = !key.ctrl_held() && !key.alt_held() && !key.super_held();
+        let no_cmd_mods = !super::has_command_modifier(key);
         match key.logical_key() {
             Key::Named(named) if activation_keys.contains(named) => {
                 if matches!(key.state(), ElementState::Pressed(_)) && no_cmd_mods {
@@ -371,12 +371,9 @@ impl CloseButton {
                 self.press
                     .handle_mouse(event, *mouse, |_| hit, || action(()))
             }
-            DeviceEventData::Keyboard(key)
-                if !key.ctrl_held() && !key.alt_held() && !key.super_held() =>
-            {
-                self.press
-                    .handle_keyboard(key, activation_keys, || action(()))
-            }
+            DeviceEventData::Keyboard(key) if !super::has_command_modifier(key) => self
+                .press
+                .handle_keyboard(key, activation_keys, || action(())),
             _ => return InputEffect::default(),
         };
         // A press and a hover have the same appearance here.

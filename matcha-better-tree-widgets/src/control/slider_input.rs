@@ -106,7 +106,7 @@ impl<Value: Copy + PartialEq, Thumb: Copy> SliderInput<Value, Thumb> {
             DeviceEventData::Keyboard(key)
                 if self.focus.is_some() && matches!(key.state(), ElementState::Pressed(_)) =>
             {
-                return if key.ctrl_held() || key.alt_held() || key.super_held() {
+                return if super::has_command_modifier(key) {
                     Done(self.pass())
                 } else {
                     Key(key)

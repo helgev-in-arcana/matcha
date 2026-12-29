@@ -21,13 +21,14 @@ use crate::metrics::{
 };
 use crate::model::{Color, PaintSink, ShapeStyle, TextEngine, Visual};
 
+use super::super::has_command_modifier;
 use super::super::label::layout_font_changes;
 use super::super::style::{ControlPalette, FOCUS_RING_WIDTH};
 use super::paint::{
     build_trigger_chevron_paint, measure_single_line_text, paint_single_line_label,
     rounded_box_shape, select_text_style,
 };
-use super::state::{PopupState, has_command_modifier, initial_active_index, is_confirm_key};
+use super::state::{PopupState, initial_active_index, is_confirm_key};
 use super::{Select, SelectOption, SelectStyle, apply_select_palette};
 
 const CHEVRON_BOX_SIZE: f32 = 12.0;

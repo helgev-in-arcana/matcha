@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use matcha_better_tree::context::Context;
 use matcha_better_tree::widget::UiId;
-use matcha_window::event::device_event::{Key, KeyInput, NamedKey};
+use matcha_window::event::device_event::{Key, NamedKey};
 
 use super::SelectOption;
 
@@ -189,12 +189,6 @@ pub fn prev_enabled_option(options: &[SelectOption], from: Option<usize>) -> Opt
     is_option_enabled(options, start)
         .then_some(start)
         .or_else(|| first_enabled_option(options))
-}
-
-#[inline]
-#[must_use]
-pub fn has_command_modifier(key: &KeyInput) -> bool {
-    key.ctrl_held() || key.alt_held() || key.super_held()
 }
 
 #[inline]

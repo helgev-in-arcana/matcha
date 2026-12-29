@@ -757,7 +757,7 @@ impl TableWidget {
         if self.focus.is_none() || !matches!(key.state(), ElementState::Pressed(_)) {
             return InputEffect::default();
         }
-        if key.ctrl_held() || key.alt_held() || key.super_held() {
+        if super::has_command_modifier(key) {
             return self.input_effect(Dirty::empty(), Propagation::Continue);
         }
 

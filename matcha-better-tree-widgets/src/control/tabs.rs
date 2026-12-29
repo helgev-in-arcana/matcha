@@ -697,7 +697,7 @@ impl TabBarWidget {
         if !matches!(key.state(), ElementState::Pressed(_)) {
             return InputEffect::default();
         }
-        if key.ctrl_held() || key.alt_held() || key.super_held() {
+        if super::has_command_modifier(key) {
             return InputEffect {
                 dirty: Dirty::empty(),
                 propagation: Propagation::Continue,

@@ -589,7 +589,7 @@ impl<C: View> DialogSurfaceWidget<C> {
             return InputEffect::default();
         }
         // Let modified global shortcuts pass through untouched.
-        if key.ctrl_held() || key.alt_held() || key.super_held() {
+        if super::has_command_modifier(key) {
             return InputEffect::default();
         }
         if matches!(key.logical_key(), Key::Named(NamedKey::Escape))

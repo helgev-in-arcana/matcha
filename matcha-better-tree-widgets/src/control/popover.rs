@@ -330,7 +330,7 @@ impl<C: View> PopoverBackdropWidget<C> {
         if !self.dismiss_on_escape {
             return InputEffect::default();
         }
-        let no_cmd_mods = !key.ctrl_held() && !key.alt_held() && !key.super_held();
+        let no_cmd_mods = !super::has_command_modifier(key);
         if no_cmd_mods
             && matches!(key.logical_key(), Key::Named(NamedKey::Escape))
             && matches!(key.state(), ElementState::Pressed(_))

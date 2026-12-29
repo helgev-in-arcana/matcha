@@ -22,6 +22,7 @@ use crate::metrics::{
 };
 use crate::model::{Color, PaintSink, ShapeStyle, TextEngine, Visual};
 
+use super::super::has_command_modifier;
 use super::super::label::layout_font_changes;
 use super::super::style::{ControlPalette, FOCUS_RING_WIDTH, paint_visual_at_masked};
 use super::paint::{
@@ -29,8 +30,8 @@ use super::paint::{
     select_text_style,
 };
 use super::state::{
-    PopupState, first_enabled_option, has_command_modifier, is_confirm_key, is_option_enabled,
-    last_enabled_option, next_enabled_option, prev_enabled_option, sanitize_active_index,
+    PopupState, first_enabled_option, is_confirm_key, is_option_enabled, last_enabled_option,
+    next_enabled_option, prev_enabled_option, sanitize_active_index,
 };
 use super::{SelectOption, SelectStyle, apply_select_palette};
 

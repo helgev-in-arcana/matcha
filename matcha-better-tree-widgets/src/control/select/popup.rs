@@ -15,8 +15,9 @@ use nalgebra::Matrix4;
 use crate::layout::Anchored;
 use crate::metrics::{rect_hit_test, sanitize_bounds, sanitize_measured, sanitize_range};
 
+use super::super::has_command_modifier;
 use super::menu::SelectMenu;
-use super::state::{PopupState, has_command_modifier};
+use super::state::PopupState;
 
 pub struct SelectPopupBackdrop {
     popup: PopupState,

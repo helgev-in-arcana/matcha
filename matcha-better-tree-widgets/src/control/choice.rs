@@ -354,7 +354,7 @@ impl<T: PartialEq> ChoiceState<T> {
     }
 
     fn keyboard(&mut self, kind: ChoiceKind, key: &KeyInput) -> InputEffect {
-        if self.focus.is_none() || key.ctrl_held() || key.alt_held() || key.super_held() {
+        if self.focus.is_none() || super::has_command_modifier(key) {
             return InputEffect::default();
         }
         let Some(active) = self.active() else {

@@ -727,7 +727,7 @@ impl AccordionWidget {
         if !self.has_enabled_section() || self.focus.is_none() {
             return InputEffect::default();
         }
-        if key.ctrl_held() || key.alt_held() || key.super_held() {
+        if super::has_command_modifier(key) {
             return InputEffect {
                 dirty: Dirty::empty(),
                 propagation: Propagation::Continue,
