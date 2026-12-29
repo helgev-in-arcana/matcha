@@ -394,15 +394,14 @@ impl WidgetRender for WrapWidget {}
 
 #[cfg(test)]
 mod tests {
-    use crate::test_support::{object_xy, probe_draw, run_layout_and_render};
+    use crate::test_support::{MeasureAndLayoutProbe, object_xy, probe_draw, run_layout_and_render};
     use std::sync::{Arc, Mutex};
 
     use matcha_better_tree::context::Context;
-    use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
+    use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
     use matcha_better_tree::widget::{
         Children, Dirty, Draw, LayoutEffect, MeasureChildren, TreeContext, View, Widget,
     };
-    use nalgebra::Matrix4;
 
     use super::*;
     use crate::function::ScrollView;
@@ -496,89 +495,6 @@ mod tests {
         }
     }
 
-    struct MeasureProbe<V: View> {
-        constraints: Constraints,
-        child: V,
-        measured_out: Arc<Mutex<Option<Measured>>>,
-    }
-
-    struct MeasureProbeWidget<V: View> {
-        constraints: Constraints,
-        measured_out: Arc<Mutex<Option<Measured>>>,
-        _marker: std::marker::PhantomData<fn() -> V>,
-    }
-
-    impl<V: View> View for MeasureProbe<V> {
-        type W = MeasureProbeWidget<V>;
-        type ChildData = ();
-
-        fn apply(
-            &self,
-            widget: Option<Box<Self::W>>,
-            ctx: TreeContext<'_>,
-        ) -> (Box<Self::W>, Dirty) {
-            let (widget, dirty) = if let Some(mut widget) = widget {
-                widget.constraints = self.constraints;
-                widget.measured_out = Arc::clone(&self.measured_out);
-                (widget, Dirty::LAYOUT)
-            } else {
-                (
-                    Box::new(MeasureProbeWidget::<V> {
-                        constraints: self.constraints,
-                        measured_out: Arc::clone(&self.measured_out),
-                        _marker: std::marker::PhantomData,
-                    }),
-                    Dirty::empty(),
-                )
-            };
-            ctx.children(|children| children.child(&self.child));
-            (widget, dirty)
-        }
-    }
-
-    impl<V: View> Widget for MeasureProbeWidget<V> {
-        type V = MeasureProbe<V>;
-
-        fn measure(
-            &self,
-            _c: Constraints,
-            mut children: MeasureChildren<'_>,
-            ctx: &mut Context<'_>,
-        ) -> Measured {
-            let mut result = None;
-            children.for_each(|_, mut child| {
-                result = Some(child.measure(self.constraints, ctx));
-            });
-            let measured = result.unwrap_or_default();
-            *self.measured_out.lock().expect("lock") = Some(measured);
-            measured
-        }
-
-        fn layout(
-            &mut self,
-            bounds: Bounds,
-            mut children: Children<'_>,
-            ctx: &mut Context<'_>,
-        ) -> LayoutEffect {
-            children.for_each(|_, mut child| {
-                let measured = child.measure(self.constraints, ctx);
-                *self.measured_out.lock().expect("lock") = Some(measured);
-                child.layout(
-                    Position {
-                        bounds,
-                        affine: Matrix4::identity(),
-                    },
-                    ctx,
-                );
-            });
-            LayoutEffect::Unchanged
-        }
-    }
-
-    impl<V: View> WidgetInput for MeasureProbeWidget<V> {}
-
-    impl<V: View> WidgetRender for MeasureProbeWidget<V> {}
-
     #[test]
     fn empty_wrap_measures_zero_and_sanitizes_negative_gaps() {
         let wrap = Wrap::new()
@@ -591,10 +507,10 @@ mod tests {
 
         let out = Arc::new(Mutex::new(None));
         let scene = run_layout_and_render(
-            &MeasureProbe {
+            &MeasureAndLayoutProbe {
                 constraints: Constraints::from_max_size([200.0, 200.0]),
                 child: wrap,
-                measured_out: Arc::clone(&out),
+                observed: Arc::clone(&out),
             },
             Bounds::xy(200.0, 200.0),
         );
@@ -627,10 +543,10 @@ mod tests {
 
         let out = Arc::new(Mutex::new(None));
         let scene = run_layout_and_render(
-            &MeasureProbe {
+            &MeasureAndLayoutProbe {
                 constraints: Constraints::new([0.0, 130.0], [0.0, 999.0], [0.0, 0.0]),
                 child: wrap,
-                measured_out: Arc::clone(&out),
+                observed: Arc::clone(&out),
             },
             Bounds::xy(130.0, 82.0),
         );
@@ -653,10 +569,10 @@ mod tests {
         let wrap = Wrap::new().gap(10.0).child(a).child(b).child(c);
         let out = Arc::new(Mutex::new(None));
         let _ = run_layout_and_render(
-            &MeasureProbe {
+            &MeasureAndLayoutProbe {
                 constraints: Constraints::unbounded(),
                 child: wrap,
-                measured_out: Arc::clone(&out),
+                observed: Arc::clone(&out),
             },
             Bounds::xy(200.0, 35.0),
         );
@@ -689,10 +605,10 @@ mod tests {
 
         let out = Arc::new(Mutex::new(None));
         let scene = run_layout_and_render(
-            &MeasureProbe {
+            &MeasureAndLayoutProbe {
                 constraints: Constraints::new([0.0, 500.0], [0.0, 100.0], [0.0, 0.0]),
                 child: wrap,
-                measured_out: Arc::clone(&out),
+                observed: Arc::clone(&out),
             },
             Bounds::xy(98.0, 100.0),
         );

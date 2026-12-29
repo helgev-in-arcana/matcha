@@ -1,6 +1,8 @@
 mod measure;
 
-pub(crate) use measure::{FixedLeaf, MeasureLog, MeasureProbe, ProbeState, ResizableLeaf};
+pub(crate) use measure::{
+    FixedLeaf, MeasureAndLayoutProbe, MeasureLog, MeasureProbe, ProbeState, ResizableLeaf,
+};
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};

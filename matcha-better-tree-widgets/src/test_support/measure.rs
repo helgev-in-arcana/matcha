@@ -39,23 +39,31 @@ impl MeasureLog for ProbeState {
 }
 
 /// Save the measurement made during layout, then give the child the full bounds.
-pub(crate) struct MeasureProbe<V: View, T = Option<Measured>> {
+pub(crate) type MeasureProbe<V, T = Option<Measured>> = ProbeParent<V, T, false>;
+
+/// Record the latest result in both callbacks and follow the current view's output.
+pub(crate) type MeasureAndLayoutProbe<V> = ProbeParent<V, Option<Measured>, true>;
+
+pub(crate) struct ProbeParent<V: View, T, const BOTH: bool> {
     pub constraints: Constraints,
     pub observed: Arc<Mutex<T>>,
     pub child: V,
 }
 
-impl<V: View, T: MeasureLog> View for MeasureProbe<V, T> {
-    type W = MeasureProbeWidget<V, T>;
+impl<V: View, T: MeasureLog, const BOTH: bool> View for ProbeParent<V, T, BOTH> {
+    type W = MeasureProbeWidget<V, T, BOTH>;
     type ChildData = ();
 
     fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
         let (widget, dirty) = if let Some(mut widget) = widget {
             widget.constraints = self.constraints;
+            if BOTH {
+                widget.observed = Arc::clone(&self.observed);
+            }
             (widget, Dirty::LAYOUT)
         } else {
             (
-                Box::new(MeasureProbeWidget::<V, T> {
+                Box::new(MeasureProbeWidget {
                     constraints: self.constraints,
                     observed: Arc::clone(&self.observed),
                     _marker: PhantomData,
@@ -68,14 +76,14 @@ impl<V: View, T: MeasureLog> View for MeasureProbe<V, T> {
     }
 }
 
-pub(crate) struct MeasureProbeWidget<V: View, T> {
+pub(crate) struct MeasureProbeWidget<V: View, T, const BOTH: bool> {
     constraints: Constraints,
     observed: Arc<Mutex<T>>,
     _marker: PhantomData<fn() -> V>,
 }
 
-impl<V: View, T: MeasureLog> Widget for MeasureProbeWidget<V, T> {
-    type V = MeasureProbe<V, T>;
+impl<V: View, T: MeasureLog, const BOTH: bool> Widget for MeasureProbeWidget<V, T, BOTH> {
+    type V = ProbeParent<V, T, BOTH>;
 
     fn measure(
         &self,
@@ -87,6 +95,9 @@ impl<V: View, T: MeasureLog> Widget for MeasureProbeWidget<V, T> {
         children.for_each(|_, mut child| {
             out = child.measure(self.constraints, ctx);
         });
+        if BOTH {
+            self.observed.lock().expect("probe lock").record(out);
+        }
         out
     }
 
@@ -111,9 +122,9 @@ impl<V: View, T: MeasureLog> Widget for MeasureProbeWidget<V, T> {
     }
 }
 
-impl<V: View, T: MeasureLog> WidgetInput for MeasureProbeWidget<V, T> {}
+impl<V: View, T: MeasureLog, const BOTH: bool> WidgetInput for MeasureProbeWidget<V, T, BOTH> {}
 
-impl<V: View, T: MeasureLog> WidgetRender for MeasureProbeWidget<V, T> {}
+impl<V: View, T: MeasureLog, const BOTH: bool> WidgetRender for MeasureProbeWidget<V, T, BOTH> {}
 
 // A fixed leaf leaves invalidation to its parent. The resizable leaf also
 // invalidates layout when its own reported size changes.

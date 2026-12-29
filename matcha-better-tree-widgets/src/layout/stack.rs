@@ -299,7 +299,9 @@ impl WidgetRender for StackWidget {}
 
 #[cfg(test)]
 mod tests {
-    use crate::test_support::{opaque_object_xy as object_xy, probe_draw, run_layout_and_render};
+    use crate::test_support::{
+        MeasureAndLayoutProbe, opaque_object_xy as object_xy, probe_draw, run_layout_and_render,
+    };
     use std::sync::{Arc, Mutex};
 
     use matcha_better_tree::StandaloneUi;
@@ -309,7 +311,6 @@ mod tests {
     use matcha_better_tree::widget::{
         Children, Dirty, Draw, LayoutEffect, MeasureChildren, TreeContext, View, Widget,
     };
-    use nalgebra::Matrix4;
 
     use super::*;
 
@@ -426,97 +427,16 @@ mod tests {
         }
     }
 
-    struct MeasureProbeParent {
-        constraints: Constraints,
-        child: Stack,
-        measured_out: Arc<Mutex<Option<Measured>>>,
-    }
-
-    struct MeasureProbeWidget {
-        constraints: Constraints,
-        measured_out: Arc<Mutex<Option<Measured>>>,
-    }
-
-    impl View for MeasureProbeParent {
-        type W = MeasureProbeWidget;
-        type ChildData = ();
-
-        fn apply(
-            &self,
-            widget: Option<Box<Self::W>>,
-            ctx: TreeContext<'_>,
-        ) -> (Box<Self::W>, Dirty) {
-            let (widget, dirty) = if let Some(mut widget) = widget {
-                widget.constraints = self.constraints;
-                widget.measured_out = Arc::clone(&self.measured_out);
-                (widget, Dirty::LAYOUT)
-            } else {
-                (
-                    Box::new(MeasureProbeWidget {
-                        constraints: self.constraints,
-                        measured_out: Arc::clone(&self.measured_out),
-                    }),
-                    Dirty::empty(),
-                )
-            };
-            ctx.children(|children| children.child(&self.child));
-            (widget, dirty)
-        }
-    }
-
-    impl Widget for MeasureProbeWidget {
-        type V = MeasureProbeParent;
-
-        fn measure(
-            &self,
-            _c: Constraints,
-            mut children: MeasureChildren<'_>,
-            ctx: &mut Context,
-        ) -> Measured {
-            let mut result = None;
-            children.for_each(|_, mut child| {
-                result = Some(child.measure(self.constraints, ctx));
-            });
-            let measured = result.unwrap_or_default();
-            *self.measured_out.lock().expect("lock") = Some(measured);
-            measured
-        }
-
-        fn layout(
-            &mut self,
-            bounds: Bounds,
-            mut children: Children<'_>,
-            ctx: &mut Context,
-        ) -> LayoutEffect {
-            children.for_each(|_, mut child| {
-                let measured = child.measure(self.constraints, ctx);
-                *self.measured_out.lock().expect("lock") = Some(measured);
-                child.layout(
-                    Position {
-                        bounds,
-                        affine: Matrix4::identity(),
-                    },
-                    ctx,
-                );
-            });
-            LayoutEffect::Unchanged
-        }
-    }
-
-    impl WidgetInput for MeasureProbeWidget {}
-
-    impl WidgetRender for MeasureProbeWidget {}
-
     #[test]
     fn empty_and_positioned_only_stack_measure_zero() {
         let (pos_leaf, _) = StackLeaf::fixed(1, 200.0, 200.0);
 
         let out_empty = Arc::new(Mutex::new(None));
         run_layout_and_render(
-            &MeasureProbeParent {
+            &MeasureAndLayoutProbe {
                 constraints: Constraints::new([50.0, 300.0], [50.0, 300.0], [0.0, 0.0]),
                 child: Stack::new().key(1).label("empty"),
-                measured_out: Arc::clone(&out_empty),
+                observed: Arc::clone(&out_empty),
             },
             Bounds::xy(300.0, 300.0),
         );
@@ -525,10 +445,10 @@ mod tests {
         // Positioned children do not inflate Stack's intrinsic measured size.
         let out_pos = Arc::new(Mutex::new(None));
         run_layout_and_render(
-            &MeasureProbeParent {
+            &MeasureAndLayoutProbe {
                 constraints: Constraints::new([50.0, 300.0], [50.0, 300.0], [0.0, 0.0]),
                 child: Stack::new().positioned(pos_leaf, Some(10.0), Some(10.0), None, None),
-                measured_out: Arc::clone(&out_pos),
+                observed: Arc::clone(&out_pos),
             },
             Bounds::xy(300.0, 300.0),
         );
@@ -542,13 +462,13 @@ mod tests {
         let (pos, log_pos) = StackLeaf::fixed(3, 500.0, 500.0);
 
         let out = Arc::new(Mutex::new(None));
-        let view = MeasureProbeParent {
+        let view = MeasureAndLayoutProbe {
             constraints: Constraints::new([100.0, 300.0], [80.0, 200.0], [0.0, 10.0]),
             child: Stack::new()
                 .child(a)
                 .aligned(b, Alignment::BOTTOM_RIGHT)
                 .positioned(pos, Some(0.0), Some(0.0), None, None),
-            measured_out: Arc::clone(&out),
+            observed: Arc::clone(&out),
         };
         run_layout_and_render(&view, Bounds::new(300.0, 200.0, 10.0));
         assert_eq!(*out.lock().expect("lock"), Some(Measured::exact(Bounds::xy(40.0, 60.0))));
