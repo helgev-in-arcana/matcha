@@ -16,14 +16,11 @@ use matcha_better_tree::widget::{
 
 use crate::function::SharedCallback;
 use crate::metrics::{has_positive_xy, rect_hit_test, sanitize_non_negative};
-use crate::model::{Color, ShapeStyle, TextStyle, TextVisual};
+use crate::model::{Color, ShapeStyle, TextStyle};
 
-use super::label::{
-    ControlLabel, LabelFontVersion, LabelWidget, label_dirty, measure_wrapped_text,
-};
 use super::press::PressableState;
 use super::style::{Appearance, ControlPalette, FOCUS_RING_WIDTH, control_text_style, paint_visual_at};
-use super::toggle::ToggleLayout;
+use super::toggle::{ToggleLabel, ToggleLayout, ToggleStyle};
 
 /// Complete visual styling descriptor for [`Switch`].
 #[derive(Debug, Clone, PartialEq)]
@@ -60,11 +57,25 @@ pub struct SwitchStyle {
     pub disabled_text_color: Color,
 }
 
-impl SwitchStyle {
+impl ToggleStyle for SwitchStyle {
     fn geometry(&self) -> ToggleLayout {
         ToggleLayout::new(self.track_width, self.track_height, self.gap)
     }
 
+    fn inherited(palette: &ControlPalette) -> Self {
+        Self::from_palette(palette)
+    }
+
+    fn text_style(&self) -> &TextStyle {
+        &self.text_style
+    }
+
+    fn disabled_text_color(&self) -> Color {
+        self.disabled_text_color
+    }
+}
+
+impl SwitchStyle {
     /// Derives a [`SwitchStyle`] from `palette`.
     #[must_use]
     pub fn from_palette(palette: &ControlPalette) -> Self {
@@ -98,7 +109,7 @@ impl Default for SwitchStyle {
 #[derive(Clone)]
 pub struct Switch {
     checked: bool,
-    content: SwitchLabel,
+    content: ToggleLabel<SwitchStyle>,
     on_change: Option<SharedCallback<bool>>,
     key: Option<u64>,
     label: Option<String>,
@@ -110,11 +121,7 @@ impl Switch {
     pub fn new(checked: bool) -> Self {
         Self {
             checked,
-            content: SwitchLabel {
-                text: None,
-                disabled: false,
-                appearance: Appearance::Inherited,
-            },
+            content: ToggleLabel::new(),
             on_change: None,
             key: None,
             label: None,
@@ -180,8 +187,8 @@ impl View for Switch {
 
     fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
         let (widget, dirty) = if let Some(mut widget) = widget {
-            let layout_changed = widget.appearance.layout_style().geometry()
-                != self.content.appearance.layout_style().geometry();
+            let layout_changed =
+                widget.appearance.toggle_layout() != self.content.appearance.toggle_layout();
             let render_changed =
                 widget.checked != self.checked || widget.appearance != self.content.appearance;
 
@@ -203,66 +210,8 @@ impl View for Switch {
                 Dirty::empty(),
             )
         };
-        ctx.children(|children| {
-            if self.content.text.is_some() {
-                children.child(&self.content);
-            }
-        });
+        self.content.declare(ctx);
         (widget, dirty)
-    }
-}
-
-#[derive(Debug, Clone, PartialEq)]
-struct SwitchLabel {
-    text: Option<String>,
-    disabled: bool,
-    appearance: Appearance<Box<SwitchStyle>>,
-}
-
-impl View for SwitchLabel {
-    type W = LabelWidget<Self>;
-    type ChildData = ();
-
-    fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
-        LabelWidget::apply(self, widget, ctx)
-    }
-}
-
-impl ControlLabel for SwitchLabel {
-    fn update_label(&mut self, next: &Self) -> Dirty {
-        let layout_changed = self.text != next.text
-            || self.appearance.layout_style().text_style
-                != next.appearance.layout_style().text_style;
-        let visual_changed = self.appearance != next.appearance || self.disabled != next.disabled;
-        self.text.clone_from(&next.text);
-        self.disabled = next.disabled;
-        self.appearance = next.appearance.clone();
-        label_dirty(layout_changed, visual_changed)
-    }
-
-    fn measure_label(
-        &self,
-        constraints: Constraints,
-        font: &LabelFontVersion,
-        ctx: &mut Context<'_>,
-    ) -> Measured {
-        let text = self.text.as_deref().unwrap_or_default();
-        if text.is_empty() {
-            return Measured::exact(Bounds::xy(0.0, 0.0));
-        }
-        let engine = font.for_measure(ctx);
-        let style = self.appearance.layout_style();
-        measure_wrapped_text(&engine, text, &style.text_style, constraints.max_x())
-    }
-
-    fn visual(&self, ctx: &mut Context<'_>) -> TextVisual {
-        let style = self.appearance.resolve(ctx, SwitchStyle::from_palette);
-        let text_style = if self.disabled {
-            style.text_style.clone().color(style.disabled_text_color)
-        } else {
-            style.text_style.clone()
-        };
-        TextVisual::new(self.text.as_deref().unwrap_or_default()).style(text_style)
     }
 }
 
@@ -312,8 +261,7 @@ impl Widget for SwitchWidget {
         ctx: &mut Context<'_>,
     ) -> Measured {
         self.appearance
-            .layout_style()
-            .geometry()
+            .toggle_layout()
             .measure(constraints, children, ctx)
     }
 
@@ -324,8 +272,7 @@ impl Widget for SwitchWidget {
         ctx: &mut Context<'_>,
     ) -> LayoutEffect {
         self.appearance
-            .layout_style()
-            .geometry()
+            .toggle_layout()
             .layout(bounds, children, ctx)
     }
 }

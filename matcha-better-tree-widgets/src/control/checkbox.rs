@@ -18,15 +18,12 @@ use matcha_better_tree::widget::{
 
 use crate::function::SharedCallback;
 use crate::metrics::{has_positive_xy, rect_hit_test, sanitize_non_negative};
-use crate::model::{Color, CornerRadius, ShapeStyle, TextStyle, TextVisual};
+use crate::model::{Color, CornerRadius, ShapeStyle, TextStyle};
 
 use super::icon::build_mitered_polyline_paint;
-use super::label::{
-    ControlLabel, LabelFontVersion, LabelWidget, label_dirty, measure_wrapped_text,
-};
 use super::press::PressableState;
 use super::style::{Appearance, ControlPalette, FOCUS_RING_WIDTH, control_text_style, paint_visual_at};
-use super::toggle::ToggleLayout;
+use super::toggle::{ToggleLabel, ToggleLayout, ToggleStyle};
 
 /// Explicit tri-state value for [`Checkbox`], preventing invalid multi-boolean combinations.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -100,11 +97,25 @@ pub struct CheckboxStyle {
     pub disabled_text_color: Color,
 }
 
-impl CheckboxStyle {
+impl ToggleStyle for CheckboxStyle {
     fn geometry(&self) -> ToggleLayout {
         ToggleLayout::new(self.box_size, self.box_size, self.gap)
     }
 
+    fn inherited(palette: &ControlPalette) -> Self {
+        Self::from_palette(palette)
+    }
+
+    fn text_style(&self) -> &TextStyle {
+        &self.text_style
+    }
+
+    fn disabled_text_color(&self) -> Color {
+        self.disabled_text_color
+    }
+}
+
+impl CheckboxStyle {
     /// Derives a [`CheckboxStyle`] from `palette`.
     #[must_use]
     pub fn from_palette(palette: &ControlPalette) -> Self {
@@ -139,7 +150,7 @@ impl Default for CheckboxStyle {
 #[derive(Clone)]
 pub struct Checkbox {
     state: CheckState,
-    content: CheckboxLabel,
+    content: ToggleLabel<CheckboxStyle>,
     on_change: Option<SharedCallback<bool>>,
     key: Option<u64>,
     label: Option<String>,
@@ -157,11 +168,7 @@ impl Checkbox {
     pub fn tristate(state: CheckState) -> Self {
         Self {
             state,
-            content: CheckboxLabel {
-                text: None,
-                disabled: false,
-                appearance: Appearance::Inherited,
-            },
+            content: ToggleLabel::new(),
             on_change: None,
             key: None,
             label: None,
@@ -229,8 +236,8 @@ impl View for Checkbox {
 
     fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
         let (widget, dirty) = if let Some(mut widget) = widget {
-            let layout_changed = widget.appearance.layout_style().geometry()
-                != self.content.appearance.layout_style().geometry();
+            let layout_changed =
+                widget.appearance.toggle_layout() != self.content.appearance.toggle_layout();
             let render_changed =
                 widget.state != self.state || widget.appearance != self.content.appearance;
 
@@ -252,66 +259,8 @@ impl View for Checkbox {
                 Dirty::empty(),
             )
         };
-        ctx.children(|children| {
-            if self.content.text.is_some() {
-                children.child(&self.content);
-            }
-        });
+        self.content.declare(ctx);
         (widget, dirty)
-    }
-}
-
-#[derive(Debug, Clone, PartialEq)]
-struct CheckboxLabel {
-    text: Option<String>,
-    disabled: bool,
-    appearance: Appearance<Box<CheckboxStyle>>,
-}
-
-impl View for CheckboxLabel {
-    type W = LabelWidget<Self>;
-    type ChildData = ();
-
-    fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
-        LabelWidget::apply(self, widget, ctx)
-    }
-}
-
-impl ControlLabel for CheckboxLabel {
-    fn update_label(&mut self, next: &Self) -> Dirty {
-        let layout_changed = self.text != next.text
-            || self.appearance.layout_style().text_style
-                != next.appearance.layout_style().text_style;
-        let visual_changed = self.appearance != next.appearance || self.disabled != next.disabled;
-        self.text.clone_from(&next.text);
-        self.disabled = next.disabled;
-        self.appearance = next.appearance.clone();
-        label_dirty(layout_changed, visual_changed)
-    }
-
-    fn measure_label(
-        &self,
-        constraints: Constraints,
-        font: &LabelFontVersion,
-        ctx: &mut Context<'_>,
-    ) -> Measured {
-        let text = self.text.as_deref().unwrap_or_default();
-        if text.is_empty() {
-            return Measured::exact(Bounds::xy(0.0, 0.0));
-        }
-        let engine = font.for_measure(ctx);
-        let style = self.appearance.layout_style();
-        measure_wrapped_text(&engine, text, &style.text_style, constraints.max_x())
-    }
-
-    fn visual(&self, ctx: &mut Context<'_>) -> TextVisual {
-        let style = self.appearance.resolve(ctx, CheckboxStyle::from_palette);
-        let text_style = if self.disabled {
-            style.text_style.clone().color(style.disabled_text_color)
-        } else {
-            style.text_style.clone()
-        };
-        TextVisual::new(self.text.as_deref().unwrap_or_default()).style(text_style)
     }
 }
 
@@ -370,8 +319,7 @@ impl Widget for CheckboxWidget {
         ctx: &mut Context<'_>,
     ) -> Measured {
         self.appearance
-            .layout_style()
-            .geometry()
+            .toggle_layout()
             .measure(constraints, children, ctx)
     }
 
@@ -382,8 +330,7 @@ impl Widget for CheckboxWidget {
         ctx: &mut Context<'_>,
     ) -> LayoutEffect {
         self.appearance
-            .layout_style()
-            .geometry()
+            .toggle_layout()
             .layout(bounds, children, ctx)
     }
 }
