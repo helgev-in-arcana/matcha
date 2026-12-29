@@ -26,9 +26,10 @@ use crate::model::{Color, CornerRadius, PaintSink, ShapeStyle, TextStyle, TextVi
 
 use super::icon::build_mitered_polyline_paint;
 use super::label::{LabelFontVersion, measure_wrapped_text};
+use super::press::PressableState;
 use super::style::{
-    Appearance, ControlPalette, FOCUS_RING_WIDTH, PressableState, control_text_style,
-    paint_visual_at, resolve_axis_fit,
+    Appearance, ControlPalette, FOCUS_RING_WIDTH, control_text_style, paint_visual_at,
+    resolve_axis_fit,
 };
 
 /// Explicit tri-state value for [`Checkbox`], preventing invalid multi-boolean combinations.

@@ -26,9 +26,8 @@ use crate::model::{
 };
 
 use super::label::{LabelFontVersion, measure_single_line};
-use super::style::{
-    ControlPalette, FOCUS_RING_WIDTH, PressableState, control_text_style, resolve_axis_fit,
-};
+use super::press::PressableState;
+use super::style::{ControlPalette, FOCUS_RING_WIDTH, control_text_style, resolve_axis_fit};
 
 /// Complete visual and spacing styling descriptor for [`ToggleButton`].
 #[derive(Debug, Clone, Copy, PartialEq)]

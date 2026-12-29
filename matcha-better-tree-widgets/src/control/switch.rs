@@ -24,9 +24,10 @@ use crate::metrics::{
 use crate::model::{Color, PaintSink, ShapeStyle, TextStyle, TextVisual, Visual};
 
 use super::label::{LabelFontVersion, measure_wrapped_text};
+use super::press::PressableState;
 use super::style::{
-    Appearance, ControlPalette, FOCUS_RING_WIDTH, PressableState, control_text_style,
-    paint_visual_at, resolve_axis_fit,
+    Appearance, ControlPalette, FOCUS_RING_WIDTH, control_text_style, paint_visual_at,
+    resolve_axis_fit,
 };
 
 /// Complete visual styling descriptor for [`Switch`].

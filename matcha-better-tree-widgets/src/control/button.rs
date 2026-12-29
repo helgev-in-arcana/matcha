@@ -26,9 +26,9 @@ use crate::model::{
 };
 
 use super::label::{LabelFontVersion, measure_single_line};
+use super::press::PressableState;
 use super::style::{
-    ControlPalette, FOCUS_RING_WIDTH, PressableState, control_text_style, paint_visual_at,
-    resolve_axis_fit,
+    ControlPalette, FOCUS_RING_WIDTH, control_text_style, paint_visual_at, resolve_axis_fit,
 };
 
 /// Semantic emphasis variant for [`Button`].
