@@ -31,8 +31,8 @@ use crate::function::{
     ScrollAxis, ScrollMetrics, ScrollOffset, ScrollState, ScrollView, SharedCallback,
 };
 use crate::metrics::{
-    Axis, has_positive_xy, rect_hit_test, sanitize_finite, sanitize_limit, sanitize_measured,
-    sanitize_non_negative, sanitize_range,
+    Axis, EdgeInsets, has_positive_xy, rect_hit_test, sanitize_finite, sanitize_measured,
+    sanitize_non_negative,
 };
 use crate::model::{Color, ShapeStyle};
 
@@ -890,29 +890,14 @@ impl<V: View> Widget for ScrollAreaWidget<V> {
         });
 
         // Pass 2: measure ScrollView with viewport constraints deflated by gutter sizes.
-        let vp_constraints = deflate_constraints_xy(constraints, v_w, h_h);
-        let mut vp_m = Measured::default();
-        let mut seen = false;
+        let gutters = EdgeInsets::only(0.0, v_w, h_h, 0.0);
+        let mut viewport = None;
         children.for_each(|_, mut child| {
-            if !seen {
-                seen = true;
-                vp_m = child.measure(vp_constraints, ctx);
+            if viewport.is_none() {
+                viewport = Some(child.measure(gutters.deflate_constraints(constraints), ctx));
             }
         });
-
-        sanitize_measured(
-            Bounds::new(vp_m.min.x + v_w, vp_m.min.y + h_h, vp_m.min.z),
-            Bounds::new(
-                vp_m.preferred.x + v_w,
-                vp_m.preferred.y + h_h,
-                vp_m.preferred.z,
-            ),
-            Bounds::new(
-                add_limit(vp_m.max.x, v_w),
-                add_limit(vp_m.max.y, h_h),
-                vp_m.max.z,
-            ),
-        )
+        gutters.inflate_measured(viewport.unwrap_or_default())
     }
 
     fn layout(
@@ -983,40 +968,6 @@ impl<V: View> Widget for ScrollAreaWidget<V> {
 impl<V: View> WidgetInput for ScrollAreaWidget<V> {}
 
 impl<V: View> WidgetRender for ScrollAreaWidget<V> {}
-
-fn deflate_constraints_xy(c: Constraints, sub_x: f32, sub_y: f32) -> Constraints {
-    let [min_x, max_x] = sanitize_range(c.x);
-    let [min_y, max_y] = sanitize_range(c.y);
-    Constraints::new(
-        [
-            (min_x - sub_x).max(0.0),
-            sub_limit(max_x, sub_x),
-        ],
-        [
-            (min_y - sub_y).max(0.0),
-            sub_limit(max_y, sub_y),
-        ],
-        c.z,
-    )
-}
-
-fn sub_limit(limit: f32, sub: f32) -> f32 {
-    let limit = sanitize_limit(limit);
-    if limit.is_finite() {
-        (limit - sub).max(0.0)
-    } else {
-        Constraints::UNBOUNDED
-    }
-}
-
-fn add_limit(limit: f32, add: f32) -> f32 {
-    let limit = sanitize_limit(limit);
-    if limit.is_finite() {
-        limit + add
-    } else {
-        Constraints::UNBOUNDED
-    }
-}
 
 #[cfg(test)]
 mod tests {
