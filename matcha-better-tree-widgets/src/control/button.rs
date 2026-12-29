@@ -628,27 +628,14 @@ impl<V: View> WidgetRender for ButtonWidget<V> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{click_at, first_phase_textures, setup_ui, setup_with_font};
+    use crate::test_support::{
+        click_at, first_phase_textures, plain_key_event, setup_ui, setup_with_font,
+    };
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use matcha_window::event::device_event::{
-        Code, DeviceEventData, DeviceEventState, ElementState, Key, KeyInput, KeyboardState, Location,
-        Modifiers, MouseInput, NamedKey,
+        DeviceEventData, DeviceEventState, ElementState, Key, MouseInput, NamedKey,
     };
-
-    fn key_event(logical_key: Key, state: ElementState) -> DeviceEvent {
-        let mut snapshot = KeyboardState::new();
-        snapshot.modifiers_changed(Modifiers::empty());
-        DeviceEvent::stateless(DeviceEventData::Keyboard(KeyInput {
-            physical_key: Code::Unidentified,
-            logical_key,
-            text: None,
-            location: Location::Standard,
-            state,
-            repeat: false,
-            snapshot,
-        }))
-    }
 
     fn assert_label(button: &Button<Text>, text: &str, color: Color) {
         let ButtonContent::Label(label) = &button.content else {
@@ -680,21 +667,21 @@ mod tests {
         let objects_before = scene_before.phases[0].objects.len();
 
         // Tab focuses the button (focus_visible = true) -> adds focus ring stroke paint.
-        let tab = key_event(Key::Named(NamedKey::Tab), ElementState::Pressed(1));
+        let tab = plain_key_event(Key::Named(NamedKey::Tab), ElementState::Pressed(1));
         let _ = ui.input(&tab, env);
         let scene_focused = ui.render(env).expect("render focused");
         assert_eq!(scene_focused.phases[0].objects.len(), objects_before + 1);
 
         // Enter activates immediately.
-        let enter = key_event(Key::Named(NamedKey::Enter), ElementState::Pressed(1));
+        let enter = plain_key_event(Key::Named(NamedKey::Enter), ElementState::Pressed(1));
         let _ = ui.input(&enter, env);
         assert_eq!(count.load(Ordering::Relaxed), 1);
 
         // Space press then release activates once.
-        let space_down = key_event(Key::Character(" ".into()), ElementState::Pressed(1));
+        let space_down = plain_key_event(Key::Character(" ".into()), ElementState::Pressed(1));
         let _ = ui.input(&space_down, env);
         assert_eq!(count.load(Ordering::Relaxed), 1);
-        let space_up = key_event(Key::Character(" ".into()), ElementState::Released(1));
+        let space_up = plain_key_event(Key::Character(" ".into()), ElementState::Released(1));
         let _ = ui.input(&space_up, env);
         assert_eq!(count.load(Ordering::Relaxed), 2);
 
@@ -718,9 +705,9 @@ mod tests {
         let (mut ui, env) = setup_ui(&btn, Bounds::xy(100.0, 32.0));
         let mut device = DeviceEventState::default();
         click_at(&mut device, &mut ui, [50.0, 16.0], env);
-        let tab = key_event(Key::Named(NamedKey::Tab), ElementState::Pressed(1));
+        let tab = plain_key_event(Key::Named(NamedKey::Tab), ElementState::Pressed(1));
         let _ = ui.input(&tab, env);
-        let enter = key_event(Key::Named(NamedKey::Enter), ElementState::Pressed(1));
+        let enter = plain_key_event(Key::Named(NamedKey::Enter), ElementState::Pressed(1));
         let _ = ui.input(&enter, env);
         assert_eq!(count.load(Ordering::Relaxed), 0);
 
@@ -820,7 +807,7 @@ mod tests {
 
         // Tab focus (while unfocused) adds focus ring alongside underline.
         let before_focus = hovered.phases[0].objects.len();
-        let tab = key_event(Key::Named(NamedKey::Tab), ElementState::Pressed(1));
+        let tab = plain_key_event(Key::Named(NamedKey::Tab), ElementState::Pressed(1));
         let _ = ui.input(&tab, env);
         let focused = ui.render(env).expect("render focused link");
         assert_eq!(focused.phases[0].objects.len(), before_focus + 1);

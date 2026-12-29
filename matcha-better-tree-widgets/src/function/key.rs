@@ -431,14 +431,13 @@ impl<V: View, R: Visual> WidgetRender for KeyAreaWidget<V, R> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::device_key_event;
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
     use matcha_better_tree::metrics::{Constraints, Measured, Position};
     use matcha_better_tree::widget::{Children, LayoutEffect, MeasureChildren};
     use matcha_better_tree::widget::{FocusReason, Presence};
-    use matcha_window::event::device_event::{
-        Code, DeviceEventState, Key, KeyboardState, Location, NamedKey,
-    };
+    use matcha_window::event::device_event::{Code, DeviceEventState, Key, NamedKey};
     use nalgebra::Matrix4;
     use std::sync::Mutex;
 
@@ -569,25 +568,6 @@ mod tests {
 
     impl<A: View, B: View> WidgetRender for PairWidget<A, B> {}
 
-    fn key_event(
-        device: &mut DeviceEventState,
-        code: Code,
-        logical_key: Key,
-        state: ElementState,
-    ) -> DeviceEvent {
-        device
-            .process(DeviceEvent::stateless(DeviceEventData::Keyboard(KeyInput {
-                physical_key: code,
-                logical_key,
-                text: None,
-                location: Location::Standard,
-                state,
-                repeat: false,
-                snapshot: KeyboardState::default(),
-            })))
-            .expect("keyboard event")
-    }
-
     #[test]
     fn key_area_passes_through_layout_preserving_z_and_renders_headless() {
         let child_m = Measured::new(
@@ -687,7 +667,7 @@ mod tests {
         ui.layout(Bounds::xy(100.0, 100.0), env);
         let _ = ui.sync_input_state(env);
 
-        let down = key_event(
+        let down = device_key_event(
             &mut device,
             Code::KeyA,
             Key::Character("a".into()),
@@ -697,7 +677,7 @@ mod tests {
         assert_eq!(eff.propagation, Propagation::Stop);
         assert_eq!(*log.lock().expect("log lock"), vec!["outer-preview"]);
 
-        let up = key_event(
+        let up = device_key_event(
             &mut device,
             Code::KeyA,
             Key::Character("a".into()),
@@ -712,7 +692,7 @@ mod tests {
         // 2. Preview returns Continue, inner returns Continue -> outer-preview, inner-down, outer-down.
         log.lock().expect("log lock").clear();
         ui.update(&make_tree_view(false, false), env);
-        let down2 = key_event(
+        let down2 = device_key_event(
             &mut device,
             Code::KeyB,
             Key::Character("b".into()),
@@ -728,7 +708,7 @@ mod tests {
         // 3. Preview returns Continue, inner returns Stop -> outer-down skipped.
         log.lock().expect("log lock").clear();
         ui.update(&make_tree_view(false, true), env);
-        let down3 = key_event(
+        let down3 = device_key_event(
             &mut device,
             Code::KeyC,
             Key::Character("c".into()),
@@ -798,14 +778,14 @@ mod tests {
         );
         assert!(focus_b.lock().expect("fb lock").is_empty());
 
-        let tab_press = key_event(
+        let tab_press = device_key_event(
             &mut device,
             Code::Tab,
             Key::Named(NamedKey::Tab),
             ElementState::Pressed(0),
         );
         let _ = ui.input(&tab_press, env);
-        let tab_release = key_event(
+        let tab_release = device_key_event(
             &mut device,
             Code::Tab,
             Key::Named(NamedKey::Tab),
@@ -818,7 +798,7 @@ mod tests {
 
         // Now allow Tab to continue -> focus moves from A to B with FocusReason::Keyboard.
         ui.update(&make_pair(false), env);
-        let tab_press2 = key_event(
+        let tab_press2 = device_key_event(
             &mut device,
             Code::Tab,
             Key::Named(NamedKey::Tab),
@@ -886,7 +866,7 @@ mod tests {
             vec![FocusChange::new(Presence::Direct, FocusReason::Programmatic)]
         );
 
-        let down = key_event(
+        let down = device_key_event(
             &mut device,
             Code::KeyX,
             Key::Character("x".into()),
@@ -903,7 +883,7 @@ mod tests {
             Some(FocusChange::new(Presence::None, FocusReason::Programmatic))
         );
 
-        let down2 = key_event(
+        let down2 = device_key_event(
             &mut device,
             Code::KeyY,
             Key::Character("y".into()),
@@ -1027,7 +1007,7 @@ mod tests {
         assert_eq!(paints_b.load(Ordering::Relaxed), 1);
 
         // Tab from A to B -> A loses focus, B gains keyboard focus (focus_visible = true).
-        let tab = key_event(
+        let tab = device_key_event(
             &mut device,
             Code::Tab,
             Key::Named(NamedKey::Tab),

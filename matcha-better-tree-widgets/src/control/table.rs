@@ -1257,7 +1257,7 @@ fn build_sort_triangle_paint(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{click_at, setup_ui};
+    use crate::test_support::{click_at, key_event, setup_ui};
     use matcha_better_tree::widget::{Children, LayoutEffect};
     use std::sync::Mutex;
 
@@ -1266,8 +1266,7 @@ mod tests {
     use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
     use nalgebra::Matrix4;
     use matcha_window::event::device_event::{
-        Code, DeviceEventData, DeviceEventState, ElementState, Key, KeyInput, KeyboardState,
-        Location, Modifiers, MouseInput, NamedKey,
+        DeviceEventData, DeviceEventState, ElementState, Key, Modifiers, MouseInput, NamedKey,
     };
 
     use crate::function::KeyArea;
@@ -1311,20 +1310,6 @@ mod tests {
             .process(DeviceEvent::stateless(ev_data))
             .expect("mouse event");
         let _ = ui.input(&ev, env);
-    }
-
-    fn key_event(logical_key: Key, state: ElementState, modifiers: Modifiers) -> DeviceEvent {
-        let mut snapshot = KeyboardState::new();
-        snapshot.modifiers_changed(modifiers);
-        DeviceEvent::stateless(DeviceEventData::Keyboard(KeyInput {
-            physical_key: Code::Unidentified,
-            logical_key,
-            text: None,
-            location: Location::Standard,
-            state,
-            repeat: false,
-            snapshot,
-        }))
     }
 
     #[test]

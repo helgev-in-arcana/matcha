@@ -640,7 +640,7 @@ impl<V: View, M: Visual, R: Visual> WidgetRender for ClickAreaWidget<V, M, R> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::setup_ui;
+    use crate::test_support::{key_event_with_repeat, setup_ui};
     use matcha_better_tree::metrics::{Constraints, Measured, Position};
     use matcha_better_tree::widget::{Children, LayoutEffect, MeasureChildren};
     use nalgebra::Matrix4;
@@ -650,9 +650,7 @@ mod tests {
     use matcha_better_tree::env::FrameEnv;
     use matcha_better_tree::widget::FocusReason;
     use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
-    use matcha_window::event::device_event::{
-        Code, DeviceEventState, KeyboardState, Location, Modifiers,
-    };
+    use matcha_window::event::device_event::{DeviceEventState, Modifiers};
     use nalgebra::Vector3;
 
     use crate::function::{DragArea, DragEvent};
@@ -928,25 +926,6 @@ mod tests {
             }))
             .expect("release event");
         let _ = ui.input(&ev, env);
-    }
-
-    fn key_event(
-        logical_key: Key,
-        state: ElementState,
-        repeat: bool,
-        modifiers: Modifiers,
-    ) -> DeviceEvent {
-        let mut snapshot = KeyboardState::new();
-        snapshot.modifiers_changed(modifiers);
-        DeviceEvent::stateless(DeviceEventData::Keyboard(KeyInput {
-            physical_key: Code::Unidentified,
-            logical_key,
-            text: None,
-            location: Location::Standard,
-            state,
-            repeat,
-            snapshot,
-        }))
     }
 
     #[test]
@@ -1251,7 +1230,7 @@ mod tests {
         // Press pointer & press Space while focused, then disable before releasing.
         move_mouse(&mut device, &mut ui, [20.0, 20.0], env);
         press_mouse(&mut device, &mut ui, PhysicalMouseButton::Left, env);
-        let space_down = key_event(
+        let space_down = key_event_with_repeat(
             Key::Character(" ".into()),
             ElementState::Pressed(1),
             false,
@@ -1266,7 +1245,7 @@ mod tests {
 
         // Releasing both pointer and Space must NOT fire click.
         release_mouse(&mut device, &mut ui, PhysicalMouseButton::Left, env);
-        let space_up = key_event(
+        let space_up = key_event_with_repeat(
             Key::Character(" ".into()),
             ElementState::Released(0),
             false,
@@ -1290,7 +1269,7 @@ mod tests {
         let (mut ui, env) = setup_ui(&view, Bounds::xy(100.0, 100.0));
 
         // Tab to focus the ClickArea.
-        let tab = key_event(
+        let tab = key_event_with_repeat(
             Key::Named(NamedKey::Tab),
             ElementState::Pressed(1),
             false,
@@ -1304,7 +1283,7 @@ mod tests {
         assert!(focus_changes.lock().expect("focus")[0].is_focus_visible());
 
         // Enter (non-repeat, no cmd mods) fires immediately and stops propagation.
-        let enter = key_event(
+        let enter = key_event_with_repeat(
             Key::Named(NamedKey::Enter),
             ElementState::Pressed(1),
             false,
@@ -1322,7 +1301,7 @@ mod tests {
         );
 
         // Repeat Enter stops propagation without firing again; Ctrl+Enter continues without firing.
-        let enter_repeat = key_event(
+        let enter_repeat = key_event_with_repeat(
             Key::Named(NamedKey::Enter),
             ElementState::Pressed(1),
             true,
@@ -1330,7 +1309,7 @@ mod tests {
         );
         let res = ui.input(&enter_repeat, env);
         assert_eq!(res.propagation, Propagation::Stop);
-        let ctrl_enter = key_event(
+        let ctrl_enter = key_event_with_repeat(
             Key::Named(NamedKey::Enter),
             ElementState::Pressed(1),
             false,
@@ -1341,7 +1320,7 @@ mod tests {
         assert_eq!(clicks.lock().expect("clicks").len(), 1);
 
         // Space: press stops propagation (without firing), release fires and stops.
-        let space_down = key_event(
+        let space_down = key_event_with_repeat(
             Key::Character(" ".into()),
             ElementState::Pressed(1),
             false,
@@ -1351,7 +1330,7 @@ mod tests {
         assert_eq!(res.propagation, Propagation::Stop);
         assert_eq!(clicks.lock().expect("clicks").len(), 1);
 
-        let space_repeat = key_event(
+        let space_repeat = key_event_with_repeat(
             Key::Character(" ".into()),
             ElementState::Pressed(1),
             true,
@@ -1361,7 +1340,7 @@ mod tests {
         assert_eq!(res.propagation, Propagation::Stop);
         assert_eq!(clicks.lock().expect("clicks").len(), 1);
 
-        let space_up = key_event(
+        let space_up = key_event_with_repeat(
             Key::Character(" ".into()),
             ElementState::Released(0),
             false,
@@ -1393,7 +1372,7 @@ mod tests {
         .on_click(move |_| *outer_c.lock().expect("outer") += 1);
 
         let (mut ui, env) = setup_ui(&view, Bounds::xy(100.0, 100.0));
-        let tab = key_event(
+        let tab = key_event_with_repeat(
             Key::Named(NamedKey::Tab),
             ElementState::Pressed(1),
             false,
@@ -1401,7 +1380,7 @@ mod tests {
         );
         let _ = ui.input(&tab, env);
 
-        let enter = key_event(
+        let enter = key_event_with_repeat(
             Key::Named(NamedKey::Enter),
             ElementState::Pressed(1),
             false,
@@ -1525,7 +1504,7 @@ mod tests {
         );
 
         // 6. Keyboard Tab focus -> focused: true, focus_visible: true.
-        let tab = key_event(
+        let tab = key_event_with_repeat(
             Key::Named(NamedKey::Tab),
             ElementState::Pressed(1),
             false,
@@ -1546,7 +1525,7 @@ mod tests {
         );
 
         // 7. Space press sets pressed: true; Space release clears pressed: false.
-        let space_down = key_event(
+        let space_down = key_event_with_repeat(
             Key::Character(" ".into()),
             ElementState::Pressed(1),
             false,
@@ -1567,7 +1546,7 @@ mod tests {
             ))
         );
 
-        let space_up = key_event(
+        let space_up = key_event_with_repeat(
             Key::Character(" ".into()),
             ElementState::Released(0),
             false,
@@ -1776,7 +1755,7 @@ mod tests {
         });
 
         let (mut ui, env) = setup_ui(&view, Bounds::xy(100.0, 100.0));
-        let tab = key_event(
+        let tab = key_event_with_repeat(
             Key::Named(NamedKey::Tab),
             ElementState::Pressed(1),
             false,
@@ -1784,7 +1763,7 @@ mod tests {
         );
         let _ = ui.input(&tab, env);
 
-        let enter_initial = key_event(
+        let enter_initial = key_event_with_repeat(
             Key::Named(NamedKey::Enter),
             ElementState::Pressed(1),
             false,
@@ -1792,7 +1771,7 @@ mod tests {
         );
         let _ = ui.input(&enter_initial, env);
 
-        let enter_repeat = key_event(
+        let enter_repeat = key_event_with_repeat(
             Key::Named(NamedKey::Enter),
             ElementState::Pressed(1),
             true,

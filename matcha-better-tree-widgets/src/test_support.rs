@@ -139,16 +139,29 @@ pub(crate) fn first_phase_textures(
     scene.phases[0].objects.iter().map(|o| o.texture).collect()
 }
 
+pub(crate) fn plain_key_event(logical_key: Key, state: ElementState) -> DeviceEvent {
+    key_event(logical_key, state, Modifiers::empty())
+}
+
 pub(crate) fn key_event(logical_key: Key, state: ElementState, mods: Modifiers) -> DeviceEvent {
+    key_event_with_repeat(logical_key, state, false, mods)
+}
+
+pub(crate) fn key_event_with_repeat(
+    logical_key: Key,
+    state: ElementState,
+    repeat: bool,
+    modifiers: Modifiers,
+) -> DeviceEvent {
     let mut snapshot = KeyboardState::new();
-    snapshot.modifiers_changed(mods);
+    snapshot.modifiers_changed(modifiers);
     DeviceEvent::stateless(DeviceEventData::Keyboard(KeyInput {
         physical_key: Code::Unidentified,
         logical_key,
         text: None,
         location: Location::Standard,
         state,
-        repeat: false,
+        repeat,
         snapshot,
     }))
 }
@@ -184,20 +197,39 @@ pub(crate) fn press_key_with_text(
     text: Option<&str>,
     env: FrameEnv,
 ) -> InputEffect {
-    let ev = device
+    let ev = process_key(device, code, logical_key, ElementState::Pressed(0), text);
+    ui.input(&ev, env)
+}
+
+pub(crate) fn device_key_event(
+    device: &mut DeviceEventState,
+    code: Code,
+    logical_key: Key,
+    state: ElementState,
+) -> DeviceEvent {
+    process_key(device, code, logical_key, state, None)
+}
+
+fn process_key(
+    device: &mut DeviceEventState,
+    code: Code,
+    logical_key: Key,
+    state: ElementState,
+    text: Option<&str>,
+) -> DeviceEvent {
+    device
         .process(DeviceEvent::stateless(DeviceEventData::Keyboard(
             KeyInput {
                 physical_key: code,
                 logical_key,
                 text: text.map(str::to_owned),
                 location: Location::Standard,
-                state: ElementState::Pressed(0),
+                state,
                 repeat: false,
                 snapshot: KeyboardState::default(),
             },
         )))
-        .expect("key");
-    ui.input(&ev, env)
+        .expect("keyboard event")
 }
 
 pub(crate) fn mouse_event(

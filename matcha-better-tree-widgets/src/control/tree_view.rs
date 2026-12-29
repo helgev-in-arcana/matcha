@@ -1094,17 +1094,14 @@ fn build_chevron_paint(
 mod tests {
     use nalgebra::Matrix4;
     use super::*;
-    use crate::test_support::{click_at, setup_ui};
+    use crate::test_support::{click_at, key_event, setup_ui};
     use matcha_better_tree::widget::{Children, LayoutEffect};
     use std::sync::Mutex;
 
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
     use matcha_better_tree::metrics::Position;
-    use matcha_window::event::device_event::{
-        Code, DeviceEventData, DeviceEventState, ElementState, Key, KeyInput, KeyboardState, Location,
-        Modifiers, NamedKey,
-    };
+    use matcha_window::event::device_event::{DeviceEventState, ElementState, Key, Modifiers, NamedKey};
 
     use crate::function::KeyArea;
 
@@ -1127,20 +1124,6 @@ mod tests {
             ),
             TreeNode::leaf(6, "Cargo.toml"),
         ]
-    }
-
-    fn key_event(logical_key: Key, state: ElementState, modifiers: Modifiers) -> DeviceEvent {
-        let mut snapshot = KeyboardState::new();
-        snapshot.modifiers_changed(modifiers);
-        DeviceEvent::stateless(DeviceEventData::Keyboard(KeyInput {
-            physical_key: Code::Unidentified,
-            logical_key,
-            text: None,
-            location: Location::Standard,
-            state,
-            repeat: false,
-            snapshot,
-        }))
     }
 
     #[test]

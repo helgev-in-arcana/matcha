@@ -553,27 +553,12 @@ fn build_checkmark_paint(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{click_at, first_phase_textures, setup_ui, setup_with_font};
+    use crate::test_support::{
+        click_at, first_phase_textures, plain_key_event, setup_ui, setup_with_font,
+    };
     use std::sync::Mutex;
 
-    use matcha_window::event::device_event::{
-        Code, DeviceEventData, DeviceEventState, ElementState, Key, KeyInput, KeyboardState, Location,
-        Modifiers, NamedKey,
-    };
-
-    fn key_event(logical_key: Key, state: ElementState) -> DeviceEvent {
-        let mut snapshot = KeyboardState::new();
-        snapshot.modifiers_changed(Modifiers::empty());
-        DeviceEvent::stateless(DeviceEventData::Keyboard(KeyInput {
-            physical_key: Code::Unidentified,
-            logical_key,
-            text: None,
-            location: Location::Standard,
-            state,
-            repeat: false,
-            snapshot,
-        }))
-    }
+    use matcha_window::event::device_event::{DeviceEventState, ElementState, Key, NamedKey};
 
     #[test]
     fn checkbox_emits_expected_next_bool_across_all_three_states_and_keyboard() {
@@ -608,18 +593,18 @@ mod tests {
         ui.update(&make(CheckState::Checked), env);
         let _ = ui.poll(env);
         ui.layout(Bounds::xy(180.0, 24.0), env);
-        let tab = key_event(Key::Named(NamedKey::Tab), ElementState::Pressed(1));
+        let tab = plain_key_event(Key::Named(NamedKey::Tab), ElementState::Pressed(1));
         let _ = ui.input(&tab, env);
-        let space_down = key_event(Key::Character(" ".into()), ElementState::Pressed(1));
+        let space_down = plain_key_event(Key::Character(" ".into()), ElementState::Pressed(1));
         let _ = ui.input(&space_down, env);
-        let space_up = key_event(Key::Character(" ".into()), ElementState::Released(1));
+        let space_up = plain_key_event(Key::Character(" ".into()), ElementState::Released(1));
         let _ = ui.input(&space_up, env);
         assert_eq!(*emitted.lock().expect("lock"), vec![true, false]);
 
         // Indeterminate -> emits true on Enter.
         ui.update(&make(CheckState::Indeterminate), env);
         let _ = ui.poll(env);
-        let enter = key_event(Key::Named(NamedKey::Enter), ElementState::Pressed(1));
+        let enter = plain_key_event(Key::Named(NamedKey::Enter), ElementState::Pressed(1));
         let _ = ui.input(&enter, env);
         assert_eq!(*emitted.lock().expect("lock"), vec![true, false, true]);
     }

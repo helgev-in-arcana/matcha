@@ -645,7 +645,7 @@ impl WidgetRender for CollapsibleHeaderWidget {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{MeasureProbe, click_at, scene_textures, setup_ui};
+    use crate::test_support::{MeasureProbe, click_at, device_key_event, scene_textures, setup_ui};
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -654,8 +654,7 @@ mod tests {
     use matcha_better_tree::provide::Provide;
     use matcha_better_tree::widget::Propagation;
     use matcha_window::event::device_event::{
-        Code, DeviceEventData, DeviceEventState, ElementState, Key, KeyInput, KeyboardState, Location,
-        Modifiers, NamedKey,
+        Code, DeviceEventData, DeviceEventState, ElementState, Key, Modifiers, NamedKey,
     };
 
     use crate::model::Text;
@@ -701,25 +700,6 @@ mod tests {
     impl WidgetInput for CountingPanel {}
 
     impl WidgetRender for CountingPanel {}
-
-    fn key_event(
-        device: &mut DeviceEventState,
-        code: Code,
-        logical: Key,
-        state: ElementState,
-    ) -> DeviceEvent {
-        device
-            .process(DeviceEvent::stateless(DeviceEventData::Keyboard(KeyInput {
-                physical_key: code,
-                logical_key: logical,
-                text: None,
-                location: Location::Standard,
-                state,
-                repeat: false,
-                snapshot: KeyboardState::default(),
-            })))
-            .expect("key event")
-    }
 
     #[test]
     fn collapsible_toggles_via_pointer_and_keyboard_and_mounts_content_only_when_open() {
@@ -768,7 +748,7 @@ mod tests {
 
         // Tab focuses header and renders keyboard focus ring.
         let before_focus = ui.render(env).expect("render");
-        let tab = key_event(
+        let tab = device_key_event(
             &mut device,
             Code::Tab,
             Key::Named(NamedKey::Tab),
@@ -779,7 +759,7 @@ mod tests {
         assert!(after_focus.phases[0].objects.len() > before_focus.phases[0].objects.len());
 
         // Enter toggles open -> false.
-        let enter = key_event(
+        let enter = device_key_event(
             &mut device,
             Code::Enter,
             Key::Named(NamedKey::Enter),
@@ -792,14 +772,14 @@ mod tests {
         // Sync closed then Space toggles false -> true.
         ui.update(&make(false), env);
         let _ = ui.poll(env);
-        let space_down = key_event(
+        let space_down = device_key_event(
             &mut device,
             Code::Space,
             Key::Character(" ".into()),
             ElementState::Pressed(0),
         );
         let _ = ui.input(&space_down, env);
-        let space_up = key_event(
+        let space_up = device_key_event(
             &mut device,
             Code::Space,
             Key::Character(" ".into()),
@@ -820,7 +800,7 @@ mod tests {
         let (mut ui, env) = setup_ui(&view, Bounds::xy(260.0, 120.0));
         let mut device = DeviceEventState::default();
 
-        let tab = key_event(
+        let tab = device_key_event(
             &mut device,
             Code::Tab,
             Key::Named(NamedKey::Tab),
@@ -832,7 +812,7 @@ mod tests {
         let _ = device.process(DeviceEvent::stateless(DeviceEventData::ModifiersChanged(
             Modifiers::ALT,
         )));
-        let alt_enter = key_event(
+        let alt_enter = device_key_event(
             &mut device,
             Code::Enter,
             Key::Named(NamedKey::Enter),

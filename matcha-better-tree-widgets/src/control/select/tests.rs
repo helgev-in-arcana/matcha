@@ -1,5 +1,5 @@
 use super::*;
-use crate::test_support::{click_at, mouse_event, move_mouse, scene_textures};
+use crate::test_support::{click_at, key_event, mouse_event, move_mouse, scene_textures};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -15,8 +15,8 @@ use matcha_better_tree::widget::{
 };
 use matcha_window::event::device_event::mouse_input::ScrollDelta;
 use matcha_window::event::device_event::{
-    Code, DeviceEventData, DeviceEventState, ElementState, Key, KeyInput, KeyboardState, Location,
-    Modifiers, MouseInput, MouseLogicalButton, NamedKey,
+    DeviceEventData, DeviceEventState, ElementState, Key, Modifiers, MouseInput,
+    MouseLogicalButton, NamedKey,
 };
 use nalgebra::{Matrix4, Vector3};
 
@@ -214,20 +214,6 @@ fn scroll_at(
         },
         env,
     );
-}
-
-fn key_event(logical_key: Key, state: ElementState, mods: Modifiers) -> DeviceEvent {
-    let mut snapshot = KeyboardState::new();
-    snapshot.modifiers_changed(mods);
-    DeviceEvent::stateless(DeviceEventData::Keyboard(KeyInput {
-        physical_key: Code::Unidentified,
-        logical_key,
-        text: None,
-        location: Location::Standard,
-        state,
-        repeat: false,
-        snapshot,
-    }))
 }
 
 fn press_key(
