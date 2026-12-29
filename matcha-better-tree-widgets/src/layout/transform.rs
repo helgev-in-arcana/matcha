@@ -155,13 +155,11 @@ impl<V: View> WidgetRender for TransformWidget<V> {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{MeasureProbe, ProbeState};
+    use crate::test_support::{MeasureProbe, ProbeState, probe_draw};
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
     use matcha_better_tree::widget::Draw;
-    use matcha_better_tree::widget::Paint;
     use nalgebra::Point3;
-    use render_interface::{MeshDescriptor, MeshSource, TextureDescriptor, TextureSource};
     use std::f32::consts::FRAC_PI_2;
     use std::sync::{Arc, Mutex};
 
@@ -222,19 +220,7 @@ mod tests {
 
     impl WidgetRender for ProbeLeaf {
         fn render(&self, _: Bounds, _: &mut Context<'_>) -> Draw {
-            let mut draw = Draw::default();
-            draw.color.push(Paint {
-                mesh: MeshSource::new(MeshDescriptor::triangles(3, 0), |_| Ok(())),
-                texture: TextureSource::new(
-                    TextureDescriptor::fixed([1, 1], wgpu::TextureFormat::Rgba8Unorm),
-                    |_| Ok(()),
-                ),
-                transform: Matrix4::identity(),
-                opacity: 1.0,
-                mask: None,
-                reads_backdrop: false,
-            });
-            draw
+            probe_draw(1)
         }
     }
 

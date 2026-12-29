@@ -221,7 +221,7 @@ impl<V: View> WidgetRender for AspectRatioWidget<V> {}
 
 #[cfg(test)]
 mod tests {
-    use crate::test_support::run_layout_and_render;
+    use crate::test_support::{object_xy, probe_draw, run_layout_and_render};
     use std::sync::{Arc, Mutex};
 
     use matcha_better_tree::StandaloneUi;
@@ -229,12 +229,9 @@ mod tests {
     use matcha_better_tree::env::FrameEnv;
     use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
     use matcha_better_tree::widget::{
-        Children, Dirty, Draw, LayoutEffect, MeasureChildren, Paint, TreeContext, View, Widget,
+        Children, Dirty, Draw, LayoutEffect, MeasureChildren, TreeContext, View, Widget,
     };
     use nalgebra::Matrix4;
-    use render_interface::{
-        MeshDescriptor, MeshSource, TextureDescriptor, TextureExtent, TextureSource,
-    };
 
     use super::*;
     use crate::function::ScrollView;
@@ -326,20 +323,7 @@ mod tests {
 
     impl WidgetRender for ProbeLeaf {
         fn render(&self, _: Bounds, _: &mut Context<'_>) -> Draw {
-            let tag = u32::try_from(self.key).expect("small test key").max(1);
-            let mut draw = Draw::default();
-            draw.color.push(Paint {
-                mesh: MeshSource::new(MeshDescriptor::triangles(3, 0), |_| Ok(())),
-                texture: TextureSource::new(
-                    TextureDescriptor::fixed([tag, 1], wgpu::TextureFormat::Rgba8Unorm),
-                    |_| Ok(()),
-                ),
-                transform: Matrix4::identity(),
-                opacity: 1.0,
-                mask: None,
-                reads_backdrop: false,
-            });
-            draw
+            probe_draw(self.key)
         }
     }
 
@@ -427,20 +411,6 @@ mod tests {
     impl<V: View> WidgetInput for MeasureDriverWidget<V> {}
 
     impl<V: View> WidgetRender for MeasureDriverWidget<V> {}
-
-    fn object_xy(scene: &render_interface::Scene, index: usize) -> (f32, f32, u64) {
-        let obj = &scene.phases[0].objects[index];
-        let TextureExtent::Fixed([tag, _]) = scene
-            .resources
-            .texture(obj.texture)
-            .expect("texture registered in scene")
-            .descriptor()
-            .size
-        else {
-            panic!("expected fixed texture extent");
-        };
-        (obj.transform[(0, 3)], obj.transform[(1, 3)], u64::from(tag))
-    }
 
     #[test]
     fn sanitizes_invalid_ratios_and_preserves_key_label() {

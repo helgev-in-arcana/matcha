@@ -617,7 +617,7 @@ impl WidgetRender for FlexWidget {}
 
 #[cfg(test)]
 mod tests {
-    use crate::test_support::run_layout_and_render;
+    use crate::test_support::{opaque_object_xy as object_xy, probe_draw, run_layout_and_render};
     use std::sync::{Arc, Mutex};
 
     use matcha_better_tree::StandaloneUi;
@@ -625,12 +625,9 @@ mod tests {
     use matcha_better_tree::env::FrameEnv;
     use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
     use matcha_better_tree::widget::{
-        Children, Dirty, Draw, LayoutEffect, MeasureChildren, Paint, View, Widget,
+        Children, Dirty, Draw, LayoutEffect, MeasureChildren, View, Widget,
     };
     use nalgebra::Matrix4;
-    use render_interface::{
-        MeshDescriptor, MeshSource, TextureDescriptor, TextureExtent, TextureSource,
-    };
 
     use super::*;
 
@@ -771,23 +768,7 @@ mod tests {
 
     impl WidgetRender for BoxLeafWidget {
         fn render(&self, _bounds: Bounds, _ctx: &mut Context) -> Draw {
-            let tag = u32::try_from(self.view.key).expect("small test key").max(1);
-            Draw {
-                color: [Paint {
-                    mesh: MeshSource::new(MeshDescriptor::triangles(3, 0), |_| Ok(())),
-                    texture: TextureSource::new(
-                        TextureDescriptor::fixed([tag, 1], wgpu::TextureFormat::Rgba8Unorm),
-                        |_| Ok(()),
-                    ),
-                    transform: Matrix4::identity(),
-                    opacity: 1.0,
-                    mask: None,
-                    reads_backdrop: false,
-                }]
-                .into_iter()
-                .collect(),
-                mask: None,
-            }
+            probe_draw(self.view.key)
         }
     }
 
@@ -873,21 +854,6 @@ mod tests {
     impl WidgetInput for MeasureProbeWidget {}
 
     impl WidgetRender for MeasureProbeWidget {}
-
-    fn object_xy(scene: &render_interface::Scene, index: usize) -> (f32, f32, u64) {
-        let obj = &scene.phases[0].objects[index];
-        assert!((obj.opacity - 1.0).abs() < 1e-6);
-        let TextureExtent::Fixed([tag, _]) = scene
-            .resources
-            .texture(obj.texture)
-            .expect("texture registered in scene")
-            .descriptor()
-            .size
-        else {
-            panic!("expected fixed texture extent");
-        };
-        (obj.transform[(0, 3)], obj.transform[(1, 3)], u64::from(tag))
-    }
 
     #[test]
     fn empty_flex_measures_zero_and_layouts_cleanly() {

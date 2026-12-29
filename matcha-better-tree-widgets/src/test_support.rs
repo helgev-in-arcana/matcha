@@ -10,13 +10,18 @@ use matcha_better_tree::context::Context;
 use matcha_better_tree::env::FrameEnv;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
-    DeviceEvent, Dirty, InputEffect, MeasureChildren, TreeContext, View, Widget, WidgetInput,
-    WidgetRender,
+    DeviceEvent, Dirty, Draw, InputEffect, MeasureChildren, Paint, TreeContext, View, Widget,
+    WidgetInput, WidgetRender,
 };
 use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
 use matcha_window::event::device_event::{
     Code, DeviceEventData, DeviceEventState, ElementState, Key, KeyInput, KeyboardState, Location,
     Modifiers, MouseInput,
+};
+
+use nalgebra::Matrix4;
+use render_interface::{
+    MeshDescriptor, MeshSource, Scene, TextureDescriptor, TextureExtent, TextureSource,
 };
 
 use crate::model::{GenericFamily, TextEngine};
@@ -77,6 +82,43 @@ pub(crate) fn run_layout_and_render(view: &impl View, bounds: Bounds) -> render_
     let _ = ui.poll(env);
     ui.layout(bounds, env);
     ui.render(env).expect("render succeeds")
+}
+
+/// Encode the test leaf's key in the texture width so the scene records paint order.
+pub(crate) fn probe_draw(key: u64) -> Draw {
+    let tag = u32::try_from(key).expect("small test key").max(1);
+    let mut draw = Draw::default();
+    draw.color.push(Paint {
+        mesh: MeshSource::new(MeshDescriptor::triangles(3, 0), |_| Ok(())),
+        texture: TextureSource::new(
+            TextureDescriptor::fixed([tag, 1], wgpu::TextureFormat::Rgba8Unorm),
+            |_| Ok(()),
+        ),
+        transform: Matrix4::identity(),
+        opacity: 1.0,
+        mask: None,
+        reads_backdrop: false,
+    });
+    draw
+}
+
+pub(crate) fn object_xy(scene: &Scene, index: usize) -> (f32, f32, u64) {
+    let obj = &scene.phases[0].objects[index];
+    let TextureExtent::Fixed([tag, _]) = scene
+        .resources
+        .texture(obj.texture)
+        .expect("texture registered in scene")
+        .descriptor()
+        .size
+    else {
+        panic!("expected fixed texture extent");
+    };
+    (obj.transform[(0, 3)], obj.transform[(1, 3)], u64::from(tag))
+}
+
+pub(crate) fn opaque_object_xy(scene: &Scene, index: usize) -> (f32, f32, u64) {
+    assert!((scene.phases[0].objects[index].opacity - 1.0).abs() < 1e-6);
+    object_xy(scene, index)
 }
 
 pub(crate) fn scene_textures(scene: &render_interface::Scene) -> Vec<render_interface::TextureId> {

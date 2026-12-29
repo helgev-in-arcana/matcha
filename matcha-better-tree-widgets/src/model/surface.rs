@@ -395,18 +395,16 @@ impl<V: View + Sized> ModelExt for V {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{MeasureLog, MeasureProbe};
+    use crate::test_support::{MeasureLog, MeasureProbe, probe_draw};
     use crate::model::color::Color;
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
     use matcha_better_tree::widget::{Children, LayoutEffect};
-    use matcha_better_tree::widget::{DeviceEvent, InputEffect, Paint, Propagation};
+    use matcha_better_tree::widget::{DeviceEvent, InputEffect, Propagation};
     use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
     use matcha_window::event::device_event::{
         DeviceEventData, DeviceEventState, ElementState, MouseInput,
     };
-    use nalgebra::Matrix4;
-    use render_interface::{MeshDescriptor, MeshSource, TextureDescriptor, TextureSource};
     use std::sync::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
@@ -515,21 +513,11 @@ mod tests {
 
     impl WidgetRender for ProbeLeaf {
         fn render(&self, _: Bounds, _: &mut Context<'_>) -> Draw {
-            let mut draw = Draw::default();
             if self.emit_paint {
-                draw.color.push(Paint {
-                    mesh: MeshSource::new(MeshDescriptor::triangles(3, 0), |_| Ok(())),
-                    texture: TextureSource::new(
-                        TextureDescriptor::fixed([1, 1], wgpu::TextureFormat::Rgba8Unorm),
-                        |_| Ok(()),
-                    ),
-                    transform: Matrix4::identity(),
-                    opacity: 1.0,
-                    mask: None,
-                    reads_backdrop: false,
-                });
+                probe_draw(1)
+            } else {
+                Draw::default()
             }
-            draw
         }
     }
 

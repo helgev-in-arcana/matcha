@@ -394,18 +394,15 @@ impl WidgetRender for WrapWidget {}
 
 #[cfg(test)]
 mod tests {
-    use crate::test_support::run_layout_and_render;
+    use crate::test_support::{object_xy, probe_draw, run_layout_and_render};
     use std::sync::{Arc, Mutex};
 
     use matcha_better_tree::context::Context;
     use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
     use matcha_better_tree::widget::{
-        Children, Dirty, Draw, LayoutEffect, MeasureChildren, Paint, TreeContext, View, Widget,
+        Children, Dirty, Draw, LayoutEffect, MeasureChildren, TreeContext, View, Widget,
     };
     use nalgebra::Matrix4;
-    use render_interface::{
-        MeshDescriptor, MeshSource, TextureDescriptor, TextureExtent, TextureSource,
-    };
 
     use super::*;
     use crate::function::ScrollView;
@@ -495,23 +492,7 @@ mod tests {
 
     impl WidgetRender for BoxLeafWidget {
         fn render(&self, _bounds: Bounds, _ctx: &mut Context<'_>) -> Draw {
-            let tag = u32::try_from(self.view.key).expect("small test key").max(1);
-            Draw {
-                color: [Paint {
-                    mesh: MeshSource::new(MeshDescriptor::triangles(3, 0), |_| Ok(())),
-                    texture: TextureSource::new(
-                        TextureDescriptor::fixed([tag, 1], wgpu::TextureFormat::Rgba8Unorm),
-                        |_| Ok(()),
-                    ),
-                    transform: Matrix4::identity(),
-                    opacity: 1.0,
-                    mask: None,
-                    reads_backdrop: false,
-                }]
-                .into_iter()
-                .collect(),
-                mask: None,
-            }
+            probe_draw(self.view.key)
         }
     }
 
@@ -597,20 +578,6 @@ mod tests {
     impl<V: View> WidgetInput for MeasureProbeWidget<V> {}
 
     impl<V: View> WidgetRender for MeasureProbeWidget<V> {}
-
-    fn object_xy(scene: &render_interface::Scene, index: usize) -> (f32, f32, u64) {
-        let obj = &scene.phases[0].objects[index];
-        let TextureExtent::Fixed([tag, _]) = scene
-            .resources
-            .texture(obj.texture)
-            .expect("texture registered in scene")
-            .descriptor()
-            .size
-        else {
-            panic!("expected fixed texture extent");
-        };
-        (obj.transform[(0, 3)], obj.transform[(1, 3)], u64::from(tag))
-    }
 
     #[test]
     fn empty_wrap_measures_zero_and_sanitizes_negative_gaps() {

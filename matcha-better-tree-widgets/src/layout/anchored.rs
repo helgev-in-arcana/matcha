@@ -518,6 +518,7 @@ impl<V: View> WidgetRender for AnchoredWidget<V> {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::probe_draw;
     use matcha_better_tree::widget::Draw;
     use matcha_better_tree::widget::{HitPolicy, InputPolicy};
     use std::sync::{Arc, Mutex};
@@ -525,12 +526,11 @@ mod tests {
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
     use matcha_better_tree::layer::Overlay;
-    use matcha_better_tree::widget::{DeviceEvent, InputEffect, Paint, Propagation};
+    use matcha_better_tree::widget::{DeviceEvent, InputEffect, Propagation};
     use matcha_window::event::device_event::mouse_input::PhysicalMouseButton;
     use matcha_window::event::device_event::{
         DeviceEventData, DeviceEventState, ElementState, MouseInput,
     };
-    use render_interface::{MeshDescriptor, MeshSource, TextureDescriptor, TextureSource};
 
     #[derive(Default)]
     struct ProbeLog {
@@ -654,19 +654,7 @@ mod tests {
 
     impl WidgetRender for PopupBox {
         fn render(&self, _bounds: Bounds, _ctx: &mut Context<'_>) -> Draw {
-            let mut draw = Draw::default();
-            draw.color.push(Paint {
-                mesh: MeshSource::new(MeshDescriptor::triangles(3, 0), |_| Ok(())),
-                texture: TextureSource::new(
-                    TextureDescriptor::fixed([1, 1], wgpu::TextureFormat::Rgba8Unorm),
-                    |_| Ok(()),
-                ),
-                transform: Matrix4::identity(),
-                opacity: 1.0,
-                mask: None,
-                reads_backdrop: false,
-            });
-            draw
+            probe_draw(1)
         }
     }
 
