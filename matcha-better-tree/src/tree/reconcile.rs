@@ -5,7 +5,7 @@ pub(crate) mod host;
 use std::collections::HashMap;
 
 use super::Tree;
-use super::mount::{AnyView, BodyUpdate, ChildChanges, ChildLink, Mount};
+use super::mount::{AnyView, BodyUpdate, ChildChanges, ChildLink, Mount, NodeBody};
 use super::node::{UiKey, UiNode};
 use crate::arena::Id as NodeId;
 use crate::env::FrameEnv;
@@ -349,90 +349,90 @@ impl Tree {
         rec: &mut ReconcileCtx<'_>,
     ) -> Reconciled {
         let node = self.node_ref_mut(id).expect("live update node");
-        let was_exiting = node.is_exiting();
-        let was_window = node.is_window();
-        let was_detached_layer = node.is_detached_layer();
         let (body, update) = node.take_body().try_update(view, self, id, rec);
-        if let Some(mut result) = update {
-            let node = self.node_ref_mut(id).expect("live update node");
-            node.redeclare(rec.allow_transitions());
-            let owner = rec.host().window_id();
-            let moved = node.set_window(owner);
-            node.set_identity(view.label(), view.ui_key());
-            node.restore_body(body);
-            if moved && !was_window {
-                self.bind_window_content(id, owner);
-            }
-            if let Some(ty) = result.changed_provider {
-                result.subtree_dirty |= self.invalidate_inherited_from(id, ty, rec.host());
-            }
-            let node = self.node_ref_mut(id).expect("updated node");
-            Reconciled {
-                node: id,
-                changes: result.finish(node),
-            }
-        } else {
-            if was_window {
-                rec.host().remove_window(id);
-            }
-            // A replacement takes over child identities and declares its own typed properties.
-            let mut old_children = self.child_candidates(body.branch().child_ids());
-            // The new parent cannot own the old parent's typed links for retiring children.
-            // A replaced retiree itself is never revived by reusing one of its descendants.
-            old_children.retain(|child| {
-                if was_exiting || child.exiting {
-                    self.remove_subtree(child.node, &mut |id| rec.host().remove_window(id));
-                    false
-                } else {
-                    true
-                }
-            });
-            let had_old_children = !old_children.is_empty();
-            let old_provided = body.branch().provided_value();
-            drop(body);
-            // Release the old slot and reserve it immediately so the replacement reuses
-            // the same slot with generation + 1, invalidating stale external NodeIds.
-            let parent = self
-                .nodes
-                .remove(id)
-                .expect("live replacement node")
-                .parent();
-            let new_id = self.mount_node(parent, view, old_children, rec);
-            let new_provided = self.node_ref(new_id).and_then(UiNode::provided_value);
-            let mut invalidate = |ty| {
-                let _ = self.invalidate_inherited_from(new_id, ty, rec.host());
-            };
-            match (old_provided, new_provided) {
-                (Some(old), Some(new)) if old.type_id() == new.type_id() => {
-                    if !old.same_value(&new) {
-                        invalidate(new.type_id());
-                    }
-                }
-                (Some(old), Some(new)) => {
-                    invalidate(old.type_id());
+        let Some(mut result) = update else {
+            return self.replace_node(id, body, view, rec);
+        };
+        let node = self.node_ref_mut(id).expect("live update node");
+        node.redeclare(rec.allow_transitions());
+        let owner = rec.host().window_id();
+        let moved = node.set_window(owner);
+        node.set_identity(view.label(), view.ui_key());
+        node.restore_body(body);
+        if moved && !node.is_window() {
+            self.bind_window_content(id, owner);
+        }
+        if let Some(ty) = result.changed_provider {
+            result.subtree_dirty |= self.invalidate_inherited_from(id, ty, rec.host());
+        }
+        let node = self.node_ref_mut(id).expect("updated node");
+        Reconciled {
+            node: id,
+            changes: result.finish(node),
+        }
+    }
+
+    fn replace_node(
+        &mut self,
+        id: NodeId,
+        body: NodeBody,
+        view: &dyn AnyView,
+        rec: &mut ReconcileCtx<'_>,
+    ) -> Reconciled {
+        let old = self.node_ref(id).expect("live replacement node");
+        let was_exiting = old.is_exiting();
+        let was_boundary = old.starts_layout_scope();
+        if old.is_window() {
+            rec.host().remove_window(id);
+        }
+        // A replacement takes over child identities and declares its own typed properties.
+        let mut old_children = self.child_candidates(body.branch().child_ids());
+        // The new parent cannot own the old parent's typed links for retiring children.
+        // A replaced retiree itself is never revived by reusing one of its descendants.
+        for child in old_children.extract_if(.., |child| was_exiting || child.exiting) {
+            self.remove_subtree(child.node, &mut |id| rec.host().remove_window(id));
+        }
+        let had_old_children = !old_children.is_empty();
+        let old_provided = body.branch().provided_value();
+        drop(body);
+        // Release the old slot and reserve it immediately so the replacement reuses
+        // the same slot with generation + 1, invalidating stale external NodeIds.
+        let parent = self
+            .nodes
+            .remove(id)
+            .expect("live replacement node")
+            .parent();
+        let new_id = self.mount_node(parent, view, old_children, rec);
+        let new_provided = self.node_ref(new_id).and_then(UiNode::provided_value);
+        let mut invalidate = |ty| {
+            let _ = self.invalidate_inherited_from(new_id, ty, rec.host());
+        };
+        match (old_provided, new_provided) {
+            (Some(old), Some(new)) if old.type_id() == new.type_id() => {
+                if !old.same_value(&new) {
                     invalidate(new.type_id());
                 }
-                (Some(old), None) => invalidate(old.type_id()),
-                (None, Some(new)) if had_old_children => invalidate(new.type_id()),
-                (None, _) => {}
             }
-            let replacement = self.node_ref(new_id).expect("mounted replacement");
-            let mut changes = ChildChanges::default();
-            if replacement.is_participating() && !replacement.is_window() {
-                changes.subtree_dirty = Dirty::RENDER;
+            (Some(old), Some(new)) => {
+                invalidate(old.type_id());
+                invalidate(new.type_id());
             }
-            // The new ID already changes layout membership for ordinary children.
-            if was_window
-                || replacement.is_window()
-                || was_detached_layer
-                || replacement.is_detached_layer()
-            {
-                self.invalidate_caches_from(new_id, Dirty::LAYOUT | Dirty::RENDER);
-            }
-            Reconciled {
-                node: new_id,
-                changes,
-            }
+            (Some(old), None) => invalidate(old.type_id()),
+            (None, Some(new)) if had_old_children => invalidate(new.type_id()),
+            (None, _) => {}
+        }
+        let replacement = self.node_ref(new_id).expect("mounted replacement");
+        let mut changes = ChildChanges::default();
+        if replacement.is_participating() && !replacement.is_window() {
+            changes.subtree_dirty = Dirty::RENDER;
+        }
+        // The new ID already changes layout membership for ordinary children.
+        if was_boundary || replacement.starts_layout_scope() {
+            self.invalidate_caches_from(new_id, Dirty::LAYOUT | Dirty::RENDER);
+        }
+        Reconciled {
+            node: new_id,
+            changes,
         }
     }
 }

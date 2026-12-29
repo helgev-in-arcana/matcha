@@ -125,7 +125,7 @@ fn render_node(
 ) -> Result<(), RenderError> {
     let (world, subtree_mask, child_count, provided) = {
         let node = tree.node_ref_mut(id).expect("live render tree");
-        if !node.is_participating() || node.is_window() || node.is_detached_layer() {
+        if !node.is_participating() || node.starts_layout_scope() {
             return Ok(());
         }
         let placement = node.placement().expect("layout validated before rendering");

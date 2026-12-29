@@ -140,6 +140,11 @@ impl UiNode {
         changed
     }
 
+    /// Windows and detached layers start a fresh coordinate space for their content.
+    pub fn starts_layout_scope(&self) -> bool {
+        self.kind != NodeKind::Widget
+    }
+
     pub fn is_window(&self) -> bool {
         self.kind == NodeKind::Window
     }
