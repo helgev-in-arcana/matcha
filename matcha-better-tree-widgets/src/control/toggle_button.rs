@@ -507,11 +507,9 @@ impl<V: View> WidgetRender for ToggleButtonWidget<V> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{click_at, key_event, setup_ui};
+    use crate::test_support::{click_at, key_event, setup_ui, setup_with_font};
     use std::sync::Mutex;
 
-    use matcha_better_tree::StandaloneUi;
-    use matcha_better_tree::env::FrameEnv;
     use matcha_window::event::device_event::{
         DeviceEventState, ElementState, Key, Modifiers, NamedKey,
     };
@@ -660,37 +658,15 @@ mod tests {
 
     #[test]
     fn toggle_button_inherits_provided_control_palette_and_respects_explicit_override() {
-        use std::path::Path;
-
         use matcha_better_tree::provide::Provide;
 
-        use crate::model::{GenericFamily, TextEngine};
-
-        let setup_with_font = |view: &Provide<ControlPalette, ToggleButton<Text>>| {
-            let env = FrameEnv::default();
-            let mut ui = StandaloneUi::new();
-            let font_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../matcha-web/src/assets/NotoSansJP-VF.ttf");
-            let engine = if let Ok(bytes) = std::fs::read(&font_path) {
-                let engine = TextEngine::empty();
-                assert!(engine.register_font_bytes(bytes) > 0);
-                assert!(engine.set_generic_family(GenericFamily::SansSerif, "Noto Sans JP"));
-                engine
-            } else {
-                TextEngine::new()
-            };
-            ui.resources_mut().insert_resource(engine);
-            ui.update(view, env);
-            let _ = ui.poll(env);
-            ui.layout(Bounds::xy(100.0, 32.0), env);
-            (ui, env)
-        };
+        let bounds = Bounds::xy(100.0, 32.0);
 
         let dark = ControlPalette::dark();
         let light = ControlPalette::light();
 
         let make_inherited = || ToggleButton::new("Bold", false);
-        let (mut ui, env) = setup_with_font(&Provide::new(dark, make_inherited()));
+        let (mut ui, env) = setup_with_font(&Provide::new(dark, make_inherited()), bounds);
         let dark_textures: Vec<_> = ui.render(env).expect("dark").phases[0]
             .objects
             .iter()
@@ -711,7 +687,7 @@ mod tests {
         assert_ne!(light_textures[2], dark_textures[2], "label must update");
 
         let make_explicit = || ToggleButton::new("Bold", false).palette(&dark);
-        let (mut ov_ui, ov_env) = setup_with_font(&Provide::new(light, make_explicit()));
+        let (mut ov_ui, ov_env) = setup_with_font(&Provide::new(light, make_explicit()), bounds);
         let ov_1: Vec<_> = ov_ui.render(ov_env).expect("ov1").phases[0]
             .objects
             .iter()

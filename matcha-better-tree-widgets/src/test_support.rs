@@ -1,5 +1,5 @@
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use matcha_better_tree::StandaloneUi;
 use matcha_better_tree::context::Context;
@@ -26,21 +26,43 @@ pub(crate) fn setup_ui<V: View>(view: &V, bounds: Bounds) -> (StandaloneUi, Fram
     (ui, env)
 }
 
-pub(crate) fn test_ui() -> StandaloneUi {
-    let mut ui = StandaloneUi::new();
-    let font_path =
+pub(crate) fn load_noto_sans_jp_bytes() -> Option<Arc<[u8]>> {
+    let path =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../matcha-web/src/assets/NotoSansJP-VF.ttf");
-    let engine = if let Ok(bytes) = std::fs::read(&font_path) {
+    std::fs::read(&path).ok().map(Arc::from)
+}
+
+pub(crate) fn test_engine() -> TextEngine {
+    if let Some(bytes) = load_noto_sans_jp_bytes() {
         let engine = TextEngine::empty();
-        let count = engine.register_font_bytes(bytes);
-        assert!(count > 0);
-        assert!(engine.set_generic_family(GenericFamily::SansSerif, "Noto Sans JP"));
+        let faces = engine.register_font_bytes(bytes);
+        assert!(
+            faces >= 1,
+            "expected NotoSansJP-VF.ttf to register >= 1 face"
+        );
+        assert!(
+            engine.set_generic_family(GenericFamily::SansSerif, "Noto Sans JP"),
+            "expected Noto Sans JP family to be registered"
+        );
         engine
     } else {
         TextEngine::new()
-    };
-    ui.resources_mut().insert_resource(engine);
+    }
+}
+
+pub(crate) fn test_ui() -> StandaloneUi {
+    let mut ui = StandaloneUi::new();
+    ui.resources_mut().insert_resource(test_engine());
     ui
+}
+
+pub(crate) fn setup_with_font(view: &impl View, bounds: Bounds) -> (StandaloneUi, FrameEnv) {
+    let env = FrameEnv::default();
+    let mut ui = test_ui();
+    ui.update(view, env);
+    let _ = ui.poll(env);
+    ui.layout(bounds, env);
+    (ui, env)
 }
 
 pub(crate) fn run_layout_and_render(view: &impl View, bounds: Bounds) -> render_interface::Scene {

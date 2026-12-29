@@ -562,11 +562,9 @@ fn build_checkmark_paint(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{click_at, setup_ui};
+    use crate::test_support::{click_at, setup_ui, setup_with_font};
     use std::sync::Mutex;
 
-    use matcha_better_tree::StandaloneUi;
-    use matcha_better_tree::env::FrameEnv;
     use matcha_window::event::device_event::{
         Code, DeviceEventData, DeviceEventState, ElementState, Key, KeyInput, KeyboardState, Location,
         Modifiers, NamedKey,
@@ -665,37 +663,15 @@ mod tests {
 
     #[test]
     fn checkbox_inherits_provided_control_palette_and_respects_explicit_override() {
-        use std::path::Path;
-
         use matcha_better_tree::provide::Provide;
 
-        use crate::model::{GenericFamily, TextEngine};
-
-        let setup_with_font = |view: &Provide<ControlPalette, Checkbox>| {
-            let env = FrameEnv::default();
-            let mut ui = StandaloneUi::new();
-            let font_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../matcha-web/src/assets/NotoSansJP-VF.ttf");
-            let engine = if let Ok(bytes) = std::fs::read(&font_path) {
-                let engine = TextEngine::empty();
-                assert!(engine.register_font_bytes(bytes) > 0);
-                assert!(engine.set_generic_family(GenericFamily::SansSerif, "Noto Sans JP"));
-                engine
-            } else {
-                TextEngine::new()
-            };
-            ui.resources_mut().insert_resource(engine);
-            ui.update(view, env);
-            let _ = ui.poll(env);
-            ui.layout(Bounds::xy(180.0, 24.0), env);
-            (ui, env)
-        };
+        let bounds = Bounds::xy(180.0, 24.0);
 
         let dark = ControlPalette::dark();
         let light = ControlPalette::light();
 
         let make_inherited = || Checkbox::new(false).text("Enable notifications");
-        let (mut ui, env) = setup_with_font(&Provide::new(dark, make_inherited()));
+        let (mut ui, env) = setup_with_font(&Provide::new(dark, make_inherited()), bounds);
         let dark_textures: Vec<_> = ui.render(env).expect("dark").phases[0]
             .objects
             .iter()
@@ -726,7 +702,7 @@ mod tests {
                 .text("Enable notifications")
                 .palette(&dark)
         };
-        let (mut ov_ui, ov_env) = setup_with_font(&Provide::new(light, make_explicit()));
+        let (mut ov_ui, ov_env) = setup_with_font(&Provide::new(light, make_explicit()), bounds);
         let ov_1: Vec<_> = ov_ui.render(ov_env).expect("ov1").phases[0]
             .objects
             .iter()

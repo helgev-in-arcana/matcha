@@ -2087,9 +2087,8 @@ fn scroll_moved(a: [f32; 2], b: [f32; 2]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::test_ui;
+    use crate::test_support::{load_noto_sans_jp_bytes, test_ui};
     use std::marker::PhantomData;
-    use std::path::Path;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use matcha_better_tree::StandaloneUi;
@@ -2859,9 +2858,7 @@ mod tests {
 
     #[test]
     fn late_font_registration_invalidates_text_input_via_poll() {
-        let font_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../matcha-web/src/assets/NotoSansJP-VF.ttf");
-        let Ok(font_bytes) = std::fs::read(&font_path) else {
+        let Some(font_bytes) = load_noto_sans_jp_bytes() else {
             return;
         };
 

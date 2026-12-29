@@ -687,26 +687,10 @@ fn logical_line_bounds(s: &str, byte_idx: usize) -> (usize, usize) {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-    use std::sync::Arc;
-
-    use crate::model::{GenericFamily, TextAlign, TextEngine, TextStyle};
+    use crate::model::{TextAlign, TextEngine, TextStyle};
+    use crate::test_support::test_engine;
 
     use super::*;
-
-    fn engine_with_font() -> TextEngine {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../matcha-web/src/assets/NotoSansJP-VF.ttf");
-        if let Ok(bytes) = std::fs::read(&path) {
-            let engine = TextEngine::empty();
-            let faces = engine.register_font_bytes(Arc::<[u8]>::from(bytes));
-            assert!(faces >= 1);
-            assert!(engine.set_generic_family(GenericFamily::SansSerif, "Noto Sans JP"));
-            engine
-        } else {
-            TextEngine::new()
-        }
-    }
 
     fn build_layout(engine: &TextEngine, text: &str, max_width: Option<f32>) -> TextLayout {
         let style = TextStyle::new().font_size(16.0);
@@ -869,7 +853,7 @@ mod tests {
 
     #[test]
     fn horizontal_navigation_collapses_selection_and_uses_layout() {
-        let engine = engine_with_font();
+        let engine = test_engine();
         let text = "Hello 日本";
         let layout = build_layout(&engine, text, None);
 
@@ -899,7 +883,7 @@ mod tests {
 
     #[test]
     fn vertical_navigation_preserves_desired_x_and_clamps_first_and_last_lines() {
-        let engine = engine_with_font();
+        let engine = test_engine();
         let text = "Hello world!\n\nHello world!";
         let layout = build_layout(&engine, text, None);
         assert_eq!(layout.line_count(), 3);
@@ -946,7 +930,7 @@ mod tests {
 
     #[test]
     fn line_start_end_doc_start_end_and_click_selections() {
-        let engine = engine_with_font();
+        let engine = test_engine();
         let text = "first line\r\nsecond line\nthird";
         let layout = build_layout(&engine, text, None);
 

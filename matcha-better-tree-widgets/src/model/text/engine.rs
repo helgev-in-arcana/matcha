@@ -1049,28 +1049,7 @@ fn rect_from_bbox(bbox: parley::BoundingBox) -> TextRect {
 mod tests {
     use super::*;
     use crate::model::Color;
-    use std::path::Path;
-
-    fn load_noto_sans_jp_bytes() -> Option<Arc<[u8]>> {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../matcha-web/src/assets/NotoSansJP-VF.ttf");
-        std::fs::read(&path).ok().map(Arc::from)
-    }
-
-    fn engine_with_noto_sans_jp() -> TextEngine {
-        if let Some(bytes) = load_noto_sans_jp_bytes() {
-            let engine = TextEngine::empty();
-            let faces = engine.register_font_bytes(bytes);
-            assert!(faces >= 1, "expected NotoSansJP-VF.ttf to register >= 1 face");
-            assert!(
-                engine.set_generic_family(GenericFamily::SansSerif, "Noto Sans JP"),
-                "expected Noto Sans JP family to be registered"
-            );
-            engine
-        } else {
-            TextEngine::new()
-        }
-    }
+    use crate::test_support::{load_noto_sans_jp_bytes, test_engine};
 
     #[test]
     fn engine_and_layout_are_send_and_sync() {
@@ -1108,7 +1087,7 @@ mod tests {
 
     #[test]
     fn ellipsis_preserves_intentional_blank_lines_before_cutoff() {
-        let engine = engine_with_noto_sans_jp();
+        let engine = test_engine();
         let style = TextStyle::new().font_size(16.0);
         let content = TextContent::Plain("A\n\nB".to_string());
         let ellipsized = engine
@@ -1131,7 +1110,7 @@ mod tests {
 
     #[test]
     fn latin_and_japanese_wrapping_and_content_widths() {
-        let engine = engine_with_noto_sans_jp();
+        let engine = test_engine();
         let style = TextStyle::new().font_size(16.0);
 
         let mut latin = engine.shape_plain("Hello world from Matcha text engine", &style);
@@ -1176,7 +1155,7 @@ mod tests {
 
     #[test]
     fn rich_spans_shape_without_panicking_and_handle_empty_and_malformed_constraints() {
-        let engine = engine_with_noto_sans_jp();
+        let engine = test_engine();
         let base = TextStyle::new().font_size(14.0).color(Color::BLACK);
         let spans = [
             TextSpan::new("Matcha ").color(Color::rgb(0.1, 0.5, 0.2)),
@@ -1205,7 +1184,7 @@ mod tests {
 
     #[test]
     fn cursor_hit_test_caret_selection_and_navigation() {
-        let engine = engine_with_noto_sans_jp();
+        let engine = test_engine();
         let style = TextStyle::new().font_size(16.0);
         let text = "Hello world\n日本語テスト";
         let mut layout = engine.shape_plain(text, &style);
@@ -1269,7 +1248,7 @@ mod tests {
 
     #[test]
     fn shape_ellipsized_handles_narrow_width_max_lines_and_cjk() {
-        let engine = engine_with_noto_sans_jp();
+        let engine = test_engine();
         let style = TextStyle::new().font_size(16.0);
 
         // Short text that already fits returns None.

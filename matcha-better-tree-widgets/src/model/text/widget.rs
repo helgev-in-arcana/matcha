@@ -729,33 +729,13 @@ mod tests {
     use super::*;
     use matcha_better_tree::widget::HitPolicy;
     use std::marker::PhantomData;
-    use std::path::Path;
     use std::sync::Arc;
 
-    use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
     use matcha_better_tree::metrics::Position;
     use nalgebra::Matrix4;
 
-    use super::super::engine::GenericFamily;
-
-    fn test_ui() -> StandaloneUi {
-        let font_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../matcha-web/src/assets/NotoSansJP-VF.ttf");
-        let engine = if let Ok(bytes) = std::fs::read(&font_path) {
-            let engine = TextEngine::empty();
-            let count = engine.register_font_bytes(bytes);
-            assert!(count > 0);
-            assert!(engine.set_generic_family(GenericFamily::SansSerif, "Noto Sans JP"));
-            engine
-        } else {
-            TextEngine::new()
-        };
-
-        let mut ui = StandaloneUi::new();
-        ui.resources_mut().insert_resource(engine);
-        ui
-    }
+    use crate::test_support::test_ui;
 
     struct MeasureDriver<V: View> {
         constraints: Constraints,

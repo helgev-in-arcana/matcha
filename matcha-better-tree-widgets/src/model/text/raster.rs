@@ -1003,30 +1003,11 @@ fn composite_glyph(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
 
-    use crate::test_support::run_with_context;
+    use crate::test_support::{run_with_context, test_engine};
     use render_interface::TextureExtent;
 
-    use super::super::engine::{GenericFamily, TextEngine};
     use super::super::style::{TextAlign, TextStyle};
-
-    fn test_engine() -> TextEngine {
-        let font_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../matcha-web/src/assets/NotoSansJP-VF.ttf");
-        if let Ok(bytes) = std::fs::read(&font_path) {
-            let engine = TextEngine::empty();
-            let registered = engine.register_font_bytes(bytes);
-            assert!(registered > 0, "must register Noto Sans JP font faces");
-            assert!(
-                engine.set_generic_family(GenericFamily::SansSerif, "Noto Sans JP"),
-                "Noto Sans JP family must bind to SansSerif"
-            );
-            engine
-        } else {
-            TextEngine::new()
-        }
-    }
 
     #[test]
     fn build_text_paint_skips_empty_whitespace_transparent_and_zero_opacity() {
