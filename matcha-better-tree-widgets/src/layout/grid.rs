@@ -923,8 +923,7 @@ impl WidgetRender for GridWidget {}
 
 #[cfg(test)]
 mod tests {
-    use crate::test_support::{BoxLeaf, MeasureProbe, object_xy, run_layout_and_render};
-    use std::sync::{Arc, Mutex};
+    use crate::test_support::{BoxLeaf, measure_and_render, object_xy, run_layout_and_render};
 
     use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
     use matcha_better_tree::widget::View;
@@ -946,17 +945,12 @@ mod tests {
         assert_eq!(View::key(&grid), Some(7));
         assert_eq!(View::label(&grid), Some("empty-grid"));
 
-        let out = Arc::new(Mutex::new(None));
-        let probe = MeasureProbe {
-            constraints: Constraints::from_max_size([300.0, 200.0]),
-            child: grid,
-            observed: Arc::clone(&out),
-        };
-        let scene = run_layout_and_render(&probe, Bounds::xy(300.0, 200.0));
-        assert_eq!(
-            *out.lock().expect("lock"),
-            Some(Measured::exact(Bounds::default()))
+        let (measured, scene) = measure_and_render(
+            grid,
+            Constraints::from_max_size([300.0, 200.0]),
+            Bounds::xy(300.0, 200.0),
         );
+        assert_eq!(measured, Measured::exact(Bounds::default()));
         assert!(scene.phases[0].objects.is_empty());
     }
 
@@ -973,18 +967,15 @@ mod tests {
             .child(b)
             .child(c);
 
-        let out = Arc::new(Mutex::new(None));
-        let probe = MeasureProbe {
-            constraints: Constraints::new([0.0, 210.0], [0.0, 500.0], [0.0, 0.0]),
-            child: grid,
-            observed: Arc::clone(&out),
-        };
-        let scene = run_layout_and_render(&probe, Bounds::xy(210.0, 98.0));
+        let (m, scene) = measure_and_render(
+            grid,
+            Constraints::new([0.0, 210.0], [0.0, 500.0], [0.0, 0.0]),
+            Bounds::xy(210.0, 98.0),
+        );
 
         // Columns: (210 - 10) / 2 = 100 each.
         // Rows (Auto): row 0 = max(30, 50) = 50, row 1 = 40; total height = 50 + 8 + 40 = 98.
         // CRITICAL: preferred.y MUST stay 98.0, never inflate to incoming 500.0!
-        let m = out.lock().expect("lock").expect("measured");
         assert_eq!(m.preferred, Bounds::xy(210.0, 98.0));
         assert_eq!(m.max.x, Constraints::UNBOUNDED);
         assert_eq!(m.max.y, 98.0);
@@ -1019,16 +1010,11 @@ mod tests {
         .child(c.clone())
         .child(d.clone());
 
-        let out_fin = Arc::new(Mutex::new(None));
-        let _scene = run_layout_and_render(
-            &MeasureProbe {
-                constraints: Constraints::new([0.0, 430.0], [0.0, 200.0], [0.0, 0.0]),
-                child: grid_fin,
-                observed: Arc::clone(&out_fin),
-            },
+        let (m_fin, _) = measure_and_render(
+            grid_fin,
+            Constraints::new([0.0, 430.0], [0.0, 200.0], [0.0, 0.0]),
             Bounds::xy(430.0, 20.0),
         );
-        let m_fin = out_fin.lock().expect("lock").expect("measured");
         assert_eq!(m_fin.preferred, Bounds::xy(430.0, 20.0));
         assert_eq!(log_a.lock().expect("lock").layouts, vec![Bounds::xy(80.0, 20.0)]);
         assert_eq!(log_b.lock().expect("lock").layouts, vec![Bounds::xy(60.0, 20.0)]);
@@ -1049,16 +1035,8 @@ mod tests {
         .child(c)
         .child(d);
 
-        let out_unb = Arc::new(Mutex::new(None));
-        let _ = run_layout_and_render(
-            &MeasureProbe {
-                constraints: Constraints::unbounded(),
-                child: grid_unb,
-                observed: Arc::clone(&out_unb),
-            },
-            Bounds::xy(370.0, 20.0),
-        );
-        let m_unb = out_unb.lock().expect("lock").expect("measured");
+        let (m_unb, _) =
+            measure_and_render(grid_unb, Constraints::unbounded(), Bounds::xy(370.0, 20.0));
         assert_eq!(m_unb.preferred, Bounds::xy(370.0, 20.0));
     }
 
@@ -1108,16 +1086,11 @@ mod tests {
             .child(wrap_leaf)
             .child(fixed_leaf);
 
-        let out = Arc::new(Mutex::new(None));
-        let _ = run_layout_and_render(
-            &MeasureProbe {
-                constraints: Constraints::new([0.0, 210.0], [0.0, Constraints::UNBOUNDED], [0.0, 0.0]),
-                child: grid,
-                observed: Arc::clone(&out),
-            },
+        let (m, _) = measure_and_render(
+            grid,
+            Constraints::new([0.0, 210.0], [0.0, Constraints::UNBOUNDED], [0.0, 0.0]),
             Bounds::xy(210.0, 40.0),
         );
-        let m = out.lock().expect("lock").expect("measured");
         assert_eq!(m.preferred, Bounds::xy(210.0, 40.0));
         let log = log_w.lock().expect("lock");
         assert!(

@@ -300,9 +300,8 @@ impl WidgetRender for StackWidget {}
 #[cfg(test)]
 mod tests {
     use crate::test_support::{
-        BoxLeaf, MeasureProbe, opaque_object_xy as object_xy, run_layout_and_render,
+        BoxLeaf, measure_and_render, opaque_object_xy as object_xy, run_layout_and_render,
     };
-    use std::sync::{Arc, Mutex};
 
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
@@ -315,28 +314,20 @@ mod tests {
     fn empty_and_positioned_only_stack_measure_zero() {
         let (pos_leaf, _) = BoxLeaf::fixed(1, 200.0, 200.0);
 
-        let out_empty = Arc::new(Mutex::new(None));
-        run_layout_and_render(
-            &MeasureProbe {
-                constraints: Constraints::new([50.0, 300.0], [50.0, 300.0], [0.0, 0.0]),
-                child: Stack::new().key(1).label("empty"),
-                observed: Arc::clone(&out_empty),
-            },
+        let (measured_empty, _) = measure_and_render(
+            Stack::new().key(1).label("empty"),
+            Constraints::new([50.0, 300.0], [50.0, 300.0], [0.0, 0.0]),
             Bounds::xy(300.0, 300.0),
         );
-        assert_eq!(*out_empty.lock().expect("lock"), Some(Measured::exact(Bounds::default())));
+        assert_eq!(measured_empty, Measured::exact(Bounds::default()));
 
         // Positioned children do not inflate Stack's intrinsic measured size.
-        let out_pos = Arc::new(Mutex::new(None));
-        run_layout_and_render(
-            &MeasureProbe {
-                constraints: Constraints::new([50.0, 300.0], [50.0, 300.0], [0.0, 0.0]),
-                child: Stack::new().positioned(pos_leaf, Some(10.0), Some(10.0), None, None),
-                observed: Arc::clone(&out_pos),
-            },
+        let (measured_pos, _) = measure_and_render(
+            Stack::new().positioned(pos_leaf, Some(10.0), Some(10.0), None, None),
+            Constraints::new([50.0, 300.0], [50.0, 300.0], [0.0, 0.0]),
             Bounds::xy(300.0, 300.0),
         );
-        assert_eq!(*out_pos.lock().expect("lock"), Some(Measured::exact(Bounds::default())));
+        assert_eq!(measured_pos, Measured::exact(Bounds::default()));
     }
 
     #[test]
@@ -345,17 +336,15 @@ mod tests {
         let (b, _) = BoxLeaf::fixed(2, 25.0, 60.0);
         let (pos, log_pos) = BoxLeaf::fixed(3, 500.0, 500.0);
 
-        let out = Arc::new(Mutex::new(None));
-        let view = MeasureProbe {
-            constraints: Constraints::new([100.0, 300.0], [80.0, 200.0], [0.0, 10.0]),
-            child: Stack::new()
+        let (measured, _) = measure_and_render(
+            Stack::new()
                 .child(a)
                 .aligned(b, Alignment::BOTTOM_RIGHT)
                 .positioned(pos, Some(0.0), Some(0.0), None, None),
-            observed: Arc::clone(&out),
-        };
-        run_layout_and_render(&view, Bounds::new(300.0, 200.0, 10.0));
-        assert_eq!(*out.lock().expect("lock"), Some(Measured::exact(Bounds::xy(40.0, 60.0))));
+            Constraints::new([100.0, 300.0], [80.0, 200.0], [0.0, 10.0]),
+            Bounds::new(300.0, 200.0, 10.0),
+        );
+        assert_eq!(measured, Measured::exact(Bounds::xy(40.0, 60.0)));
         // First measure was from Stack::measure with loosen_xy.
         assert_eq!(
             log_a.lock().expect("lock").measures[0],

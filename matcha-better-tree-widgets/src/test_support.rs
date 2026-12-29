@@ -92,6 +92,16 @@ pub(crate) fn run_layout_and_render(view: &impl View, bounds: Bounds) -> render_
     ui.render(env).expect("render succeeds")
 }
 
+pub(crate) fn measure_and_render(
+    child: impl View,
+    constraints: Constraints,
+    bounds: Bounds,
+) -> (Measured, Scene) {
+    let probe = MeasureProbe::new(child, constraints);
+    let scene = run_layout_and_render(&probe, bounds);
+    (probe.measured(), scene)
+}
+
 /// Encode the test leaf's key in the texture width so the scene records paint order.
 pub(crate) fn probe_draw(key: u64) -> Draw {
     let tag = u32::try_from(key).expect("small test key").max(1);

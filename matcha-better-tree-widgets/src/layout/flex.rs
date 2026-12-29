@@ -618,7 +618,7 @@ impl WidgetRender for FlexWidget {}
 #[cfg(test)]
 mod tests {
     use crate::test_support::{
-        BoxLeaf, MeasureProbe, opaque_object_xy as object_xy, run_layout_and_render,
+        BoxLeaf, measure_and_render, opaque_object_xy as object_xy, run_layout_and_render,
     };
     use std::sync::{Arc, Mutex};
 
@@ -634,14 +634,12 @@ mod tests {
 
     #[test]
     fn empty_flex_measures_zero_and_layouts_cleanly() {
-        let out = Arc::new(Mutex::new(None));
-        let probe = MeasureProbe {
-            constraints: Constraints::from_max_size([300.0, 200.0]),
-            child: row().gap(12.0).key(1).label("empty"),
-            observed: Arc::clone(&out),
-        };
-        let scene = run_layout_and_render(&probe, Bounds::xy(300.0, 200.0));
-        assert_eq!(*out.lock().expect("lock"), Some(Measured::exact(Bounds::default())));
+        let (measured, scene) = measure_and_render(
+            row().gap(12.0).key(1).label("empty"),
+            Constraints::from_max_size([300.0, 200.0]),
+            Bounds::xy(300.0, 200.0),
+        );
+        assert_eq!(measured, Measured::exact(Bounds::default()));
         assert!(scene.phases[0].objects.is_empty());
     }
 
@@ -651,40 +649,36 @@ mod tests {
         let (b, _) = BoxLeaf::ranged(2, Bounds::xy(15.0, 10.0), Bounds::xy(25.0, 50.0), Bounds::xy(35.0, 80.0));
 
         // Fixed (grow=0, shrink=0) children cannot grow or shrink in layout, so main min/pref/max all equal sum(pref) + gap.
-        let out_fixed = Arc::new(Mutex::new(None));
-        let fixed_probe = MeasureProbe {
-            constraints: Constraints::unbounded(),
-            child: row().gap(10.0).child(a.clone()).child(b.clone()),
-            observed: Arc::clone(&out_fixed),
-        };
-        run_layout_and_render(&fixed_probe, Bounds::xy(200.0, 200.0));
+        let (measured_fixed, _) = measure_and_render(
+            row().gap(10.0).child(a.clone()).child(b.clone()),
+            Constraints::unbounded(),
+            Bounds::xy(200.0, 200.0),
+        );
         assert_eq!(
-            *out_fixed.lock().expect("lock"),
-            Some(Measured::new(
+            measured_fixed,
+            Measured::new(
                 Bounds::xy(65.0, 20.0),
                 Bounds::xy(65.0, 50.0),
                 Bounds::xy(65.0, 80.0),
-            ))
+            )
         );
 
         // Expand(w > 0) contributes 0 to main_min and makes main_max UNBOUNDED; column flips axes.
-        let out_grow = Arc::new(Mutex::new(None));
-        let grow_probe = MeasureProbe {
-            constraints: Constraints::unbounded(),
-            child: column()
+        let (measured_grow, _) = measure_and_render(
+            column()
                 .gap(5.0)
                 .child_with(a, FlexItem::default().grow(1.0))
                 .expand(b, 2.0),
-            observed: Arc::clone(&out_grow),
-        };
-        run_layout_and_render(&grow_probe, Bounds::xy(200.0, 200.0));
+            Constraints::unbounded(),
+            Bounds::xy(200.0, 200.0),
+        );
         assert_eq!(
-            *out_grow.lock().expect("lock"),
-            Some(Measured::new(
+            measured_grow,
+            Measured::new(
                 Bounds::xy(15.0, 45.0),
                 Bounds::xy(30.0, 95.0),
                 Bounds::xy(50.0, Constraints::UNBOUNDED),
-            ))
+            )
         );
     }
 
@@ -693,23 +687,21 @@ mod tests {
         let (a, _) = BoxLeaf::ranged(1, Bounds::xy(10.0, 10.0), Bounds::xy(20.0, 10.0), Bounds::xy(40.0, 10.0));
         let (b, _) = BoxLeaf::ranged(2, Bounds::xy(10.0, 10.0), Bounds::xy(30.0, 15.0), Bounds::xy(60.0, 20.0));
 
-        let out_finite = Arc::new(Mutex::new(None));
-        let finite_probe = MeasureProbe {
-            constraints: Constraints::unbounded(),
-            child: row()
+        let (measured_finite, _) = measure_and_render(
+            row()
                 .gap(5.0)
                 .child_with(a.clone(), FlexItem::default().grow(1.0))
                 .child_with(b, FlexItem::default().grow(2.0)),
-            observed: Arc::clone(&out_finite),
-        };
-        run_layout_and_render(&finite_probe, Bounds::xy(200.0, 100.0));
+            Constraints::unbounded(),
+            Bounds::xy(200.0, 100.0),
+        );
         assert_eq!(
-            *out_finite.lock().expect("lock"),
-            Some(Measured::new(
+            measured_finite,
+            Measured::new(
                 Bounds::xy(55.0, 10.0),
                 Bounds::xy(55.0, 15.0),
                 Bounds::xy(105.0, 20.0),
-            ))
+            )
         );
 
         // When a growing Content child itself has UNBOUNDED max, Flex reports UNBOUNDED main_max.
@@ -719,19 +711,14 @@ mod tests {
             Bounds::xy(30.0, 10.0),
             Bounds::xy(Constraints::UNBOUNDED, 10.0),
         );
-        let out_unbounded = Arc::new(Mutex::new(None));
-        let unbounded_probe = MeasureProbe {
-            constraints: Constraints::unbounded(),
-            child: row()
+        let (measured_unbounded, _) = measure_and_render(
+            row()
                 .child_with(a, FlexItem::default().grow(1.0))
                 .child_with(unbounded_child, FlexItem::default().grow(1.0)),
-            observed: Arc::clone(&out_unbounded),
-        };
-        run_layout_and_render(&unbounded_probe, Bounds::xy(200.0, 100.0));
-        assert_eq!(
-            out_unbounded.lock().expect("lock").map(|m| m.max.x),
-            Some(Constraints::UNBOUNDED)
+            Constraints::unbounded(),
+            Bounds::xy(200.0, 100.0),
         );
+        assert_eq!(measured_unbounded.max.x, Constraints::UNBOUNDED);
     }
 
     #[test]
@@ -742,20 +729,18 @@ mod tests {
             Bounds::xy(35.0, 20.0),
             Bounds::xy(Constraints::UNBOUNDED, 20.0),
         );
-        let out = Arc::new(Mutex::new(None));
-        let probe = MeasureProbe {
-            constraints: Constraints::unbounded(),
-            child: row().child(unbounded_child),
-            observed: Arc::clone(&out),
-        };
-        run_layout_and_render(&probe, Bounds::xy(200.0, 100.0));
+        let (measured, _) = measure_and_render(
+            row().child(unbounded_child),
+            Constraints::unbounded(),
+            Bounds::xy(200.0, 100.0),
+        );
         assert_eq!(
-            *out.lock().expect("lock"),
-            Some(Measured::new(
+            measured,
+            Measured::new(
                 Bounds::xy(35.0, 10.0),
                 Bounds::xy(35.0, 20.0),
                 Bounds::xy(35.0, 20.0),
-            ))
+            )
         );
     }
 
@@ -768,33 +753,19 @@ mod tests {
             Bounds::xy(100.0, 20.0),
         );
 
-        let out_no_shrink = Arc::new(Mutex::new(None));
-        run_layout_and_render(
-            &MeasureProbe {
-                constraints: Constraints::unbounded(),
-                child: row().child(leaf.clone()),
-                observed: Arc::clone(&out_no_shrink),
-            },
+        let (measured_no_shrink, _) = measure_and_render(
+            row().child(leaf.clone()),
+            Constraints::unbounded(),
             Bounds::xy(200.0, 100.0),
         );
-        assert_eq!(
-            out_no_shrink.lock().expect("lock").map(|m| m.min.x),
-            Some(50.0)
-        );
+        assert_eq!(measured_no_shrink.min.x, 50.0);
 
-        let out_shrink = Arc::new(Mutex::new(None));
-        run_layout_and_render(
-            &MeasureProbe {
-                constraints: Constraints::unbounded(),
-                child: row().child_with(leaf, FlexItem::default().shrink(1.0)),
-                observed: Arc::clone(&out_shrink),
-            },
+        let (measured_shrink, _) = measure_and_render(
+            row().child_with(leaf, FlexItem::default().shrink(1.0)),
+            Constraints::unbounded(),
             Bounds::xy(200.0, 100.0),
         );
-        assert_eq!(
-            out_shrink.lock().expect("lock").map(|m| m.min.x),
-            Some(10.0)
-        );
+        assert_eq!(measured_shrink.min.x, 10.0);
     }
 
     #[test]
@@ -803,41 +774,33 @@ mod tests {
         let (wrap, _) = BoxLeaf::wrapping(2, 100.0);
 
         // Under finite x: [0, 70], fixed takes 20 and expand(wrap) gets 50 -> wrapped height = ceil(2000/50) = 40.
-        let out_bounded = Arc::new(Mutex::new(None));
-        run_layout_and_render(
-            &MeasureProbe {
-                constraints: Constraints::new([0.0, 70.0], [0.0, 200.0], [0.0, 0.0]),
-                child: row().child(fixed.clone()).expand(wrap.clone(), 1.0),
-                observed: Arc::clone(&out_bounded),
-            },
+        let (measured_bounded, _) = measure_and_render(
+            row().child(fixed.clone()).expand(wrap.clone(), 1.0),
+            Constraints::new([0.0, 70.0], [0.0, 200.0], [0.0, 0.0]),
             Bounds::xy(70.0, 200.0),
         );
         assert_eq!(
-            *out_bounded.lock().expect("lock"),
-            Some(Measured::new(
+            measured_bounded,
+            Measured::new(
                 Bounds::xy(20.0, 40.0),
                 Bounds::xy(70.0, 40.0),
                 Bounds::xy(Constraints::UNBOUNDED, 40.0),
-            ))
+            )
         );
 
         // Under UNBOUNDED main, wrap measures unconstrained -> width=100, height=20.
-        let out_unbounded = Arc::new(Mutex::new(None));
-        run_layout_and_render(
-            &MeasureProbe {
-                constraints: Constraints::new([0.0, Constraints::UNBOUNDED], [0.0, 200.0], [0.0, 0.0]),
-                child: row().child(fixed).expand(wrap, 1.0),
-                observed: Arc::clone(&out_unbounded),
-            },
+        let (measured_unbounded, _) = measure_and_render(
+            row().child(fixed).expand(wrap, 1.0),
+            Constraints::new([0.0, Constraints::UNBOUNDED], [0.0, 200.0], [0.0, 0.0]),
             Bounds::xy(200.0, 200.0),
         );
         assert_eq!(
-            *out_unbounded.lock().expect("lock"),
-            Some(Measured::new(
+            measured_unbounded,
+            Measured::new(
                 Bounds::xy(20.0, 20.0),
                 Bounds::xy(120.0, 20.0),
                 Bounds::xy(Constraints::UNBOUNDED, 20.0),
-            ))
+            )
         );
     }
 
@@ -1100,14 +1063,12 @@ mod tests {
         // unbounded main constraints so layout at preferred bounds allocates 90 each (no wrap).
         let (wide, _) = BoxLeaf::fixed(1, 90.0, 10.0);
         let (narrow, _) = BoxLeaf::fixed(2, 10.0, 10.0);
-        let out = Arc::new(Mutex::new(None));
-        let probe = MeasureProbe {
-            constraints: Constraints::unbounded(),
-            child: row().expand(wide, 1.0).expand(narrow, 1.0),
-            observed: Arc::clone(&out),
-        };
-        run_layout_and_render(&probe, Bounds::xy(300.0, 50.0));
-        assert_eq!(out.lock().expect("lock").expect("measured").preferred.x, 180.0);
+        let (measured, _) = measure_and_render(
+            row().expand(wide, 1.0).expand(narrow, 1.0),
+            Constraints::unbounded(),
+            Bounds::xy(300.0, 50.0),
+        );
+        assert_eq!(measured.preferred.x, 180.0);
 
         // Width-dependent Z child under CrossAlign::Stretch must receive refined Z in layout.
         #[derive(Clone)]

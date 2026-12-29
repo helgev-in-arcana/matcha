@@ -394,8 +394,7 @@ impl WidgetRender for WrapWidget {}
 
 #[cfg(test)]
 mod tests {
-    use crate::test_support::{BoxLeaf, MeasureProbe, object_xy, run_layout_and_render};
-    use std::sync::{Arc, Mutex};
+    use crate::test_support::{BoxLeaf, measure_and_render, object_xy, run_layout_and_render};
 
     use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
     use matcha_better_tree::widget::View;
@@ -414,19 +413,12 @@ mod tests {
         assert_eq!(View::key(&wrap), Some(19));
         assert_eq!(View::label(&wrap), Some("empty-wrap"));
 
-        let out = Arc::new(Mutex::new(None));
-        let scene = run_layout_and_render(
-            &MeasureProbe {
-                constraints: Constraints::from_max_size([200.0, 200.0]),
-                child: wrap,
-                observed: Arc::clone(&out),
-            },
+        let (measured, scene) = measure_and_render(
+            wrap,
+            Constraints::from_max_size([200.0, 200.0]),
             Bounds::xy(200.0, 200.0),
         );
-        assert_eq!(
-            *out.lock().expect("lock"),
-            Some(Measured::exact(Bounds::default()))
-        );
+        assert_eq!(measured, Measured::exact(Bounds::default()));
         assert!(scene.phases[0].objects.is_empty());
     }
 
@@ -450,17 +442,11 @@ mod tests {
             .child(c)
             .child(d);
 
-        let out = Arc::new(Mutex::new(None));
-        let scene = run_layout_and_render(
-            &MeasureProbe {
-                constraints: Constraints::new([0.0, 130.0], [0.0, 999.0], [0.0, 0.0]),
-                child: wrap,
-                observed: Arc::clone(&out),
-            },
+        let (m, scene) = measure_and_render(
+            wrap,
+            Constraints::new([0.0, 130.0], [0.0, 999.0], [0.0, 0.0]),
             Bounds::xy(130.0, 82.0),
         );
-
-        let m = out.lock().expect("lock").expect("measured");
         // Cross preferred must be natural 82.0, never inflated to incoming 999.0!
         assert_eq!(m.preferred, Bounds::xy(150.0, 82.0));
         assert_eq!(object_xy(&scene, 0), (0.0, 0.0, 1));
@@ -476,16 +462,7 @@ mod tests {
         let (c, _) = BoxLeaf::layout_only(3, 70.0, 25.0);
 
         let wrap = Wrap::new().gap(10.0).child(a).child(b).child(c);
-        let out = Arc::new(Mutex::new(None));
-        let _ = run_layout_and_render(
-            &MeasureProbe {
-                constraints: Constraints::unbounded(),
-                child: wrap,
-                observed: Arc::clone(&out),
-            },
-            Bounds::xy(200.0, 35.0),
-        );
-        let m = out.lock().expect("lock").expect("measured");
+        let (m, _) = measure_and_render(wrap, Constraints::unbounded(), Bounds::xy(200.0, 35.0));
         // Single run: 50 + 10 + 60 + 10 + 70 = 200, height = max(20, 35, 25) = 35.
         assert_eq!(m.preferred, Bounds::xy(200.0, 35.0));
     }
@@ -512,17 +489,11 @@ mod tests {
             .child(b)
             .child(c);
 
-        let out = Arc::new(Mutex::new(None));
-        let scene = run_layout_and_render(
-            &MeasureProbe {
-                constraints: Constraints::new([0.0, 500.0], [0.0, 100.0], [0.0, 0.0]),
-                child: wrap,
-                observed: Arc::clone(&out),
-            },
+        let (m, scene) = measure_and_render(
+            wrap,
+            Constraints::new([0.0, 500.0], [0.0, 100.0], [0.0, 0.0]),
             Bounds::xy(98.0, 100.0),
         );
-
-        let m = out.lock().expect("lock").expect("measured");
         // Natural cross width = 50 + 8 + 40 = 98 (never inflated to 500).
         assert_eq!(m.preferred, Bounds::xy(98.0, 90.0));
 
