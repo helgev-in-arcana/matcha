@@ -20,7 +20,7 @@ use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, HitPolicy, InputEffect, InputPolicy,
     LayoutEffect, MeasureChildren, MouseRay, NextPoll, PointerCapture, PollEffect, Propagation,
-    TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender, WidgetState,
+    TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender, WidgetState, apply_widget,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, MouseInput, MouseLogicalButton,
@@ -182,13 +182,11 @@ impl View for Scrollbar {
     view_metadata!();
 
     fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
-        if let Some(mut widget) = widget {
-            let dirty = widget.update(self);
-            (widget, dirty)
-        } else {
-            let last_metrics = self.state.metrics();
-            (
-                Box::new(ScrollbarWidget {
+        apply_widget(
+            widget,
+            || {
+                let last_metrics = self.state.metrics();
+                ScrollbarWidget {
                     axis: self.axis,
                     state: self.state.clone(),
                     style: self.style,
@@ -197,10 +195,10 @@ impl View for Scrollbar {
                     last_metrics,
                     hovered: false,
                     drag: None,
-                }),
-                Dirty::empty(),
-            )
-        }
+                }
+            },
+            |widget| widget.update(self),
+        )
     }
 }
 

@@ -14,6 +14,7 @@ use matcha_better_tree::widget::{
     AnyView, Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy,
     InputEffect, InputPolicy, LayoutEffect, MeasureChildren, MouseRay, NextPoll, Paint, PollEffect,
     Propagation, TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender, WidgetState,
+    apply_widget,
 };
 use matcha_window::event::device_event::{DeviceEventData, ElementState, KeyInput, MouseInput};
 use nalgebra::{Matrix4, Vector3};
@@ -353,24 +354,20 @@ impl View for TabBar {
     type ChildData = ();
 
     fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
-        if let Some(mut widget) = widget {
-            let dirty = widget.update(self);
-            (widget, dirty)
-        } else {
-            (
-                Box::new(TabBarWidget {
-                    tabs: self.tabs.clone(),
-                    selected: self.active_index(),
-                    explicit_style: self.explicit_style.clone(),
-                    on_change: self.on_change.clone(),
-                    tab_rects: Vec::new(),
-                    font_version: None,
-                    pointer: HeaderPointer::default(),
-                    focus: None,
-                }),
-                Dirty::empty(),
-            )
-        }
+        apply_widget(
+            widget,
+            || TabBarWidget {
+                tabs: self.tabs.clone(),
+                selected: self.active_index(),
+                explicit_style: self.explicit_style.clone(),
+                on_change: self.on_change.clone(),
+                tab_rects: Vec::new(),
+                font_version: None,
+                pointer: HeaderPointer::default(),
+                focus: None,
+            },
+            |widget| widget.update(self),
+        )
     }
 }
 

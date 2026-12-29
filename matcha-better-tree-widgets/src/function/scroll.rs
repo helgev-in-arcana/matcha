@@ -23,7 +23,7 @@ use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
     Children, DeviceEvent, Dirty, Draw, HitPolicy, InputEffect, InputPolicy, LayoutEffect,
     MeasureChildren, MouseRay, NextPoll, PointerCapture, PollEffect, Propagation, TreeContext,
-    View, Widget, WidgetInput, WidgetRender, WidgetState,
+    View, Widget, WidgetInput, WidgetRender, WidgetState, apply_widget,
 };
 use matcha_window::event::device_event::mouse_input::ScrollDelta;
 use matcha_window::event::device_event::{DeviceEventData, MouseInput};
@@ -329,49 +329,47 @@ impl<V: View> View for ScrollView<V> {
     view_metadata!();
 
     fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
-        let (widget, dirty) = if let Some(mut widget) = widget {
-            let dirty = widget.update(self);
-            (widget, dirty)
-        } else {
-            let scroll = match &self.source {
-                ScrollSource::Init(offset) => RetainedScroll::Uncontrolled(ScrollMetrics {
-                    offset: sanitize_offset(*offset),
-                    content_size: [0.0, 0.0],
-                    viewport_size: [0.0, 0.0],
-                }),
-                ScrollSource::Always(offset) => {
-                    let requested = sanitize_offset(*offset);
-                    RetainedScroll::Controlled {
-                        requested,
-                        metrics: ScrollMetrics {
-                            offset: requested,
-                            content_size: [0.0, 0.0],
-                            viewport_size: [0.0, 0.0],
-                        },
+        let result = apply_widget(
+            widget,
+            || {
+                let scroll = match &self.source {
+                    ScrollSource::Init(offset) => RetainedScroll::Uncontrolled(ScrollMetrics {
+                        offset: sanitize_offset(*offset),
+                        content_size: [0.0, 0.0],
+                        viewport_size: [0.0, 0.0],
+                    }),
+                    ScrollSource::Always(offset) => {
+                        let requested = sanitize_offset(*offset);
+                        RetainedScroll::Controlled {
+                            requested,
+                            metrics: ScrollMetrics {
+                                offset: requested,
+                                content_size: [0.0, 0.0],
+                                viewport_size: [0.0, 0.0],
+                            },
+                        }
                     }
-                }
-                ScrollSource::Shared(state) => {
-                    let seen_revision = state.revision();
-                    RetainedScroll::Shared {
-                        state: state.clone(),
-                        seen_revision,
+                    ScrollSource::Shared(state) => {
+                        let seen_revision = state.revision();
+                        RetainedScroll::Shared {
+                            state: state.clone(),
+                            seen_revision,
+                        }
                     }
-                }
-            };
+                };
 
-            (
-                Box::new(ScrollViewWidget::<V> {
+                ScrollViewWidget::<V> {
                     axis: self.axis,
                     scroll,
                     wheel_swap_for_horizontal: self.wheel_swap_for_horizontal,
                     on_scroll: self.on_scroll.clone(),
                     _marker: PhantomData,
-                }),
-                Dirty::empty(),
-            )
-        };
+                }
+            },
+            |widget| widget.update(self),
+        );
         ctx.children(|children| children.child(&self.child));
-        (widget, dirty)
+        result
     }
 }
 

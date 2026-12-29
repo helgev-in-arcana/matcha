@@ -43,11 +43,30 @@ pub trait View: Any + utils::MaybeSendSync {
     /// caches, so return [Dirty::empty] on creation. The tree combines these flags
     /// with layout changes detected by [TreeContext::children]. Omitting the
     /// declaration keeps existing children, including on an early return.
+    /// Use [apply_widget] to share the create-or-update logic.
     fn apply(
         &self,
         widget: Option<Box<Self::W>>,
         ctx: TreeContext<'_, Self::ChildData>,
     ) -> (Box<Self::W>, Dirty);
+}
+
+/// Create a widget on its first [View::apply], or update the existing box in place.
+/// Only the selected closure runs. Creation returns [Dirty::empty] because a new
+/// mount has no caches. The caller still controls child declarations via
+/// [TreeContext::children].
+pub fn apply_widget<W>(
+    widget: Option<Box<W>>,
+    create: impl FnOnce() -> W,
+    update: impl FnOnce(&mut W) -> Dirty,
+) -> (Box<W>, Dirty) {
+    match widget {
+        None => (Box::new(create()), Dirty::empty()),
+        Some(mut widget) => {
+            let dirty = update(&mut widget);
+            (widget, dirty)
+        }
+    }
 }
 
 /// Mounted state. By default a single child receives the parent's constraints

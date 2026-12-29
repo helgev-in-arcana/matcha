@@ -13,7 +13,7 @@ use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
     Children, DeviceEvent, Dirty, Draw, InputEffect, LayoutEffect, MeasureChildren, MouseRay,
-    TreeContext, View, Widget, WidgetInput, WidgetRender,
+    TreeContext, View, Widget, WidgetInput, WidgetRender, apply_widget,
 };
 
 use crate::function::SharedCallback;
@@ -230,32 +230,30 @@ impl<V: View> View for ToggleButton<V> {
 
     fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
         let props = self.content.props();
-        let (widget, dirty) = if let Some(mut widget) = widget {
-            let layout_changed =
-                widget.appearance.layout_style().padding != props.appearance.layout_style().padding;
-            let render_changed =
-                widget.appearance != props.appearance || widget.pressed != props.pressed;
-            widget.pressed = props.pressed;
-            widget.appearance = props.appearance.clone();
-            widget.on_change = self.on_change.clone();
+        let result = apply_widget(
+            widget,
+            || ToggleButtonWidget::<V> {
+                pressed: props.pressed,
+                appearance: props.appearance.clone(),
+                pressable: PressableState::new(props.disabled),
+                on_change: self.on_change.clone(),
+                _marker: PhantomData,
+            },
+            |widget| {
+                let layout_changed = widget.appearance.layout_style().padding
+                    != props.appearance.layout_style().padding;
+                let render_changed =
+                    widget.appearance != props.appearance || widget.pressed != props.pressed;
+                widget.pressed = props.pressed;
+                widget.appearance = props.appearance.clone();
+                widget.on_change = self.on_change.clone();
 
-            let dirty = widget.pressable.set_disabled(props.disabled)
-                | super::dirty_flags(layout_changed, render_changed);
-            (widget, dirty)
-        } else {
-            (
-                Box::new(ToggleButtonWidget::<V> {
-                    pressed: props.pressed,
-                    appearance: props.appearance.clone(),
-                    pressable: PressableState::new(props.disabled),
-                    on_change: self.on_change.clone(),
-                    _marker: PhantomData,
-                }),
-                Dirty::empty(),
-            )
-        };
+                widget.pressable.set_disabled(props.disabled)
+                    | super::dirty_flags(layout_changed, render_changed)
+            },
+        );
         self.content.declare(ctx);
-        (widget, dirty)
+        result
     }
 }
 

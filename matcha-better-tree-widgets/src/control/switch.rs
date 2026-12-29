@@ -11,7 +11,7 @@ use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
     Children, DeviceEvent, Dirty, Draw, InputEffect, LayoutEffect, MeasureChildren, MouseRay,
-    TreeContext, View, Widget, WidgetInput, WidgetRender,
+    TreeContext, View, Widget, WidgetInput, WidgetRender, apply_widget,
 };
 
 use crate::function::SharedCallback;
@@ -188,32 +188,30 @@ impl View for Switch {
     view_metadata!();
 
     fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
-        let (widget, dirty) = if let Some(mut widget) = widget {
-            let layout_changed =
-                widget.appearance.toggle_layout() != self.content.appearance.toggle_layout();
-            let render_changed =
-                widget.checked != self.checked || widget.appearance != self.content.appearance;
+        let result = apply_widget(
+            widget,
+            || SwitchWidget {
+                checked: self.checked,
+                appearance: self.content.appearance.clone(),
+                pressable: PressableState::new(self.content.disabled),
+                on_change: self.on_change.clone(),
+            },
+            |widget| {
+                let layout_changed =
+                    widget.appearance.toggle_layout() != self.content.appearance.toggle_layout();
+                let render_changed =
+                    widget.checked != self.checked || widget.appearance != self.content.appearance;
 
-            widget.checked = self.checked;
-            widget.appearance = self.content.appearance.clone();
-            widget.on_change = self.on_change.clone();
+                widget.checked = self.checked;
+                widget.appearance = self.content.appearance.clone();
+                widget.on_change = self.on_change.clone();
 
-            let dirty = widget.pressable.set_disabled(self.content.disabled)
-                | super::dirty_flags(layout_changed, render_changed);
-            (widget, dirty)
-        } else {
-            (
-                Box::new(SwitchWidget {
-                    checked: self.checked,
-                    appearance: self.content.appearance.clone(),
-                    pressable: PressableState::new(self.content.disabled),
-                    on_change: self.on_change.clone(),
-                }),
-                Dirty::empty(),
-            )
-        };
+                widget.pressable.set_disabled(self.content.disabled)
+                    | super::dirty_flags(layout_changed, render_changed)
+            },
+        );
         self.content.declare(ctx);
-        (widget, dirty)
+        result
     }
 }
 

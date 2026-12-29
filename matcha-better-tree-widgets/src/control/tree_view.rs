@@ -14,7 +14,7 @@ use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
     CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy, InputEffect,
     InputPolicy, MeasureChildren, MouseRay, Paint, PointerCapture, Propagation, TreeContext, View,
-    Widget, WidgetEvent, WidgetInput, WidgetRender,
+    Widget, WidgetEvent, WidgetInput, WidgetRender, apply_widget,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -286,13 +286,11 @@ impl View for TreeView {
     view_metadata!();
 
     fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
-        if let Some(mut widget) = widget {
-            let dirty = widget.update(self);
-            (widget, dirty)
-        } else {
-            let flat_rows = flatten_visible_nodes(&self.roots, &self.expanded);
-            (
-                Box::new(TreeViewWidget {
+        apply_widget(
+            widget,
+            || {
+                let flat_rows = flatten_visible_nodes(&self.roots, &self.expanded);
+                TreeViewWidget {
                     roots: self.roots.clone(),
                     expanded: self.expanded.clone(),
                     flat_rows,
@@ -304,10 +302,10 @@ impl View for TreeView {
                     hovered_row: None,
                     last_body_click: None,
                     focus: None,
-                }),
-                Dirty::empty(),
-            )
-        }
+                }
+            },
+            |widget| widget.update(self),
+        )
     }
 }
 

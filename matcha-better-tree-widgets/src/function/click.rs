@@ -19,7 +19,7 @@ use matcha_better_tree::metrics::Bounds;
 use matcha_better_tree::widget::{
     CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, HitPolicy, InputEffect, InputPolicy,
     MouseRay, PointerCapture, Presence, Propagation, TreeContext, View, Widget, WidgetEvent,
-    WidgetInput, WidgetRender,
+    WidgetInput, WidgetRender, apply_widget,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -266,16 +266,14 @@ impl<V: View, M: Visual, R: Visual> View for ClickArea<V, M, R> {
     view_metadata!();
 
     fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
-        let (widget, dirty) = if let Some(mut widget) = widget {
-            let dirty = widget.update(self);
-            (widget, dirty)
-        } else {
-            let initial_state = ClickState {
-                disabled: self.disabled,
-                ..ClickState::default()
-            };
-            (
-                Box::new(ClickAreaWidget::<V, M, R> {
+        let result = apply_widget(
+            widget,
+            || {
+                let initial_state = ClickState {
+                    disabled: self.disabled,
+                    ..ClickState::default()
+                };
+                ClickAreaWidget::<V, M, R> {
                     hit_shape: self.hit_shape.clone(),
                     visual: VisualSlot::build(self.visual.clone(), initial_state),
                     clip: self.clip,
@@ -294,12 +292,12 @@ impl<V: View, M: Visual, R: Visual> View for ClickArea<V, M, R> {
                     focus: None,
                     space_pressed: false,
                     _marker: PhantomData,
-                }),
-                Dirty::empty(),
-            )
-        };
+                }
+            },
+            |widget| widget.update(self),
+        );
         ctx.children(|children| children.child(&self.child));
-        (widget, dirty)
+        result
     }
 }
 

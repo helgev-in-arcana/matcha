@@ -15,7 +15,7 @@ use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusScope, HitPolicy,
     InputEffect, InputPolicy, LayoutEffect, MeasureChildren, MouseRay, NextPoll, PointerCapture,
     PollEffect, Propagation, TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender,
-    WidgetState,
+    WidgetState, apply_widget,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -328,14 +328,12 @@ impl<C: View> View for DialogSurface<C> {
         widget: Option<Box<Self::W>>,
         mut ctx: TreeContext<'_>,
     ) -> (Box<Self::W>, Dirty) {
-        let (widget, dirty) = if let Some(mut widget) = widget {
-            let dirty = widget.update(self);
-            (widget, dirty)
-        } else {
-            ctx.context().request_focus_within();
-            let props = &self.props;
-            (
-                Box::new(DialogSurfaceWidget::<C> {
+        let result = apply_widget(
+            widget,
+            || {
+                ctx.context().request_focus_within();
+                let props = &self.props;
+                DialogSurfaceWidget::<C> {
                     title: props.title.clone(),
                     description: props.description.clone(),
                     style: props.style,
@@ -348,12 +346,12 @@ impl<C: View> View for DialogSurface<C> {
                     close_hovered: false,
                     press: DialogPress::None,
                     _marker: PhantomData,
-                }),
-                Dirty::empty(),
-            )
-        };
+                }
+            },
+            |widget| widget.update(self),
+        );
         ctx.children(|children| children.child(&self.content));
-        (widget, dirty)
+        result
     }
 }
 

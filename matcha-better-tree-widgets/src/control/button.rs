@@ -13,7 +13,7 @@ use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
     Children, DeviceEvent, Dirty, Draw, InputEffect, LayoutEffect, MeasureChildren, MouseRay,
-    TreeContext, View, Widget, WidgetInput, WidgetRender,
+    TreeContext, View, Widget, WidgetInput, WidgetRender, apply_widget,
 };
 
 use crate::function::SharedCallback;
@@ -374,29 +374,27 @@ impl<V: View> View for Button<V> {
 
     fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
         let props = self.content.props();
-        let (widget, dirty) = if let Some(mut widget) = widget {
-            let layout_changed =
-                widget.appearance.resolve().padding != props.appearance.resolve().padding;
-            let render_changed = widget.appearance != props.appearance;
-            widget.appearance = props.appearance;
-            widget.on_click = self.on_click.clone();
+        let result = apply_widget(
+            widget,
+            || ButtonWidget::<V> {
+                appearance: props.appearance,
+                pressable: PressableState::new(props.disabled),
+                on_click: self.on_click.clone(),
+                _marker: PhantomData,
+            },
+            |widget| {
+                let layout_changed =
+                    widget.appearance.resolve().padding != props.appearance.resolve().padding;
+                let render_changed = widget.appearance != props.appearance;
+                widget.appearance = props.appearance;
+                widget.on_click = self.on_click.clone();
 
-            let dirty = widget.pressable.set_disabled(props.disabled)
-                | super::dirty_flags(layout_changed, render_changed);
-            (widget, dirty)
-        } else {
-            (
-                Box::new(ButtonWidget::<V> {
-                    appearance: props.appearance,
-                    pressable: PressableState::new(props.disabled),
-                    on_click: self.on_click.clone(),
-                    _marker: PhantomData,
-                }),
-                Dirty::empty(),
-            )
-        };
+                widget.pressable.set_disabled(props.disabled)
+                    | super::dirty_flags(layout_changed, render_changed)
+            },
+        );
         self.content.declare(ctx);
-        (widget, dirty)
+        result
     }
 }
 

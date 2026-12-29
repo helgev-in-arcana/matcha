@@ -21,6 +21,7 @@ use matcha_better_tree::metrics::Bounds;
 use matcha_better_tree::widget::{
     CursorIcon, DeviceEvent, Dirty, Draw, HitPolicy, InputEffect, InputPolicy, MouseRay,
     PointerCapture, Propagation, TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender,
+    apply_widget,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, MouseInput, MouseLogicalButton,
@@ -270,16 +271,14 @@ impl<V: View, M: Visual, R: Visual> View for DragArea<V, M, R> {
     view_metadata!();
 
     fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
-        let (widget, dirty) = if let Some(mut widget) = widget {
-            let dirty = widget.update(self);
-            (widget, dirty)
-        } else {
-            let initial_state = DragState {
-                disabled: self.disabled,
-                ..DragState::default()
-            };
-            (
-                Box::new(DragAreaWidget::<V, M, R> {
+        let result = apply_widget(
+            widget,
+            || {
+                let initial_state = DragState {
+                    disabled: self.disabled,
+                    ..DragState::default()
+                };
+                DragAreaWidget::<V, M, R> {
                     hit_shape: self.hit_shape.clone(),
                     visual: VisualSlot::build(self.visual.clone(), initial_state),
                     clip: self.clip,
@@ -295,12 +294,12 @@ impl<V: View, M: Visual, R: Visual> View for DragArea<V, M, R> {
                     hovered: false,
                     phase: DragPhase::Idle,
                     _marker: PhantomData,
-                }),
-                Dirty::empty(),
-            )
-        };
+                }
+            },
+            |widget| widget.update(self),
+        );
         ctx.children(|children| children.child(&self.child));
-        (widget, dirty)
+        result
     }
 }
 

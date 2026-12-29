@@ -14,6 +14,7 @@ use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, InputEffect, InputPolicy, LayoutEffect,
     MeasureChildren, MouseRay, TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender,
+    apply_widget,
 };
 use matcha_window::event::device_event::NamedKey;
 use nalgebra::{Matrix4, Vector3};
@@ -353,20 +354,16 @@ impl View for Badge {
     view_metadata!();
 
     fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
-        let (widget, dirty) = if let Some(mut widget) = widget {
-            let dirty = widget.update(self);
-            (widget, dirty)
-        } else {
-            (
-                Box::new(BadgeWidget {
-                    appearance: self.appearance.clone(),
-                    close: CloseButton::new(self.on_remove.clone()),
-                }),
-                Dirty::empty(),
-            )
-        };
+        let result = apply_widget(
+            widget,
+            || BadgeWidget {
+                appearance: self.appearance.clone(),
+                close: CloseButton::new(self.on_remove.clone()),
+            },
+            |widget| widget.update(self),
+        );
         ctx.children(|children| children.child(&self.text));
-        (widget, dirty)
+        result
     }
 }
 

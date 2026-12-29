@@ -14,7 +14,7 @@ use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
     Dirty, Draw, MeasureChildren, MouseRay, Paint, TreeContext, View, Widget, WidgetInput,
-    WidgetRender,
+    WidgetRender, apply_widget,
 };
 use nalgebra::{Matrix4, Vector3};
 use render_interface::{PrepareOutputLayout, TextureDescriptor, TextureSource};
@@ -464,17 +464,13 @@ impl View for Image {
     view_metadata!();
 
     fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
-        if let Some(mut widget) = widget {
-            let dirty = widget.update(self);
-            (widget, dirty)
-        } else {
-            (
-                Box::new(ImageWidget {
-                    visual: self.visual.clone(),
-                }),
-                Dirty::empty(),
-            )
-        }
+        apply_widget(
+            widget,
+            || ImageWidget {
+                visual: self.visual.clone(),
+            },
+            |widget| widget.update(self),
+        )
     }
 }
 

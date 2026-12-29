@@ -13,7 +13,7 @@ use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, InputEffect, InputPolicy, LayoutEffect,
     MeasureChildren, MouseRay, Paint, TreeContext, View, Widget, WidgetEvent, WidgetInput,
-    WidgetRender,
+    WidgetRender, apply_widget,
 };
 use matcha_window::event::device_event::NamedKey;
 use nalgebra::{Matrix4, Vector3};
@@ -392,26 +392,22 @@ impl View for Alert {
     view_metadata!();
 
     fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
-        let (widget, dirty) = if let Some(mut widget) = widget {
-            let dirty = widget.update(self);
-            (widget, dirty)
-        } else {
-            (
-                Box::new(AlertWidget {
-                    appearance: self.appearance.clone(),
-                    has_title: self.title.is_some(),
-                    close: CloseButton::new(self.on_dismiss.clone()),
-                }),
-                Dirty::empty(),
-            )
-        };
+        let result = apply_widget(
+            widget,
+            || AlertWidget {
+                appearance: self.appearance.clone(),
+                has_title: self.title.is_some(),
+                close: CloseButton::new(self.on_dismiss.clone()),
+            },
+            |widget| widget.update(self),
+        );
         ctx.children(|children| {
             if let Some(title) = &self.title {
                 children.child(title);
             }
             children.child(&self.message);
         });
-        (widget, dirty)
+        result
     }
 }
 

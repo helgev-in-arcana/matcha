@@ -15,7 +15,7 @@ use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy,
     InputEffect, InputPolicy, LayoutEffect, MeasureChildren, MouseRay, PointerCapture, Propagation,
-    TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender,
+    TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender, apply_widget,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -219,16 +219,14 @@ impl<A: View, B: View> View for SplitPane<A, B> {
     view_metadata!();
 
     fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
-        let (widget, dirty) = if let Some(mut widget) = widget {
-            let dirty = widget.update(self);
-            (widget, dirty)
-        } else {
-            let (ratio, controlled_ratio) = match self.ratio {
-                RatioMode::Initial(r) => (r, None),
-                RatioMode::Controlled(r) => (r, Some(r)),
-            };
-            (
-                Box::new(SplitPaneWidget {
+        let result = apply_widget(
+            widget,
+            || {
+                let (ratio, controlled_ratio) = match self.ratio {
+                    RatioMode::Initial(r) => (r, None),
+                    RatioMode::Controlled(r) => (r, Some(r)),
+                };
+                SplitPaneWidget {
                     axis: self.axis,
                     ratio,
                     controlled_ratio,
@@ -240,15 +238,15 @@ impl<A: View, B: View> View for SplitPane<A, B> {
                     focus: None,
                     drag: None,
                     _views: PhantomData,
-                }),
-                Dirty::empty(),
-            )
-        };
+                }
+            },
+            |widget| widget.update(self),
+        );
         ctx.children(|children| {
             children.child(&self.first);
             children.child(&self.second);
         });
-        (widget, dirty)
+        result
     }
 }
 

@@ -14,7 +14,7 @@ use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
     CursorIcon, DeviceEvent, Dirty, Draw, InputEffect, InputPolicy, MeasureChildren, MouseRay,
-    TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender,
+    TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender, apply_widget,
 };
 use matcha_window::event::device_event::{Key, KeyInput};
 
@@ -164,27 +164,23 @@ impl View for RangeSlider {
     view_metadata!();
 
     fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
-        if let Some(mut widget) = widget {
-            let dirty = widget.update(self);
-            (widget, dirty)
-        } else {
-            (
-                Box::new(RangeSliderWidget {
-                    low: self.low,
-                    high: self.high,
-                    scale: self.scale,
-                    min_gap: self.min_gap,
-                    style: self.style,
-                    input: SliderInput::new(
-                        self.disabled,
-                        self.on_change.clone(),
-                        self.on_commit.clone(),
-                    ),
-                    active_thumb: ActiveThumb::Low,
-                }),
-                Dirty::empty(),
-            )
-        }
+        apply_widget(
+            widget,
+            || RangeSliderWidget {
+                low: self.low,
+                high: self.high,
+                scale: self.scale,
+                min_gap: self.min_gap,
+                style: self.style,
+                input: SliderInput::new(
+                    self.disabled,
+                    self.on_change.clone(),
+                    self.on_commit.clone(),
+                ),
+                active_thumb: ActiveThumb::Low,
+            },
+            |widget| widget.update(self),
+        )
     }
 }
 

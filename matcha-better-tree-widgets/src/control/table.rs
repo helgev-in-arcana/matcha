@@ -15,7 +15,7 @@ use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
     CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy, InputEffect,
     InputPolicy, MeasureChildren, MouseRay, Paint, PointerCapture, Propagation, TreeContext, View,
-    Widget, WidgetEvent, WidgetInput, WidgetRender,
+    Widget, WidgetEvent, WidgetInput, WidgetRender, apply_widget,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -397,29 +397,25 @@ impl View for Table {
     view_metadata!();
 
     fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
-        if let Some(mut widget) = widget {
-            let dirty = widget.update(self);
-            (widget, dirty)
-        } else {
-            (
-                Box::new(TableWidget {
-                    columns: self.columns.clone(),
-                    column_widths: self.initial_widths(),
-                    rows: self.rows.clone(),
-                    selected_row: self.selected_row,
-                    sort: self.sort,
-                    striped: self.striped,
-                    style: self.style.clone(),
-                    on_select_row: self.on_select_row.clone(),
-                    on_sort: self.on_sort.clone(),
-                    on_column_resize: self.on_column_resize.clone(),
-                    hover: TableHover::None,
-                    interaction: TableInteraction::Idle,
-                    focus: None,
-                }),
-                Dirty::empty(),
-            )
-        }
+        apply_widget(
+            widget,
+            || TableWidget {
+                columns: self.columns.clone(),
+                column_widths: self.initial_widths(),
+                rows: self.rows.clone(),
+                selected_row: self.selected_row,
+                sort: self.sort,
+                striped: self.striped,
+                style: self.style.clone(),
+                on_select_row: self.on_select_row.clone(),
+                on_sort: self.on_sort.clone(),
+                on_column_resize: self.on_column_resize.clone(),
+                hover: TableHover::None,
+                interaction: TableInteraction::Idle,
+                focus: None,
+            },
+            |widget| widget.update(self),
+        )
     }
 }
 

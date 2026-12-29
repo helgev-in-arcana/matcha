@@ -12,7 +12,7 @@ use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
     Children, Dirty, Draw, LayoutEffect, MeasureChildren, NextPoll, Paint, PollEffect, TreeContext,
-    View, Widget, WidgetInput, WidgetRender, WidgetState,
+    View, Widget, WidgetInput, WidgetRender, WidgetState, apply_widget,
 };
 use nalgebra::Matrix4;
 use render_interface::{MeshSource, Vertex};
@@ -234,21 +234,17 @@ impl View for Spinner {
     view_metadata!();
 
     fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
-        if let Some(mut widget) = widget {
-            let dirty = widget.update(self);
-            (widget, dirty)
-        } else {
-            (
-                Box::new(SpinnerWidget {
-                    appearance: self.appearance,
-                    running: self.running,
-                    angle: 0.0,
-                    last_time: None,
-                    cached_meshes: None,
-                }),
-                Dirty::empty(),
-            )
-        }
+        apply_widget(
+            widget,
+            || SpinnerWidget {
+                appearance: self.appearance,
+                running: self.running,
+                angle: 0.0,
+                last_time: None,
+                cached_meshes: None,
+            },
+            |widget| widget.update(self),
+        )
     }
 }
 

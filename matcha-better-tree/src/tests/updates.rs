@@ -1,5 +1,23 @@
 use super::*;
 
+#[test]
+fn apply_widget_creates_once_and_updates_the_same_box() {
+    let (widget, dirty) = apply_widget(None, || 1, |_| panic!("unexpected update"));
+    assert_eq!(dirty, Dirty::empty());
+    let original = std::ptr::from_ref(&*widget);
+    let (widget, dirty) = apply_widget(
+        Some(widget),
+        || panic!("unexpected creation"),
+        |value| {
+            *value += 1;
+            Dirty::RENDER
+        },
+    );
+    assert_eq!(original, std::ptr::from_ref(&*widget));
+    assert_eq!(*widget, 2);
+    assert_eq!(dirty, Dirty::RENDER);
+}
+
 #[derive(Default)]
 struct Calls {
     builds: usize,

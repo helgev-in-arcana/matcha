@@ -8,7 +8,7 @@ use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, HitPolicy, InputEffect,
     InputPolicy, LayoutEffect, MeasureChildren, MouseRay, NextPoll, PointerCapture, PollEffect,
     Propagation, TreeContext, UiId, View, Widget, WidgetEvent, WidgetInput, WidgetRender,
-    WidgetState,
+    WidgetState, apply_widget,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -45,15 +45,11 @@ impl View for Select {
         widget: Option<Box<Self::W>>,
         mut ctx: TreeContext<'_>,
     ) -> (Box<Self::W>, Dirty) {
-        let (widget, dirty) = if let Some(mut widget) = widget {
-            let dirty = widget.update(self);
-            (widget, dirty)
-        } else {
-            (
-                Box::new(SelectWidget::from_view(self, ctx.context().node_id())),
-                Dirty::empty(),
-            )
-        };
+        let (widget, dirty) = apply_widget(
+            widget,
+            || SelectWidget::from_view(self, ctx.context().node_id()),
+            |widget| widget.update(self),
+        );
         let overlay = self.overlay(&widget.popup);
         ctx.children(|children| children.child(&overlay));
         (widget, dirty)

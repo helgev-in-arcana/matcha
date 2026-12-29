@@ -14,6 +14,7 @@ use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
     Children, DeviceEvent, Dirty, Draw, InputEffect, LayoutEffect, MeasureChildren, MouseRay,
     NextPoll, PollEffect, TreeContext, View, Widget, WidgetInput, WidgetRender, WidgetState,
+    apply_widget,
 };
 
 use crate::function::SharedCallback;
@@ -283,23 +284,19 @@ impl View for CollapsibleHeader {
     type ChildData = ();
 
     fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
-        if let Some(mut widget) = widget {
-            let dirty = widget.update(self);
-            (widget, dirty)
-        } else {
-            (
-                Box::new(CollapsibleHeaderWidget {
-                    title: self.title.clone(),
-                    open: self.open,
-                    explicit_style: self.explicit_style.clone(),
-                    pressable: PressableState::new(self.disabled),
-                    on_toggle: self.on_toggle.clone(),
-                    title_rect: None,
-                    font_version: None,
-                }),
-                Dirty::empty(),
-            )
-        }
+        apply_widget(
+            widget,
+            || CollapsibleHeaderWidget {
+                title: self.title.clone(),
+                open: self.open,
+                explicit_style: self.explicit_style.clone(),
+                pressable: PressableState::new(self.disabled),
+                on_toggle: self.on_toggle.clone(),
+                title_rect: None,
+                font_version: None,
+            },
+            |widget| widget.update(self),
+        )
     }
 }
 

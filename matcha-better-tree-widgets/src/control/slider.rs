@@ -14,7 +14,7 @@ use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
     CursorIcon, DeviceEvent, Dirty, Draw, InputEffect, InputPolicy, MeasureChildren, MouseRay,
-    TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender,
+    TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender, apply_widget,
 };
 use matcha_window::event::device_event::{Key, KeyInput, NamedKey};
 
@@ -133,24 +133,20 @@ impl View for Slider {
     view_metadata!();
 
     fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
-        if let Some(mut widget) = widget {
-            let dirty = widget.update(self);
-            (widget, dirty)
-        } else {
-            (
-                Box::new(SliderWidget {
-                    value: self.value,
-                    scale: self.scale,
-                    style: self.style,
-                    input: SliderInput::new(
-                        self.disabled,
-                        self.on_change.clone(),
-                        self.on_commit.clone(),
-                    ),
-                }),
-                Dirty::empty(),
-            )
-        }
+        apply_widget(
+            widget,
+            || SliderWidget {
+                value: self.value,
+                scale: self.scale,
+                style: self.style,
+                input: SliderInput::new(
+                    self.disabled,
+                    self.on_change.clone(),
+                    self.on_commit.clone(),
+                ),
+            },
+            |widget| widget.update(self),
+        )
     }
 }
 

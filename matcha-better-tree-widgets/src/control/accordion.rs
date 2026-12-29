@@ -15,6 +15,7 @@ use matcha_better_tree::widget::{
     AnyView, Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy,
     InputEffect, InputPolicy, LayoutEffect, MeasureChildren, MouseRay, NextPoll, Paint, PollEffect,
     Propagation, TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender, WidgetState,
+    apply_widget,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, NamedKey,
@@ -383,15 +384,13 @@ impl View for Accordion {
         widget: Option<Box<Self::W>>,
         ctx: TreeContext<'_, usize>,
     ) -> (Box<Self::W>, Dirty) {
-        let (widget, dirty) = if let Some(mut widget) = widget {
-            let dirty = widget.update(self);
-            (widget, dirty)
-        } else {
-            let titles: Vec<String> = self.sections.iter().map(|s| s.title.clone()).collect();
-            let disabled: Vec<bool> = self.sections.iter().map(|s| s.disabled).collect();
-            let initial_focus = disabled.iter().position(|&d| !d).unwrap_or(0);
-            (
-                Box::new(AccordionWidget {
+        let result = apply_widget(
+            widget,
+            || {
+                let titles: Vec<String> = self.sections.iter().map(|s| s.title.clone()).collect();
+                let disabled: Vec<bool> = self.sections.iter().map(|s| s.disabled).collect();
+                let initial_focus = disabled.iter().position(|&d| !d).unwrap_or(0);
+                AccordionWidget {
                     mode: self.mode.clone(),
                     titles,
                     disabled,
@@ -403,10 +402,10 @@ impl View for Accordion {
                     pointer: HeaderPointer::default(),
                     space_pressed: false,
                     focus: None,
-                }),
-                Dirty::empty(),
-            )
-        };
+                }
+            },
+            |widget| widget.update(self),
+        );
         ctx.children(|children| {
             for (index, section) in self.sections.iter().enumerate() {
                 if self.mode.is_open(index) {
@@ -414,7 +413,7 @@ impl View for Accordion {
                 }
             }
         });
-        (widget, dirty)
+        result
     }
 }
 

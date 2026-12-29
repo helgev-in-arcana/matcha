@@ -8,7 +8,7 @@ use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, HitPolicy, InputEffect,
     InputPolicy, LayoutEffect, Mask, MeasureChildren, MouseRay, NextPoll, PointerCapture,
     PollEffect, Propagation, TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender,
-    WidgetState,
+    WidgetState, apply_widget,
 };
 use matcha_window::event::device_event::{
     DeviceEventData, ElementState, Key, KeyInput, MouseInput, MouseLogicalButton, NamedKey,
@@ -74,31 +74,27 @@ impl View for SelectMenu {
     type ChildData = ();
 
     fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
-        if let Some(mut widget) = widget {
-            let dirty = widget.update(self);
-            (widget, dirty)
-        } else {
-            (
-                Box::new(SelectMenuWidget {
-                    popup: self.popup.clone(),
-                    options: Arc::clone(&self.options),
-                    selected: self.selected,
-                    style: self.style,
-                    explicit_palette: self.explicit_palette,
-                    on_change: self.on_change.clone(),
-                    last_open: false,
-                    active_index: None,
-                    hovered_index: None,
-                    pressed_index: None,
-                    scroll_offset: 0.0,
-                    max_scroll: 0.0,
-                    menu_bounds: Bounds::default(),
-                    pending_scroll_to_active: false,
-                    font_version: None,
-                }),
-                Dirty::empty(),
-            )
-        }
+        apply_widget(
+            widget,
+            || SelectMenuWidget {
+                popup: self.popup.clone(),
+                options: Arc::clone(&self.options),
+                selected: self.selected,
+                style: self.style,
+                explicit_palette: self.explicit_palette,
+                on_change: self.on_change.clone(),
+                last_open: false,
+                active_index: None,
+                hovered_index: None,
+                pressed_index: None,
+                scroll_offset: 0.0,
+                max_scroll: 0.0,
+                menu_bounds: Bounds::default(),
+                pending_scroll_to_active: false,
+                font_version: None,
+            },
+            |widget| widget.update(self),
+        )
     }
 }
 
