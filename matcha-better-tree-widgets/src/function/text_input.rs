@@ -33,6 +33,7 @@ use matcha_window::event::device_event::{
     MouseLogicalButton, NamedKey,
 };
 use nalgebra::{Matrix4, Vector3};
+use web_time::Instant;
 
 use crate::metrics::{
     has_positive_xy, rect_hit_test, sanitize_bounds, sanitize_finite, sanitize_limit,
@@ -435,7 +436,7 @@ impl View for TextInput {
                     scroll_offset: [0.0, 0.0],
                     needs_caret_scroll: false,
                     last_bounds: Bounds::xy(0.0, 0.0),
-                    blink_anchor: NextPoll::Wait,
+                    blink_anchor: None,
                     caret_visible: false,
                     cache: Mutex::new(TextInputCache::with_version(initial_version)),
                 }),
@@ -641,7 +642,7 @@ pub struct TextInputWidget {
     scroll_offset: [f32; 2],
     needs_caret_scroll: bool,
     last_bounds: Bounds,
-    blink_anchor: NextPoll,
+    blink_anchor: Option<Instant>,
     caret_visible: bool,
     cache: Mutex<TextInputCache>,
 }
@@ -771,11 +772,11 @@ impl TextInputWidget {
     fn reset_blink(&mut self, ctx: &mut Context<'_>) -> bool {
         let prev = self.caret_visible;
         if self.focus_presence.is_direct() && !self.disabled && !self.read_only {
-            self.blink_anchor = NextPoll::WaitUntil(ctx.frame_time());
+            self.blink_anchor = Some(ctx.frame_time());
             self.caret_visible =
                 self.buffer.selection().is_collapsed() && !self.buffer.is_composing();
         } else {
-            self.blink_anchor = NextPoll::Wait;
+            self.blink_anchor = None;
             self.caret_visible = false;
         }
         self.caret_visible != prev
@@ -847,7 +848,7 @@ impl TextInputWidget {
             self.invalidate_text_cache();
         }
         self.needs_caret_scroll = true;
-        self.blink_anchor = NextPoll::Wait;
+        self.blink_anchor = None;
     }
 
     /// Pulls external changes from the bound [`TextState`] when its revision advanced.
@@ -869,7 +870,7 @@ impl TextInputWidget {
         let text_differs = self.buffer.text() != text;
         let changed = self.buffer.replace_external(text, Some(selection));
         if changed {
-            self.blink_anchor = NextPoll::Wait;
+            self.blink_anchor = None;
             let display_changed = text_differs || was_composing;
             if display_changed {
                 self.invalidate_text_cache();
@@ -1445,7 +1446,7 @@ impl TextInputWidget {
             self.disabled = view.disabled;
             if self.disabled {
                 self.dragging_selection = false;
-                self.blink_anchor = NextPoll::Wait;
+                self.blink_anchor = None;
                 self.caret_visible = false;
                 if self.buffer.clear_preedit() {
                     self.invalidate_text_cache();
@@ -1458,7 +1459,7 @@ impl TextInputWidget {
         if self.read_only != view.read_only {
             self.read_only = view.read_only;
             if self.read_only {
-                self.blink_anchor = NextPoll::Wait;
+                self.blink_anchor = None;
                 self.caret_visible = false;
                 if self.buffer.clear_preedit() {
                     self.invalidate_text_cache();
@@ -1533,7 +1534,7 @@ impl TextInputWidget {
                 {
                     self.invalidate_text_cache();
                     self.needs_caret_scroll = true;
-                    self.blink_anchor = NextPoll::Wait;
+                    self.blink_anchor = None;
                     dirty |= Dirty::LAYOUT | Dirty::RENDER;
                 }
             }
@@ -1554,7 +1555,7 @@ impl TextInputWidget {
                         seen_revision: rev,
                     });
                     if changed {
-                        self.blink_anchor = NextPoll::Wait;
+                        self.blink_anchor = None;
                         if text_differs || was_composing {
                             self.invalidate_text_cache();
                             self.needs_caret_scroll = true;
@@ -1597,13 +1598,7 @@ impl Widget for TextInputWidget {
 
         let next_poll = if should_blink {
             let now = ctx.frame_time();
-            let anchor = match self.blink_anchor {
-                NextPoll::WaitUntil(t) => t,
-                NextPoll::Wait | NextPoll::Poll => {
-                    self.blink_anchor = NextPoll::WaitUntil(now);
-                    now
-                }
-            };
+            let anchor = *self.blink_anchor.get_or_insert(now);
             let elapsed_ms = now.saturating_duration_since(anchor).as_millis();
             let step = u64::try_from(elapsed_ms / u128::from(CARET_BLINK_HALF_PERIOD_MS))
                 .unwrap_or(u64::MAX);
@@ -1619,7 +1614,7 @@ impl Widget for TextInputWidget {
                 .checked_add(Duration::from_millis(next_ms))
                 .map_or(NextPoll::Wait, NextPoll::WaitUntil)
         } else {
-            self.blink_anchor = NextPoll::Wait;
+            self.blink_anchor = None;
             if self.caret_visible {
                 self.caret_visible = false;
                 dirty |= Dirty::RENDER;
@@ -1848,7 +1843,7 @@ impl WidgetInput for TextInputWidget {
                 let mut dirty = Dirty::RENDER;
                 if !presence.is_direct() {
                     self.dragging_selection = false;
-                    self.blink_anchor = NextPoll::Wait;
+                    self.blink_anchor = None;
                     self.caret_visible = false;
                     if self.buffer.clear_preedit() {
                         self.invalidate_text_cache();

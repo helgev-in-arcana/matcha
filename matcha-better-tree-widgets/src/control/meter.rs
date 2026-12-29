@@ -15,6 +15,7 @@ use matcha_better_tree::widget::{
     WidgetInput, WidgetRender, WidgetState,
 };
 use nalgebra::{Matrix4, Vector3};
+use web_time::Instant;
 
 use crate::metrics::{has_positive_xy, sanitize_finite, sanitize_measured, sanitize_non_negative};
 use crate::model::{Color, CornerRadius, PaintSink, ShapeStyle, Visual};
@@ -308,7 +309,7 @@ impl View for Meter {
                 layout_changed || widget.mode != self.mode || widget.appearance != next_appearance;
 
             if matches!(self.mode, MeterMode::Determinate(_)) {
-                widget.anim_anchor = NextPoll::Wait;
+                widget.anim_anchor = None;
                 widget.phase = 0.0;
             }
             widget.mode = self.mode;
@@ -327,7 +328,7 @@ impl View for Meter {
                 Box::new(MeterWidget {
                     mode: self.mode,
                     appearance: self.appearance.to_widget_appearance(self.height_override),
-                    anim_anchor: NextPoll::Wait,
+                    anim_anchor: None,
                     phase: 0.0,
                 }),
                 Dirty::empty(),
@@ -339,7 +340,7 @@ impl View for Meter {
 pub struct MeterWidget {
     mode: MeterMode,
     appearance: MeterWidgetAppearance,
-    anim_anchor: NextPoll,
+    anim_anchor: Option<Instant>,
     phase: f32,
 }
 
@@ -350,15 +351,8 @@ impl Widget for MeterWidget {
         let (dirty, next_poll) = match self.mode {
             MeterMode::Indeterminate => {
                 let now = pass.context().frame_time();
-                let elapsed = match self.anim_anchor {
-                    NextPoll::WaitUntil(anchor) => {
-                        now.saturating_duration_since(anchor).as_secs_f32()
-                    }
-                    NextPoll::Wait | NextPoll::Poll => {
-                        self.anim_anchor = NextPoll::WaitUntil(now);
-                        0.0
-                    }
-                };
+                let anchor = *self.anim_anchor.get_or_insert(now);
+                let elapsed = now.saturating_duration_since(anchor).as_secs_f32();
                 let next_phase = if elapsed.is_finite() && elapsed >= 0.0 {
                     (elapsed / INDETERMINATE_PERIOD_SECS).rem_euclid(1.0)
                 } else {
@@ -368,7 +362,7 @@ impl Widget for MeterWidget {
                 (Dirty::RENDER, NextPoll::Poll)
             }
             MeterMode::Determinate(_) => {
-                self.anim_anchor = NextPoll::Wait;
+                self.anim_anchor = None;
                 self.phase = 0.0;
                 (Dirty::empty(), NextPoll::Wait)
             }

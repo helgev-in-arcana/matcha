@@ -16,6 +16,7 @@ use matcha_better_tree::widget::{
 };
 use nalgebra::Matrix4;
 use render_interface::{MeshSource, Vertex};
+use web_time::Instant;
 
 use crate::metrics::has_positive_xy;
 use crate::metrics::sanitize_non_negative;
@@ -242,7 +243,7 @@ impl View for Spinner {
                     appearance: self.appearance,
                     running: self.running,
                     angle: 0.0,
-                    last_time: NextPoll::Wait,
+                    last_time: None,
                     cached_meshes: None,
                 }),
                 Dirty::empty(),
@@ -261,7 +262,7 @@ pub struct SpinnerWidget {
     appearance: SpinnerAppearance,
     running: bool,
     angle: f32,
-    last_time: NextPoll,
+    last_time: Option<Instant>,
     cached_meshes: Option<CachedRingMeshes>,
 }
 
@@ -322,7 +323,7 @@ impl SpinnerWidget {
             self.cached_meshes = None;
         }
         if self.running && !view.running {
-            self.last_time = NextPoll::Wait;
+            self.last_time = None;
         }
         self.appearance = view.appearance;
         self.running = view.running;
@@ -344,18 +345,16 @@ impl Widget for SpinnerWidget {
     fn poll(&mut self, state: WidgetState, mut pass: TreeContext<'_>) -> PollEffect {
         let (dirty, next_poll) = if self.running {
             let now = pass.context().frame_time();
-            let delta = match self.last_time {
-                NextPoll::WaitUntil(prev) => now.saturating_duration_since(prev).as_secs_f32(),
-                NextPoll::Wait | NextPoll::Poll => 0.0,
-            };
-            self.last_time = NextPoll::WaitUntil(now);
+            let delta = self.last_time.replace(now).map_or(0.0, |prev| {
+                now.saturating_duration_since(prev).as_secs_f32()
+            });
             if delta.is_finite() && delta > 0.0 {
                 let period = self.period_secs();
                 self.angle = (self.angle + TAU * (delta / period)).rem_euclid(TAU);
             }
             (Dirty::RENDER, NextPoll::Poll)
         } else {
-            self.last_time = NextPoll::Wait;
+            self.last_time = None;
             (Dirty::empty(), NextPoll::Wait)
         };
 

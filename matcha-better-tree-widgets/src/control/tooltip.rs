@@ -18,6 +18,7 @@ use matcha_better_tree::widget::{
     PollEffect, Presence, TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender,
     WidgetState,
 };
+use web_time::Instant;
 
 use crate::layout::{AnchorPlacement, Anchored};
 use crate::metrics::{
@@ -88,8 +89,7 @@ impl Default for TooltipStyle {
 #[derive(Debug, Default)]
 struct TooltipShared {
     hovered: bool,
-    /// Encodes `Option<Instant>` via `NextPoll::WaitUntil(t)` / `NextPoll::Wait`.
-    hover_since: NextPoll,
+    hover_since: Option<Instant>,
 }
 
 #[derive(Debug, Clone)]
@@ -276,11 +276,7 @@ impl<T: View> TooltipWidget<T> {
             return false;
         }
         shared.hovered = hovered;
-        if hovered {
-            shared.hover_since = NextPoll::WaitUntil(ctx.frame_time());
-        } else {
-            shared.hover_since = NextPoll::Wait;
-        }
+        shared.hover_since = hovered.then(|| ctx.frame_time());
         true
     }
 }
@@ -364,7 +360,7 @@ impl<T: View> View for TooltipBubble<T> {
                 let mut shared = widget.shared.lock().unwrap_or_else(PoisonError::into_inner);
                 if widget.disabled {
                     shared.hovered = false;
-                    shared.hover_since = NextPoll::Wait;
+                    shared.hover_since = None;
                 }
                 if widget.shown {
                     widget.shown = false;
@@ -424,17 +420,11 @@ impl<T: View> Widget for TooltipBubbleWidget<T> {
         let (shown, next_poll) = {
             let mut shared = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
             if self.disabled || !shared.hovered || self.text.is_empty() {
-                shared.hover_since = NextPoll::Wait;
+                shared.hover_since = None;
                 (false, NextPoll::Wait)
             } else {
                 let now = ctx.frame_time();
-                let start = match shared.hover_since {
-                    NextPoll::WaitUntil(t) => t,
-                    NextPoll::Wait | NextPoll::Poll => {
-                        shared.hover_since = NextPoll::WaitUntil(now);
-                        now
-                    }
-                };
+                let start = *shared.hover_since.get_or_insert(now);
                 let elapsed = now.saturating_duration_since(start);
                 if elapsed >= self.delay {
                     (true, NextPoll::Wait)
