@@ -131,10 +131,13 @@ fn check_output_colors(sample_count: u32) {
     .expect("real GPU required for colour encoding proof");
     let (device, queue) = gpu.context().expect("GPU ready");
     let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
-    let mut renderer = plain_renderer::PlainRendererConfig { sample_count }
-        .bind(gpu.adapter(), &device, &queue)
-        .expect("portable sample count")
-        .create_renderer();
+    let mut renderer = plain_renderer::PlainRendererConfig {
+        sample_count,
+        ..Default::default()
+    }
+    .bind(gpu.adapter(), &device, &queue)
+    .expect("portable sample count")
+    .create_renderer();
     let mut scene = Scene::default();
     let mesh = scene
         .resources

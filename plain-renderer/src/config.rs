@@ -6,14 +6,26 @@ use wgpu::{Adapter, Device, DownlevelFlags, Features, Queue, TextureFormatFeatur
 pub struct PlainRendererConfig {
     /// Samples per pixel for mesh and clip edges. WebGPU supports 1 and 4.
     /// Native counts of 2, 8 or 16 also require the device feature
-    /// `TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES` and support in both working formats.
+    /// `TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES` and support in all working formats.
     /// Output targets, source textures and phase snapshots stay single-sampled.
     pub sample_count: u32,
+    /// Test and write object depth across all phases of one render. Off by default.
+    ///
+    /// After the object transform, WebGPU clips to `0 <= z <= w`. Smaller
+    /// `z / w` is closer, and equal depths retain paint order. The depth
+    /// buffer starts at 1. Masks use clip Z = 0 and skip depth testing.
+    /// The initial image blends over the clear color at depth 1.
+    /// Zero-alpha object fragments are discarded. Translucent fragments write depth,
+    /// so draw translucent surfaces back to front after opaque geometry.
+    pub depth_test: bool,
 }
 
 impl Default for PlainRendererConfig {
     fn default() -> Self {
-        Self { sample_count: 1 }
+        Self {
+            sample_count: 1,
+            depth_test: false,
+        }
     }
 }
 
@@ -71,6 +83,14 @@ impl PlainRendererConfig {
                 {
                     return Err(error("Rgba16Float does not support multisample resolve"));
                 }
+                if self.depth_test
+                    && !adapter
+                        .get_texture_format_features(compositor::DEPTH)
+                        .flags
+                        .sample_count_supported(count)
+                {
+                    return Err(error("Depth32Float does not support the requested count"));
+                }
             }
             _ => return Err(error("expected 1, 2, 4, 8 or 16")),
         }
@@ -101,7 +121,7 @@ impl PlainRendererFactory {
         }
     }
 
-    /// Creates a renderer whose sample count stays fixed throughout its lifetime.
+    /// Creates a renderer with fixed sample count and depth testing settings.
     pub fn create_renderer(&self) -> PlainRenderer {
         PlainRenderer::from_device(&self.device, &self.queue, self.config)
     }

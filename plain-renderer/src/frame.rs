@@ -1,7 +1,10 @@
 //! Records one frame without submitting it. The facade submits only after all
 //! CPU callbacks succeed; resource publication follows the same boundary.
 use crate::compositor::plan::{DrawOp, DrawPlan};
-use crate::{PlainError, PlainTarget, RenderStats, compositor::*, plan::FramePlan, resources::*};
+use crate::{
+    PlainError, PlainRendererConfig, PlainTarget, RenderStats, compositor::*, plan::FramePlan,
+    resources::*,
+};
 use render_interface::*;
 
 /// An unwind is transported to the submission owner only after the encoder is
@@ -21,17 +24,19 @@ pub(crate) struct Surfaces {
     pub(crate) working_bytes: u64,
     resolved_color: wgpu::TextureView,
     multisampled_color: Option<wgpu::TextureView>,
+    depth: Option<wgpu::TextureView>,
     masks: [wgpu::TextureView; 6],
 }
 impl Surfaces {
-    pub(crate) fn new(device: &wgpu::Device, size: [u32; 2], sample_count: u32) -> Self {
+    pub(crate) fn new(device: &wgpu::Device, size: [u32; 2], config: PlainRendererConfig) -> Self {
         use wgpu::TextureUsages as Usage;
+        let sample_count = config.sample_count;
         let pixels = u64::from(size[0]) * u64::from(size[1]);
         let mut working_bytes = 0;
         let mut attachment = |label, format: wgpu::TextureFormat, sample_count, usage| {
             let bytes = format
                 .block_copy_size(None)
-                .expect("uncompressed color format");
+                .expect("uncompressed attachment format");
             working_bytes += pixels * u64::from(sample_count) * u64::from(bytes);
             device
                 .create_texture(&wgpu::TextureDescriptor {
@@ -62,6 +67,9 @@ impl Surfaces {
                     Usage::empty(),
                 )
             }),
+            depth: config
+                .depth_test
+                .then(|| attachment("plain renderer depth", DEPTH, sample_count, Usage::empty())),
             masks: std::array::from_fn(|_| {
                 attachment(
                     "plain renderer screen mask",
@@ -210,14 +218,14 @@ fn record_operations(
         .expect("the resolved accumulation image is single-sampled");
     let color_view = s.multisampled_color.as_ref().unwrap_or(&s.resolved_color);
     let resolve = s.multisampled_color.as_ref().map(|_| &s.resolved_color);
-    let color_target = PassTarget::whole(color_view, s.size);
+    let color_target = PassTarget::whole(color_view, s.size, s.depth.as_ref());
     let mask_targets = s
         .masks
         .each_ref()
-        .map(|view| PassTarget::whole(view, s.size));
+        .map(|view| PassTarget::whole(view, s.size, None));
     clear(
         &mut frame.encoder,
-        color_view,
+        &color_target,
         if target.initial.is_none() {
             resolve
         } else {
@@ -230,8 +238,11 @@ fn record_operations(
         target.logical_size[1],
         1.,
     ));
-    let view_proj = scene_to_clip(target.logical_size);
+    let view_proj = scene_to_clip(target.logical_size, compositor.config.depth_test);
     if let Some(initial) = target.initial {
+        // Draw at the depth clear value so even far-plane objects can cover it.
+        let mut background = full;
+        background[(2, 3)] = 1.0;
         compositor.draw(
             frame,
             &color_target,
@@ -240,10 +251,10 @@ fn record_operations(
             initial.into(),
             None,
             Params {
-                transform: full,
+                transform: background,
                 viewport: target.logical_size,
                 opacity: 1.,
-                masked: 0,
+                flags: INITIAL_IMAGE,
             },
             None,
             None,
@@ -302,7 +313,7 @@ fn record_operations(
                             transform: full,
                             viewport: target.logical_size,
                             opacity: 0.,
-                            masked: 0,
+                            flags: 0,
                         },
                         Some(scissor),
                         None,
@@ -326,7 +337,7 @@ fn record_operations(
                             transform: node.transform,
                             viewport: target.logical_size,
                             opacity: 1.,
-                            masked: u32::from(parent.is_some()),
+                            flags: u32::from(parent.is_some()),
                         },
                         Some(scissor),
                         None,
@@ -364,7 +375,7 @@ fn record_operations(
                             transform: object.transform,
                             viewport: target.logical_size,
                             opacity: object.opacity,
-                            masked: u32::from(screen_mask.is_some())
+                            flags: u32::from(screen_mask.is_some())
                                 | if local_mask.is_some() { 2 } else { 0 },
                         },
                         Some(scissor),
@@ -391,10 +402,10 @@ fn record_operations(
                 device,
                 &compositor.pipeline_layout,
                 &compositor.shader,
-                format,
+                format.into(),
                 "color",
-                None,
                 1,
+                false,
             )
         })
         .clone();
@@ -412,7 +423,7 @@ fn record_operations(
             transform: full,
             viewport: target.logical_size,
             opacity: 1.,
-            masked: 0,
+            flags: 0,
         },
         None,
         None,
@@ -423,7 +434,7 @@ fn record_operations(
     Ok(())
 }
 
-fn scene_to_clip(logical_size: [f32; 2]) -> Matrix4<f32> {
+fn scene_to_clip(logical_size: [f32; 2], depth_test: bool) -> Matrix4<f32> {
     Matrix4::new(
         2.0 / logical_size[0],
         0.0,
@@ -435,7 +446,7 @@ fn scene_to_clip(logical_size: [f32; 2]) -> Matrix4<f32> {
         1.0,
         0.0,
         0.0,
-        0.0,
+        f32::from(depth_test),
         0.0,
         0.0,
         0.0,

@@ -241,10 +241,13 @@ fn check_masked_regions(sample_count: u32, bytes_per_pixel: u64) {
     scene.phases.push(Phase {
         objects: vec![Object::new(mesh, copied, transform(0., 0., 4., 3.))],
     });
-    let mut renderer = plain_renderer::PlainRendererConfig { sample_count }
-        .bind(gpu.adapter(), &device, &queue)
-        .expect("portable sample count")
-        .create_renderer();
+    let mut renderer = plain_renderer::PlainRendererConfig {
+        sample_count,
+        ..Default::default()
+    }
+    .bind(gpu.adapter(), &device, &queue)
+    .expect("portable sample count")
+    .create_renderer();
     for origin in [[2, 3], [15, 11]] {
         renderer
             .render(
@@ -370,6 +373,51 @@ fn check_masked_regions(sample_count: u32, bytes_per_pixel: u64) {
     assert_eq!(pixels(&device, &queue, &target), expected);
     let error = futures::executor::block_on(validation.pop());
     assert!(error.is_none(), "{error:?}");
+}
+
+#[test]
+fn depth_testing_preserves_zero_alpha_rgb_in_the_initial_image() {
+    let _serial = GPU_LOCK.lock().expect("GPU lock");
+    let gpu = gpu();
+    let (device, queue) = gpu.context().expect("device");
+    let initial = image(&device, [1, 1], wgpu::TextureUsages::TEXTURE_BINDING, false);
+    let target = image(
+        &device,
+        [1, 1],
+        wgpu::TextureUsages::RENDER_ATTACHMENT,
+        false,
+    );
+    let initial_view = initial.create_view(&Default::default());
+    let view = target.create_view(&Default::default());
+    fill(&queue, &initial, &[128, 0, 0, 0]);
+
+    for sample_count in [1, 4] {
+        for depth_test in [false, true] {
+            let mut renderer = plain_renderer::PlainRendererConfig {
+                sample_count,
+                depth_test,
+            }
+            .bind(gpu.adapter(), &device, &queue)
+            .expect("portable sample count")
+            .create_renderer();
+            renderer
+                .render(
+                    &Scene::default(),
+                    PlainTarget {
+                        region: region(&view, [0, 0], [1, 1]),
+                        logical_size: [1., 1.],
+                        clear: wgpu::Color::BLUE,
+                        initial: Some(region(&initial_view, [0, 0], [1, 1])),
+                    },
+                )
+                .expect("composite the initial image over blue");
+            assert_eq!(
+                pixels(&device, &queue, &target),
+                [128, 0, 255, 255],
+                "{sample_count}x, depth_test={depth_test}"
+            );
+        }
+    }
 }
 
 #[test]

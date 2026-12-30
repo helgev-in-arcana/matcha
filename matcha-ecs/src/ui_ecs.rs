@@ -252,9 +252,12 @@ where
             .context()
             .expect("GPU device/queue available immediately after Gpu::new");
 
-        let backend = PlainRendererConfig { sample_count }
-            .bind(gpu.adapter(), &device, &queue)?
-            .create_renderer();
+        let backend = PlainRendererConfig {
+            sample_count,
+            ..Default::default()
+        }
+        .bind(gpu.adapter(), &device, &queue)?
+        .create_renderer();
         let core = Arc::new(Mutex::new(GuiRenderer::with_backend(backend)));
 
         let mut world = World::new();

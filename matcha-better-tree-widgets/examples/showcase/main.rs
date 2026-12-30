@@ -391,7 +391,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     use matcha_window::adapter::Adapter;
 
     let gpu = futures::executor::block_on(Gpu::new(GpuDescriptor::standard()))?;
-    let config = PlainRendererConfig { sample_count: 4 };
+    let config = PlainRendererConfig {
+        sample_count: 4,
+        ..Default::default()
+    };
     let app = App::with_renderer_config(showcase_window(), gpu, config)?;
     Adapter::new(app).run()?;
     Ok(())
