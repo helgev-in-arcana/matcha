@@ -7,10 +7,12 @@ use std::{collections::HashMap, ops::Range};
 
 use plan::DrawPlan;
 
+use crate::PlainRendererConfig;
 use crate::resources::{Image, Mesh, extent, make_image};
 use wgpu::util::DeviceExt;
 pub(crate) const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 pub(crate) const COVERAGE: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
+pub(crate) const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct Params {
@@ -56,7 +58,7 @@ impl<'a> From<TextureRegion<'a>> for ImageRef<'a> {
 
 pub(crate) struct Compositor {
     pub(crate) device: wgpu::Device,
-    pub(crate) sample_count: u32,
+    pub(crate) config: PlainRendererConfig,
     layout: wgpu::BindGroupLayout,
     pub(crate) pipeline_layout: wgpu::PipelineLayout,
     pub(crate) shader: wgpu::ShaderModule,
@@ -74,7 +76,8 @@ pub(crate) struct Compositor {
     workspace: FrameWorkspace,
 }
 impl Compositor {
-    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, sample_count: u32) -> Self {
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, config: PlainRendererConfig) -> Self {
+        let sample_count = config.sample_count;
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("plain renderer resources"),
             entries: &[
@@ -128,7 +131,10 @@ impl Compositor {
                 format,
                 fragment,
                 blend,
-                sample_count,
+                PlainRendererConfig {
+                    sample_count,
+                    depth_test: config.depth_test && format == COLOR,
+                },
             )
         };
         let source_over = Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
@@ -231,7 +237,7 @@ impl Compositor {
         };
         Self {
             device: device.clone(),
-            sample_count,
+            config,
             layout,
             pipeline_layout,
             shader,
@@ -378,14 +384,36 @@ pub(crate) struct DrawFrame {
 #[derive(Clone, PartialEq)]
 pub(crate) struct PassTarget {
     view: wgpu::TextureView,
+    depth: Option<wgpu::TextureView>,
     rect: [u32; 4],
 }
 impl PassTarget {
-    pub(crate) fn whole(view: &wgpu::TextureView, [width, height]: [u32; 2]) -> Self {
+    pub(crate) fn whole(
+        view: &wgpu::TextureView,
+        [width, height]: [u32; 2],
+        depth: Option<&wgpu::TextureView>,
+    ) -> Self {
         Self {
             view: view.clone(),
+            depth: depth.cloned(),
             rect: [0, 0, width, height],
         }
+    }
+
+    fn depth_attachment(
+        &self,
+        load: wgpu::LoadOp<f32>,
+    ) -> Option<wgpu::RenderPassDepthStencilAttachment<'_>> {
+        self.depth
+            .as_ref()
+            .map(|view| wgpu::RenderPassDepthStencilAttachment {
+                view,
+                depth_ops: Some(wgpu::Operations {
+                    load,
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            })
     }
 }
 impl From<TextureRegion<'_>> for PassTarget {
@@ -394,6 +422,7 @@ impl From<TextureRegion<'_>> for PassTarget {
         let [width, height] = region.size();
         Self {
             view: region.view().clone(),
+            depth: None,
             rect: [x, y, width, height],
         }
     }
@@ -460,6 +489,7 @@ pub(crate) fn flush_resolving(frame: &mut DrawFrame, resolve: Option<&wgpu::Text
             .begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("plain renderer ordered batch"),
                 color_attachments: &attachments,
+                depth_stencil_attachment: destination.depth_attachment(wgpu::LoadOp::Load),
                 ..Default::default()
             });
         let [x, y, width, height] = destination.rect;
@@ -492,12 +522,12 @@ pub(crate) fn flush_resolving(frame: &mut DrawFrame, resolve: Option<&wgpu::Text
 }
 pub(crate) fn clear(
     encoder: &mut wgpu::CommandEncoder,
-    view: &wgpu::TextureView,
+    target: &PassTarget,
     resolve: Option<&wgpu::TextureView>,
     color: wgpu::Color,
 ) {
     let attachments = [Some(wgpu::RenderPassColorAttachment {
-        view,
+        view: &target.view,
         depth_slice: None,
         resolve_target: resolve,
         ops: wgpu::Operations {
@@ -508,6 +538,7 @@ pub(crate) fn clear(
     let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("plain renderer clear"),
         color_attachments: &attachments,
+        depth_stencil_attachment: target.depth_attachment(wgpu::LoadOp::Clear(1.0)),
         ..Default::default()
     });
 }
@@ -534,8 +565,16 @@ pub(crate) fn pipeline(
     format: wgpu::TextureFormat,
     fragment: &str,
     blend: Option<wgpu::BlendState>,
-    sample_count: u32,
+    config: PlainRendererConfig,
 ) -> wgpu::RenderPipeline {
+    let compilation_options = wgpu::PipelineCompilationOptions {
+        constants: if config.depth_test {
+            &[("depth_test", 1.0)]
+        } else {
+            &[]
+        },
+        ..Default::default()
+    };
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("plain renderer pipeline"),
         layout: Some(layout),
@@ -547,7 +586,7 @@ pub(crate) fn pipeline(
                 step_mode: wgpu::VertexStepMode::Vertex,
                 attributes: &wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x2],
             }],
-            compilation_options: Default::default(),
+            compilation_options: compilation_options.clone(),
         },
         fragment: Some(wgpu::FragmentState {
             module: shader,
@@ -557,12 +596,18 @@ pub(crate) fn pipeline(
                 blend,
                 write_mask: wgpu::ColorWrites::ALL,
             })],
-            compilation_options: Default::default(),
+            compilation_options,
         }),
         primitive: Default::default(),
-        depth_stencil: None,
+        depth_stencil: config.depth_test.then_some(wgpu::DepthStencilState {
+            format: DEPTH,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::LessEqual),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
         multisample: wgpu::MultisampleState {
-            count: sample_count,
+            count: config.sample_count,
             ..Default::default()
         },
         multiview_mask: None,

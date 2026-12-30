@@ -1,3 +1,4 @@
+override depth_test: bool = false;
 struct Params {
     transform: mat4x4<f32>,
     viewport: vec2<f32>,
@@ -17,9 +18,8 @@ struct VertexOut {
 @vertex fn vertex(@location(0) position: vec3<f32>, @location(1) uv: vec2<f32>) -> VertexOut {
     let p = params.transform * vec4<f32>(position, 1.0);
     var out: VertexOut;
-    // GUI compositing has paint order, not a depth buffer. Preserve w for
-    // projective interpolation and clipping, but do not clip local z as depth.
-    out.position = vec4<f32>(2.0*p.x/params.viewport.x-p.w, p.w-2.0*p.y/params.viewport.y, 0.0, p.w);
+    let z = select(0.0, p.z, depth_test);
+    out.position = vec4<f32>(2.0*p.x/params.viewport.x-p.w, p.w-2.0*p.y/params.viewport.y, z, p.w);
     out.uv = uv;
     return out;
 }
@@ -34,7 +34,10 @@ fn mask_at(p: vec4<f32>, sample: u32) -> f32 {
 fn object_color(in: VertexOut, screen: f32) -> vec4<f32> {
     var local = 1.0;
     if (params.masked & 2u) != 0u { local = clamp(textureSample(local_coverage, image_sampler, atlas_uv(in.uv,params.local_uv,textureDimensions(local_coverage))).r, 0.0, 1.0); }
-    return textureSample(source_image, image_sampler, atlas_uv(in.uv,params.source_uv,textureDimensions(source_image))) * params.opacity * screen * local;
+    let rgba = textureSample(source_image, image_sampler, atlas_uv(in.uv,params.source_uv,textureDimensions(source_image))) * params.opacity * screen * local;
+    // Transparent texels and holes in either mask must not occlude later draws.
+    if depth_test && rgba.a == 0.0 { discard; }
+    return rgba;
 }
 @fragment fn color(in: VertexOut) -> @location(0) vec4<f32> {
     return object_color(in, 1.0);

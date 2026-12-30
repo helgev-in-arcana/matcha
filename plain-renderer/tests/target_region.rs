@@ -241,10 +241,13 @@ fn check_masked_regions(sample_count: u32, bytes_per_pixel: u64) {
     scene.phases.push(Phase {
         objects: vec![Object::new(mesh, copied, transform(0., 0., 4., 3.))],
     });
-    let mut renderer = plain_renderer::PlainRendererConfig { sample_count }
-        .bind(gpu.adapter(), &device, &queue)
-        .expect("portable sample count")
-        .create_renderer();
+    let mut renderer = plain_renderer::PlainRendererConfig {
+        sample_count,
+        ..Default::default()
+    }
+    .bind(gpu.adapter(), &device, &queue)
+    .expect("portable sample count")
+    .create_renderer();
     for origin in [[2, 3], [15, 11]] {
         renderer
             .render(

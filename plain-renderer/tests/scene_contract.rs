@@ -11,6 +11,8 @@ use std::sync::{
     Arc, Mutex, MutexGuard,
     atomic::{AtomicUsize, Ordering},
 };
+#[path = "scene_contract/depth.rs"]
+mod depth;
 #[path = "../examples/support/effects.rs"]
 mod effects;
 #[path = "scene_contract/msaa.rs"]
@@ -163,8 +165,13 @@ fn check_scene_contract(sample_count: u32) {
     eprintln!("Scene contract adapter: {:?}", gpu.adapter().get_info());
     let (device, queue) = gpu.context().expect("initialized GPU");
     let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
-    let bind =
-        |sample_count| PlainRendererConfig { sample_count }.bind(gpu.adapter(), &device, &queue);
+    let bind = |sample_count| {
+        PlainRendererConfig {
+            sample_count,
+            ..Default::default()
+        }
+        .bind(gpu.adapter(), &device, &queue)
+    };
     assert!(bind(3).is_err());
     assert!(
         bind(8).is_err(),

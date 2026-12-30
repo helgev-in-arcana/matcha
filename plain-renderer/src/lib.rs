@@ -10,7 +10,8 @@
 //! Source images support R8Unorm, Rgba8Unorm, Rgba8UnormSrgb and Rgba16Float.
 //! Destinations additionally support Bgra8Unorm/Bgra8UnormSrgb, but not R8Unorm.
 //! The working colour image uses Rgba16Float; coverage uses R8Unorm.
-//! [`PlainRendererConfig`] enables MSAA on these working surfaces. The default
+//! [`PlainRendererConfig`] optionally enables MSAA and a Depth32Float object
+//! depth buffer with the same sample count as the working colour. The default
 //! single-sample mode and WebGPU's 4× mode need no optional device features.
 //! Final destinations are rectangular regions of
 //! single-layer/mip/sample 2D views. Composition and snapshots use region-local
@@ -121,7 +122,7 @@ pub struct RenderStats {
     pub scratch_reuses: usize,
     /// A frame's required resident working set may exceed the soft budget.
     pub over_budget_bytes: u64,
-    /// Accumulation and mask attachment capacity for the current target size.
+    /// Colour, mask and optional depth attachment capacity for the current target size.
     pub working_bytes: u64,
     /// Retained uniform arena capacity, which may exceed the current draw count.
     pub parameter_bytes: u64,
@@ -138,7 +139,8 @@ pub struct PlainRenderer {
     stats: RenderStats,
 }
 impl PlainRenderer {
-    /// Creates a single-sample renderer. Use [`PlainRendererConfig`] to select MSAA.
+    /// Creates a single-sample renderer without depth testing. Use [`PlainRendererConfig`]
+    /// to enable MSAA or depth testing.
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
         Self::from_device(device, queue, PlainRendererConfig::default())
     }
@@ -151,7 +153,7 @@ impl PlainRenderer {
         Self {
             device: device.clone(),
             queue: queue.clone(),
-            compositor: Compositor::new(device, queue, config.sample_count),
+            compositor: Compositor::new(device, queue, config),
             resources: ResourceStore::new(device),
             preparation: plan::FramePlan::default(),
             surfaces: None,
@@ -244,11 +246,7 @@ impl PlainRenderer {
         }
         let size = target.region.size();
         if self.surfaces.as_ref().is_none_or(|s| s.size != size) {
-            self.surfaces = Some(Surfaces::new(
-                &self.device,
-                size,
-                self.compositor.sample_count,
-            ));
+            self.surfaces = Some(Surfaces::new(&self.device, size, self.compositor.config));
         }
         let result = frame::encode(
             &self.device,

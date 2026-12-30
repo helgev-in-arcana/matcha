@@ -91,7 +91,11 @@ impl<C: Component> UiTree<C> {
         sample_count: u32,
     ) -> Result<Self, UnsupportedSampleCount> {
         let (device, queue) = gpu.context().expect("new GPU has a device and queue");
-        let factory = PlainRendererConfig { sample_count }.bind(gpu.adapter(), &device, &queue)?;
+        let factory = PlainRendererConfig {
+            sample_count,
+            ..Default::default()
+        }
+        .bind(gpu.adapter(), &device, &queue)?;
         Ok(Self::with_runtime(root, gpu, Runtime::new(), factory))
     }
 

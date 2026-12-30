@@ -67,12 +67,13 @@ impl<V: View> App<V> {
     }
 
     /// Validate the renderer configuration before opening any window.
+    /// All windows in this app share one renderer with these fixed settings.
     ///
     /// ```no_run
     /// # use gpu_utils::gpu::Gpu;
     /// # use matcha_better_tree::{app::{App, PlainRendererConfig}, widget::View};
     /// # fn start<V: View>(view: V, gpu: Gpu) {
-    /// let config = PlainRendererConfig { sample_count: 4 };
+    /// let config = PlainRendererConfig { sample_count: 4, depth_test: true };
     /// let result = App::with_renderer_config(view, gpu, config);
     /// # }
     /// ```

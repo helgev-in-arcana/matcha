@@ -33,6 +33,7 @@ fn native_sample_counts_follow_device_and_format_support() {
     for count in [2, 8, 16] {
         let configured = PlainRendererConfig {
             sample_count: count,
+            ..Default::default()
         }
         .bind(adapter, &device, &queue);
         if !color_flags.sample_count_supported(count)
@@ -69,10 +70,13 @@ fn phase_snapshot_resolves_edges_and_later_drawing_preserves_their_samples() {
     let gpu = futures::executor::block_on(Gpu::new(gpu_descriptor())).expect("real GPU required");
     let (device, queue) = gpu.context().expect("GPU ready");
     let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
-    let mut renderer = PlainRendererConfig { sample_count: 4 }
-        .bind(gpu.adapter(), &device, &queue)
-        .expect("portable 4x MSAA")
-        .create_renderer();
+    let mut renderer = PlainRendererConfig {
+        sample_count: 4,
+        ..Default::default()
+    }
+    .bind(gpu.adapter(), &device, &queue)
+    .expect("portable 4x MSAA")
+    .create_renderer();
     let mut scene = Scene::default();
     let triangle = scene
         .resources

@@ -83,10 +83,11 @@ pub struct Phase {
 /// Transforms must contain finite values. For `p = transform * [x, y, z, 1]`,
 /// the projected position is `[p.x / p.w, p.y / p.w]` in Y-down logical Scene
 /// coordinates. The renderer's logical Scene extent is `[width, height]`.
-/// Homogeneous `w` is preserved for clipping and perspective interpolation;
-/// transformed `z` does not participate in depth testing or depth clipping.
-/// Clip coordinates are `[2*p.x/width-p.w, p.w-2*p.y/height, 0, p.w]`.
-/// Both triangle windings draw; array order, not vertex depth, determines overlap.
+/// Homogeneous `w` is preserved for clipping and perspective interpolation.
+/// Both triangle windings draw. By default, clip coordinates are
+/// `[2*p.x/width-p.w, p.w-2*p.y/height, 0, p.w]` and array order determines
+/// overlap. A renderer may explicitly enable depth testing, using `p.z` for
+/// clip Z in both drawing and [`ObjectTexturePrepareContext::object_to_clip`].
 #[derive(Debug, Clone)]
 pub struct Object {
     pub mesh: MeshId,

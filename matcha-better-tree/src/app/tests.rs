@@ -132,7 +132,10 @@ impl Counter {
 #[test]
 fn app_validates_the_supplied_renderer_config() {
     let (view, _events) = Counter::view_and_events();
-    let config = super::PlainRendererConfig { sample_count: 3 };
+    let config = super::PlainRendererConfig {
+        sample_count: 3,
+        ..Default::default()
+    };
     assert!(App::with_renderer_config(view, noop_gpu(), config).is_err());
 }
 
