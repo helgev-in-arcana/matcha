@@ -37,12 +37,12 @@ pub trait Visual: Clone + PartialEq + Send + Sync + 'static {
     /// Appends paint commands covering `bounds` into `sink`.
     fn paint(&self, bounds: Bounds, ctx: &mut Context<'_>, sink: &mut PaintSink<'_>);
 
-    /// Tests whether a local `ray` hits this visual's shape within `bounds`.
+    /// Returns the nearest finite forward parameter on the unnormalized local ray.
     ///
     /// Defaults to the inclusive axis-aligned rectangle `[0, bounds.x] x [0, bounds.y]`
     /// on the local XY plane when `bounds` has finite positive X/Y and `bounds.z >= 0.0`.
     #[must_use]
-    fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> bool {
+    fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> Option<f32> {
         rect_hit_test(bounds, ray)
     }
 
@@ -62,8 +62,8 @@ pub struct EmptyVisual;
 impl Visual for EmptyVisual {
     fn paint(&self, _bounds: Bounds, _ctx: &mut Context<'_>, _sink: &mut PaintSink<'_>) {}
 
-    fn hit_test(&self, _bounds: Bounds, _ray: MouseRay, _ctx: &mut Context<'_>) -> bool {
-        false
+    fn hit_test(&self, _bounds: Bounds, _ray: MouseRay, _ctx: &mut Context<'_>) -> Option<f32> {
+        None
     }
 
     fn clip_mask(&self, _bounds: Bounds, _ctx: &mut Context<'_>) -> Option<Mask> {
@@ -86,8 +86,15 @@ impl<A: Visual, B: Visual> Visual for (A, B) {
         self.1.paint(bounds, ctx, sink);
     }
 
-    fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context<'_>) -> bool {
-        self.0.hit_test(bounds, ray, ctx) || self.1.hit_test(bounds, ray, ctx)
+    fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context<'_>) -> Option<f32> {
+        let first = self.0.hit_test(bounds, ray, ctx);
+        if first == Some(0.0) {
+            return first;
+        }
+        match (first, self.1.hit_test(bounds, ray, ctx)) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     }
 
     fn clip_mask(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Option<Mask> {
@@ -147,7 +154,11 @@ mod tests {
             let mut draw = Draw::default();
             EmptyVisual.paint(bounds, ctx, &mut PaintSink::new(&mut draw));
             assert!(draw.color.is_empty());
-            assert!(!EmptyVisual.hit_test(bounds, MouseRay::from_screen([10.0, 10.0]), ctx));
+            assert!(
+                EmptyVisual
+                    .hit_test(bounds, MouseRay::from_screen([10.0, 10.0]), ctx)
+                    .is_none()
+            );
             assert!(EmptyVisual.clip_mask(bounds, ctx).is_none());
         });
     }
@@ -156,38 +167,70 @@ mod tests {
     fn default_visual_hit_test_and_clip_mask_handle_bounds_and_rays() {
         run_with_context(|ctx| {
             let bounds = Bounds::xy(100.0, 50.0);
-            assert!(DefaultRectVisual.hit_test(bounds, MouseRay::from_screen([0.0, 0.0]), ctx));
-            assert!(DefaultRectVisual.hit_test(bounds, MouseRay::from_screen([100.0, 50.0]), ctx));
-            assert!(!DefaultRectVisual.hit_test(bounds, MouseRay::from_screen([100.1, 25.0]), ctx));
-            assert!(!DefaultRectVisual.hit_test(bounds, MouseRay::from_screen([-0.1, 25.0]), ctx));
+            assert!(
+                DefaultRectVisual
+                    .hit_test(bounds, MouseRay::from_screen([0.0, 0.0]), ctx)
+                    .is_some()
+            );
+            assert!(
+                DefaultRectVisual
+                    .hit_test(bounds, MouseRay::from_screen([100.0, 50.0]), ctx)
+                    .is_some()
+            );
+            assert!(
+                DefaultRectVisual
+                    .hit_test(bounds, MouseRay::from_screen([100.1, 25.0]), ctx)
+                    .is_none()
+            );
+            assert!(
+                DefaultRectVisual
+                    .hit_test(bounds, MouseRay::from_screen([-0.1, 25.0]), ctx)
+                    .is_none()
+            );
 
             // Degenerate bounds and negative z fail hit_test.
-            assert!(!DefaultRectVisual.hit_test(
-                Bounds::xy(0.0, 50.0),
-                MouseRay::from_screen([0.0, 0.0]),
-                ctx
-            ));
-            assert!(!DefaultRectVisual.hit_test(
-                Bounds::new(100.0, 50.0, -1.0),
-                MouseRay::from_screen([10.0, 10.0]),
-                ctx
-            ));
-            assert!(!DefaultRectVisual.hit_test(
-                Bounds::xy(f32::NAN, 50.0),
-                MouseRay::from_screen([10.0, 10.0]),
-                ctx
-            ));
+            assert!(
+                DefaultRectVisual
+                    .hit_test(
+                        Bounds::xy(0.0, 50.0),
+                        MouseRay::from_screen([0.0, 0.0]),
+                        ctx
+                    )
+                    .is_none()
+            );
+            assert!(
+                DefaultRectVisual
+                    .hit_test(
+                        Bounds::new(100.0, 50.0, -1.0),
+                        MouseRay::from_screen([10.0, 10.0]),
+                        ctx
+                    )
+                    .is_none()
+            );
+            assert!(
+                DefaultRectVisual
+                    .hit_test(
+                        Bounds::xy(f32::NAN, 50.0),
+                        MouseRay::from_screen([10.0, 10.0]),
+                        ctx
+                    )
+                    .is_none()
+            );
 
             // Parallel ray without XY intersection fails hit_test.
             let parallel = MouseRay {
                 origin: Point3::new(10.0, 10.0, 0.0),
                 direction: Vector3::x(),
             };
-            assert!(!DefaultRectVisual.hit_test(bounds, parallel, ctx));
+            assert!(DefaultRectVisual.hit_test(bounds, parallel, ctx).is_none());
 
             // Clip mask exists iff bounds have positive XY.
             assert!(DefaultRectVisual.clip_mask(bounds, ctx).is_some());
-            assert!(DefaultRectVisual.clip_mask(Bounds::xy(0.0, 50.0), ctx).is_none());
+            assert!(
+                DefaultRectVisual
+                    .clip_mask(Bounds::xy(0.0, 50.0), ctx)
+                    .is_none()
+            );
         });
     }
 
@@ -224,7 +267,11 @@ mod tests {
 
             // Fallback to B when A produces None.
             let fallback_pair = (EmptyVisual, second);
-            assert!(fallback_pair.hit_test(bounds, MouseRay::from_screen([5.0, 5.0]), ctx));
+            assert!(
+                fallback_pair
+                    .hit_test(bounds, MouseRay::from_screen([5.0, 5.0]), ctx)
+                    .is_some()
+            );
             let fallback_mask = fallback_pair
                 .clip_mask(bounds, ctx)
                 .expect("falls back to B's clip mask");

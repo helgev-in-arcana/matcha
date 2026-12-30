@@ -31,19 +31,36 @@ impl MouseRay {
         .then_some(Self { origin, direction })
     }
 
-    /// Intersect the forward ray with the local XY plane (z = 0).
-    /// Parallel rays, including coplanar rays, have no unique intersection.
-    pub fn intersect_xy(&self) -> Option<[f32; 2]> {
+    /// A point on this ray. Affine transforms preserve the parameter t.
+    pub fn point_at(&self, t: f32) -> Point3<f32> {
+        self.origin + self.direction * t
+    }
+
+    /// Parameter of the forward intersection with the local XY plane.
+    /// Parallel rays (including coplanar rays) have no unique intersection.
+    pub fn intersect_xy_t(&self) -> Option<f32> {
         if self.direction.z == 0.0 || !self.direction.z.is_finite() {
             return None;
         }
         let t = -self.origin.z / self.direction.z;
-        if t < 0.0 || !t.is_finite() {
-            return None;
-        }
+        (t >= 0.0 && t.is_finite()).then_some(t)
+    }
+
+    /// Test the finite XY intersection against a planar shape, preserving t.
+    pub fn hit_xy(&self, contains: impl FnOnce([f32; 2]) -> bool) -> Option<f32> {
+        let t = self.intersect_xy_t()?;
+        contains(self.xy_at(t)?).then_some(t)
+    }
+
+    fn xy_at(&self, t: f32) -> Option<[f32; 2]> {
         let x = self.origin.x + t * self.direction.x;
         let y = self.origin.y + t * self.direction.y;
         (x.is_finite() && y.is_finite()).then_some([x, y])
+    }
+
+    /// Forward intersection with the local XY plane (z = 0).
+    pub fn intersect_xy(&self) -> Option<[f32; 2]> {
+        self.xy_at(self.intersect_xy_t()?)
     }
 }
 
@@ -51,6 +68,20 @@ impl MouseRay {
 mod tests {
     use super::*;
     use crate::event::device_event::{DeviceEvent, DeviceEventData, MouseLogicalButton};
+
+    #[test]
+    fn planar_hits_preserve_t_under_nonuniform_scale() {
+        let ray = MouseRay::from_screen([4., 6.]);
+        let local = ray
+            .transformed(
+                &(nalgebra::Matrix4::new_nonuniform_scaling(&Vector3::new(2., 1., 0.5))
+                    * nalgebra::Matrix4::new_translation(&Vector3::new(0., 0., -8.))),
+            )
+            .unwrap();
+        assert_eq!(local.hit_xy(|p| p == [8., 6.]), Some(8.));
+        assert_eq!(local.point_at(8.), Point3::new(8., 6., 0.));
+        assert_eq!(local.hit_xy(|_| false), None);
+    }
 
     #[test]
     fn nested_coordinates_keep_drag_and_current_rays_through_an_edge_on_parent() {

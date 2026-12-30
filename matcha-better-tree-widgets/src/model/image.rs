@@ -532,7 +532,7 @@ impl Widget for ImageWidget {
 }
 
 impl WidgetInput for ImageWidget {
-    fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context<'_>) -> bool {
+    fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context<'_>) -> Option<f32> {
         self.visual.hit_test(bounds, ray, ctx)
     }
 }

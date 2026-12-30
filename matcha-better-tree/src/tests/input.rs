@@ -266,12 +266,12 @@ impl WidgetInput for InputWidget {
         self.view.ime
     }
 
-    fn hit_test(&self, b: Bounds, ray: MouseRay, _: &mut Context) -> bool {
+    fn hit_test(&self, b: Bounds, ray: MouseRay, _: &mut Context) -> Option<f32> {
         self.view.hit_test_calls.fetch_add(1, Ordering::Relaxed);
-        self.view.hit_self
-            && ray
-                .intersect_xy()
-                .is_some_and(|[x, y]| (0.0..=b.x).contains(&x) && (0.0..=b.y).contains(&y))
+        if !self.view.hit_self {
+            return None;
+        }
+        ray.hit_xy(|[x, y]| (0.0..=b.x).contains(&x) && (0.0..=b.y).contains(&y))
     }
 }
 
@@ -554,14 +554,14 @@ fn a_widget_can_hit_a_custom_3d_surface_and_keep_its_local_ray_during_capture() 
             }
         }
 
-        fn hit_test(&self, b: Bounds, ray: MouseRay, _: &mut Context) -> bool {
+        fn hit_test(&self, b: Bounds, ray: MouseRay, _: &mut Context) -> Option<f32> {
             // This widget draws on its local YZ face. Screen rays are parallel to its XY plane.
             if ray.direction.x == 0.0 {
-                return false;
+                return None;
             }
             let t = -ray.origin.x / ray.direction.x;
             let p = ray.origin + t * ray.direction;
-            t >= 0.0 && (0.0..=b.y).contains(&p.y) && (0.0..=b.z).contains(&p.z)
+            (t >= 0.0 && (0.0..=b.y).contains(&p.y) && (0.0..=b.z).contains(&p.z)).then_some(t)
         }
 
         fn input(&mut self, _: Bounds, event: &DeviceEvent, _: &mut Context) -> InputEffect {

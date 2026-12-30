@@ -340,7 +340,7 @@ impl<V: View, R: Visual> WidgetInput for KeyAreaWidget<V, R> {
         }
     }
 
-    fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context<'_>) -> bool {
+    fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context<'_>) -> Option<f32> {
         self.visual
             .hit_test_with::<ShapeStyle>(None, bounds, ray, ctx)
     }

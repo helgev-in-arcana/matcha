@@ -1071,7 +1071,7 @@ impl WidgetInput for NumberInputWidget {
         Some(CursorIcon::Text)
     }
 
-    fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context<'_>) -> bool {
+    fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context<'_>) -> Option<f32> {
         let radius = self.appearance.layout_style().radius;
         ShapeStyle::rounded_corners(radius).hit_test(bounds, ray, ctx)
     }

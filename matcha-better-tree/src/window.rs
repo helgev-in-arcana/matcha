@@ -145,8 +145,8 @@ impl<V: View> Widget for WindowWidget<V> {
 }
 
 impl<V: View> WidgetInput for WindowWidget<V> {
-    fn hit_test(&self, _: Bounds, _: MouseRay, _: &mut Context) -> bool {
-        false
+    fn hit_test(&self, _: Bounds, _: MouseRay, _: &mut Context) -> Option<f32> {
+        None
     }
 }
 

@@ -921,7 +921,7 @@ impl WidgetInput for TableWidget {
         }
     }
 
-    fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> bool {
+    fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> Option<f32> {
         rect_hit_test(bounds, ray)
     }
 

@@ -307,8 +307,8 @@ impl<C: View> Widget for DialogHostWidget<C> {
 }
 
 impl<C: View> WidgetInput for DialogHostWidget<C> {
-    fn hit_test(&self, _bounds: Bounds, _ray: MouseRay, _ctx: &mut Context<'_>) -> bool {
-        false
+    fn hit_test(&self, _bounds: Bounds, _ray: MouseRay, _ctx: &mut Context<'_>) -> Option<f32> {
+        None
     }
 }
 

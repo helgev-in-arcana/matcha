@@ -114,13 +114,17 @@ impl WidgetInput for Probe {
         }
     }
 
-    fn hit_test(&self, bounds: Bounds, ray: crate::widget::MouseRay, _: &mut Context) -> bool {
+    fn hit_test(
+        &self,
+        bounds: Bounds,
+        ray: crate::widget::MouseRay,
+        _: &mut Context,
+    ) -> Option<f32> {
         let state = self.0.lock().unwrap();
         if state.toggle_hit_on_hover && state.hover_changes % 2 == 1 {
-            return false;
+            return None;
         }
-        ray.intersect_xy()
-            .is_some_and(|[x, y]| (0.0..=bounds.x).contains(&x) && (0.0..=bounds.y).contains(&y))
+        ray.hit_xy(|[x, y]| (0.0..=bounds.x).contains(&x) && (0.0..=bounds.y).contains(&y))
     }
 
     fn notify(&mut self, event: crate::widget::WidgetEvent, _: &mut Context) -> Dirty {

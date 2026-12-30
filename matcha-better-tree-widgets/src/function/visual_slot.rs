@@ -101,7 +101,7 @@ impl<S, R: Visual> VisualSlot<S, R> {
         bounds: Bounds,
         ray: MouseRay,
         ctx: &mut Context<'_>,
-    ) -> bool {
+    ) -> Option<f32> {
         if let Some(hit_shape) = hit_shape {
             hit_shape.hit_test(bounds, ray, ctx)
         } else if let Some(resolved) = self.resolved() {
@@ -181,18 +181,24 @@ mod tests {
             assert!(draw.mask.is_none());
 
             // Fallback hit-test uses bounding rectangle.
-            assert!(slot.hit_test_with::<ShapeStyle>(
-                None,
-                bounds,
-                MouseRay::from_screen([2.0, 2.0]),
-                ctx
-            ));
-            assert!(!slot.hit_test_with::<ShapeStyle>(
-                None,
-                bounds,
-                MouseRay::from_screen([120.0, 25.0]),
-                ctx
-            ));
+            assert!(
+                slot.hit_test_with::<ShapeStyle>(
+                    None,
+                    bounds,
+                    MouseRay::from_screen([2.0, 2.0]),
+                    ctx
+                )
+                .is_some()
+            );
+            assert!(
+                slot.hit_test_with::<ShapeStyle>(
+                    None,
+                    bounds,
+                    MouseRay::from_screen([120.0, 25.0]),
+                    ctx
+                )
+                .is_none()
+            );
         });
     }
 
@@ -296,27 +302,57 @@ mod tests {
             let circle = ShapeStyle::circle();
 
             // 1. Explicit hit_shape overrides resolved rect visual.
-            let rect_slot =
-                VisualSlot::build(Some(Arc::new(|()| ShapeStyle::rect().fill(Color::WHITE))), ());
-            assert!(rect_slot.hit_test_with::<ShapeStyle>(None, bounds, corner, ctx));
-            assert!(!rect_slot.hit_test_with(Some(&circle), bounds, corner, ctx));
-            assert!(rect_slot.hit_test_with(Some(&circle), bounds, center, ctx));
+            let rect_slot = VisualSlot::build(
+                Some(Arc::new(|()| ShapeStyle::rect().fill(Color::WHITE))),
+                (),
+            );
+            assert!(
+                rect_slot
+                    .hit_test_with::<ShapeStyle>(None, bounds, corner, ctx)
+                    .is_some()
+            );
+            assert!(
+                rect_slot
+                    .hit_test_with(Some(&circle), bounds, corner, ctx)
+                    .is_none()
+            );
+            assert!(
+                rect_slot
+                    .hit_test_with(Some(&circle), bounds, center, ctx)
+                    .is_some()
+            );
 
             // 2. Without hit_shape, resolved circle visual drives hit-testing.
             let circle_slot = VisualSlot::build(
                 Some(Arc::new(|()| ShapeStyle::circle().fill(Color::WHITE))),
                 (),
             );
-            assert!(!circle_slot.hit_test_with::<ShapeStyle>(None, bounds, corner, ctx));
-            assert!(circle_slot.hit_test_with::<ShapeStyle>(None, bounds, center, ctx));
+            assert!(
+                circle_slot
+                    .hit_test_with::<ShapeStyle>(None, bounds, corner, ctx)
+                    .is_none()
+            );
+            assert!(
+                circle_slot
+                    .hit_test_with::<ShapeStyle>(None, bounds, center, ctx)
+                    .is_some()
+            );
 
             // 3. Explicit rect hit_shape overrides resolved circle visual.
             let rect_shape = ShapeStyle::rect();
-            assert!(circle_slot.hit_test_with(Some(&rect_shape), bounds, corner, ctx));
+            assert!(
+                circle_slot
+                    .hit_test_with(Some(&rect_shape), bounds, corner, ctx)
+                    .is_some()
+            );
 
             // 4. Without hit_shape or resolved visual, falls back to ShapeStyle::rect().
             let empty_slot = VisualSlot::<(), ShapeStyle>::build(None, ());
-            assert!(empty_slot.hit_test_with::<ShapeStyle>(None, bounds, corner, ctx));
+            assert!(
+                empty_slot
+                    .hit_test_with::<ShapeStyle>(None, bounds, corner, ctx)
+                    .is_some()
+            );
         });
     }
 

@@ -220,21 +220,22 @@ pub trait WidgetInput {
         None
     }
 
-    /// Test this widget's own shape against a local mouse ray. The default shape is
+    /// Return the nearest finite forward ray parameter `t` on this shape, or `None`.
+    /// Keep the input direction unnormalized so affine placements preserve `t`. The default shape is
     /// the rectangle from the origin to `(bounds.x, bounds.y)` on the XY plane,
     /// with inclusive edges. A volumetric widget can intersect the ray with its
     /// geometry here. [`Child::hit_test`] uses this same shape during measurement and layout.
     ///
     /// During pointer hit-testing, [`InputPolicy::hit`] controls when this is consulted
     /// (at most once per node, and not at all for [`HitPolicy::PASSTHROUGH`]): when
-    /// [`HitPolicy::clips_children`] is true, returning `false` prunes descendants; when
-    /// [`HitPolicy::hits_self`] is true, returning `true` allows this widget to be selected
+    /// [`HitPolicy::clips_children`] is true, returning `None` prunes descendants; when
+    /// [`HitPolicy::hits_self`] is true, returning `Some(t)` allows this widget to be selected
     /// if no descendant is hit.
-    fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context) -> bool {
-        bounds.z >= 0.0
-            && ray.intersect_xy().is_some_and(|[x, y]| {
-                (0.0..=bounds.x).contains(&x) && (0.0..=bounds.y).contains(&y)
-            })
+    fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context) -> Option<f32> {
+        if bounds.z.is_nan() || bounds.z < 0.0 {
+            return None;
+        }
+        ray.hit_xy(|[x, y]| (0.0..=bounds.x).contains(&x) && (0.0..=bounds.y).contains(&y))
     }
 }
 

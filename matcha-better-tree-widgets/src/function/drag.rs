@@ -448,7 +448,8 @@ impl<V: View, M: Visual, R: Visual> DragAreaWidget<V, M, R> {
 
         if !event
             .mouse_ray()
-            .is_some_and(|ray| self.hit_test(bounds, ray, ctx))
+            .and_then(|ray| self.hit_test(bounds, ray, ctx))
+            .is_some()
         {
             return InputEffect::default();
         }
@@ -698,7 +699,7 @@ impl<V: View, M: Visual, R: Visual> WidgetInput for DragAreaWidget<V, M, R> {
         }
     }
 
-    fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context<'_>) -> bool {
+    fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context<'_>) -> Option<f32> {
         self.visual
             .hit_test_with(self.hit_shape.as_ref(), bounds, ray, ctx)
     }

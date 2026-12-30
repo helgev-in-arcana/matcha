@@ -146,7 +146,11 @@ fn hit_path_from_leaf(
     let widget = node.body().widget();
     let policy = widget.input_policy().hit;
 
-    if policy.clips_children() && !widget.hit_test(placement.bounds(), ray, &mut scoped) {
+    if policy.clips_children()
+        && widget
+            .hit_test(placement.bounds(), ray, &mut scoped)
+            .is_none()
+    {
         return None;
     }
 
@@ -162,7 +166,10 @@ fn hit_path_from_leaf(
 
     // A clipping widget already tested this point before visiting its children.
     (policy.hits_self()
-        && (policy.clips_children() || widget.hit_test(placement.bounds(), ray, &mut scoped)))
+        && (policy.clips_children()
+            || widget
+                .hit_test(placement.bounds(), ray, &mut scoped)
+                .is_some()))
     .then(|| vec![id])
 }
 

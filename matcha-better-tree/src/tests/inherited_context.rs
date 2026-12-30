@@ -253,13 +253,12 @@ impl WidgetInput for FullProbeWidget {
         })
     }
 
-    fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context) -> bool {
+    fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context) -> Option<f32> {
         let val = read_token(ctx);
         let mut log = self.log.lock().unwrap();
         log.hit_test_calls += 1;
         log.stages.push(("hit_test", val));
-        ray.intersect_xy()
-            .is_some_and(|[x, y]| (0.0..=bounds.x).contains(&x) && (0.0..=bounds.y).contains(&y))
+        ray.hit_xy(|[x, y]| (0.0..=bounds.x).contains(&x) && (0.0..=bounds.y).contains(&y))
     }
 }
 

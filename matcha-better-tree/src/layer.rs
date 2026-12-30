@@ -160,8 +160,8 @@ impl<V: View<W = Self, ChildData = ()>> Widget for LayerPortalWidget<V> {
 }
 
 impl<V: View<W = Self, ChildData = ()>> WidgetInput for LayerPortalWidget<V> {
-    fn hit_test(&self, _: Bounds, _: MouseRay, _: &mut Context) -> bool {
-        false
+    fn hit_test(&self, _: Bounds, _: MouseRay, _: &mut Context) -> Option<f32> {
+        None
     }
 }
 

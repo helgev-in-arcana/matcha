@@ -124,7 +124,8 @@ impl<Value: Copy + PartialEq, Thumb: Copy> SliderInput<Value, Thumb> {
             }) => {
                 if event
                     .mouse_ray()
-                    .is_some_and(|ray| rect_hit_test(bounds, ray))
+                    .and_then(|ray| rect_hit_test(bounds, ray))
+                    .is_some()
                     && let Some(x) = x()
                 {
                     Press(x)

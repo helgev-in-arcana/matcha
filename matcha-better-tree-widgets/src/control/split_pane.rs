@@ -719,15 +719,12 @@ impl<A: View, B: View> WidgetInput for SplitPaneWidget<A, B> {
             .then(|| self.resize_cursor())
     }
 
-    fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> bool {
+    fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> Option<f32> {
         if bounds.z < 0.0 {
-            return false;
+            return None;
         }
-        let Some(geom) = self.geometry(bounds) else {
-            return false;
-        };
-        ray.intersect_xy()
-            .is_some_and(|pos| geom.contains_divider_point(self.axis, pos))
+        let geom = self.geometry(bounds)?;
+        ray.hit_xy(|pos| geom.contains_divider_point(self.axis, pos))
     }
 
     fn input(
