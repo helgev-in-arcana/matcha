@@ -56,6 +56,31 @@ pub trait Renderer {
 // Ordered drawing data. Phase scheduling belongs to the calling framework;
 // renderers execute the supplied order and own no UI hierarchy.
 
+/// Inclusive world-space depth interval, increasing away from the viewer.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DepthRange {
+    near: f32,
+    far: f32,
+}
+
+impl DepthRange {
+    /// Panics unless both endpoints and their positive difference are finite.
+    pub fn new(near: f32, far: f32) -> Self {
+        assert!(
+            near < far && (far - near).is_finite(),
+            "invalid depth range"
+        );
+        Self { near, far }
+    }
+
+    pub fn near(self) -> f32 {
+        self.near
+    }
+    pub fn far(self) -> f32 {
+        self.far
+    }
+}
+
 /// Complete drawing data borrowed by a renderer for one call.
 ///
 /// Every referenced resource needs a definition even when its GPU content is
@@ -65,6 +90,14 @@ pub struct Scene {
     pub resources: ResourcePool,
     pub phases: Vec<Phase>,
     pub pixel_masks: Vec<PixelMask>,
+    /// Requested world-space projection interval. None keeps the renderer's
+    /// native depth convention. Object transforms remain in scene coordinates.
+    /// PlainRenderer does not yet implement this projection request.
+    pub depth_range: Option<DepthRange>,
+    /// Request a depth-only clear before each specified object (zero-based
+    /// across all phases, strictly increasing). Color and phase snapshots
+    /// survive. Ignored without depth testing. PlainRenderer support is pending.
+    pub depth_clear_before: Vec<usize>,
 }
 
 /// One ordered group whose generators all read the same phase-start snapshot.
