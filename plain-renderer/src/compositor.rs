@@ -526,6 +526,14 @@ pub(crate) fn flush_resolving(frame: &mut DrawFrame, resolve: Option<&wgpu::Text
     }
     frame.storage.pending.clear();
 }
+pub(crate) fn clear_depth(encoder: &mut wgpu::CommandEncoder, target: &PassTarget) {
+    let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("plain renderer depth clear"),
+        depth_stencil_attachment: target.depth_attachment(wgpu::LoadOp::Clear(1.0)),
+        ..Default::default()
+    });
+}
+
 pub(crate) fn clear(
     encoder: &mut wgpu::CommandEncoder,
     target: &PassTarget,

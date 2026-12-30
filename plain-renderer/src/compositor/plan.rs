@@ -2,7 +2,7 @@
 //!
 //! This plan is independent of resource preparation. An object culled here still
 //! participates in the separate first-use preparation plan and therefore cannot
-//! postpone a snapshot-dependent source to a later phase. Each operation consumes
+//! postpone a snapshot-dependent source to a later phase. Each draw consumes
 //! one uniform record; initial-image and final-output operations are added by the
 //! frame recorder, not counted here.
 //!
@@ -19,6 +19,7 @@ use crate::PlainError;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DrawOp {
+    ClearDepth,
     ClearMask {
         slot: usize,
         scissor: [u32; 4],
@@ -66,6 +67,7 @@ impl DrawPlan {
         scene: &Scene,
         viewport: [f32; 2],
         size: [u32; 2],
+        depth_test: bool,
     ) -> Result<(), PlainError> {
         for phase in &mut self.phases {
             phase.clear();
@@ -85,7 +87,7 @@ impl DrawPlan {
         self.chain.clear();
         self.prefix.clear();
         self.mask_bounds.clear();
-        let result = self.rebuild_inner(scene, viewport, size);
+        let result = self.rebuild_inner(scene, viewport, size, depth_test);
         if result.is_err() {
             // A failed rebuild exposes no operations from either the rejected
             // frame or the preceding plan. Vector capacity remains reusable.
@@ -105,6 +107,7 @@ impl DrawPlan {
         scene: &Scene,
         viewport: [f32; 2],
         size: [u32; 2],
+        depth_test: bool,
     ) -> Result<(), PlainError> {
         if viewport
             .iter()
@@ -136,8 +139,20 @@ impl DrawPlan {
 
         let mut last_mask = None;
         let mut active_slot = 0;
+        let mut clears = if depth_test {
+            scene.depth_clear_before.as_slice()
+        } else {
+            &[]
+        };
+        let mut offset = 0;
         for (phase, operations) in scene.phases.iter().zip(&mut self.phases) {
+            let before = clears.len();
             for (index, object) in phase.objects.iter().enumerate() {
+                // A layer boundary survives culling, even at the end of a phase.
+                if clears.first() == Some(&(offset + index)) {
+                    operations.push(DrawOp::ClearDepth);
+                    clears = &clears[1..];
+                }
                 let mesh = descriptor(scene, object.mesh)?;
                 let object_mask = object.mask.map(|mask| mask.0 as usize);
                 let local_mask = if let Some(mask_index) = object_mask {
@@ -213,10 +228,17 @@ impl DrawPlan {
                     scissor,
                 });
             }
+            offset += phase.objects.len();
+            let clear_count = before - clears.len();
             self.uniform_count = self
                 .uniform_count
-                .checked_add(operations.len())
+                .checked_add(operations.len() - clear_count)
                 .ok_or_else(|| PlainError::Invalid("draw operation count overflow".into()))?;
+        }
+        if !clears.is_empty() {
+            return Err(PlainError::Invalid(
+                "depth clear indices must be strictly increasing and in bounds".into(),
+            ));
         }
         Ok(())
     }
@@ -276,6 +298,33 @@ mod tests {
     }
 
     #[test]
+    fn clear_indices_are_checked_before_recording_and_do_not_need_uniforms() {
+        let (mut scene, mesh, texture, _) = base();
+        scene.phases.push(Phase {
+            objects: vec![object(mesh, texture, None); 2],
+        });
+        let mut plan = DrawPlan::default();
+        for invalid in [vec![1, 0], vec![1, 1], vec![2]] {
+            scene.depth_clear_before = invalid;
+            assert!(plan.rebuild(&scene, [16., 16.], [16, 16], true).is_err());
+            assert!(plan.phases[0].is_empty());
+            plan.rebuild(&scene, [16., 16.], [16, 16], false).unwrap();
+            assert_eq!(plan.phases[0].len(), 2);
+        }
+        scene.depth_clear_before = vec![1];
+        plan.rebuild(&scene, [16., 16.], [16, 16], true).unwrap();
+        assert!(matches!(
+            plan.phases[0].as_slice(),
+            [
+                DrawOp::Object { index: 0, .. },
+                DrawOp::ClearDepth,
+                DrawOp::Object { index: 1, .. }
+            ]
+        ));
+        assert_eq!(plan.uniform_count, 2);
+    }
+
+    #[test]
     fn ten_thousand_objects_sharing_a_deep_mask_need_only_actual_uniforms() {
         let (mut scene, mesh, texture, coverage) = base();
         scene.pixel_masks = (0usize..100)
@@ -287,7 +336,7 @@ mod tests {
                 .collect(),
         });
         let mut plan = DrawPlan::default();
-        plan.rebuild(&scene, [32., 32.], [32, 32])
+        plan.rebuild(&scene, [32., 32.], [32, 32], false)
             .expect("valid scene");
         assert_eq!(plan.uniform_count, 10_200);
         assert_eq!(plan.phases[0].len(), 10_200);
@@ -309,7 +358,7 @@ mod tests {
         ));
         let capacity = plan.phases[0].capacity();
         let pointer = plan.phases[0].as_ptr();
-        plan.rebuild(&scene, [32., 32.], [32, 32])
+        plan.rebuild(&scene, [32., 32.], [32, 32], false)
             .expect("warm planning");
         assert_eq!(plan.phases[0].capacity(), capacity);
         assert_eq!(plan.phases[0].as_ptr(), pointer);
@@ -333,7 +382,7 @@ mod tests {
             },
         ];
         let mut plan = DrawPlan::default();
-        plan.rebuild(&scene, [16., 16.], [16, 16])
+        plan.rebuild(&scene, [16., 16.], [16, 16], false)
             .expect("valid scene");
         assert_eq!(plan.phases[0].len(), 6);
         assert_eq!(plan.phases[1].len(), 3);
@@ -349,11 +398,11 @@ mod tests {
         ));
         let second_pointer = plan.phases[1].as_ptr();
         let second = scene.phases.pop().expect("second phase");
-        plan.rebuild(&scene, [16., 16.], [16, 16])
+        plan.rebuild(&scene, [16., 16.], [16, 16], false)
             .expect("fewer phases");
         assert_eq!(plan.phases.len(), 1);
         scene.phases.push(second);
-        plan.rebuild(&scene, [16., 16.], [16, 16])
+        plan.rebuild(&scene, [16., 16.], [16, 16], false)
             .expect("phase returns");
         assert_eq!(plan.phases[1].as_ptr(), second_pointer);
     }
@@ -371,7 +420,7 @@ mod tests {
                 .collect(),
         });
         let mut plan = DrawPlan::default();
-        plan.rebuild(&scene, [16., 16.], [16, 16])
+        plan.rebuild(&scene, [16., 16.], [16, 16], false)
             .expect("ancestor reads do not change stored coverage");
         let masks: Vec<_> = plan.phases[0]
             .iter()
@@ -410,7 +459,7 @@ mod tests {
                 .collect(),
         });
         let mut plan = DrawPlan::default();
-        plan.rebuild(&scene, [16., 16.], [16, 16])
+        plan.rebuild(&scene, [16., 16.], [16, 16], false)
             .expect("branch overwrite invalidates the old dependent prefix");
         let masks: Vec<_> = plan.phases[0]
             .iter()
@@ -441,7 +490,7 @@ mod tests {
             ],
         });
         let mut plan = DrawPlan::default();
-        plan.rebuild(&scene, [16., 16.], [16, 16])
+        plan.rebuild(&scene, [16., 16.], [16, 16], false)
             .expect("valid direct masks");
         assert_eq!(plan.uniform_count, 4);
         assert!(matches!(
@@ -483,7 +532,7 @@ mod tests {
             ],
         });
         let mut plan = DrawPlan::default();
-        plan.rebuild(&scene, [16., 16.], [16, 16])
+        plan.rebuild(&scene, [16., 16.], [16, 16], false)
             .expect("valid bounded scene");
         assert_eq!(plan.uniform_count, 1);
         assert_eq!(
@@ -532,13 +581,14 @@ mod tests {
             scene.phases.push(Phase { objects });
         }
         let mut plan = DrawPlan::default();
-        plan.rebuild(&scene, [16., 16.], [16, 16])
+        plan.rebuild(&scene, [16., 16.], [16, 16], false)
             .expect("valid forest");
         let mut slots: [Option<Vec<usize>>; 6] = Default::default();
         let mut objects = 0;
         for (phase, operations) in scene.phases.iter().zip(&plan.phases) {
             for operation in operations {
                 match *operation {
+                    DrawOp::ClearDepth => unreachable!(),
                     DrawOp::ClearMask { slot, .. } => slots[slot] = None,
                     DrawOp::Mask {
                         index,
@@ -587,14 +637,14 @@ mod tests {
             objects: vec![object(mesh, texture, None)],
         });
         let mut plan = DrawPlan::default();
-        plan.rebuild(&scene, [16., 16.], [16, 16])
+        plan.rebuild(&scene, [16., 16.], [16, 16], false)
             .expect("first valid frame");
         scene.phases[0].objects.push(object(mesh, texture, Some(0)));
-        assert!(plan.rebuild(&scene, [16., 16.], [16, 16]).is_err());
+        assert!(plan.rebuild(&scene, [16., 16.], [16, 16], false).is_err());
         assert_eq!(plan.uniform_count, 0);
         assert!(plan.phases.iter().all(Vec::is_empty));
         scene.phases[0].objects.pop();
-        plan.rebuild(&scene, [16., 16.], [16, 16])
+        plan.rebuild(&scene, [16., 16.], [16, 16], false)
             .expect("repaired frame");
         assert_eq!(plan.uniform_count, 1);
     }

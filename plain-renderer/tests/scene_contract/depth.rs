@@ -68,6 +68,56 @@ fn explicit_world_range_clips_without_requiring_a_depth_test() {
 }
 
 #[test]
+fn depth_clears_preserve_color_and_survive_culled_objects_across_phases() {
+    let _serial = gpu_test_lock();
+    let gpu = futures::executor::block_on(Gpu::new(gpu_descriptor())).expect("real GPU required");
+    let (device, queue) = gpu.context().expect("GPU ready");
+    let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let target = output(&device);
+    let mut scene = Scene::default();
+    let quad = scene.resources.insert_mesh(sources::unit_quad()).unwrap();
+    let red = color(&mut scene, RED);
+    let blue = color(&mut scene, BLUE);
+    let mut right = plane(0.75);
+    right[(0, 3)] = 32.;
+    scene.phases = vec![
+        Phase {
+            objects: vec![Object::new(quad, red, plane(0.25))],
+        },
+        Phase::default(),
+        Phase {
+            objects: vec![
+                Object::new(quad, red, plane(0.5)),
+                Object::new(quad, blue, rect(100., 0., 64., 64.)),
+                Object::new(quad, blue, right),
+            ],
+        },
+    ];
+    for sample_count in [1, 4] {
+        let mut renderer = PlainRendererConfig {
+            sample_count,
+            depth_test: true,
+        }
+        .bind(gpu.adapter(), &device, &queue)
+        .unwrap()
+        .create_renderer();
+        for (clears, expected) in [
+            (vec![], RED),
+            (vec![1], RED),
+            (vec![2], BLUE),
+            (vec![3], BLUE),
+        ] {
+            scene.depth_clear_before = clears;
+            render(&mut renderer, &scene, &target, [64.; 2]);
+            let image = pixels(&device, &queue, &target);
+            assert_eq!(pixel(&image, 16, 32), RED);
+            assert_eq!(pixel(&image, 48, 32), expected);
+        }
+    }
+    assert!(futures::executor::block_on(validation.pop()).is_none());
+}
+
+#[test]
 fn crossing_planes_use_per_sample_depth_across_phases_only_when_enabled() {
     let _serial = gpu_test_lock();
     let gpu = futures::executor::block_on(Gpu::new(gpu_descriptor())).expect("real GPU required");

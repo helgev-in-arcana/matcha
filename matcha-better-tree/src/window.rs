@@ -89,7 +89,7 @@ impl<V: View> Window<V> {
     }
 
     /// Select whether this layer inherits depth. Defaults to clear. Background
-    /// always starts clear. PlainRenderer support for depth clears is pending.
+    /// always starts clear.
     pub fn with_layer_depth(mut self, layer: Layer, load: DepthLoad) -> Self {
         self.spec.depth.set_load(layer, load);
         self

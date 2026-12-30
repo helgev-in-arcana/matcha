@@ -96,7 +96,7 @@ pub struct Scene {
     pub depth_range: Option<DepthRange>,
     /// Request a depth-only clear before each specified object (zero-based
     /// across all phases, strictly increasing). Color and phase snapshots
-    /// survive. Ignored without depth testing. PlainRenderer support is pending.
+    /// survive. Ignored without depth testing.
     pub depth_clear_before: Vec<usize>,
 }
 

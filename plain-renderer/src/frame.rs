@@ -96,7 +96,12 @@ pub(crate) fn encode(
     // Taking only the reusable CPU plan avoids borrowing the compositor through
     // its own draw calls. Both success and every ordinary error restore it.
     let mut draw_plan = std::mem::take(&mut compositor.draw_plan);
-    let result = match draw_plan.rebuild(scene, target.logical_size, s.size) {
+    let result = match draw_plan.rebuild(
+        scene,
+        target.logical_size,
+        s.size,
+        compositor.config.depth_test,
+    ) {
         Ok(()) => encode_planned(
             device, compositor, resources, scene, plan, &draw_plan, target, s, stats,
         ),
@@ -303,6 +308,10 @@ fn record_operations(
         }
         for operation in operations {
             match *operation {
+                DrawOp::ClearDepth => {
+                    flush_resolving(frame, resolve);
+                    clear_depth(&mut frame.encoder, &color_target);
+                }
                 DrawOp::ClearMask { slot, scissor } => {
                     compositor.draw(
                         frame,
@@ -384,9 +393,7 @@ fn record_operations(
                 }
             }
         }
-        // Every mask operation precedes its object, so a nonempty phase ends in
-        // a color pass. Resolve it for the next reader, keeping the individual
-        // color samples for subsequent drawing. Empty phases have nothing to flush.
+        // Resolve pending color for the next reader, keeping individual samples.
         flush_resolving(frame, resolve);
         for image in object_textures.into_iter().flatten() {
             resources.return_transient_texture(image);
