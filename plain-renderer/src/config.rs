@@ -7,7 +7,8 @@ pub struct PlainRendererConfig {
     /// Samples per pixel for mesh and clip edges. WebGPU supports 1 and 4.
     /// Native counts of 2, 8 or 16 also require the device feature
     /// `TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES` and support in all working formats.
-    /// Output targets, source textures and phase snapshots stay single-sampled.
+    /// Phase snapshots expose the original color and optional depth samples.
+    /// Output targets and generated source textures stay single-sampled.
     pub sample_count: u32,
     /// Test and write object depth across all phases of one render. Off by default.
     ///

@@ -28,6 +28,19 @@ pub(crate) struct Surfaces {
     masks: [wgpu::TextureView; 6],
 }
 impl Surfaces {
+    fn snapshot(&self, logical_size: [f32; 2]) -> Result<RenderSnapshot<'_>, PrepareError> {
+        let color = self
+            .multisampled_color
+            .as_ref()
+            .unwrap_or(&self.resolved_color);
+        let depth = self
+            .depth
+            .as_ref()
+            .map(|view| SnapshotTexture::whole(view, DEPTH))
+            .transpose()?;
+        RenderSnapshot::from_textures(SnapshotTexture::whole(color, COLOR)?, depth, logical_size)
+    }
+
     pub(crate) fn new(device: &wgpu::Device, size: [u32; 2], config: PlainRendererConfig) -> Self {
         use wgpu::TextureUsages as Usage;
         let sample_count = config.sample_count;
@@ -54,7 +67,7 @@ impl Surfaces {
         Self {
             size,
             resolved_color: attachment(
-                "plain renderer snapshot",
+                "plain renderer resolved color",
                 COLOR,
                 1,
                 Usage::TEXTURE_BINDING | Usage::COPY_SRC,
@@ -64,12 +77,17 @@ impl Surfaces {
                     "plain renderer MSAA color",
                     COLOR,
                     sample_count,
-                    Usage::empty(),
+                    Usage::TEXTURE_BINDING,
                 )
             }),
-            depth: config
-                .depth_test
-                .then(|| attachment("plain renderer depth", DEPTH, sample_count, Usage::empty())),
+            depth: config.depth_test.then(|| {
+                attachment(
+                    "plain renderer depth",
+                    DEPTH,
+                    sample_count,
+                    Usage::TEXTURE_BINDING,
+                )
+            }),
             masks: std::array::from_fn(|_| {
                 attachment(
                     "plain renderer screen mask",
@@ -221,9 +239,26 @@ fn record_operations(
 ) -> Result<(), PlainError> {
     let color_region = TextureRegion::whole(&s.resolved_color, COLOR)
         .expect("the resolved accumulation image is single-sampled");
-    let color_view = s.multisampled_color.as_ref().unwrap_or(&s.resolved_color);
+    let snapshot = s
+        .snapshot(target.logical_size)
+        .map_err(|e| PlainError::Invalid(e.to_string()))?;
+
+    // Resolve exactly once on the last pass writing color. Trailing empty
+    // phases, culled objects and depth-only clears do not write color.
     let resolve = s.multisampled_color.as_ref().map(|_| &s.resolved_color);
-    let color_target = PassTarget::whole(color_view, s.size, s.depth.as_ref());
+    let last_object = resolve.and_then(|_| {
+        draw_plan
+            .phases
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(phase, ops)| {
+                ops.iter()
+                    .rposition(|op| matches!(op, DrawOp::Object { .. }))
+                    .map(|op| (phase, op))
+            })
+    });
+    let color_target = PassTarget::whole(snapshot.color().view(), s.size, s.depth.as_ref());
     let mask_targets = s
         .masks
         .each_ref()
@@ -231,7 +266,7 @@ fn record_operations(
     clear(
         &mut frame.encoder,
         &color_target,
-        if target.initial.is_none() {
+        if target.initial.is_none() && last_object.is_none() {
             resolve
         } else {
             None
@@ -267,17 +302,19 @@ fn record_operations(
             None,
             None,
         );
-        flush_resolving(frame, resolve);
+        flush_resolving(frame, resolve.filter(|_| last_object.is_none()));
     }
-    for ((phase, preparation), operations) in
-        scene.phases.iter().zip(&plan.phases).zip(&draw_plan.phases)
+    for (phase_index, ((phase, preparation), operations)) in scene
+        .phases
+        .iter()
+        .zip(&plan.phases)
+        .zip(&draw_plan.phases)
+        .enumerate()
     {
         // Every generator records its reads before any draw in this phase.
         // Therefore queue/encoder order freezes the accumulated image for
         // those reads; no full-image snapshot copy is necessary. Source
         // output textures are separate from this input and cannot mutate it.
-        let snapshot = RenderSnapshot::new(color_region, target.logical_size)
-            .map_err(|e| PlainError::Invalid(e.to_string()))?;
         // Prepare all resources before drawing any object of this phase.
         for id in &preparation.meshes {
             resources.prepare_mesh(scene, *id, &mut frame.encoder, snapshot)?;
@@ -306,10 +343,10 @@ fn record_operations(
             )?;
             object_textures[object_index] = Some(image);
         }
-        for operation in operations {
+        for (op_index, operation) in operations.iter().enumerate() {
             match *operation {
                 DrawOp::ClearDepth => {
-                    flush_resolving(frame, resolve);
+                    flush(frame);
                     clear_depth(&mut frame.encoder, &color_target);
                 }
                 DrawOp::ClearMask { slot, scissor } => {
@@ -390,11 +427,13 @@ fn record_operations(
                         local_mask,
                     );
                     stats.draw_calls += 1;
+                    if last_object == Some((phase_index, op_index)) {
+                        flush_resolving(frame, resolve);
+                    }
                 }
             }
         }
-        // Resolve pending color for the next reader, keeping individual samples.
-        flush_resolving(frame, resolve);
+        flush(frame);
         for image in object_textures.into_iter().flatten() {
             resources.return_transient_texture(image);
         }

@@ -118,6 +118,131 @@ fn depth_clears_preserve_color_and_survive_culled_objects_across_phases() {
 }
 
 #[test]
+fn backdrop_reads_matching_color_and_depth_samples_before_phase_start_clear() {
+    let _serial = gpu_test_lock();
+    let gpu = futures::executor::block_on(Gpu::new(gpu_descriptor())).expect("real GPU required");
+    let (device, queue) = gpu.context().expect("GPU ready");
+    let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let target = output(&device);
+    for sample_count in [1, 4] {
+        let mut renderer = PlainRendererConfig {
+            sample_count,
+            depth_test: true,
+        }
+        .bind(gpu.adapter(), &device, &queue)
+        .unwrap()
+        .create_renderer();
+        let mut scene = Scene {
+            depth_range: Some(DepthRange::new(-10., 10.)),
+            depth_clear_before: vec![1, 2],
+            ..Default::default()
+        };
+        let quad = scene.resources.insert_mesh(sources::unit_quad()).unwrap();
+        let triangle = scene
+            .resources
+            .insert_mesh(effects::compute_triangle())
+            .unwrap();
+        let red = color(&mut scene, RED);
+        let mut desc = TextureDescriptor::fixed([64, 64], wgpu::TextureFormat::Rgba8Unorm);
+        desc.usages = wgpu::TextureUsages::STORAGE_BINDING;
+        let probe = scene
+            .resources
+            .insert_texture(TextureSource::new(desc, move |c| {
+                let snapshot = c.gpu.snapshot;
+                let depth = snapshot.depth().expect("depth testing enabled");
+                assert_eq!(snapshot.color().sample_count(), sample_count);
+                assert_eq!(depth.sample_count(), sample_count);
+                let ms = if sample_count == 1 {
+                    ""
+                } else {
+                    "multisampled_"
+                };
+                // Red samples have normalized Z = 0.25. Uncovered samples are
+                // black at Z = 1. Report mismatches in blue and coverage in green.
+                let source = format!(
+                    r#"
+@group(0) @binding(0) var color: texture_{ms}2d<f32>;
+@group(0) @binding(1) var depth: texture_depth_{ms}2d;
+@group(0) @binding(2) var result: texture_storage_2d<rgba8unorm, write>;
+@compute @workgroup_size(8,8) fn main(@builtin(global_invocation_id) id: vec3<u32>) {{
+    let p = vec2<i32>(id.xy);
+    var covered = 0.;
+    var error = 0.;
+    for (var i = 0; i < {sample_count}; i++) {{
+        let r = textureLoad(color, p, i).r;
+        let z = textureLoad(depth, p, i);
+        if z != 1. - r * 0.75 {{ error = 1.; }}
+        covered += r;
+    }}
+    textureStore(result, p, vec4<f32>(0., covered / {sample_count}., error, 1.));
+}}
+"#
+                );
+                let module = c
+                    .gpu
+                    .device
+                    .create_shader_module(wgpu::ShaderModuleDescriptor {
+                        label: None,
+                        source: wgpu::ShaderSource::Wgsl(source.into()),
+                    });
+                let pipeline =
+                    c.gpu
+                        .device
+                        .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                            label: None,
+                            layout: None,
+                            module: &module,
+                            entry_point: Some("main"),
+                            compilation_options: Default::default(),
+                            cache: None,
+                        });
+                let views = [
+                    snapshot.color().view(),
+                    depth.view(),
+                    c.target.region.view(),
+                ];
+                let group = c.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: None,
+                    layout: &pipeline.get_bind_group_layout(0),
+                    entries: &[0, 1, 2].map(|binding| wgpu::BindGroupEntry {
+                        binding,
+                        resource: wgpu::BindingResource::TextureView(views[binding as usize]),
+                    }),
+                });
+                let mut pass = c.gpu.encoder.begin_compute_pass(&Default::default());
+                pass.set_pipeline(&pipeline);
+                pass.set_bind_group(0, &group, &[]);
+                pass.dispatch_workgroups(8, 8, 1);
+                Ok(())
+            }))
+            .unwrap();
+        scene.phases = vec![
+            Phase {
+                objects: vec![Object::new(triangle, red, plane(-5.))],
+            },
+            Phase {
+                objects: vec![
+                    Object::new(quad, probe, plane(5.)),
+                    // A trailing depth-only clear must not lose the final resolve.
+                    Object::new(quad, red, rect(100., 0., 64., 64.)),
+                ],
+            },
+            Phase::default(),
+        ];
+        render(&mut renderer, &scene, &target, [64.; 2]);
+        let image = pixels(&device, &queue, &target);
+        assert_eq!(pixel(&image, 8, 8), [0, 255, 0, 255]);
+        assert_eq!(pixel(&image, 48, 48), [0, 0, 0, 255]);
+        assert!(image.chunks_exact(4).all(|p| p[2] == 0));
+        if sample_count == 4 {
+            assert!((1..255).contains(&pixel(&image, 31, 32)[1]));
+        }
+        assert_eq!(renderer.stats().snapshot_copies, 0);
+    }
+    assert!(futures::executor::block_on(validation.pop()).is_none());
+}
+
+#[test]
 fn crossing_planes_use_per_sample_depth_across_phases_only_when_enabled() {
     let _serial = gpu_test_lock();
     let gpu = futures::executor::block_on(Gpu::new(gpu_descriptor())).expect("real GPU required");

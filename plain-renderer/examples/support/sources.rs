@@ -51,14 +51,40 @@ pub fn coverage(size: [u32; 2], bytes: Vec<u8>) -> MaskSource {
     )
 }
 
+/// Nearest sampling for the copy and compute examples. Resolve just the
+/// requested texel when the renderer supplies raw MSAA samples.
+pub fn snapshot_shader(snapshot: RenderSnapshot<'_>) -> &'static str {
+    if snapshot.color().sample_count() == 1 {
+        r#"
+@group(0) @binding(0) var snap: texture_2d<f32>;
+fn read_snapshot(uv: vec2<f32>) -> vec4<f32> {
+    return textureLoad(snap, vec2<i32>(uv * vec2<f32>(textureDimensions(snap))), 0);
+}
+"#
+    } else {
+        r#"
+@group(0) @binding(0) var snap: texture_multisampled_2d<f32>;
+fn read_snapshot(uv: vec2<f32>) -> vec4<f32> {
+    let pixel = vec2<i32>(uv * vec2<f32>(textureDimensions(snap)));
+    let count = textureNumSamples(snap);
+    var color = vec4<f32>(0.);
+    for (var i = 0u; i < count; i++) {
+        color += textureLoad(snap, pixel, i);
+    }
+    return color / f32(count);
+}
+"#
+    }
+}
+
 #[allow(dead_code)]
 pub fn copy_snapshot(gpu: &mut GpuPrepareContext<'_>, target: &TextureTarget<'_>) -> PrepareResult {
     let [sx, sy, bx, by] = gpu.snapshot.uv_scale_bias();
     let [cx0, cy0, cx1, cy1] = gpu.snapshot.uv_clamp();
+    let snapshot = snapshot_shader(gpu.snapshot);
     let source = format!(
         r#"
-@group(0) @binding(0) var snap: texture_2d<f32>;
-@group(0) @binding(1) var samp: sampler;
+{snapshot}
 struct VsOut {{
     @builtin(position) pos: vec4<f32>,
     @location(0) uv: vec2<f32>,
@@ -75,7 +101,7 @@ struct VsOut {{
         vec2<f32>({cx0:?}, {cy0:?}),
         vec2<f32>({cx1:?}, {cy1:?}),
     );
-    return textureSample(snap, samp, phys);
+    return read_snapshot(phys);
 }}
 "#
     );
@@ -112,25 +138,13 @@ struct VsOut {{
             multiview_mask: None,
             cache: None,
         });
-    let sampler = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
-        label: Some("copy snapshot"),
-        mag_filter: wgpu::FilterMode::Nearest,
-        min_filter: wgpu::FilterMode::Nearest,
-        ..Default::default()
-    });
     let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("copy snapshot"),
         layout: &pipeline.get_bind_group_layout(0),
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(gpu.snapshot.view()),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: wgpu::BindingResource::Sampler(&sampler),
-            },
-        ],
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: wgpu::BindingResource::TextureView(gpu.snapshot.view()),
+        }],
     });
     let mut pass = target.region.begin_render_pass(
         gpu,
