@@ -507,14 +507,20 @@ fn ray_reaches_a_flat_child_through_an_edge_on_parent_at_depth() {
     );
     assert_eq!(ui.cursor_icon(), CursorIcon::Text);
 
-    // Move the same child behind the origin. A line would still intersect it, a ray does not.
+    // Negative Z is inside the default interval even without depth testing.
     view.children[0].placement.affine = translation(10.0, 0.0, -8.0) * turn;
     ui.update(&view, env);
     ui.layout(bounds(), env);
     log.lock().unwrap().clear();
     let _ = ui.input(&event, env);
-    assert!(log.lock().unwrap().is_empty());
+    assert!(!log.lock().unwrap().is_empty());
+    assert_eq!(ui.cursor_icon(), CursorIcon::Text);
+    ui = ui.with_hit_test_depth_range(0., 10.);
+    let _ = ui.sync_input_state(env);
     assert_eq!(ui.cursor_icon(), CursorIcon::Default);
+    log.lock().unwrap().clear();
+    let _ = ui.input(&event, env);
+    assert!(log.lock().unwrap().is_empty());
 }
 
 #[test]
@@ -603,10 +609,63 @@ fn a_widget_can_hit_a_custom_3d_surface_and_keep_its_local_ray_during_capture() 
     }
     let rays = face.0.lock().unwrap();
     assert_eq!(rays.len(), 2);
-    assert_eq!(rays[0].origin, nalgebra::Point3::new(5.0, 2.0, 4.0));
-    assert_eq!(rays[1].origin, nalgebra::Point3::new(5.0, 2.0, 80.0));
+    assert_eq!(rays[0].origin, nalgebra::Point3::new(10005.0, 2.0, 4.0));
+    assert_eq!(rays[1].origin, nalgebra::Point3::new(10005.0, 2.0, 80.0));
     assert_eq!(rays[0].direction, -Vector3::x());
     assert_eq!(rays[1].direction, -Vector3::x());
+}
+
+#[test]
+fn depth_selects_the_nearest_sibling_and_breaks_ties_in_reverse_paint_order() {
+    for (enabled, last_z, expected, visits) in [
+        (false, 4., 3, 0),
+        (true, 4., 2, 1),
+        (true, -4., 3, 1),
+        (true, -5., 3, 0),
+        (false, 6., 2, 1),
+        (true, -6., 2, 1),
+    ] {
+        let log = Arc::default();
+        let mut a = InputView::node(2, &log, vec![]);
+        a.placement.affine = translation(0., 0., -4.);
+        let mut b = InputView::node(3, &log, vec![]);
+        b.placement.affine = translation(0., 0., last_z);
+        let view = InputView::node(1, &log, vec![a, b]);
+        let mut ui = ready(&view)
+            .with_depth_test(enabled)
+            .with_depth_range(-5., 5.);
+        let _ = ui.input(&mouse_event(3., 4.), FrameEnv::default());
+        assert_eq!(
+            order(&view),
+            [(1, true), (expected, true), (expected, false), (1, false)]
+        );
+        assert_eq!(view.children[0].hit_test_count(), visits);
+        assert_eq!(view.hit_test_count(), 0);
+    }
+}
+
+#[test]
+fn hit_range_overrides_scene_range_and_does_not_prune_children_at_the_far_clip() {
+    let log = Arc::default();
+    let mut child = InputView::node(3, &log, vec![]);
+    child.placement.affine = translation(0., 0., -3.);
+    let mut clip = InputView::node(2, &log, vec![child]).with_policy(HitPolicy::CLIP_OPAQUE);
+    clip.placement.affine = translation(0., 0., 8.);
+    let view = InputView::node(1, &log, vec![clip]).with_policy(HitPolicy::PASSTHROUGH);
+    let env = FrameEnv::default();
+    let mut ui = ready(&view)
+        .with_depth_test(true)
+        .with_hit_test_depth_range(-5., 5.)
+        .with_depth_range(10., 20.);
+    let _ = ui.input(&mouse_event(3., 4.), env);
+    assert!(order(&view).contains(&(3, false)));
+    assert_eq!(view.children[0].hit_test_count(), 1);
+    let range = ui.render(env).unwrap().depth_range.unwrap();
+    assert_eq!((range.near(), range.far()), (10., 20.));
+    ui = ui.with_hit_test_depth_range(-5., 4.);
+    log.lock().unwrap().clear();
+    let _ = ui.input(&mouse_event(3., 4.), env);
+    assert!(order(&view).is_empty());
 }
 
 #[test]

@@ -86,6 +86,13 @@ impl StandaloneUi {
         self
     }
 
+    /// Override the pointer interval independently of rendering, in either
+    /// depth mode. Requires finite near < far and finite extent.
+    pub fn with_hit_test_depth_range(mut self, near: f32, far: f32) -> Self {
+        self.depth.hit_range = Some(DepthRange::new(near, far));
+        self
+    }
+
     /// Select whether this layer inherits depth. Defaults to clear. Background
     /// always starts clear. PlainRenderer support for depth clears is pending.
     pub fn with_layer_depth(mut self, layer: Layer, load: DepthLoad) -> Self {

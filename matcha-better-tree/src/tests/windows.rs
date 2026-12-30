@@ -676,6 +676,37 @@ fn frame_time_read_in_render_reuses_the_draw_until_poll_requests_render() {
 }
 
 #[test]
+fn input_uses_the_presented_depth_range_until_the_next_successful_frame() {
+    let events = HeadlessEventLoop::new();
+    let log = Arc::new(Mutex::new(Observations::default()));
+    let view = || Window::new(ProbeView(log.clone())).with_depth_range(-12., 8.);
+    let mut ui = WindowedUi::with_depth_test(true);
+    update(&mut ui, &events, &view());
+    let id = ui.window_ids()[0];
+    let now = Instant::now();
+    let env = ui.begin_frame(id, now).unwrap();
+    assert!(env.depth.test);
+    let _ = ui.poll_frame(id, &env).unwrap();
+    assert!(ui.layout_frame(id, &env));
+    let scene = ui.render_frame(id, &env).unwrap().unwrap();
+    assert_eq!(
+        scene.depth_range,
+        Some(render_interface::DepthRange::new(-12., 8.))
+    );
+    ui.end_frame(id, env);
+
+    update(&mut ui, &events, &view().with_hit_test_depth_range(1., 8.));
+    let _ = ui.input_window(id, &mouse_event(2., 2.), now);
+    present(&mut ui, id, now);
+    let _ = ui.input_window(id, &mouse_event(2., 2.), now);
+    let log = log.lock().unwrap();
+    assert_eq!(log.events.len(), 1);
+    let ray = log.events[0].mouse_ray().unwrap();
+    assert_eq!(ray.origin.z, -12.);
+    assert_eq!(ray.direction.z, 1.);
+}
+
+#[test]
 fn input_keeps_the_presented_viewport_until_the_next_successful_frame() {
     let events = HeadlessEventLoop::new();
     let log = Arc::new(Mutex::new(Observations::default()));

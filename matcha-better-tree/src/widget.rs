@@ -221,6 +221,9 @@ pub trait WidgetInput {
     }
 
     /// Return the nearest finite forward ray parameter `t` on this shape, or `None`.
+    /// Pointer routing uses `t = 0` at the near end of the input range and `t = far - near`
+    /// at the far end, even without depth testing. Return the forward intersection
+    /// without clamping. Routing filters targets; direct child queries use a half-line.
     /// Keep the input direction unnormalized so affine placements preserve `t`. The default shape is
     /// the rectangle from the origin to `(bounds.x, bounds.y)` on the XY plane,
     /// with inclusive edges. A volumetric widget can intersect the ray with its

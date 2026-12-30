@@ -821,6 +821,49 @@ fn nested_overlays_resolve_anchors_with_zero_frame_lag_and_stack_in_declaration_
 }
 
 #[test]
+fn layer_loads_control_depth_without_splitting_backdrop_phases() {
+    use crate::layer::DepthLoad::{Clear, Load};
+    let log = Arc::default();
+    let target = |key, z| {
+        let mut view = LayeredHostView::new(key)
+            .with_log(&log)
+            .with_draw(tagged_draw(0.5, key == 2, false))
+            .with_hit_policy(HitPolicy::OPAQUE);
+        view.pos.affine = translation(0., 0., z);
+        view
+    };
+    let root = LayeredHostView::new(0)
+        .with_background(LayeredHostView::new(10).with_child(target(1, -10.)))
+        .with_child(target(2, 0.))
+        .with_overlay(LayeredHostView::new(20).with_child(target(3, 10.)))
+        .with_overlay(LayeredHostView::new(30).with_child(target(4, 20.)));
+    let env = FrameEnv::default();
+    for (enabled, default, overlay, winner, clears) in [
+        (true, Clear, Clear, 3, vec![1, 2]),
+        (true, Load, Clear, 3, vec![2]),
+        (true, Clear, Load, 2, vec![1]),
+        (true, Load, Load, 1, vec![]),
+        (false, Clear, Clear, 4, vec![]),
+    ] {
+        let mut ui = StandaloneUi::new()
+            .with_depth_test(enabled)
+            .with_layer_depth(Layer::Default, default)
+            .with_layer_depth(Layer::Overlay, overlay);
+        ui.update(&root, env);
+        let _ = ui.poll(env);
+        ui.layout(bounds(), env);
+        let scene = ui.render(env).unwrap();
+        assert_eq!(scene.depth_clear_before, clears);
+        assert_eq!(scene.phases.len(), 2);
+        assert_eq!(scene.phases[1].objects[1].transform[(2, 3)], 10.);
+        let _ = ui.input(&mouse_event(3., 4.), env);
+        let mut log = log.lock().unwrap();
+        assert_eq!(log[0].0, winner);
+        log.clear();
+    }
+}
+
+#[test]
 fn empty_default_layer_preserves_a_clear_for_the_next_loaded_layer() {
     let root = LayeredHostView::new(0)
         .with_background(LayeredHostView::new(1).with_draw(tagged_draw(0.1, false, false)))

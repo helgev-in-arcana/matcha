@@ -28,6 +28,12 @@ use render_interface::{
 
 use crate::model::{GenericFamily, TextEngine};
 
+pub(crate) fn pointer_ray(position: [f32; 2]) -> matcha_better_tree::widget::MouseRay {
+    let mut ray = matcha_better_tree::widget::MouseRay::from_screen(position);
+    ray.origin.z = -10000.;
+    ray
+}
+
 pub(crate) fn setup_ui<V: View>(view: &V, bounds: Bounds) -> (StandaloneUi, FrameEnv) {
     let env = FrameEnv::default();
     let mut ui = StandaloneUi::new();

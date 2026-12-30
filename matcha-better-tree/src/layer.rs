@@ -25,6 +25,7 @@ pub enum DepthLoad {
 pub(crate) struct DepthSettings {
     pub test: bool,
     pub range: DepthRange,
+    pub hit_range: Option<DepthRange>,
     default_layer: DepthLoad,
     overlay: DepthLoad,
 }
@@ -34,6 +35,7 @@ impl Default for DepthSettings {
         Self {
             test: false,
             range: DepthRange::new(-10000.0, 10000.0),
+            hit_range: None,
             default_layer: DepthLoad::Clear,
             overlay: DepthLoad::Clear,
         }
@@ -56,13 +58,26 @@ impl DepthSettings {
             Layer::Overlay => self.overlay,
         }
     }
+
+    pub fn input_range(self) -> DepthRange {
+        self.hit_range.unwrap_or(self.range)
+    }
+
+    pub fn ray(self, ray: MouseRay) -> MouseRay {
+        // Keep t in the original logical units. Normalizing it to [0, 1]
+        // introduces avoidable rounding when reconstructing local intersections.
+        MouseRay {
+            origin: ray.point_at(self.input_range().near()),
+            ..ray
+        }
+    }
 }
 
 /// Window-global stacking layer.
 ///
 /// Paint order is strictly [`Background`](Self::Background) < [`Default`](Self::Default)
-/// < [`Overlay`](Self::Overlay); hit-testing runs in exact reverse. Within `Background`
-/// and `Overlay`, portals follow tree declaration order (pre-order DFS).
+/// < [`Overlay`](Self::Overlay); hit-testing visits in reverse, comparing depth within shared layers.
+/// Within `Background` and `Overlay`, portals follow tree declaration order (pre-order DFS).
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Layer {
     Background,

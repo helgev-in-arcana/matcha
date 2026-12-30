@@ -15,7 +15,7 @@ use super::routing::{
 };
 use crate::arena::Id as NodeId;
 use crate::context::Context;
-use crate::layer::Layer;
+use crate::layer::{DepthSettings, Layer};
 use crate::metrics::Bounds;
 use crate::tree::Tree;
 use crate::tree::node::UiNode;
@@ -179,6 +179,9 @@ enum ButtonTransition {
 #[derive(Clone, Copy)]
 pub(super) struct PointerEvent<'a> {
     ray: MouseRay,
+    // Retain the original ray for re-testing a stationary pointer after a range change.
+    source: MouseRay,
+    depth: DepthSettings,
     button: Option<ButtonTransition>,
     raw: &'a DeviceEvent,
 }
@@ -186,12 +189,17 @@ pub(super) struct PointerEvent<'a> {
 #[derive(Clone, Copy)]
 pub(super) enum MouseAction<'a> {
     Left,
-    Scroll(MouseRay, &'a DeviceEvent),
+    Scroll(MouseRay, &'a DeviceEvent, DepthSettings),
     Pointer(PointerEvent<'a>),
 }
 
 impl<'a> MouseAction<'a> {
-    pub fn classify(event: &'a DeviceEvent, mouse_subevent: Option<MouseInput>) -> Option<Self> {
+    pub fn classify(
+        event: &'a DeviceEvent,
+        mouse_subevent: Option<MouseInput>,
+        source: Option<MouseRay>,
+        depth: DepthSettings,
+    ) -> Option<Self> {
         if matches!(mouse_subevent, Some(MouseInput::Left)) {
             return Some(MouseAction::Left);
         }
@@ -200,7 +208,7 @@ impl<'a> MouseAction<'a> {
             mouse_subevent,
             Some(MouseInput::Scroll { .. } | MouseInput::ScrollRaw { .. })
         ) {
-            return Some(MouseAction::Scroll(ray, event));
+            return Some(MouseAction::Scroll(ray, event, depth));
         }
         let button = match mouse_subevent {
             Some(MouseInput::Click {
@@ -215,6 +223,8 @@ impl<'a> MouseAction<'a> {
         };
         Some(MouseAction::Pointer(PointerEvent {
             ray,
+            source: source?,
+            depth,
             button,
             raw: event,
         }))
@@ -322,12 +332,18 @@ impl PointerState {
         update
     }
 
-    pub fn sync_hover(&mut self, tree: &mut Tree, root: NodeId, ctx: &mut Context) -> Dirty {
+    pub fn sync_hover(
+        &mut self,
+        tree: &mut Tree,
+        root: NodeId,
+        depth: DepthSettings,
+        ctx: &mut Context,
+    ) -> Dirty {
         if self.capture.exclusive().is_none() {
             let hit_path = self
                 .position
                 .inside()
-                .map(|pos| hit_test_path(tree, root, pos, ctx))
+                .map(|pos| hit_test_path(tree, root, depth.ray(pos), depth, ctx))
                 .unwrap_or_default();
             self.sync_hover_path(tree, hit_path, ctx)
         } else {
@@ -356,13 +372,13 @@ impl PointerState {
                     ..InputEffect::default()
                 }
             }
-            MouseAction::Scroll(ray, event) => {
+            MouseAction::Scroll(ray, event, depth) => {
                 // Scroll always routes through normal hit-testing and never touches capture leases.
-                let ids = hit_test_path(tree, root, ray, ctx);
+                let ids = hit_test_path(tree, root, ray, depth, ctx);
                 dispatch_normal_path(tree, &ids, event, ctx, |_, _, _| {})
             }
             MouseAction::Pointer(pointer_event) => {
-                self.position = PointerPosition::Inside(pointer_event.ray);
+                self.position = PointerPosition::Inside(pointer_event.source);
                 let mut result = if let Some(cap_id) = self.capture.exclusive() {
                     self.handle_exclusive_capture(tree, root, cap_id, pointer_event, ctx)
                 } else {
@@ -405,7 +421,7 @@ impl PointerState {
             };
         }
         if self.capture.exclusive().is_none() {
-            let hit_path = hit_test_path(tree, root, event.ray, ctx);
+            let hit_path = hit_test_path(tree, root, event.ray, event.depth, ctx);
             result.dirty |= self.sync_hover_path(tree, hit_path, ctx);
         }
         result
@@ -419,7 +435,7 @@ impl PointerState {
         ctx: &mut Context,
         on_primary_press: impl FnOnce(&mut Tree, &[NodeId], &mut Context) -> Dirty,
     ) -> InputEffect {
-        let hit_path = hit_test_path(tree, root, event.ray, ctx);
+        let hit_path = hit_test_path(tree, root, event.ray, event.depth, ctx);
         let mut update = self.sync_hover_path(tree, hit_path, ctx);
         if let Some(ButtonTransition::Pressed(pressed)) = event.button {
             self.record_button_pressed(pressed);
@@ -450,28 +466,35 @@ impl PointerState {
         update
     }
 
-    pub fn resolve_cursor(&self, tree: &Tree, root: NodeId, ctx: &mut Context) -> CursorIcon {
+    pub fn resolve_cursor(
+        &self,
+        tree: &Tree,
+        root: NodeId,
+        depth: DepthSettings,
+        ctx: &mut Context,
+    ) -> CursorIcon {
         match &self.capture {
             CaptureState::Exclusive(cap_id) => self
                 .position
                 .last_known()
                 .and_then(|pos| {
                     let path = active_visual_path(tree, root, *cap_id)?;
-                    query_cursor_along_path(tree, &path, pos, ctx)
+                    query_cursor_along_path(tree, &path, depth.ray(pos), ctx)
                 })
                 .unwrap_or(CursorIcon::Default),
             CaptureState::Shared(_) => {
-                let hover_icon = self
-                    .position
-                    .inside()
-                    .and_then(|pos| query_cursor_along_path(tree, &self.hover_path, pos, ctx));
+                let hover_icon = self.position.inside().and_then(|pos| {
+                    query_cursor_along_path(tree, &self.hover_path, depth.ray(pos), ctx)
+                });
                 hover_icon
                     .or_else(|| {
                         let pos = self.position.last_known()?;
                         self.capture
                             .front_to_back(tree, root)
                             .into_iter()
-                            .find_map(|cap_id| query_cursor_for_node(tree, root, cap_id, pos, ctx))
+                            .find_map(|cap_id| {
+                                query_cursor_for_node(tree, root, cap_id, depth.ray(pos), ctx)
+                            })
                     })
                     .unwrap_or(CursorIcon::Default)
             }

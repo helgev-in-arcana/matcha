@@ -4,7 +4,7 @@ use matcha_window::event::device_event::DeviceEvent;
 
 use crate::arena::Id as NodeId;
 use crate::context::Context;
-use crate::layer::{DetachedLayer, Layer};
+use crate::layer::{DepthLoad, DepthSettings, DetachedLayer, Layer};
 use crate::metrics::Bounds;
 use crate::tree::Tree;
 use crate::tree::node::UiNode;
@@ -127,15 +127,30 @@ pub(super) fn walk_visual_path(
     false
 }
 
-/// Reverse paint order: frontmost child's subtree first, then this widget itself,
-/// governed by each widget's [`HitPolicy`](crate::widget::HitPolicy).
-/// Assumes parent content is behind children.
-fn hit_path_from_leaf(
+#[derive(Clone, Copy)]
+struct Hit {
+    node: NodeId,
+    t: f32,
+}
+
+// Candidates arrive in reverse paint order, so equal depths keep the first hit.
+// A subtree returns only its best candidate. Parents remain fallbacks even if
+// their own plane would have been closer than a hit descendant.
+fn consider(best: &mut Option<Hit>, candidate: Hit, depth_test: bool) -> bool {
+    if best.is_none_or(|previous| candidate.t < previous.t) {
+        *best = Some(candidate);
+    }
+    !depth_test || candidate.t == 0.0
+}
+
+fn hit_subtree(
     tree: &Tree,
     id: NodeId,
     ray: MouseRay,
+    depth_test: bool,
+    max_t: f32,
     ctx: &mut Context,
-) -> Option<Vec<NodeId>> {
+) -> Option<Hit> {
     let node = active_node(tree, id)?;
     if node.is_detached_layer() {
         return None;
@@ -145,37 +160,38 @@ fn hit_path_from_leaf(
     let ray = placement.local_ray(ray)?;
     let widget = node.body().widget();
     let policy = widget.input_policy().hit;
-
-    if policy.clips_children()
-        && widget
-            .hit_test(placement.bounds(), ray, &mut scoped)
-            .is_none()
-    {
-        return None;
-    }
-
+    // A clip gates the subtree by shape. Its own far limit only affects
+    // whether this node can become the target.
+    let clip = if policy.clips_children() {
+        Some(widget.hit_test(placement.bounds(), ray, &mut scoped)?)
+    } else {
+        None
+    };
     let hit = scoped.with_child_scope(node.provided_value(), |ctx| {
-        node.child_ids_in_z_order()
-            .rev()
-            .find_map(|child| hit_path_from_leaf(tree, child, ray, ctx))
+        let mut best = None;
+        for child in node.child_ids_in_z_order().rev() {
+            if let Some(hit) = hit_subtree(tree, child, ray, depth_test, max_t, ctx)
+                && consider(&mut best, hit, depth_test)
+            {
+                break;
+            }
+        }
+        best
     });
-    if let Some(mut path) = hit {
-        path.push(id);
-        return Some(path);
+    if hit.is_some() || !policy.hits_self() {
+        return hit;
     }
-
-    // A clipping widget already tested this point before visiting its children.
-    (policy.hits_self()
-        && (policy.clips_children()
-            || widget
-                .hit_test(placement.bounds(), ray, &mut scoped)
-                .is_some()))
-    .then(|| vec![id])
+    let t = clip.or_else(|| widget.hit_test(placement.bounds(), ray, &mut scoped))?;
+    (0.0..=max_t).contains(&t).then_some(Hit { node: id, t })
 }
 
 /// Reverse paint order for hit testing and focus traps. Each portal's content
 /// is an independent visual subtree, including when portals are nested.
 pub(super) fn front_to_back_roots(tree: &Tree, root: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+    layered_roots(tree, root).map(|(_, id)| id)
+}
+
+fn layered_roots(tree: &Tree, root: NodeId) -> impl Iterator<Item = (Layer, NodeId)> + '_ {
     let portals = collect_active_portals(tree, root);
     let contents = move |id| {
         let portal = tree.node_ref(id).expect("collected active portal");
@@ -186,27 +202,46 @@ pub(super) fn front_to_back_roots(tree: &Tree, root: NodeId) -> impl Iterator<It
         .into_iter()
         .rev()
         .flat_map(contents)
-        .chain([root])
-        .chain(portals.background.into_iter().rev().flat_map(contents))
+        .map(|id| (Layer::Overlay, id))
+        .chain([(Layer::Default, root)])
+        .chain(
+            portals
+                .background
+                .into_iter()
+                .rev()
+                .flat_map(contents)
+                .map(|id| (Layer::Background, id)),
+        )
 }
 
-/// Hit-test `ray` in strict reverse paint order (`Overlay` -> `Default` -> `Background`)
-/// and return the resulting `[visual_root, ..., target]` path (empty on miss).
+/// Compare roots until crossing a depth clear with a winner. The default root
+/// is always visited, even when it has no input, so neither boundary is lost.
 pub(super) fn hit_test_path(
     tree: &Tree,
     root: NodeId,
     ray: MouseRay,
+    depth: DepthSettings,
     ctx: &mut Context,
 ) -> Vec<NodeId> {
-    for visual_root in front_to_back_roots(tree, root) {
+    let mut best = None;
+    let range = depth.input_range();
+    let max_t = range.far() - range.near();
+    let mut previous = Layer::Overlay;
+    for (layer, visual_root) in layered_roots(tree, root) {
+        if layer != previous && best.is_some() && depth.load(previous) == DepthLoad::Clear {
+            break;
+        }
+        previous = layer;
         let inherited = ctx.inherited_scope().resolve_in_window(tree, visual_root);
         let mut scoped = ctx.unobserved().with_inherited(inherited);
-        if let Some(mut path) = hit_path_from_leaf(tree, visual_root, ray, &mut scoped) {
-            path.reverse();
-            return path;
+        if let Some(hit) = hit_subtree(tree, visual_root, ray, depth.test, max_t, &mut scoped)
+            && consider(&mut best, hit, depth.test)
+        {
+            break;
         }
     }
-    Vec::new()
+    best.and_then(|hit| active_visual_path(tree, root, hit.node))
+        .unwrap_or_default()
 }
 
 fn presence_in_path(path: &[NodeId], id: NodeId) -> Presence {

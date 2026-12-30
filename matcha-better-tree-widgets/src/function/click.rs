@@ -625,7 +625,7 @@ impl<V: View, M: Visual, R: Visual> WidgetRender for ClickAreaWidget<V, M, R> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{key_event_with_repeat, setup_ui};
+    use crate::test_support::{key_event_with_repeat, pointer_ray, setup_ui};
     use matcha_better_tree::metrics::{Constraints, Measured, Position};
     use matcha_better_tree::widget::{Children, LayoutEffect, MeasureChildren, Propagation};
     use nalgebra::Matrix4;
@@ -972,7 +972,7 @@ mod tests {
                 button: MouseLogicalButton::Primary,
                 count: 1,
                 position: Some([25.0, 15.0]),
-                ray: Some(MouseRay::from_screen([25.0, 15.0])),
+                ray: Some(pointer_ray([25.0, 15.0])),
                 position_3d: Some([25.0, 15.0, 0.0]),
             }]
         );
@@ -1032,7 +1032,7 @@ mod tests {
                 button: MouseLogicalButton::Primary,
                 count: 1,
                 position: Some([20.0, 25.0]),
-                ray: Some(MouseRay::from_screen([20.0, 25.0])),
+                ray: Some(pointer_ray([20.0, 25.0])),
                 position_3d: Some([20.0, 25.0, 0.0]),
             }]
         );
@@ -1071,7 +1071,7 @@ mod tests {
                 button: MouseLogicalButton::Secondary,
                 count: 1,
                 position: Some([50.0, 50.0]),
-                ray: Some(MouseRay::from_screen([50.0, 50.0])),
+                ray: Some(pointer_ray([50.0, 50.0])),
                 position_3d: Some([50.0, 50.0, 0.0]),
             }]
         );
@@ -1110,7 +1110,7 @@ mod tests {
                 button: MouseLogicalButton::Primary,
                 count: 1,
                 position: Some([15.0, 15.0]),
-                ray: Some(MouseRay::from_screen([15.0, 15.0])),
+                ray: Some(pointer_ray([15.0, 15.0])),
                 position_3d: Some([15.0, 15.0, 0.0]),
             }]
         );
