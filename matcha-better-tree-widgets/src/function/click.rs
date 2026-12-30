@@ -56,6 +56,10 @@ pub struct ClickEvent {
     /// Widget-local pointer position on the XY plane, or `None` for keyboard activation
     /// or when the pointer ray has no XY intersection.
     pub position: Option<[f32; 2]>,
+    /// Local ray at activation. Keyboard activations have no pointer geometry.
+    pub ray: Option<MouseRay>,
+    /// Intersection with the hit shape, including hits off the XY plane.
+    pub position_3d: Option<[f32; 3]>,
 }
 
 /// Single-child wrapper that handles pointer clicks, long presses, hover/press/focus
@@ -340,6 +344,24 @@ impl<V: View, M: Visual, R: Visual> ClickAreaWidget<V, M, R> {
         }
     }
 
+    fn pointer_click(
+        &self,
+        bounds: Bounds,
+        event: &DeviceEvent,
+        count: u32,
+        ctx: &mut Context<'_>,
+    ) -> Option<ClickEvent> {
+        let ray = event.mouse_ray()?;
+        let t = self.hit_test(bounds, ray, ctx)?;
+        Some(ClickEvent {
+            button: self.button,
+            count,
+            position: ray.intersect_xy(),
+            ray: Some(ray),
+            position_3d: Some(ray.point_at(t).into()),
+        })
+    }
+
     fn handle_mouse(
         &mut self,
         bounds: Bounds,
@@ -353,10 +375,10 @@ impl<V: View, M: Visual, R: Visual> ClickAreaWidget<V, M, R> {
                 button,
             }) if button == self.button => {
                 if self.disabled
-                    || !event
+                    || event
                         .mouse_ray()
                         .and_then(|ray| self.hit_test(bounds, ray, ctx))
-                        .is_some()
+                        .is_none()
                 {
                     return InputEffect::default();
                 }
@@ -372,17 +394,10 @@ impl<V: View, M: Visual, R: Visual> ClickAreaWidget<V, M, R> {
                 if self.disabled || self.press_count.is_none() {
                     return InputEffect::default();
                 }
-                if event
-                    .mouse_ray()
-                    .and_then(|ray| self.hit_test(bounds, ray, ctx))
-                    .is_some()
-                    && let Some(cb) = &self.on_long_press
+                if let Some(cb) = &self.on_long_press
+                    && let Some(click) = self.pointer_click(bounds, event, count, ctx)
                 {
-                    cb(ClickEvent {
-                        button: self.button,
-                        count,
-                        position: event.mouse_position(),
-                    });
+                    cb(click);
                 }
                 InputEffect::stop(Dirty::empty(), PointerCapture::Shared)
             }
@@ -393,20 +408,16 @@ impl<V: View, M: Visual, R: Visual> ClickAreaWidget<V, M, R> {
                 let Some(pressed_count) = self.press_count.take() else {
                     return InputEffect::default();
                 };
-                let hit = !self.disabled
-                    && event
-                        .mouse_ray()
-                        .and_then(|ray| self.hit_test(bounds, ray, ctx))
-                        .is_some();
+                let count = if count > 0 { count } else { pressed_count };
+                let click = if self.disabled {
+                    None
+                } else {
+                    self.pointer_click(bounds, event, count, ctx)
+                };
                 self.pointer_inside_while_pressed = false;
                 let dirty = self.visual.sync_state(self.current_state());
-                if hit && let Some(cb) = &self.on_click {
-                    let resolved_count = if count > 0 { count } else { pressed_count };
-                    cb(ClickEvent {
-                        button: self.button,
-                        count: resolved_count,
-                        position: event.mouse_position(),
-                    });
+                if let (Some(click), Some(cb)) = (click, &self.on_click) {
+                    cb(click);
                 }
                 InputEffect::stop(dirty, PointerCapture::None)
             }
@@ -449,6 +460,8 @@ impl<V: View, M: Visual, R: Visual> ClickAreaWidget<V, M, R> {
                             button: self.button,
                             count: 1,
                             position: None,
+                            ray: None,
+                            position_3d: None,
                         });
                     }
                     return InputEffect::stop(Dirty::empty(), PointerCapture::None);
@@ -472,6 +485,8 @@ impl<V: View, M: Visual, R: Visual> ClickAreaWidget<V, M, R> {
                             button: self.button,
                             count: 1,
                             position: None,
+                            ray: None,
+                            position_3d: None,
                         });
                     }
                     return InputEffect::stop(dirty, PointerCapture::None);
@@ -957,6 +972,8 @@ mod tests {
                 button: MouseLogicalButton::Primary,
                 count: 1,
                 position: Some([25.0, 15.0]),
+                ray: Some(MouseRay::from_screen([25.0, 15.0])),
+                position_3d: Some([25.0, 15.0, 0.0]),
             }]
         );
 
@@ -1015,6 +1032,8 @@ mod tests {
                 button: MouseLogicalButton::Primary,
                 count: 1,
                 position: Some([20.0, 25.0]),
+                ray: Some(MouseRay::from_screen([20.0, 25.0])),
+                position_3d: Some([20.0, 25.0, 0.0]),
             }]
         );
     }
@@ -1052,6 +1071,8 @@ mod tests {
                 button: MouseLogicalButton::Secondary,
                 count: 1,
                 position: Some([50.0, 50.0]),
+                ray: Some(MouseRay::from_screen([50.0, 50.0])),
+                position_3d: Some([50.0, 50.0, 0.0]),
             }]
         );
     }
@@ -1089,6 +1110,8 @@ mod tests {
                 button: MouseLogicalButton::Primary,
                 count: 1,
                 position: Some([15.0, 15.0]),
+                ray: Some(MouseRay::from_screen([15.0, 15.0])),
+                position_3d: Some([15.0, 15.0, 0.0]),
             }]
         );
 
@@ -1267,6 +1290,8 @@ mod tests {
                 button: MouseLogicalButton::Primary,
                 count: 1,
                 position: None,
+                ray: None,
+                position_3d: None,
             }]
         );
 

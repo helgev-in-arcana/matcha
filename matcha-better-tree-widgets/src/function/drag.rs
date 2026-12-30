@@ -51,9 +51,19 @@ pub struct DragState {
 pub struct DragEvent {
     /// Logical mouse button driving this drag gesture.
     pub button: MouseLogicalButton,
-    /// Drag origin on this widget's local XY plane.
+    /// Local ray and shape intersection sampled at press time.
+    pub start_ray: MouseRay,
+    pub start_position_3d: [f32; 3],
+    /// Current local ray (last valid sample on cancellation).
+    pub ray: MouseRay,
+    /// Current hit on the shape. Capture can continue outside it.
+    pub position_3d: Option<[f32; 3]>,
+    /// Drag origin on the local XY plane. If the press ray misses that plane,
+    /// all 2D positions and deltas use DeviceEvent::mouse_viewport_position
+    /// in the host's original screen units (physical pixels on native windows).
     pub start_position: [f32; 2],
-    /// Current pointer position on this widget's local XY plane.
+    /// Current pointer position in the same coordinates as the drag origin.
+    /// Holds the last position if the XY plane turns edge-on during a local drag.
     pub position: [f32; 2],
     /// Incremental displacement since the previous drag event.
     pub delta: [f32; 2],
@@ -173,7 +183,7 @@ impl<V: View, M: Visual, R: Visual> DragArea<V, M, R> {
 
     /// Sets the minimum pointer movement distance before a press upgrades into an active drag.
     ///
-    /// Negative or non-finite values are sanitized to `0.0`.
+    /// Uses the same units as [`DragEvent::delta`]. Negative or non-finite values are sanitized to `0.0`.
     #[must_use]
     pub fn threshold(mut self, threshold: f32) -> Self {
         self.threshold = sanitize_non_negative(threshold);
@@ -305,9 +315,7 @@ impl<V: View, M: Visual, R: Visual> View for DragArea<V, M, R> {
 
 #[derive(Debug, Clone, Copy)]
 struct DragSession {
-    start_local: [f32; 2],
-    last_position: [f32; 2],
-    last_total_delta: [f32; 2],
+    last: DragEvent,
     last_viewport_pos: [f32; 2],
 }
 
@@ -361,37 +369,61 @@ fn drag_origin_for_button(event: &DeviceEvent, button: MouseLogicalButton) -> Op
     None
 }
 
-fn compute_drag_step(
-    session: &DragSession,
-    event: &DeviceEvent,
-    button: MouseLogicalButton,
-    pos: [f32; 2],
-) -> ([f32; 2], [f32; 2], [f32; 2]) {
-    if let Some(origin) = drag_origin_for_button(event, button) {
-        let total_delta = [pos[0] - origin[0], pos[1] - origin[1]];
-        let delta = [
-            total_delta[0] - session.last_total_delta[0],
-            total_delta[1] - session.last_total_delta[1],
-        ];
-        return (origin, total_delta, delta);
+impl DragSession {
+    fn advance(
+        &mut self,
+        event: &DeviceEvent,
+        hit_test: impl FnOnce(MouseRay) -> Option<f32>,
+    ) -> Option<DragEvent> {
+        let ray = event.mouse_ray()?;
+        let viewport = event.mouse_viewport_position();
+        let last = self.last;
+        let position_3d = hit_test(ray).map(|t| ray.point_at(t).into());
+        // Keep the coordinate system fixed for the lifetime of the gesture.
+        let (position, origin) = if last.start_ray.intersect_xy().is_some() {
+            let Some(pos) = ray.intersect_xy() else {
+                self.last = DragEvent {
+                    ray,
+                    position_3d,
+                    ..self.stationary()
+                };
+                return Some(self.last);
+            };
+            (pos, drag_origin_for_button(event, last.button))
+        } else {
+            (viewport, Some(last.start_position))
+        };
+        // Release can clear the drag ray. Preserve accumulated movement when
+        // only the widget moved, as on a drag that translates its own widget.
+        let (start_position, total_delta) =
+            if origin.is_none() && viewport == self.last_viewport_pos {
+                (
+                    std::array::from_fn(|i| position[i] - last.total_delta[i]),
+                    last.total_delta,
+                )
+            } else {
+                let start = origin.unwrap_or(last.start_position);
+                (start, std::array::from_fn(|i| position[i] - start[i]))
+            };
+        self.last_viewport_pos = viewport;
+        self.last = DragEvent {
+            ray,
+            position_3d,
+            start_position,
+            position,
+            total_delta,
+            delta: std::array::from_fn(|i| total_delta[i] - last.total_delta[i]),
+            ..last
+        };
+        Some(self.last)
     }
 
-    // Without a drag origin ray (e.g. on release after MouseState cleared dragging_from_*,
-    // or for Back/Forward buttons), preserve the previous cumulative delta when the viewport
-    // pointer did not move so a mid-drag widget translation cannot induce a spurious jump.
-    if event.mouse_viewport_position() == session.last_viewport_pos {
-        let total_delta = session.last_total_delta;
-        let start_position = [pos[0] - total_delta[0], pos[1] - total_delta[1]];
-        return (start_position, total_delta, [0.0, 0.0]);
+    fn stationary(self) -> DragEvent {
+        DragEvent {
+            delta: [0.0; 2],
+            ..self.last
+        }
     }
-
-    let start_position = session.start_local;
-    let total_delta = [pos[0] - start_position[0], pos[1] - start_position[1]];
-    let delta = [
-        total_delta[0] - session.last_total_delta[0],
-        total_delta[1] - session.last_total_delta[1],
-    ];
-    (start_position, total_delta, delta)
 }
 
 impl<V: View, M: Visual, R: Visual> DragAreaWidget<V, M, R> {
@@ -412,18 +444,12 @@ impl<V: View, M: Visual, R: Visual> DragAreaWidget<V, M, R> {
         }
     }
 
-    fn cancel_active_drag(&mut self, button: MouseLogicalButton) {
+    fn cancel_active_drag(&mut self) {
         let previous = std::mem::replace(&mut self.phase, DragPhase::Idle);
         if let DragPhase::Dragging(session) = previous
             && let Some(cb) = &self.on_drag_cancel
         {
-            cb(DragEvent {
-                button,
-                start_position: session.start_local,
-                position: session.last_position,
-                delta: [0.0, 0.0],
-                total_delta: session.last_total_delta,
-            });
+            cb(session.stationary());
         }
     }
 
@@ -446,34 +472,35 @@ impl<V: View, M: Visual, R: Visual> DragAreaWidget<V, M, R> {
             DragPhase::Idle => {}
         }
 
-        if !event
-            .mouse_ray()
-            .and_then(|ray| self.hit_test(bounds, ray, ctx))
-            .is_some()
-        {
-            return InputEffect::default();
-        }
-        let Some(pos) = event.mouse_position() else {
+        let Some(ray) = event.mouse_ray() else {
             return InputEffect::default();
         };
+        let Some(t) = self.hit_test(bounds, ray, ctx) else {
+            return InputEffect::default();
+        };
+        let viewport = event.mouse_viewport_position();
+        let pos = ray.intersect_xy().unwrap_or(viewport);
+        let point = ray.point_at(t).into();
         let session = DragSession {
-            start_local: pos,
-            last_position: pos,
-            last_total_delta: [0.0, 0.0],
-            last_viewport_pos: event.mouse_viewport_position(),
+            last: DragEvent {
+                button: self.button,
+                start_ray: ray,
+                start_position_3d: point,
+                ray,
+                position_3d: Some(point),
+                start_position: pos,
+                position: pos,
+                delta: [0.0; 2],
+                total_delta: [0.0; 2],
+            },
+            last_viewport_pos: viewport,
         };
 
         if self.threshold <= 0.0 {
             self.phase = DragPhase::Dragging(session);
             let dirty = self.visual.sync_state(self.current_state());
             if let Some(cb) = &self.on_drag_start {
-                cb(DragEvent {
-                    button: self.button,
-                    start_position: pos,
-                    position: pos,
-                    delta: [0.0, 0.0],
-                    total_delta: [0.0, 0.0],
-                });
+                cb(session.last);
             }
             InputEffect::stop(dirty, PointerCapture::Exclusive)
         } else {
@@ -483,34 +510,23 @@ impl<V: View, M: Visual, R: Visual> DragAreaWidget<V, M, R> {
         }
     }
 
-    fn handle_release(&mut self, event: &DeviceEvent) -> InputEffect {
+    fn handle_release(
+        &mut self,
+        bounds: Bounds,
+        event: &DeviceEvent,
+        ctx: &mut Context,
+    ) -> InputEffect {
         match std::mem::replace(&mut self.phase, DragPhase::Idle) {
             DragPhase::Idle => InputEffect::default(),
             DragPhase::Pending(_) => {
                 let dirty = self.visual.sync_state(self.current_state());
                 InputEffect::propagate(dirty, PointerCapture::None)
             }
-            DragPhase::Dragging(session) => {
+            DragPhase::Dragging(mut session) => {
+                let drag_event = session
+                    .advance(event, |ray| self.hit_test(bounds, ray, ctx))
+                    .unwrap_or_else(|| session.stationary());
                 let dirty = self.visual.sync_state(self.current_state());
-                let drag_event = if let Some(pos) = event.mouse_position() {
-                    let (start_position, total_delta, delta) =
-                        compute_drag_step(&session, event, self.button, pos);
-                    DragEvent {
-                        button: self.button,
-                        start_position,
-                        position: pos,
-                        delta,
-                        total_delta,
-                    }
-                } else {
-                    DragEvent {
-                        button: self.button,
-                        start_position: session.start_local,
-                        position: session.last_position,
-                        delta: [0.0, 0.0],
-                        total_delta: session.last_total_delta,
-                    }
-                };
                 if let Some(cb) = &self.on_drag_end {
                     cb(drag_event);
                 }
@@ -521,67 +537,47 @@ impl<V: View, M: Visual, R: Visual> DragAreaWidget<V, M, R> {
 
     fn handle_other_mouse(
         &mut self,
+        bounds: Bounds,
         event: &DeviceEvent,
         mouse_event: Option<MouseInput>,
+        ctx: &mut Context,
     ) -> InputEffect {
         let is_move = matches!(mouse_event, None | Some(MouseInput::Moved { .. }));
         match self.phase {
             DragPhase::Idle => InputEffect::default(),
             DragPhase::Pending(mut session) => {
-                if is_move && let Some(pos) = event.mouse_position() {
-                    let (start_position, total_delta, _) =
-                        compute_drag_step(&session, event, self.button, pos);
-                    if total_delta[0].hypot(total_delta[1]) >= self.threshold {
-                        session.start_local = start_position;
-                        session.last_position = pos;
-                        session.last_total_delta = total_delta;
-                        session.last_viewport_pos = event.mouse_viewport_position();
-                        self.phase = DragPhase::Dragging(session);
-                        let dirty = self.visual.sync_state(self.current_state());
-
-                        if let Some(cb) = &self.on_drag_start {
-                            cb(DragEvent {
-                                button: self.button,
-                                start_position,
-                                position: start_position,
-                                delta: [0.0, 0.0],
-                                total_delta: [0.0, 0.0],
-                            });
-                        }
-                        if total_delta != [0.0, 0.0]
-                            && let Some(cb) = &self.on_drag_move
-                        {
-                            cb(DragEvent {
-                                button: self.button,
-                                start_position,
-                                position: pos,
-                                delta: total_delta,
-                                total_delta,
-                            });
-                        }
-                        return InputEffect::stop(dirty, PointerCapture::Exclusive);
+                let press = session.last;
+                if is_move
+                    && let Some(step) =
+                        session.advance(event, |ray| self.hit_test(bounds, ray, ctx))
+                    && step.total_delta[0].hypot(step.total_delta[1]) >= self.threshold
+                {
+                    self.phase = DragPhase::Dragging(session);
+                    let dirty = self.visual.sync_state(self.current_state());
+                    if let Some(cb) = &self.on_drag_start {
+                        cb(DragEvent {
+                            start_position: step.start_position,
+                            position: step.start_position,
+                            ..press
+                        });
                     }
+                    if step.total_delta != [0.0; 2]
+                        && let Some(cb) = &self.on_drag_move
+                    {
+                        cb(step);
+                    }
+                    return InputEffect::stop(dirty, PointerCapture::Exclusive);
                 }
                 InputEffect::propagate(Dirty::empty(), PointerCapture::Shared)
             }
             DragPhase::Dragging(mut session) => {
-                if is_move && let Some(pos) = event.mouse_position() {
-                    let (start_position, total_delta, delta) =
-                        compute_drag_step(&session, event, self.button, pos);
-                    session.start_local = start_position;
-                    session.last_position = pos;
-                    session.last_total_delta = total_delta;
-                    session.last_viewport_pos = event.mouse_viewport_position();
+                if is_move
+                    && let Some(step) =
+                        session.advance(event, |ray| self.hit_test(bounds, ray, ctx))
+                {
                     self.phase = DragPhase::Dragging(session);
-
                     if let Some(cb) = &self.on_drag_move {
-                        cb(DragEvent {
-                            button: self.button,
-                            start_position,
-                            position: pos,
-                            delta,
-                            total_delta,
-                        });
+                        cb(step);
                     }
                 }
                 InputEffect::stop(Dirty::empty(), PointerCapture::Exclusive)
@@ -595,11 +591,10 @@ impl<V: View, M: Visual, R: Visual> DragAreaWidget<V, M, R> {
         let clip_changed =
             self.clip != view.clip || (view.clip && self.hit_shape != view.hit_shape);
         let becoming_disabled = !self.disabled && view.disabled;
-        let prev_button = self.button;
-        let button_changed = prev_button != view.button;
+        let button_changed = self.button != view.button;
 
         if becoming_disabled || button_changed {
-            self.cancel_active_drag(prev_button);
+            self.cancel_active_drag();
         }
 
         self.hit_shape = view.hit_shape.clone();
@@ -653,8 +648,8 @@ impl<V: View, M: Visual, R: Visual> WidgetInput for DragAreaWidget<V, M, R> {
             Some(MouseInput::Click {
                 click_state: ElementState::Released(_),
                 button,
-            }) if button == self.button => self.handle_release(event),
-            other => self.handle_other_mouse(event, other),
+            }) if button == self.button => self.handle_release(bounds, event, ctx),
+            other => self.handle_other_mouse(bounds, event, other, ctx),
         }
     }
 
@@ -666,7 +661,7 @@ impl<V: View, M: Visual, R: Visual> WidgetInput for DragAreaWidget<V, M, R> {
                 self.visual.sync_state(self.current_state())
             }
             WidgetEvent::CaptureLost => {
-                self.cancel_active_drag(self.button);
+                self.cancel_active_drag();
                 self.visual.sync_state(self.current_state())
             }
             WidgetEvent::PressedChanged(_) | WidgetEvent::FocusChanged { .. } => Dirty::empty(),
@@ -933,6 +928,104 @@ mod tests {
     }
 
     #[test]
+    fn side_face_click_and_drag_retain_depth_without_an_xy_intersection() {
+        #[derive(Clone, PartialEq)]
+        struct Side;
+        impl Visual for Side {
+            fn paint(&self, _: Bounds, _: &mut Context, _: &mut crate::model::PaintSink) {}
+            fn hit_test(&self, _: Bounds, ray: MouseRay, _: &mut Context) -> Option<f32> {
+                let t = -ray.origin.x / ray.direction.x;
+                (t.is_finite() && t >= 0. && ray.point_at(t).z <= 40.).then_some(t)
+            }
+        }
+        let bounds = Bounds::new(100., 100., 40.);
+        let (send, clicks) = std::sync::mpsc::channel();
+        let click = crate::function::ClickArea::with_hit_shape(Leaf::fixed(100., 100.), Side)
+            .on_click(move |ev| send.send(ev).unwrap());
+        let (mut ui, env) = setup_ui(&click, bounds);
+        let mut device = DeviceEventState::default();
+        // Local X is screen depth, local Z is screen X.
+        let transform = Matrix4::new(
+            0., 0., 1., -4., 0., 1., 0., 0., 1., 0., 0., 0., 0., 0., 0., 1.,
+        );
+        let mut input = |ui: &mut StandaloneUi, event| {
+            let raw = DeviceEvent::stateless(DeviceEventData::MouseInput {
+                dragging_from_primary: None,
+                dragging_from_secondary: None,
+                dragging_from_middle: None,
+                event: Some(event),
+            });
+            let _ = ui.input(
+                &device.process(raw).unwrap().to_local(Some(&transform)),
+                env,
+            );
+        };
+        let button = |state| MouseInput::ButtonInput {
+            state,
+            button: PhysicalMouseButton::Left,
+        };
+        input(
+            &mut ui,
+            MouseInput::Moved {
+                position: [12., 8.],
+            },
+        );
+        input(&mut ui, button(ElementState::Pressed(0)));
+        input(&mut ui, button(ElementState::Released(0)));
+        let clicked = clicks.try_recv().unwrap();
+        assert_eq!(clicked.position, None);
+        assert_eq!(clicked.position_3d, Some([0., 8., 12.]));
+        assert_eq!(clicked.ray.unwrap().direction, Vector3::x());
+
+        let (send, moves) = std::sync::mpsc::channel();
+        let drag = DragArea::with_hit_shape(Leaf::fixed(100., 100.), Side)
+            .threshold(2.)
+            .on_drag_move(move |ev| send.send(ev).unwrap());
+        let (mut ui, _) = setup_ui(&drag, bounds);
+        input(&mut ui, button(ElementState::Pressed(0)));
+        input(
+            &mut ui,
+            MouseInput::Moved {
+                position: [24., 9.],
+            },
+        );
+        let step = moves.try_recv().unwrap();
+        assert_eq!(step.start_position_3d, [0., 8., 12.]);
+        assert_eq!(step.position_3d, Some([0., 9., 24.]));
+        assert_eq!(step.delta, [12., 1.]);
+        input(
+            &mut ui,
+            MouseInput::Moved {
+                position: [50., 10.],
+            },
+        );
+        let outside = moves.try_recv().unwrap();
+        assert_eq!(outside.position_3d, None);
+        assert_eq!(outside.ray.origin.z, 50.);
+
+        // A drag that started on the XY plane still delivers the current ray
+        // if that plane rotates edge-on during capture.
+        let (send, moves) = std::sync::mpsc::channel();
+        let drag =
+            DragArea::new(Leaf::fixed(100., 100.)).on_drag_move(move |ev| send.send(ev).unwrap());
+        let (mut ui, _) = setup_ui(&drag, bounds);
+        let mut front = DeviceEventState::default();
+        move_mouse(&mut front, &mut ui, [10., 8.], env);
+        press_mouse(&mut front, &mut ui, PhysicalMouseButton::Left, env);
+        input(
+            &mut ui,
+            MouseInput::Moved {
+                position: [30., 9.],
+            },
+        );
+        let edge = moves.try_recv().unwrap();
+        assert_eq!(edge.ray.direction, Vector3::x());
+        assert_eq!(edge.position_3d, None);
+        assert_eq!(edge.position, [10., 8.]);
+        assert_eq!(edge.delta, [0.; 2]);
+    }
+
+    #[test]
     fn drag_area_immediate_lifecycle_cursors_headless_and_measured_z() {
         let starts = Arc::new(Mutex::new(Vec::new()));
         let moves = Arc::new(Mutex::new(Vec::new()));
@@ -987,6 +1080,10 @@ mod tests {
                 button: MouseLogicalButton::Primary,
                 start_position: [15.0, 15.0],
                 position: [15.0, 15.0],
+                start_ray: MouseRay::from_screen([15.0, 15.0]),
+                start_position_3d: [15.0, 15.0, 0.0],
+                ray: MouseRay::from_screen([15.0, 15.0]),
+                position_3d: Some([15.0, 15.0, 0.0]),
                 delta: [0.0, 0.0],
                 total_delta: [0.0, 0.0],
             }]
@@ -999,6 +1096,10 @@ mod tests {
                 button: MouseLogicalButton::Primary,
                 start_position: [15.0, 15.0],
                 position: [30.0, 25.0],
+                start_ray: MouseRay::from_screen([15.0, 15.0]),
+                start_position_3d: [15.0, 15.0, 0.0],
+                ray: MouseRay::from_screen([30.0, 25.0]),
+                position_3d: Some([30.0, 25.0, 0.0]),
                 delta: [15.0, 10.0],
                 total_delta: [15.0, 10.0],
             }]
@@ -1012,6 +1113,10 @@ mod tests {
                 button: MouseLogicalButton::Primary,
                 start_position: [15.0, 15.0],
                 position: [30.0, 25.0],
+                start_ray: MouseRay::from_screen([15.0, 15.0]),
+                start_position_3d: [15.0, 15.0, 0.0],
+                ray: MouseRay::from_screen([30.0, 25.0]),
+                position_3d: Some([30.0, 25.0, 0.0]),
                 delta: [0.0, 0.0],
                 total_delta: [15.0, 10.0],
             }]
@@ -1084,6 +1189,10 @@ mod tests {
                 button: MouseLogicalButton::Primary,
                 start_position: [20.0, 20.0],
                 position: [20.0, 20.0],
+                start_ray: MouseRay::from_screen([20.0, 20.0]),
+                start_position_3d: [20.0, 20.0, 0.0],
+                ray: MouseRay::from_screen([20.0, 20.0]),
+                position_3d: Some([20.0, 20.0, 0.0]),
                 delta: [0.0, 0.0],
                 total_delta: [0.0, 0.0],
             }]
@@ -1094,6 +1203,10 @@ mod tests {
                 button: MouseLogicalButton::Primary,
                 start_position: [20.0, 20.0],
                 position: [32.0, 20.0],
+                start_ray: MouseRay::from_screen([20.0, 20.0]),
+                start_position_3d: [20.0, 20.0, 0.0],
+                ray: MouseRay::from_screen([32.0, 20.0]),
+                position_3d: Some([32.0, 20.0, 0.0]),
                 delta: [12.0, 0.0],
                 total_delta: [12.0, 0.0],
             }]
@@ -1208,6 +1321,10 @@ mod tests {
                 button: MouseLogicalButton::Primary,
                 start_position: [10.0, 10.0],
                 position: [25.0, 30.0],
+                start_ray: MouseRay::from_screen([10.0, 10.0]),
+                start_position_3d: [10.0, 10.0, 0.0],
+                ray: MouseRay::from_screen([25.0, 30.0]),
+                position_3d: Some([25.0, 30.0, 0.0]),
                 delta: [0.0, 0.0],
                 total_delta: [15.0, 20.0],
             }]
