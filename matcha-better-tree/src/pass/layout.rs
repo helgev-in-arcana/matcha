@@ -109,7 +109,7 @@ impl ChildGeometry {
                 .hit_test(placement.bounds(), local_ray, ctx)
         });
         self.dependencies.merge_recorder(&reads);
-        Some(hit.is_some())
+        Some(hit.is_some_and(|t| local_ray.contains_t(t)))
     }
 }
 

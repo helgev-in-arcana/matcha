@@ -31,6 +31,7 @@ use crate::model::{GenericFamily, TextEngine};
 pub(crate) fn pointer_ray(position: [f32; 2]) -> matcha_better_tree::widget::MouseRay {
     let mut ray = matcha_better_tree::widget::MouseRay::from_screen(position);
     ray.origin.z = -10000.;
+    ray.max_t = 20000.;
     ray
 }
 

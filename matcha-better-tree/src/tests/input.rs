@@ -567,7 +567,8 @@ fn a_widget_can_hit_a_custom_3d_surface_and_keep_its_local_ray_during_capture() 
             }
             let t = -ray.origin.x / ray.direction.x;
             let p = ray.origin + t * ray.direction;
-            (t >= 0.0 && (0.0..=b.y).contains(&p.y) && (0.0..=b.z).contains(&p.z)).then_some(t)
+            (ray.contains_t(t) && (0.0..=b.y).contains(&p.y) && (0.0..=b.z).contains(&p.z))
+                .then_some(t)
         }
 
         fn input(&mut self, _: Bounds, event: &DeviceEvent, _: &mut Context) -> InputEffect {
@@ -641,6 +642,26 @@ fn depth_selects_the_nearest_sibling_and_breaks_ties_in_reverse_paint_order() {
         );
         assert_eq!(view.children[0].hit_test_count(), visits);
         assert_eq!(view.hit_test_count(), 0);
+    }
+}
+
+#[test]
+fn projected_clip_before_near_allows_in_range_children_but_cannot_target_itself() {
+    for enabled in [false, true] {
+        let log = Arc::default();
+        let mut child = InputView::node(2, &log, vec![]).with_bounds(4., 4.);
+        child.placement.affine = translation(0., 0., 5.);
+        let view = InputView::node(1, &log, vec![child]).with_policy(HitPolicy::CLIP_OPAQUE);
+        let mut ui = ready(&view)
+            .with_depth_test(enabled)
+            .with_hit_test_depth_range(1., 10.);
+        let env = FrameEnv::default();
+        let _ = ui.input(&mouse_event(2., 2.), env);
+        assert!(order(&view).contains(&(2, false)));
+        assert_eq!(view.hit_test_count(), 1);
+        log.lock().unwrap().clear();
+        let _ = ui.input(&mouse_event(6., 6.), env);
+        assert!(order(&view).is_empty());
     }
 }
 
@@ -2778,6 +2799,32 @@ fn standalone_input_is_isolated_and_clear_resets_the_window_without_losing_resou
     let _ = a.sync_input_state(env);
     assert_eq!(a.cursor_icon(), CursorIcon::Default);
     assert!(!a.is_ime_allowed());
+}
+
+#[test]
+fn keyboard_input_keeps_pointer_geometry_on_a_negative_z_focus_target() {
+    let log = Arc::default();
+    let mut leaf = InputView::node(2, &log, vec![]).with_focus_policy(FocusPolicy::TabStop);
+    leaf.placement.affine = translation(0., 0., -8.);
+    let root = InputView::node(1, &log, vec![leaf]);
+    let mut ui = ready(&root);
+    let env = FrameEnv::default();
+    let _ = ui.input(
+        &mouse_click_event(2., 2., PhysicalMouseButton::Left, ElementState::Pressed(1)),
+        env,
+    );
+    log.lock().unwrap().clear();
+    let _ = ui.input(
+        &key_event(
+            Key::Character("a".into()),
+            ElementState::Pressed(0),
+            Modifiers::empty(),
+        ),
+        env,
+    );
+    let log = log.lock().unwrap();
+    let key = log.iter().find(|d| d.key == 2 && !d.preview).unwrap();
+    assert_eq!(key.mouse, Some([0., 0.]));
 }
 
 #[test]

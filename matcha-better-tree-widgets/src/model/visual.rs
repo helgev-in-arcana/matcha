@@ -37,7 +37,8 @@ pub trait Visual: Clone + PartialEq + Send + Sync + 'static {
     /// Appends paint commands covering `bounds` into `sink`.
     fn paint(&self, bounds: Bounds, ctx: &mut Context<'_>, sink: &mut PaintSink<'_>);
 
-    /// Returns the nearest finite forward parameter on the unnormalized local ray.
+    /// Return a finite parameter accepted by [`MouseRay::contains_t`]. Prefer the
+    /// nearest forward hit. Projected clips also accept hits behind the origin.
     ///
     /// Defaults to the inclusive axis-aligned rectangle `[0, bounds.x] x [0, bounds.y]`
     /// on the local XY plane when `bounds` has finite positive X/Y and `bounds.z >= 0.0`.
@@ -92,6 +93,8 @@ impl<A: Visual, B: Visual> Visual for (A, B) {
             return first;
         }
         match (first, self.1.hit_test(bounds, ray, ctx)) {
+            // A projected clip may also have hits behind the near plane.
+            (Some(a), Some(b)) if a < 0.0 || b < 0.0 => Some(a.max(b)),
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         }
@@ -218,10 +221,7 @@ mod tests {
             );
 
             // Parallel ray without XY intersection fails hit_test.
-            let parallel = MouseRay {
-                origin: Point3::new(10.0, 10.0, 0.0),
-                direction: Vector3::x(),
-            };
+            let parallel = MouseRay::new(Point3::new(10.0, 10.0, 0.0), Vector3::x());
             assert!(DefaultRectVisual.hit_test(bounds, parallel, ctx).is_none());
 
             // Clip mask exists iff bounds have positive XY.

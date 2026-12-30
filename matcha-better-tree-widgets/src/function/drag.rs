@@ -1023,6 +1023,35 @@ mod tests {
         assert_eq!(edge.position_3d, None);
         assert_eq!(edge.position, [10., 8.]);
         assert_eq!(edge.delta, [0.; 2]);
+
+        // A trigonometric quarter-turn leaves a tiny nonzero direction.z.
+        // The distant XY intersection must not turn one pixel into a huge drag.
+        let turn = Matrix4::from_axis_angle(&Vector3::y_axis(), -std::f32::consts::FRAC_PI_2);
+        let (send, moves) = std::sync::mpsc::channel();
+        let drag = DragArea::with_hit_shape(Leaf::fixed(100., 100.), Side)
+            .on_drag_move(move |ev| send.send(ev).unwrap());
+        let (mut ui, _) = setup_ui(&drag, bounds);
+        let mut state = DeviceEventState::default();
+        for event in [
+            MouseInput::Moved {
+                position: [12., 8.],
+            },
+            button(ElementState::Pressed(0)),
+            MouseInput::Moved {
+                position: [13., 8.],
+            },
+        ] {
+            let raw = DeviceEvent::stateless(DeviceEventData::MouseInput {
+                dragging_from_primary: None,
+                dragging_from_secondary: None,
+                dragging_from_middle: None,
+                event: Some(event),
+            });
+            let _ = ui.input(&state.process(raw).unwrap().to_local(Some(&turn)), env);
+        }
+        let step = moves.try_recv().unwrap();
+        assert_eq!(step.start_position, [12., 8.]);
+        assert_eq!(step.delta, [1., 0.]);
     }
 
     #[test]

@@ -80,16 +80,17 @@ impl InputPass<'_> {
             scaled = crate::dpi::scale_device_event_to_logical(event, self.env.scale);
             &scaled
         };
+        let depth = self.env.depth;
+        let source = event.mouse_ray();
+        let event = &event.map_mouse_rays(|ray| Some(depth.ray(ray)));
         let ctx = self.env.context(self.platform, self.services);
         let (pointer, focus, mut ctx) = self.state.routing_parts(ctx);
         let result = match event.event() {
             DeviceEventData::MouseInput {
                 event: subevent, ..
             } => {
-                let depth = self.env.depth;
-                let mapped = event.map_mouse_rays(|ray| Some(depth.ray(ray)));
                 let result = if let Some(action) =
-                    MouseAction::classify(&mapped, *subevent, event.mouse_ray(), depth)
+                    MouseAction::classify(event, *subevent, source, depth)
                 {
                     let mut update = pointer.prune_and_validate(tree, root, &mut ctx);
                     update |= focus.sync(tree, root, &mut ctx);

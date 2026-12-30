@@ -102,13 +102,14 @@ impl<S, R: Visual> VisualSlot<S, R> {
         ray: MouseRay,
         ctx: &mut Context<'_>,
     ) -> Option<f32> {
-        if let Some(hit_shape) = hit_shape {
+        let t = if let Some(hit_shape) = hit_shape {
             hit_shape.hit_test(bounds, ray, ctx)
         } else if let Some(resolved) = self.resolved() {
             resolved.hit_test(bounds, ray, ctx)
         } else {
             ShapeStyle::rect().hit_test(bounds, ray, ctx)
-        }
+        }?;
+        ray.contains_t(t).then_some(t)
     }
 
     /// Paints the resolved visual (if any) and optionally attaches a clip mask using the

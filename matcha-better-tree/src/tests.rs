@@ -396,10 +396,10 @@ fn child_hit_test_maps_parent_rays_to_the_local_xy_plane() {
             (Point3::new(2.0, 3.0, 4.0), Vector3::z(), false), // Plane behind origin.
             (Point3::new(2.0, 3.0, -4.0), Vector3::x(), false), // Parallel to plane.
         ] {
-            let parent_ray = MouseRay {
-                origin: affine.transform_point(&origin),
-                direction: affine.transform_vector(&direction),
-            };
+            let parent_ray = MouseRay::new(
+                affine.transform_point(&origin),
+                affine.transform_vector(&direction),
+            );
             let hit = with_ctx(FrameEnv::default(), &mut ui.services, |ctx| {
                 child_access!(&mut ui.tree, child).hit_test(parent_ray, ctx)
             });

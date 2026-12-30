@@ -66,8 +66,11 @@ impl DepthSettings {
     pub fn ray(self, ray: MouseRay) -> MouseRay {
         // Keep t in the original logical units. Normalizing it to [0, 1]
         // introduces avoidable rounding when reconstructing local intersections.
+        let range = self.input_range();
         MouseRay {
-            origin: ray.point_at(self.input_range().near()),
+            origin: ray.point_at(range.near()),
+            min_t: 0.0,
+            max_t: range.far() - range.near(),
             ..ray
         }
     }

@@ -148,7 +148,6 @@ fn hit_subtree(
     id: NodeId,
     ray: MouseRay,
     depth_test: bool,
-    max_t: f32,
     ctx: &mut Context,
 ) -> Option<Hit> {
     let node = active_node(tree, id)?;
@@ -160,17 +159,26 @@ fn hit_subtree(
     let ray = placement.local_ray(ray)?;
     let widget = node.body().widget();
     let policy = widget.input_policy().hit;
-    // A clip gates the subtree by shape. Its own far limit only affects
-    // whether this node can become the target.
+    // Screen-space clipping ignores both depth limits. Only the parent uses
+    // the projected line. Children and target selection keep the original ray.
     let clip = if policy.clips_children() {
-        Some(widget.hit_test(placement.bounds(), ray, &mut scoped)?)
+        let line = MouseRay {
+            min_t: f32::NEG_INFINITY,
+            max_t: f32::INFINITY,
+            ..ray
+        };
+        Some(
+            widget
+                .hit_test(placement.bounds(), line, &mut scoped)
+                .filter(|t| t.is_finite())?,
+        )
     } else {
         None
     };
     let hit = scoped.with_child_scope(node.provided_value(), |ctx| {
         let mut best = None;
         for child in node.child_ids_in_z_order().rev() {
-            if let Some(hit) = hit_subtree(tree, child, ray, depth_test, max_t, ctx)
+            if let Some(hit) = hit_subtree(tree, child, ray, depth_test, ctx)
                 && consider(&mut best, hit, depth_test)
             {
                 break;
@@ -182,7 +190,7 @@ fn hit_subtree(
         return hit;
     }
     let t = clip.or_else(|| widget.hit_test(placement.bounds(), ray, &mut scoped))?;
-    (0.0..=max_t).contains(&t).then_some(Hit { node: id, t })
+    ray.contains_t(t).then_some(Hit { node: id, t })
 }
 
 /// Reverse paint order for hit testing and focus traps. Each portal's content
@@ -224,8 +232,6 @@ pub(super) fn hit_test_path(
     ctx: &mut Context,
 ) -> Vec<NodeId> {
     let mut best = None;
-    let range = depth.input_range();
-    let max_t = range.far() - range.near();
     let mut previous = Layer::Overlay;
     for (layer, visual_root) in layered_roots(tree, root) {
         if layer != previous && best.is_some() && depth.load(previous) == DepthLoad::Clear {
@@ -234,7 +240,7 @@ pub(super) fn hit_test_path(
         previous = layer;
         let inherited = ctx.inherited_scope().resolve_in_window(tree, visual_root);
         let mut scoped = ctx.unobserved().with_inherited(inherited);
-        if let Some(hit) = hit_subtree(tree, visual_root, ray, depth.test, max_t, &mut scoped)
+        if let Some(hit) = hit_subtree(tree, visual_root, ray, depth.test, &mut scoped)
             && consider(&mut best, hit, depth.test)
         {
             break;

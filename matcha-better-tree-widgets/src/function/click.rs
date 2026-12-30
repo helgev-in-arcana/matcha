@@ -1003,6 +1003,23 @@ mod tests {
     }
 
     #[test]
+    fn captured_release_beyond_far_does_not_fire_click() {
+        let (send, clicks) = std::sync::mpsc::channel();
+        let view = ClickArea::new(Leaf::fixed(50., 50.)).on_click(move |ev| send.send(ev).unwrap());
+        let (mut ui, env) = setup_ui(&view, Bounds::xy(50., 50.));
+        let mut device = DeviceEventState::default();
+        move_mouse(&mut device, &mut ui, [25., 25.], env);
+        press_mouse(&mut device, &mut ui, PhysicalMouseButton::Left, env);
+        ui = ui.with_hit_test_depth_range(-5., -1.);
+        release_mouse(&mut device, &mut ui, PhysicalMouseButton::Left, env);
+        assert!(clicks.try_recv().is_err());
+        ui = ui.with_hit_test_depth_range(-5., 0.);
+        press_mouse(&mut device, &mut ui, PhysicalMouseButton::Left, env);
+        release_mouse(&mut device, &mut ui, PhysicalMouseButton::Left, env);
+        assert!(clicks.try_recv().is_ok());
+    }
+
+    #[test]
     fn click_area_release_outside_bounds_does_not_fire_click() {
         let clicks = Arc::new(Mutex::new(Vec::new()));
         let clicks_c = Arc::clone(&clicks);
