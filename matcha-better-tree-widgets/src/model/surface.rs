@@ -129,7 +129,7 @@ impl<V: View, M: Visual> WidgetInput for SurfaceWidget<V, M> {
         }
     }
 
-    fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context<'_>) -> bool {
+    fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context<'_>) -> Option<f32> {
         self.visual.hit_test(bounds, ray, ctx)
     }
 }
@@ -253,7 +253,7 @@ impl<V: View, M: Visual> WidgetInput for ClipWidget<V, M> {
         }
     }
 
-    fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context<'_>) -> bool {
+    fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context<'_>) -> Option<f32> {
         self.mask.hit_test(bounds, ray, ctx)
     }
 }
@@ -344,7 +344,7 @@ impl<M: Visual> Widget for GraphicWidget<M> {
 }
 
 impl<M: Visual> WidgetInput for GraphicWidget<M> {
-    fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context<'_>) -> bool {
+    fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context<'_>) -> Option<f32> {
         self.visual.hit_test(bounds, ray, ctx)
     }
 }

@@ -183,10 +183,15 @@ impl DeviceEvent {
     /// Enter a child using its cached parent-to-local affine. A singular placement
     /// has no inverse and yields an event without local pointer geometry.
     pub fn to_local(&self, parent_to_local: Option<&nalgebra::Matrix4<f32>>) -> Self {
-        let to_child = |ray: MouseRay| ray.transformed(parent_to_local?);
+        self.map_mouse_rays(|ray| ray.transformed(parent_to_local?))
+    }
+
+    /// Map the current and drag-start rays together, preserving the raw viewport
+    /// coordinates and recomputing the relative drag points on the new XY plane.
+    pub fn map_mouse_rays(&self, map: impl Fn(MouseRay) -> Option<MouseRay>) -> Self {
         let mut child = self.clone();
-        child.mouse_ray = self.mouse_ray.and_then(to_child);
-        child.drag_rays = self.drag_rays.map(|ray| ray.and_then(to_child));
+        child.mouse_ray = self.mouse_ray.and_then(&map);
+        child.drag_rays = self.drag_rays.map(|ray| ray.and_then(&map));
         if let DeviceEventData::MouseInput {
             dragging_from_primary,
             dragging_from_secondary,

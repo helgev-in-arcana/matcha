@@ -2,7 +2,10 @@
 
 use std::sync::Arc;
 
+use render_interface::DepthRange;
+
 use crate::context::Context;
+use crate::layer::{DepthLoad, Layer};
 use crate::metrics::{Bounds, Constraints, Measured};
 use crate::shared::Shared;
 use crate::widget::{
@@ -67,6 +70,36 @@ impl<V: View> Window<V> {
 
     pub fn with_key(mut self, key: u64) -> Self {
         self.key = Some(key);
+        self
+    }
+
+    /// Request a world-space scene range and use it for input unless overridden.
+    /// Defaults to -10000..=10000 logical pixels. Requires finite near < far
+    /// and finite extent. PlainRenderer support for scene projection is pending.
+    pub fn with_depth_range(mut self, near: f32, far: f32) -> Self {
+        self.spec.depth.range = DepthRange::new(near, far);
+        self
+    }
+
+    /// Override the pointer interval independently of rendering, in either
+    /// depth mode. Requires finite near < far and finite extent.
+    pub fn with_hit_test_depth_range(mut self, near: f32, far: f32) -> Self {
+        self.spec.depth.hit_range = Some(DepthRange::new(near, far));
+        self
+    }
+
+    /// Select whether this layer inherits depth. Defaults to clear. Background
+    /// always starts clear. PlainRenderer support for depth clears is pending.
+    pub fn with_layer_depth(mut self, layer: Layer, load: DepthLoad) -> Self {
+        self.spec.depth.set_load(layer, load);
+        self
+    }
+
+    /// Thickness available to the root layout and detached layers, in logical pixels.
+    /// Defaults to zero. Does not move the root or enable renderer depth testing.
+    pub fn with_layout_depth(mut self, depth: f32) -> Self {
+        assert!(depth.is_finite() && depth >= 0.0, "invalid layout depth");
+        self.spec.layout_depth = depth;
         self
     }
 
@@ -137,8 +170,8 @@ impl<V: View> Widget for WindowWidget<V> {
 }
 
 impl<V: View> WidgetInput for WindowWidget<V> {
-    fn hit_test(&self, _: Bounds, _: MouseRay, _: &mut Context) -> bool {
-        false
+    fn hit_test(&self, _: Bounds, _: MouseRay, _: &mut Context) -> Option<f32> {
+        None
     }
 }
 

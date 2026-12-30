@@ -343,7 +343,7 @@ impl<V: View> WidgetInput for ToggleButtonWidget<V> {
         let shape = ShapeStyle::rounded_corners(self.appearance.layout_style().radius);
         self.pressable.handle_input(
             event,
-            |ray| shape.hit_test(bounds, ray, ctx),
+            |ray| shape.hit_test(bounds, ray, ctx).is_some(),
             self.on_change.as_ref(),
             !self.pressed,
         )
@@ -351,7 +351,7 @@ impl<V: View> WidgetInput for ToggleButtonWidget<V> {
 
     delegate_pressable!(pressable);
 
-    fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context<'_>) -> bool {
+    fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context<'_>) -> Option<f32> {
         ShapeStyle::rounded_corners(self.appearance.layout_style().radius)
             .hit_test(bounds, ray, ctx)
     }

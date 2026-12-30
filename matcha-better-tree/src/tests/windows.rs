@@ -59,6 +59,29 @@ fn measure_content(ui: &mut WindowedUi, window: NodeId, now: Instant) -> Bounds 
 }
 
 #[test]
+fn changing_only_layout_depth_resizes_window_content() {
+    let events = HeadlessEventLoop::new();
+    let mut ui = WindowedUi::new();
+    let log = Arc::new(Mutex::new(Observations::default()));
+    let view = || Window::new(ProbeView(log.clone()));
+    update(&mut ui, &events, &view());
+    let id = ui.window_ids()[0];
+    let now = Instant::now();
+    present(&mut ui, id, now);
+    update(&mut ui, &events, &view().with_layout_depth(40.0));
+    present(&mut ui, id, now);
+    let log = log.lock().unwrap();
+    assert_eq!(log.layout_bounds[0].z, 0.0);
+    assert_eq!(
+        log.layout_bounds[1],
+        Bounds {
+            z: 40.0,
+            ..log.layout_bounds[0]
+        }
+    );
+}
+
+#[test]
 fn resizing_during_a_frame_affects_only_the_next_frame() {
     let events = HeadlessEventLoop::new();
     let log = Arc::new(Mutex::new(Observations::default()));
@@ -362,7 +385,7 @@ fn keyed_windows_reorder_without_recreation_and_removal_invalidates_old_ids() {
 fn platform_getters_default_outside_window_scope_and_reflect_declarative_ime() {
     struct ImeProbe {
         inspect: fn(&mut Context),
-        ime: Option<ImeConfig>,
+        ime: Option<Rect3>,
         windows: Vec<Window<ImeProbe>>,
     }
 
@@ -394,7 +417,7 @@ fn platform_getters_default_outside_window_scope_and_reflect_declarative_ime() {
     }
 
     struct ImeProbeWidget {
-        ime: Option<ImeConfig>,
+        ime: Option<Rect3>,
     }
     impl Widget for ImeProbeWidget {
         type V = ImeProbe;
@@ -417,7 +440,7 @@ fn platform_getters_default_outside_window_scope_and_reflect_declarative_ime() {
             }
         }
 
-        fn ime(&self, _: Bounds, _: &mut Context) -> Option<ImeConfig> {
+        fn ime(&self, _: Bounds, _: &mut Context) -> Option<Rect3> {
             self.ime
         }
     }
@@ -430,7 +453,7 @@ fn platform_getters_default_outside_window_scope_and_reflect_declarative_ime() {
         assert_eq!(ctx.ime_cursor_area(), None);
     }
 
-    const AREA: ImeConfig = ImeConfig {
+    const AREA: ScreenRect = ScreenRect {
         position: [10.0, 20.0],
         size: [30.0, 40.0],
     };
@@ -443,8 +466,12 @@ fn platform_getters_default_outside_window_scope_and_reflect_declarative_ime() {
     };
     let mut root = ImeProbe {
         inspect: assert_defaults,
-        ime: Some(AREA),
-        windows: vec![window(assert_defaults, Some(AREA), vec![])],
+        ime: Some(Rect3::xy(AREA.position, AREA.size)),
+        windows: vec![window(
+            assert_defaults,
+            Some(Rect3::xy(AREA.position, AREA.size)),
+            vec![],
+        )],
     };
     let event_loop = HeadlessEventLoop::new();
     let mut ui = WindowedUi::new();
@@ -469,7 +496,7 @@ fn platform_getters_default_outside_window_scope_and_reflect_declarative_ime() {
             assert!(ctx.is_ime_allowed());
             assert_eq!(ctx.ime_cursor_area(), Some(AREA));
         },
-        Some(AREA),
+        Some(Rect3::xy(AREA.position, AREA.size)),
         vec![window(assert_defaults, None, vec![])],
     );
     update(&mut ui, &event_loop, &root);
@@ -646,6 +673,37 @@ fn frame_time_read_in_render_reuses_the_draw_until_poll_requests_render() {
     assert_eq!(*draws.lock().expect("draws"), [start]);
     present(&mut ui, id, deadline);
     assert_eq!(*draws.lock().expect("draws"), [start, deadline]);
+}
+
+#[test]
+fn input_uses_the_presented_depth_range_until_the_next_successful_frame() {
+    let events = HeadlessEventLoop::new();
+    let log = Arc::new(Mutex::new(Observations::default()));
+    let view = || Window::new(ProbeView(log.clone())).with_depth_range(-12., 8.);
+    let mut ui = WindowedUi::with_depth_test(true);
+    update(&mut ui, &events, &view());
+    let id = ui.window_ids()[0];
+    let now = Instant::now();
+    let env = ui.begin_frame(id, now).unwrap();
+    assert!(env.depth.test);
+    let _ = ui.poll_frame(id, &env).unwrap();
+    assert!(ui.layout_frame(id, &env));
+    let scene = ui.render_frame(id, &env).unwrap().unwrap();
+    assert_eq!(
+        scene.depth_range,
+        Some(render_interface::DepthRange::new(-12., 8.))
+    );
+    ui.end_frame(id, env);
+
+    update(&mut ui, &events, &view().with_hit_test_depth_range(1., 8.));
+    let _ = ui.input_window(id, &mouse_event(2., 2.), now);
+    present(&mut ui, id, now);
+    let _ = ui.input_window(id, &mouse_event(2., 2.), now);
+    let log = log.lock().unwrap();
+    assert_eq!(log.events.len(), 1);
+    let ray = log.events[0].mouse_ray().unwrap();
+    assert_eq!(ray.origin.z, -12.);
+    assert_eq!(ray.direction.z, 1.);
 }
 
 #[test]

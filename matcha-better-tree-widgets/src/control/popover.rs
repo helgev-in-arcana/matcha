@@ -568,7 +568,7 @@ impl<C: View> WidgetInput for PopoverPanelWidget<C> {
         }
     }
 
-    fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context<'_>) -> bool {
+    fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context<'_>) -> Option<f32> {
         ShapeStyle::rounded(sanitize_non_negative(self.style.radius)).hit_test(bounds, ray, ctx)
     }
 

@@ -17,12 +17,12 @@ pub(crate) fn has_positive_xy(bounds: Bounds) -> bool {
 
 #[inline]
 #[must_use]
-pub(crate) fn rect_hit_test(bounds: Bounds, ray: MouseRay) -> bool {
-    has_positive_xy(bounds)
-        && bounds.z >= 0.0
-        && ray
-            .intersect_xy()
-            .is_some_and(|[x, y]| (0.0..=bounds.x).contains(&x) && (0.0..=bounds.y).contains(&y))
+pub(crate) fn rect_hit_test(bounds: Bounds, ray: MouseRay) -> Option<f32> {
+    if has_positive_xy(bounds) && bounds.z >= 0.0 {
+        ray.hit_xy(|[x, y]| (0.0..=bounds.x).contains(&x) && (0.0..=bounds.y).contains(&y))
+    } else {
+        None
+    }
 }
 
 /// Returns `v` if finite (canonicalizing `-0.0` to `0.0`), otherwise `fallback`.

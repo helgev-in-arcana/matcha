@@ -5,7 +5,7 @@ use std::any::TypeId;
 use smallvec::SmallVec;
 use web_time::Instant;
 
-use crate::metrics::{Bounds, Position};
+use crate::metrics::Position;
 
 bitflags::bitflags! {
     #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -151,10 +151,6 @@ impl FrameEnv {
     pub fn with_frame_time(mut self, frame_time: Instant) -> Self {
         self.frame_time = frame_time;
         self
-    }
-
-    pub(crate) fn bounds(self) -> Bounds {
-        Bounds::xy(self.viewport_size[0], self.viewport_size[1])
     }
 }
 

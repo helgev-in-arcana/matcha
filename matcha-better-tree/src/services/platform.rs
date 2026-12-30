@@ -3,17 +3,17 @@
 use matcha_window::window::{CursorIcon, Window};
 
 use crate::dpi::{scale_ime_cursor_area, window_scale_factor};
-use crate::widget::ImeConfig;
+use crate::metrics::ScreenRect;
 
 #[derive(Default)]
 pub struct PlatformState {
     cursor_icon: CursorIcon,
     /// When `Some`, a focused widget accepts IME with its caret rectangle in window-logical pixels.
-    ime: Option<ImeConfig>,
+    ime: Option<ScreenRect>,
     pushed_cursor_icon: CursorIcon,
     pushed_ime_allowed: bool,
     // Last physical IME cursor area pushed to the OS window (to re-push when DPI changes).
-    pushed_ime_cursor_area: Option<ImeConfig>,
+    pushed_ime_cursor_area: Option<ScreenRect>,
 }
 
 impl PlatformState {
@@ -29,11 +29,11 @@ impl PlatformState {
         self.ime.is_some()
     }
 
-    pub fn set_ime(&mut self, ime: Option<ImeConfig>) {
+    pub fn set_ime(&mut self, ime: Option<ScreenRect>) {
         self.ime = ime;
     }
 
-    pub fn ime_cursor_area(&self) -> Option<ImeConfig> {
+    pub fn ime_cursor_area(&self) -> Option<ScreenRect> {
         self.ime
     }
 
@@ -41,7 +41,7 @@ impl PlatformState {
         &mut self,
         allowed_changed: bool,
         scale_factor: f64,
-    ) -> Option<ImeConfig> {
+    ) -> Option<ScreenRect> {
         let area = self.ime_cursor_area()?;
         let physical = scale_ime_cursor_area(area, scale_factor);
         if !allowed_changed && self.pushed_ime_cursor_area == Some(physical) {
@@ -83,7 +83,7 @@ impl PlatformState {
     }
 
     #[cfg(test)]
-    pub fn pushed_ime_cursor_area(&self) -> Option<ImeConfig> {
+    pub fn pushed_ime_cursor_area(&self) -> Option<ScreenRect> {
         self.pushed_ime_cursor_area
     }
 }
@@ -95,11 +95,11 @@ mod tests {
     #[test]
     fn ime_cursor_area_stays_logical_and_repushes_physical_coords_when_dpi_changes() {
         let mut platform = PlatformState::default();
-        let logical = ImeConfig {
+        let logical = ScreenRect {
             position: [10.0, 20.0],
             size: [30.0, 40.0],
         };
-        let physical_2x = ImeConfig {
+        let physical_2x = ScreenRect {
             position: [20.0, 40.0],
             size: [60.0, 80.0],
         };

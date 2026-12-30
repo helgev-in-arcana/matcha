@@ -8,8 +8,8 @@ pub(crate) mod lifecycle;
 pub use crate::tree::mount::{AnyView, TreeContext};
 pub use draw::{Draw, Mask, Paint};
 pub use input::{
-    FocusHandle, FocusPolicy, FocusReason, FocusScope, HitPolicy, ImeConfig, InputEffect,
-    InputPolicy, PointerCapture, Presence, Propagation, UiId, WidgetEvent,
+    FocusHandle, FocusPolicy, FocusReason, FocusScope, HitPolicy, InputEffect, InputPolicy,
+    PointerCapture, Presence, Propagation, UiId, WidgetEvent,
 };
 pub use layout::{Child, Children, LayoutEffect, MeasureChild, MeasureChildren};
 pub use lifecycle::{AppLifecycle, Dirty, NextPoll, PollEffect, WidgetState};
@@ -19,7 +19,7 @@ pub use matcha_window::window::CursorIcon;
 use std::any::Any;
 
 use crate::context::Context;
-use crate::metrics::{Bounds, Constraints, Measured};
+use crate::metrics::{Bounds, Constraints, Measured, Rect3};
 
 pub trait View: Any + utils::MaybeSendSync {
     /// State owned by each independent mount of this view.
@@ -213,28 +213,34 @@ pub trait WidgetInput {
 
     /// Declaratively opt in to OS IME input while this widget holds keyboard focus.
     ///
-    /// Return `Some(config)` to enable IME and report the widget-local caret/preedit rectangle
+    /// Return `Some(rect)` to enable IME and report the widget-local caret/preedit rectangle
     /// for OS candidate window placement. Defaults to `None` (IME disabled).
-    fn ime(&self, bounds: Bounds, ctx: &mut Context) -> Option<ImeConfig> {
+    fn ime(&self, bounds: Bounds, ctx: &mut Context) -> Option<Rect3> {
         let _ = (bounds, ctx);
         None
     }
 
-    /// Test this widget's own shape against a local mouse ray. The default shape is
+    /// Return the nearest forward hit accepted by [`MouseRay::contains_t`], or `None`.
+    /// Pointer routing uses `t = 0` at the near end of the input range and `t = far - near`
+    /// at the far end, even without depth testing. Return the forward intersection
+    /// without clamping. When clipping descendants, routing queries the whole
+    /// projected line. If there is no forward hit, return a negative hit if
+    /// present. Only in-range forward intersections can target this widget.
+    /// Keep the input direction unnormalized so affine placements preserve `t`. The default shape is
     /// the rectangle from the origin to `(bounds.x, bounds.y)` on the XY plane,
     /// with inclusive edges. A volumetric widget can intersect the ray with its
     /// geometry here. [`Child::hit_test`] uses this same shape during measurement and layout.
     ///
     /// During pointer hit-testing, [`InputPolicy::hit`] controls when this is consulted
     /// (at most once per node, and not at all for [`HitPolicy::PASSTHROUGH`]): when
-    /// [`HitPolicy::clips_children`] is true, returning `false` prunes descendants; when
-    /// [`HitPolicy::hits_self`] is true, returning `true` allows this widget to be selected
+    /// [`HitPolicy::clips_children`] is true, returning `None` prunes descendants; when
+    /// [`HitPolicy::hits_self`] is true, returning `Some(t)` allows this widget to be selected
     /// if no descendant is hit.
-    fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context) -> bool {
-        bounds.z >= 0.0
-            && ray.intersect_xy().is_some_and(|[x, y]| {
-                (0.0..=bounds.x).contains(&x) && (0.0..=bounds.y).contains(&y)
-            })
+    fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context) -> Option<f32> {
+        if bounds.z.is_nan() || bounds.z < 0.0 {
+            return None;
+        }
+        ray.hit_xy(|[x, y]| (0.0..=bounds.x).contains(&x) && (0.0..=bounds.y).contains(&y))
     }
 }
 

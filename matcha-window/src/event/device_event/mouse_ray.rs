@@ -1,24 +1,39 @@
 use nalgebra::{Matrix4, Point3, Vector3};
 
-/// A mouse half-line in the receiving coordinate system, with points
-/// `origin + t * direction` for `t >= 0`. Its direction need not be a unit vector.
+/// A mouse ray in the receiving coordinate system. Its direction need not be a
+/// unit vector. Affine transforms preserve the parameter in `origin + t * direction`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MouseRay {
     pub origin: Point3<f32>,
     pub direction: Vector3<f32>,
+    /// Inclusive parameter limits. A projected clip can extend behind the origin.
+    pub min_t: f32,
+    pub max_t: f32,
 }
 
 impl MouseRay {
-    /// Start at the mouse position on the screen plane and point into the screen.
-    pub fn from_screen([x, y]: [f32; 2]) -> Self {
+    /// An unrestricted forward half-line.
+    pub fn new(origin: Point3<f32>, direction: Vector3<f32>) -> Self {
         Self {
-            origin: Point3::new(x, y, 0.0),
-            direction: Vector3::z(),
+            origin,
+            direction,
+            min_t: 0.0,
+            max_t: f32::INFINITY,
         }
     }
 
+    /// Start at the mouse position on the screen plane and point into the screen.
+    pub fn from_screen([x, y]: [f32; 2]) -> Self {
+        Self::new(Point3::new(x, y, 0.0), Vector3::z())
+    }
+
+    /// Check a shape intersection before reporting it as a hit.
+    pub fn contains_t(&self, t: f32) -> bool {
+        t.is_finite() && self.min_t <= t && t <= self.max_t
+    }
+
     /// Map the ray by a source-to-destination affine. Translating the origin
-    /// leaves the direction unchanged; non-uniform scale preserves the same `t`.
+    /// leaves the direction unchanged. Non-uniform scale preserves the same `t`.
     pub fn transformed(&self, affine: &Matrix4<f32>) -> Option<Self> {
         let origin = affine.transform_point(&self.origin);
         let direction = affine.transform_vector(&self.direction);
@@ -28,22 +43,43 @@ impl MouseRay {
             .chain(direction.iter())
             .all(|v| v.is_finite())
             && direction != Vector3::zeros())
-        .then_some(Self { origin, direction })
+        .then_some(Self {
+            origin,
+            direction,
+            ..*self
+        })
     }
 
-    /// Intersect the forward ray with the local XY plane (z = 0).
-    /// Parallel rays, including coplanar rays, have no unique intersection.
-    pub fn intersect_xy(&self) -> Option<[f32; 2]> {
+    /// A point on this ray. Affine transforms preserve the parameter t.
+    pub fn point_at(&self, t: f32) -> Point3<f32> {
+        self.origin + self.direction * t
+    }
+
+    /// Parameter of the intersection with the local XY plane within the ray limits.
+    /// Parallel rays (including coplanar rays) have no unique intersection.
+    pub fn intersect_xy_t(&self) -> Option<f32> {
         if self.direction.z == 0.0 || !self.direction.z.is_finite() {
             return None;
         }
         let t = -self.origin.z / self.direction.z;
-        if t < 0.0 || !t.is_finite() {
-            return None;
-        }
+        self.contains_t(t).then_some(t)
+    }
+
+    /// Test the finite XY intersection against a planar shape, preserving t.
+    pub fn hit_xy(&self, contains: impl FnOnce([f32; 2]) -> bool) -> Option<f32> {
+        let t = self.intersect_xy_t()?;
+        contains(self.xy_at(t)?).then_some(t)
+    }
+
+    fn xy_at(&self, t: f32) -> Option<[f32; 2]> {
         let x = self.origin.x + t * self.direction.x;
         let y = self.origin.y + t * self.direction.y;
         (x.is_finite() && y.is_finite()).then_some([x, y])
+    }
+
+    /// Intersection with the local XY plane (z = 0) within the ray limits.
+    pub fn intersect_xy(&self) -> Option<[f32; 2]> {
+        self.xy_at(self.intersect_xy_t()?)
     }
 }
 
@@ -51,6 +87,20 @@ impl MouseRay {
 mod tests {
     use super::*;
     use crate::event::device_event::{DeviceEvent, DeviceEventData, MouseLogicalButton};
+
+    #[test]
+    fn planar_hits_preserve_t_under_nonuniform_scale() {
+        let ray = MouseRay::from_screen([4., 6.]);
+        let local = ray
+            .transformed(
+                &(nalgebra::Matrix4::new_nonuniform_scaling(&Vector3::new(2., 1., 0.5))
+                    * nalgebra::Matrix4::new_translation(&Vector3::new(0., 0., -8.))),
+            )
+            .unwrap();
+        assert_eq!(local.hit_xy(|p| p == [8., 6.]), Some(8.));
+        assert_eq!(local.point_at(8.), Point3::new(8., 6., 0.));
+        assert_eq!(local.hit_xy(|_| false), None);
+    }
 
     #[test]
     fn nested_coordinates_keep_drag_and_current_rays_through_an_edge_on_parent() {
@@ -85,10 +135,7 @@ mod tests {
 
     #[test]
     fn intersection_respects_the_forward_half_line_and_direction_under_scale() {
-        let ray = MouseRay {
-            origin: Point3::new(1., 2., -2.),
-            direction: Vector3::new(1., 0., 1.),
-        };
+        let ray = MouseRay::new(Point3::new(1., 2., -2.), Vector3::new(1., 0., 1.));
         let scaled = ray
             .transformed(&Matrix4::new_nonuniform_scaling(&Vector3::new(2., 1., 3.)))
             .unwrap();

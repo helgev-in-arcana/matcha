@@ -135,6 +135,8 @@ impl WindowEntry {
         let scale = window_scale_factor(&self.window);
         WindowEnv {
             scale,
+            layout_depth: self.spec.layout_depth,
+            depth: self.spec.depth,
             frame: FrameEnv {
                 viewport_size: self.logical_viewport(scale),
                 frame_time,

@@ -42,8 +42,11 @@
 //! testing, G-buffer, previous-frame history or implicit UI ancestry is promised.
 //!
 //! A source is prepared on its first referenced phase, including references
-//! through mask ancestors. All preparations in a phase read its *start* image,
-//! never earlier objects of that phase. Registration alone requests no work.
+//! through mask ancestors. All preparations in a phase read the same
+//! [`RenderSnapshot`] before any of that phase's draws or depth clears.
+//! Color and optional depth share coordinates and sample indices. Inspect
+//! [`SnapshotTexture::sample_count`] to distinguish resolved or single-sampled
+//! images from raw MSAA samples. Registration alone requests no work.
 //! Definitions must exist even on a warm cache. Caches may ignore pool retention
 //! hints, but must not regenerate a source from a later phase's snapshot.
 //!

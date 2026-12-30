@@ -56,6 +56,31 @@ pub trait Renderer {
 // Ordered drawing data. Phase scheduling belongs to the calling framework;
 // renderers execute the supplied order and own no UI hierarchy.
 
+/// Inclusive world-space depth interval, increasing away from the viewer.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DepthRange {
+    near: f32,
+    far: f32,
+}
+
+impl DepthRange {
+    /// Panics unless both endpoints and their positive difference are finite.
+    pub fn new(near: f32, far: f32) -> Self {
+        assert!(
+            near < far && (far - near).is_finite(),
+            "invalid depth range"
+        );
+        Self { near, far }
+    }
+
+    pub fn near(self) -> f32 {
+        self.near
+    }
+    pub fn far(self) -> f32 {
+        self.far
+    }
+}
+
 /// Complete drawing data borrowed by a renderer for one call.
 ///
 /// Every referenced resource needs a definition even when its GPU content is
@@ -65,6 +90,14 @@ pub struct Scene {
     pub resources: ResourcePool,
     pub phases: Vec<Phase>,
     pub pixel_masks: Vec<PixelMask>,
+    /// Requested world-space projection interval. None keeps the renderer's
+    /// native depth convention. Object transforms remain in scene coordinates.
+    /// PlainRenderer does not yet implement this projection request.
+    pub depth_range: Option<DepthRange>,
+    /// Request a depth-only clear before each specified object (zero-based
+    /// across all phases, strictly increasing). Color and phase snapshots
+    /// survive. Ignored without depth testing. PlainRenderer support is pending.
+    pub depth_clear_before: Vec<usize>,
 }
 
 /// One ordered group whose generators all read the same phase-start snapshot.
@@ -726,27 +759,13 @@ impl<'a> TextureRegion<'a> {
     /// `[scale_x, scale_y, bias_x, bias_y]` mapping logical normalized UV to
     /// physical UV: `physical_uv = logical_uv * scale + bias`.
     pub fn uv_scale_bias(&self) -> [f32; 4] {
-        let w = self.texture().width() as f32;
-        let h = self.texture().height() as f32;
-        [
-            self.size[0] as f32 / w,
-            self.size[1] as f32 / h,
-            self.origin[0] as f32 / w,
-            self.origin[1] as f32 / h,
-        ]
+        region_uv_scale_bias(self.texture(), self.origin, self.size)
     }
 
     /// `[min_u, min_v, max_u, max_v]`, inset by half a texel for linear
     /// sampling without filtering neighbouring allocations. Apply after UV mapping.
     pub fn uv_clamp(&self) -> [f32; 4] {
-        let w = self.texture().width() as f32;
-        let h = self.texture().height() as f32;
-        [
-            (self.origin[0] as f32 + 0.5) / w,
-            (self.origin[1] as f32 + 0.5) / h,
-            ((self.origin[0] + self.size[0]) as f32 - 0.5) / w,
-            ((self.origin[1] + self.size[1]) as f32 - 0.5) / h,
-        ]
+        region_uv_clamp(self.texture(), self.origin, self.size)
     }
 
     /// Copy corresponding logical rectangles, cropping both ends to their
@@ -812,6 +831,28 @@ impl<'a> TextureRegion<'a> {
     }
 }
 
+fn region_uv_scale_bias(texture: &wgpu::Texture, [x, y]: [u32; 2], [w, h]: [u32; 2]) -> [f32; 4] {
+    let width = texture.width() as f32;
+    let height = texture.height() as f32;
+    [
+        w as f32 / width,
+        h as f32 / height,
+        x as f32 / width,
+        y as f32 / height,
+    ]
+}
+
+fn region_uv_clamp(texture: &wgpu::Texture, [x, y]: [u32; 2], [w, h]: [u32; 2]) -> [f32; 4] {
+    let width = texture.width() as f32;
+    let height = texture.height() as f32;
+    [
+        (x as f32 + 0.5) / width,
+        (y as f32 + 0.5) / height,
+        ((x + w) as f32 - 0.5) / width,
+        ((y + h) as f32 - 0.5) / height,
+    ]
+}
+
 fn validate_region_bounds(physical: [u32; 2], origin: [u32; 2], size: [u32; 2]) -> PrepareResult {
     if (0..2).any(|axis| {
         size[axis] == 0
@@ -860,36 +901,164 @@ fn crop_copy(
     Some(result)
 }
 
-/// Read-only phase-start image addressed in logical Scene coordinates.
+/// A read-only color or depth region, possibly multisampled.
 ///
-/// The backing texture and physical region are renderer-owned; generators read
-/// via [`RenderSnapshot::view`] with [`RenderSnapshot::uv_scale_bias`],
-/// [`RenderSnapshot::logical_to_uv_scale_bias`], and [`RenderSnapshot::uv_clamp`].
-/// Supports TEXTURE_BINDING; no writable usage is promised.
-/// A renderer may alias accumulation when all reads precede phase drawing.
+/// The provider guarantees a bindable D2 view of the declared format and
+/// aspect. For combined depth/stencil textures use a depth-only view and its
+/// aspect-specific format. wgpu exposes only the backing texture descriptor.
+#[derive(Debug, Clone, Copy)]
+pub struct SnapshotTexture<'a> {
+    view: &'a wgpu::TextureView,
+    format: wgpu::TextureFormat,
+    origin: [u32; 2],
+    size: [u32; 2],
+}
+
+impl<'a> SnapshotTexture<'a> {
+    pub fn new(
+        view: &'a wgpu::TextureView,
+        format: wgpu::TextureFormat,
+        origin: [u32; 2],
+        size: [u32; 2],
+    ) -> Result<Self, PrepareError> {
+        let texture = view.texture();
+        if texture.dimension() != wgpu::TextureDimension::D2
+            || texture.depth_or_array_layers() != 1
+            || texture.mip_level_count() != 1
+            || !texture
+                .usage()
+                .contains(wgpu::TextureUsages::TEXTURE_BINDING)
+        {
+            return Err("snapshot requires a bindable 2D texture with one layer and mip".into());
+        }
+        let backing = texture.format();
+        let compatible = if backing.is_depth_stencil_format() {
+            backing.aspect_specific_format(wgpu::TextureAspect::DepthOnly) == Some(format)
+        } else {
+            !format.is_compressed()
+                && !format.is_multi_planar_format()
+                && backing.remove_srgb_suffix() == format.remove_srgb_suffix()
+        };
+        if !compatible {
+            return Err("snapshot requires a compatible color or depth view format".into());
+        }
+        validate_region_bounds([texture.width(), texture.height()], origin, size)?;
+        Ok(Self {
+            view,
+            format,
+            origin,
+            size,
+        })
+    }
+
+    pub fn whole(
+        view: &'a wgpu::TextureView,
+        format: wgpu::TextureFormat,
+    ) -> Result<Self, PrepareError> {
+        Self::new(
+            view,
+            format,
+            [0, 0],
+            [view.texture().width(), view.texture().height()],
+        )
+    }
+
+    pub fn view(&self) -> &'a wgpu::TextureView {
+        self.view
+    }
+
+    pub fn format(&self) -> wgpu::TextureFormat {
+        self.format
+    }
+
+    pub fn sample_count(&self) -> u32 {
+        self.view.texture().sample_count()
+    }
+
+    /// Add this offset to region-local integer coordinates for `textureLoad`.
+    pub fn origin(&self) -> [u32; 2] {
+        self.origin
+    }
+
+    pub fn physical_size(&self) -> [u32; 2] {
+        self.size
+    }
+}
+
+/// Read-only phase-start color and optional depth in logical Scene coordinates.
+///
+/// Both images describe the same instant, before a depth clear on the first
+/// object of this phase. A clear inside a phase never changes its snapshot.
+/// The renderer may alias accumulation when all reads precede phase drawing.
+///
+/// UV transforms and physical texel coordinates apply to both images. For
+/// multisampled snapshots use `textureLoad` with the same sample index on
+/// both views. The generator chooses how to resolve the samples.
 #[derive(Clone, Copy)]
 pub struct RenderSnapshot<'a> {
-    color: TextureRegion<'a>,
+    color: SnapshotTexture<'a>,
+    depth: Option<SnapshotTexture<'a>>,
     logical_size: [f32; 2],
 }
 
 impl<'a> RenderSnapshot<'a> {
+    /// Construct a single-sampled color snapshot, including resolved color.
+    /// The region's texture must support `TEXTURE_BINDING`.
     pub fn new(color: TextureRegion<'a>, logical_size: [f32; 2]) -> Result<Self, PrepareError> {
+        let color = SnapshotTexture::new(color.view, color.view_format, color.origin, color.size)?;
+        Self::from_textures(color, None, logical_size)
+    }
+
+    /// Supply the phase's original samples. Depth, when present, must use
+    /// the same physical region, backing extent and sample layout as color.
+    pub fn from_textures(
+        color: SnapshotTexture<'a>,
+        depth: Option<SnapshotTexture<'a>>,
+        logical_size: [f32; 2],
+    ) -> Result<Self, PrepareError> {
         if !logical_size.iter().all(|v| v.is_finite() && *v > 0.0) {
             return Err("snapshot logical size must be finite and positive".into());
         }
+        if color.format.is_depth_stencil_format() {
+            return Err("snapshot color requires a color view".into());
+        }
+        if let Some(depth) = depth {
+            if !depth.format.has_depth_aspect() {
+                return Err("snapshot depth requires a depth view".into());
+            }
+            if color.origin != depth.origin
+                || color.size != depth.size
+                || color.view.texture().size() != depth.view.texture().size()
+                || color.sample_count() != depth.sample_count()
+            {
+                return Err(
+                    "snapshot color and depth must match in region, extent and sample count".into(),
+                );
+            }
+        }
         Ok(Self {
             color,
+            depth,
             logical_size,
         })
     }
 
+    pub fn color(&self) -> SnapshotTexture<'a> {
+        self.color
+    }
+
+    /// None when depth testing is off or the renderer supplies only color.
+    pub fn depth(&self) -> Option<SnapshotTexture<'a>> {
+        self.depth
+    }
+
+    /// Color view. Check [`SnapshotTexture::sample_count`] before binding.
     pub fn view(&self) -> &'a wgpu::TextureView {
         self.color.view()
     }
 
     pub fn view_format(&self) -> wgpu::TextureFormat {
-        self.color.view_format()
+        self.color.format()
     }
 
     pub fn logical_size(&self) -> [f32; 2] {
@@ -897,19 +1066,23 @@ impl<'a> RenderSnapshot<'a> {
     }
 
     pub fn physical_size(&self) -> [u32; 2] {
-        self.color.size()
+        self.color.physical_size()
     }
 
     /// `[scale_x, scale_y, bias_x, bias_y]` mapping normalized snapshot UV
     /// (`[0, 1] x [0, 1]`) to physical texture UV.
     pub fn uv_scale_bias(&self) -> [f32; 4] {
-        self.color.uv_scale_bias()
+        region_uv_scale_bias(
+            self.color.view.texture(),
+            self.color.origin,
+            self.color.size,
+        )
     }
 
     /// `[scale_x, scale_y, bias_x, bias_y]` mapping logical Scene coordinates
     /// (`[0, logical_size[0]] x [0, logical_size[1]]`) directly to physical texture UV.
     pub fn logical_to_uv_scale_bias(&self) -> [f32; 4] {
-        let [sx, sy, bx, by] = self.color.uv_scale_bias();
+        let [sx, sy, bx, by] = self.uv_scale_bias();
         [sx / self.logical_size[0], sy / self.logical_size[1], bx, by]
     }
 
@@ -917,13 +1090,17 @@ impl<'a> RenderSnapshot<'a> {
     /// (`x in [-1, 1]` left-to-right, `y in [-1, 1]` bottom-to-top) directly to
     /// physical snapshot texture UV: `physical_uv = ndc * scale + bias`.
     pub fn ndc_to_uv_scale_bias(&self) -> [f32; 4] {
-        ndc_to_uv_from_region(self.color.uv_scale_bias())
+        ndc_to_uv_from_region(self.uv_scale_bias())
     }
 
     /// `[min_u, min_v, max_u, max_v]`, inset by half a physical texel for
     /// linear sampling without filtering outside the snapshot region.
     pub fn uv_clamp(&self) -> [f32; 4] {
-        self.color.uv_clamp()
+        region_uv_clamp(
+            self.color.view.texture(),
+            self.color.origin,
+            self.color.size,
+        )
     }
 }
 

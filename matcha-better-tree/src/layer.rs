@@ -2,6 +2,8 @@
 
 use std::marker::PhantomData;
 
+use render_interface::DepthRange;
+
 use crate::context::Context;
 use crate::metrics::{Bounds, Constraints, Measured};
 use crate::widget::{
@@ -9,11 +11,76 @@ use crate::widget::{
     WidgetInput, WidgetRender,
 };
 
+/// Depth at the start of a window-global layer. Color is always preserved.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum DepthLoad {
+    /// Keep the preceding layer's depth and compare hits across the boundary.
+    Load,
+    /// Begin an independent depth comparison, retaining earlier layers on a miss.
+    #[default]
+    Clear,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct DepthSettings {
+    pub test: bool,
+    pub range: DepthRange,
+    pub hit_range: Option<DepthRange>,
+    default_layer: DepthLoad,
+    overlay: DepthLoad,
+}
+
+impl Default for DepthSettings {
+    fn default() -> Self {
+        Self {
+            test: false,
+            range: DepthRange::new(-10000.0, 10000.0),
+            hit_range: None,
+            default_layer: DepthLoad::Clear,
+            overlay: DepthLoad::Clear,
+        }
+    }
+}
+
+impl DepthSettings {
+    pub fn set_load(&mut self, layer: Layer, load: DepthLoad) {
+        match layer {
+            Layer::Background => {} // There is no preceding layer.
+            Layer::Default => self.default_layer = load,
+            Layer::Overlay => self.overlay = load,
+        }
+    }
+
+    pub fn load(self, layer: Layer) -> DepthLoad {
+        match layer {
+            Layer::Background => DepthLoad::Clear,
+            Layer::Default => self.default_layer,
+            Layer::Overlay => self.overlay,
+        }
+    }
+
+    pub fn input_range(self) -> DepthRange {
+        self.hit_range.unwrap_or(self.range)
+    }
+
+    pub fn ray(self, ray: MouseRay) -> MouseRay {
+        // Keep t in the original logical units. Normalizing it to [0, 1]
+        // introduces avoidable rounding when reconstructing local intersections.
+        let range = self.input_range();
+        MouseRay {
+            origin: ray.point_at(range.near()),
+            min_t: 0.0,
+            max_t: range.far() - range.near(),
+            ..ray
+        }
+    }
+}
+
 /// Window-global stacking layer.
 ///
 /// Paint order is strictly [`Background`](Self::Background) < [`Default`](Self::Default)
-/// < [`Overlay`](Self::Overlay); hit-testing runs in exact reverse. Within `Background`
-/// and `Overlay`, portals follow tree declaration order (pre-order DFS).
+/// < [`Overlay`](Self::Overlay); hit-testing visits in reverse, comparing depth within shared layers.
+/// Within `Background` and `Overlay`, portals follow tree declaration order (pre-order DFS).
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Layer {
     Background,
@@ -160,8 +227,8 @@ impl<V: View<W = Self, ChildData = ()>> Widget for LayerPortalWidget<V> {
 }
 
 impl<V: View<W = Self, ChildData = ()>> WidgetInput for LayerPortalWidget<V> {
-    fn hit_test(&self, _: Bounds, _: MouseRay, _: &mut Context) -> bool {
-        false
+    fn hit_test(&self, _: Bounds, _: MouseRay, _: &mut Context) -> Option<f32> {
+        None
     }
 }
 

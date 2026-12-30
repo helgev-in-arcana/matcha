@@ -8,10 +8,10 @@ use web_time::Instant;
 
 use crate::arena::Id as NodeId;
 use crate::env::{EnvMask, FrameEnv, GeometryEnvironment, PositionBits, ReadRecorder};
-use crate::metrics::Position;
+use crate::metrics::{Position, ScreenRect};
 use crate::provide::{InheritedScope, ProvidedValue};
 use crate::services::{PlatformState, SharedServices};
-use crate::widget::{FocusHandle, ImeConfig, UiId};
+use crate::widget::{FocusHandle, UiId};
 
 /// Programmatic focus request recorded via [`Context`] focus methods.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -385,7 +385,7 @@ impl Context<'_> {
         self.platform.is_some_and(PlatformState::is_ime_allowed)
     }
 
-    pub fn ime_cursor_area(&self) -> Option<ImeConfig> {
+    pub fn ime_cursor_area(&self) -> Option<ScreenRect> {
         self.platform.and_then(PlatformState::ime_cursor_area)
     }
 
@@ -464,7 +464,7 @@ mod tests {
         {
             let env = FrameEnv::default().with_viewport_size([80.0, 60.0]);
             services.platform.set_cursor_icon(CursorIcon::Text);
-            services.platform.set_ime(Some(ImeConfig {
+            services.platform.set_ime(Some(ScreenRect {
                 position: [0.0, 0.0],
                 size: [10.0, 10.0],
             }));
@@ -501,7 +501,7 @@ mod tests {
         let event_loop = HeadlessEventLoop::new();
         let window = Window::new(&OsWindowConfig::default(), &event_loop).unwrap();
         let mut services = Services::default();
-        let area = ImeConfig {
+        let area = ScreenRect {
             position: [10.0, 20.0],
             size: [30.0, 40.0],
         };

@@ -1,11 +1,12 @@
 //! Caller-driven UI for a single host.
 
 use matcha_window::window::{CursorIcon, Window};
-use render_interface::Scene;
+use render_interface::{DepthRange, Scene};
 
 use crate::app::redraw::RedrawQueue;
 use crate::env::{EnvMask, FrameEnv};
-use crate::metrics::Bounds;
+use crate::layer::{DepthLoad, Layer};
+use crate::metrics::{Bounds, ScreenRect};
 use crate::pass::poll::PollSummary;
 use crate::pass::render::RenderError;
 use crate::pass::{input, layout, poll, render};
@@ -13,7 +14,7 @@ use crate::services::{Services, SharedServices};
 use crate::shared::Shared;
 use crate::tree::Tree;
 use crate::tree::reconcile::host::ReconcileHost;
-use crate::widget::{AppLifecycle, DeviceEvent, Dirty, ImeConfig, InputEffect, View};
+use crate::widget::{AppLifecycle, DeviceEvent, Dirty, InputEffect, View};
 
 /// A retained UI with its own input state, clipboard, and typed resources.
 ///
@@ -44,6 +45,7 @@ use crate::widget::{AppLifecycle, DeviceEvent, Dirty, ImeConfig, InputEffect, Vi
 /// A panic in a widget callback can leave reconciliation incomplete. Discard
 /// the UI if the host catches such a panic.
 pub struct StandaloneUi {
+    depth: crate::layer::DepthSettings,
     pub(crate) tree: Tree,
     pub(crate) services: Services,
     redraw: Shared<RedrawQueue>,
@@ -64,9 +66,38 @@ impl StandaloneUi {
             .set_redraw_queue(Some(Shared::downgrade(&redraw)));
         Self {
             tree: Tree::new(),
+            depth: Default::default(),
             services,
             redraw,
         }
+    }
+
+    /// Match the host renderer's depth test setting (off by default).
+    pub fn with_depth_test(mut self, enabled: bool) -> Self {
+        self.depth.test = enabled;
+        self
+    }
+
+    /// Request a world-space scene range and use it for input unless overridden.
+    /// Defaults to -10000..=10000 logical pixels. Requires finite near < far
+    /// and finite extent. PlainRenderer support for scene projection is pending.
+    pub fn with_depth_range(mut self, near: f32, far: f32) -> Self {
+        self.depth.range = DepthRange::new(near, far);
+        self
+    }
+
+    /// Override the pointer interval independently of rendering, in either
+    /// depth mode. Requires finite near < far and finite extent.
+    pub fn with_hit_test_depth_range(mut self, near: f32, far: f32) -> Self {
+        self.depth.hit_range = Some(DepthRange::new(near, far));
+        self
+    }
+
+    /// Select whether this layer inherits depth. Defaults to clear. Background
+    /// always starts clear. PlainRenderer support for depth clears is pending.
+    pub fn with_layer_depth(mut self, layer: Layer, load: DepthLoad) -> Self {
+        self.depth.set_load(layer, load);
+        self
     }
 
     /// Returns whether any widget or component requested a redraw since the last check,
@@ -145,17 +176,27 @@ impl StandaloneUi {
     /// since replaying a scene preserves its immutable resource IDs.
     pub fn render(&mut self, env: FrameEnv) -> Result<Scene, RenderError> {
         let Some(root) = self.tree.root() else {
-            return Ok(Scene::default());
+            return Ok(Scene {
+                depth_range: Some(self.depth.range),
+                ..Scene::default()
+            });
         };
         let (platform, shared) = self.services.parts();
-        render::render_subtree(&mut self.tree, root, &env.into(), platform, shared)
+        let env = crate::pass::WindowEnv {
+            depth: self.depth,
+            ..env.into()
+        };
+        render::render_subtree(&mut self.tree, root, &env, platform, shared)
     }
 
     fn input_pass(&mut self, env: FrameEnv) -> input::InputPass<'_> {
         input::InputPass {
             root: self.tree.root(),
             tree: &mut self.tree,
-            env: env.into(),
+            env: crate::pass::WindowEnv {
+                depth: self.depth,
+                ..env.into()
+            },
             platform: &mut self.services.platform,
             services: &mut self.services.shared,
             state: &mut self.services.input,
@@ -197,7 +238,7 @@ impl StandaloneUi {
         self.services.platform.is_ime_allowed()
     }
 
-    pub fn ime_cursor_area(&self) -> Option<ImeConfig> {
+    pub fn ime_cursor_area(&self) -> Option<ScreenRect> {
         self.services.platform.ime_cursor_area()
     }
 

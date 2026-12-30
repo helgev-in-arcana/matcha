@@ -458,11 +458,12 @@ impl<V: View> WidgetInput for FieldWidget<V> {
         }
     }
 
-    fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> bool {
-        bounds.z >= 0.0
-            && self
-                .label_rect
-                .is_some_and(|rect| ray.intersect_xy().is_some_and(|pos| rect.contains(pos)))
+    fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> Option<f32> {
+        if bounds.z.is_nan() || bounds.z < 0.0 {
+            return None;
+        }
+        let rect = self.label_rect?;
+        ray.hit_xy(|pos| rect.contains(pos))
     }
 }
 

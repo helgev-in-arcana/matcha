@@ -1,4 +1,60 @@
-use nalgebra::Matrix4;
+//! Layout uses logical pixels on all axes. X points right, Y down and Z into
+//! the screen at the window root. Local axes follow the placement transform.
+//! Bounds describe extents, including thickness on Z. Translation belongs to
+//! Position. Sibling z-index orders painting independently of both.
+//! Layout does not normalize Z to the renderer's depth range.
+
+use nalgebra::{Matrix4, Point3, Vector3};
+
+/// A local rectangular region on any plane. The two edge vectors include their lengths.
+/// Zero-length edges can anchor a popup to a point.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rect3 {
+    pub origin: [f32; 3],
+    pub u: [f32; 3],
+    pub v: [f32; 3],
+}
+
+/// Axis-aligned projected bounds in window coordinates.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScreenRect {
+    pub position: [f32; 2],
+    pub size: [f32; 2],
+}
+
+impl Rect3 {
+    /// A rectangle on the local XY plane.
+    pub const fn xy([x, y]: [f32; 2], [width, height]: [f32; 2]) -> Self {
+        Self {
+            origin: [x, y, 0.0],
+            u: [width, 0.0, 0.0],
+            v: [0.0, height, 0.0],
+        }
+    }
+
+    /// Orthographic bounds after an affine local-to-window transform.
+    pub fn project(self, affine: &Matrix4<f32>) -> Option<ScreenRect> {
+        let origin = affine.transform_point(&Point3::from(self.origin));
+        let u = affine.transform_vector(&Vector3::from(self.u));
+        let v = affine.transform_vector(&Vector3::from(self.v));
+        let mut min = [f32::INFINITY; 2];
+        let mut max = [f32::NEG_INFINITY; 2];
+        for p in [origin, origin + u, origin + v, origin + u + v] {
+            if !p.coords.iter().all(|c| c.is_finite()) {
+                return None;
+            }
+            for i in 0..2 {
+                min[i] = min[i].min(p[i]);
+                max[i] = max[i].max(p[i]);
+            }
+        }
+        let size = [max[0] - min[0], max[1] - min[1]];
+        size.iter().all(|s| s.is_finite()).then_some(ScreenRect {
+            position: min,
+            size,
+        })
+    }
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Bounds {

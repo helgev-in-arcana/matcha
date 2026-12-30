@@ -80,13 +80,18 @@ impl InputPass<'_> {
             scaled = crate::dpi::scale_device_event_to_logical(event, self.env.scale);
             &scaled
         };
+        let depth = self.env.depth;
+        let source = event.mouse_ray();
+        let event = &event.map_mouse_rays(|ray| Some(depth.ray(ray)));
         let ctx = self.env.context(self.platform, self.services);
         let (pointer, focus, mut ctx) = self.state.routing_parts(ctx);
         let result = match event.event() {
             DeviceEventData::MouseInput {
                 event: subevent, ..
             } => {
-                let result = if let Some(action) = MouseAction::classify(event, *subevent) {
+                let result = if let Some(action) =
+                    MouseAction::classify(event, *subevent, source, depth)
+                {
                     let mut update = pointer.prune_and_validate(tree, root, &mut ctx);
                     update |= focus.sync(tree, root, &mut ctx);
                     let mut result =
@@ -123,7 +128,7 @@ impl InputPass<'_> {
         let (pointer, focus, mut ctx) = self.state.routing_parts(ctx);
         let mut update = pointer.prune_and_validate(self.tree, root, &mut ctx);
         update |= focus.sync(self.tree, root, &mut ctx);
-        update |= pointer.sync_hover(self.tree, root, &mut ctx);
+        update |= pointer.sync_hover(self.tree, root, self.env.depth, &mut ctx);
         update |= focus.drain_pending(self.tree, root, &mut ctx);
         pointer.clear_outside_position_if_idle();
         self.update_cursor(root);
@@ -153,7 +158,10 @@ impl InputPass<'_> {
 
     fn update_cursor(&mut self, root: NodeId) {
         let mut ctx = self.env.context(self.platform, self.services);
-        let cursor = self.state.pointer.resolve_cursor(self.tree, root, &mut ctx);
+        let cursor = self
+            .state
+            .pointer
+            .resolve_cursor(self.tree, root, self.env.depth, &mut ctx);
         self.platform.set_cursor_icon(cursor);
     }
 
@@ -172,5 +180,8 @@ pub(crate) fn hit_test_for_test(
     ctx: &mut Context,
 ) -> Option<NodeId> {
     let ray = crate::widget::MouseRay::from_screen(position);
-    routing::hit_test_path(tree, id, ray, ctx).last().copied()
+    let depth = crate::layer::DepthSettings::default();
+    routing::hit_test_path(tree, id, depth.ray(ray), depth, ctx)
+        .last()
+        .copied()
 }

@@ -172,7 +172,11 @@ impl SelectWidget {
                 click_state: ElementState::Pressed(_),
                 button: MouseLogicalButton::Primary,
             }) => {
-                if !event.mouse_ray().is_some_and(|ray| rect_hit_test(bounds, ray)) {
+                if !event
+                    .mouse_ray()
+                    .and_then(|ray| rect_hit_test(bounds, ray))
+                    .is_some()
+                {
                     return InputEffect::default();
                 }
                 self.pressed = true;
@@ -394,7 +398,7 @@ impl WidgetInput for SelectWidget {
         (!self.disabled).then_some(CursorIcon::Pointer)
     }
 
-    fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> bool {
+    fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> Option<f32> {
         rect_hit_test(bounds, ray)
     }
 }

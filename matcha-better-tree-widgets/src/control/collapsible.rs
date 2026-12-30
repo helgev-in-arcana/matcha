@@ -433,7 +433,7 @@ impl WidgetInput for CollapsibleHeaderWidget {
     ) -> InputEffect {
         self.pressable.handle_input(
             event,
-            |ray| rect_hit_test(bounds, ray),
+            |ray| rect_hit_test(bounds, ray).is_some(),
             self.on_toggle.as_ref(),
             !self.open,
         )
@@ -441,7 +441,7 @@ impl WidgetInput for CollapsibleHeaderWidget {
 
     delegate_pressable!(pressable);
 
-    fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> bool {
+    fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> Option<f32> {
         rect_hit_test(bounds, ray)
     }
 }

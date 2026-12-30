@@ -469,7 +469,7 @@ impl<V: View> WidgetInput for ButtonWidget<V> {
         let shape = ShapeStyle::rounded_corners(self.appearance.resolve().radius);
         self.pressable.handle_input(
             event,
-            |ray| shape.hit_test(bounds, ray, ctx),
+            |ray| shape.hit_test(bounds, ray, ctx).is_some(),
             self.on_click.as_ref(),
             (),
         )
@@ -477,7 +477,7 @@ impl<V: View> WidgetInput for ButtonWidget<V> {
 
     delegate_pressable!(pressable);
 
-    fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context<'_>) -> bool {
+    fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context<'_>) -> Option<f32> {
         ShapeStyle::rounded_corners(self.appearance.resolve().radius).hit_test(bounds, ray, ctx)
     }
 }

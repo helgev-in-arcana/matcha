@@ -3,7 +3,7 @@
 use matcha_window::event::device_event::{
     DeviceEvent, ElementState, ImeEvent, Key, KeyInput, NamedKey,
 };
-use nalgebra::{Matrix4, Vector4};
+use nalgebra::Matrix4;
 use smallvec::SmallVec;
 
 use super::routing::{
@@ -13,10 +13,10 @@ use super::routing::{
 };
 use crate::arena::Id as NodeId;
 use crate::context::{Context, PendingFocusRequest};
-use crate::metrics::Bounds;
+use crate::metrics::{Bounds, ScreenRect};
 use crate::tree::Tree;
 use crate::widget::input::{
-    FocusHandle, FocusPolicy, FocusReason, ImeConfig, InputEffect, Propagation, WidgetEvent,
+    FocusHandle, FocusPolicy, FocusReason, InputEffect, Propagation, WidgetEvent,
 };
 use crate::widget::lifecycle::Dirty;
 
@@ -397,12 +397,7 @@ impl FocusState {
     }
 
     /// Resolve the focused widget's IME area in window coordinates.
-    pub fn resolve_ime(
-        &self,
-        tree: &Tree,
-        root: NodeId,
-        ctx: &mut Context,
-    ) -> Option<ImeConfig> {
+    pub fn resolve_ime(&self, tree: &Tree, root: NodeId, ctx: &mut Context) -> Option<ScreenRect> {
         self.logical
             .as_ref()
             .filter(|_| self.window_focused)
@@ -411,7 +406,7 @@ impl FocusState {
 }
 
 impl LogicalFocus {
-    fn window_ime(&self, tree: &Tree, root: NodeId, ctx: &mut Context) -> Option<ImeConfig> {
+    fn window_ime(&self, tree: &Tree, root: NodeId, ctx: &mut Context) -> Option<ScreenRect> {
         let target = self.target();
         let rebuilt;
         let path = if path_still_matches(tree, root, &self.path) {
@@ -423,12 +418,12 @@ impl LogicalFocus {
         let (bounds, world) = compose_path_affine(tree, path)?;
         let inherited = ctx.inherited_scope().resolve_in_window(tree, target);
         let mut ime_ctx = ctx.unobserved().with_inherited(inherited);
-        let config = tree
+        let rect = tree
             .node_ref(target)?
             .body()
             .widget()
             .ime(bounds, &mut ime_ctx)?;
-        transform_rect_aabb(&world, config)
+        rect.project(&world)
     }
 }
 
@@ -717,34 +712,4 @@ fn compose_path_affine(tree: &Tree, path: &[NodeId]) -> Option<(Bounds, Matrix4<
         last_bounds = Some(placement.bounds());
     }
     Some((last_bounds?, world))
-}
-
-fn transform_rect_aabb(world: &Matrix4<f32>, rect: ImeConfig) -> Option<ImeConfig> {
-    let x0 = rect.position[0];
-    let y0 = rect.position[1];
-    let x1 = x0 + rect.size[0];
-    let y1 = y0 + rect.size[1];
-    let corners = [
-        world * Vector4::new(x0, y0, 0.0, 1.0),
-        world * Vector4::new(x1, y0, 0.0, 1.0),
-        world * Vector4::new(x0, y1, 0.0, 1.0),
-        world * Vector4::new(x1, y1, 0.0, 1.0),
-    ];
-    let mut min_x = f32::INFINITY;
-    let mut min_y = f32::INFINITY;
-    let mut max_x = f32::NEG_INFINITY;
-    let mut max_y = f32::NEG_INFINITY;
-    for corner in corners {
-        if !corner.x.is_finite() || !corner.y.is_finite() {
-            return None;
-        }
-        min_x = min_x.min(corner.x);
-        min_y = min_y.min(corner.y);
-        max_x = max_x.max(corner.x);
-        max_y = max_y.max(corner.y);
-    }
-    Some(ImeConfig {
-        position: [min_x, min_y],
-        size: [max_x - min_x, max_y - min_y],
-    })
 }

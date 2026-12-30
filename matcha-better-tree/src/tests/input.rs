@@ -27,7 +27,7 @@ struct InputView {
     notify_update: Dirty,
     hit_policy: HitPolicy,
     focus_policy: FocusPolicy,
-    ime: Option<ImeConfig>,
+    ime: Option<Rect3>,
     hit_self: bool,
     hidden: bool,
     retain_on_exit: bool,
@@ -75,7 +75,7 @@ impl InputView {
         self
     }
 
-    fn with_ime(mut self, config: ImeConfig) -> Self {
+    fn with_ime(mut self, config: Rect3) -> Self {
         self.ime = Some(config);
         self
     }
@@ -262,16 +262,16 @@ impl WidgetInput for InputWidget {
         self.view.cursor
     }
 
-    fn ime(&self, _: Bounds, _: &mut Context) -> Option<ImeConfig> {
+    fn ime(&self, _: Bounds, _: &mut Context) -> Option<Rect3> {
         self.view.ime
     }
 
-    fn hit_test(&self, b: Bounds, ray: MouseRay, _: &mut Context) -> bool {
+    fn hit_test(&self, b: Bounds, ray: MouseRay, _: &mut Context) -> Option<f32> {
         self.view.hit_test_calls.fetch_add(1, Ordering::Relaxed);
-        self.view.hit_self
-            && ray
-                .intersect_xy()
-                .is_some_and(|[x, y]| (0.0..=b.x).contains(&x) && (0.0..=b.y).contains(&y))
+        if !self.view.hit_self {
+            return None;
+        }
+        ray.hit_xy(|[x, y]| (0.0..=b.x).contains(&x) && (0.0..=b.y).contains(&y))
     }
 }
 
@@ -507,14 +507,20 @@ fn ray_reaches_a_flat_child_through_an_edge_on_parent_at_depth() {
     );
     assert_eq!(ui.cursor_icon(), CursorIcon::Text);
 
-    // Move the same child behind the origin. A line would still intersect it, a ray does not.
+    // Negative Z is inside the default interval even without depth testing.
     view.children[0].placement.affine = translation(10.0, 0.0, -8.0) * turn;
     ui.update(&view, env);
     ui.layout(bounds(), env);
     log.lock().unwrap().clear();
     let _ = ui.input(&event, env);
-    assert!(log.lock().unwrap().is_empty());
+    assert!(!log.lock().unwrap().is_empty());
+    assert_eq!(ui.cursor_icon(), CursorIcon::Text);
+    ui = ui.with_hit_test_depth_range(0., 10.);
+    let _ = ui.sync_input_state(env);
     assert_eq!(ui.cursor_icon(), CursorIcon::Default);
+    log.lock().unwrap().clear();
+    let _ = ui.input(&event, env);
+    assert!(log.lock().unwrap().is_empty());
 }
 
 #[test]
@@ -554,14 +560,15 @@ fn a_widget_can_hit_a_custom_3d_surface_and_keep_its_local_ray_during_capture() 
             }
         }
 
-        fn hit_test(&self, b: Bounds, ray: MouseRay, _: &mut Context) -> bool {
+        fn hit_test(&self, b: Bounds, ray: MouseRay, _: &mut Context) -> Option<f32> {
             // This widget draws on its local YZ face. Screen rays are parallel to its XY plane.
             if ray.direction.x == 0.0 {
-                return false;
+                return None;
             }
             let t = -ray.origin.x / ray.direction.x;
             let p = ray.origin + t * ray.direction;
-            t >= 0.0 && (0.0..=b.y).contains(&p.y) && (0.0..=b.z).contains(&p.z)
+            (ray.contains_t(t) && (0.0..=b.y).contains(&p.y) && (0.0..=b.z).contains(&p.z))
+                .then_some(t)
         }
 
         fn input(&mut self, _: Bounds, event: &DeviceEvent, _: &mut Context) -> InputEffect {
@@ -603,10 +610,83 @@ fn a_widget_can_hit_a_custom_3d_surface_and_keep_its_local_ray_during_capture() 
     }
     let rays = face.0.lock().unwrap();
     assert_eq!(rays.len(), 2);
-    assert_eq!(rays[0].origin, nalgebra::Point3::new(5.0, 2.0, 4.0));
-    assert_eq!(rays[1].origin, nalgebra::Point3::new(5.0, 2.0, 80.0));
+    assert_eq!(rays[0].origin, nalgebra::Point3::new(10005.0, 2.0, 4.0));
+    assert_eq!(rays[1].origin, nalgebra::Point3::new(10005.0, 2.0, 80.0));
     assert_eq!(rays[0].direction, -Vector3::x());
     assert_eq!(rays[1].direction, -Vector3::x());
+}
+
+#[test]
+fn depth_selects_the_nearest_sibling_and_breaks_ties_in_reverse_paint_order() {
+    for (enabled, last_z, expected, visits) in [
+        (false, 4., 3, 0),
+        (true, 4., 2, 1),
+        (true, -4., 3, 1),
+        (true, -5., 3, 0),
+        (false, 6., 2, 1),
+        (true, -6., 2, 1),
+    ] {
+        let log = Arc::default();
+        let mut a = InputView::node(2, &log, vec![]);
+        a.placement.affine = translation(0., 0., -4.);
+        let mut b = InputView::node(3, &log, vec![]);
+        b.placement.affine = translation(0., 0., last_z);
+        let view = InputView::node(1, &log, vec![a, b]);
+        let mut ui = ready(&view)
+            .with_depth_test(enabled)
+            .with_depth_range(-5., 5.);
+        let _ = ui.input(&mouse_event(3., 4.), FrameEnv::default());
+        assert_eq!(
+            order(&view),
+            [(1, true), (expected, true), (expected, false), (1, false)]
+        );
+        assert_eq!(view.children[0].hit_test_count(), visits);
+        assert_eq!(view.hit_test_count(), 0);
+    }
+}
+
+#[test]
+fn projected_clip_before_near_allows_in_range_children_but_cannot_target_itself() {
+    for enabled in [false, true] {
+        let log = Arc::default();
+        let mut child = InputView::node(2, &log, vec![]).with_bounds(4., 4.);
+        child.placement.affine = translation(0., 0., 5.);
+        let view = InputView::node(1, &log, vec![child]).with_policy(HitPolicy::CLIP_OPAQUE);
+        let mut ui = ready(&view)
+            .with_depth_test(enabled)
+            .with_hit_test_depth_range(1., 10.);
+        let env = FrameEnv::default();
+        let _ = ui.input(&mouse_event(2., 2.), env);
+        assert!(order(&view).contains(&(2, false)));
+        assert_eq!(view.hit_test_count(), 1);
+        log.lock().unwrap().clear();
+        let _ = ui.input(&mouse_event(6., 6.), env);
+        assert!(order(&view).is_empty());
+    }
+}
+
+#[test]
+fn hit_range_overrides_scene_range_and_does_not_prune_children_at_the_far_clip() {
+    let log = Arc::default();
+    let mut child = InputView::node(3, &log, vec![]);
+    child.placement.affine = translation(0., 0., -3.);
+    let mut clip = InputView::node(2, &log, vec![child]).with_policy(HitPolicy::CLIP_OPAQUE);
+    clip.placement.affine = translation(0., 0., 8.);
+    let view = InputView::node(1, &log, vec![clip]).with_policy(HitPolicy::PASSTHROUGH);
+    let env = FrameEnv::default();
+    let mut ui = ready(&view)
+        .with_depth_test(true)
+        .with_hit_test_depth_range(-5., 5.)
+        .with_depth_range(10., 20.);
+    let _ = ui.input(&mouse_event(3., 4.), env);
+    assert!(order(&view).contains(&(3, false)));
+    assert_eq!(view.children[0].hit_test_count(), 1);
+    let range = ui.render(env).unwrap().depth_range.unwrap();
+    assert_eq!((range.near(), range.far()), (10., 20.));
+    ui = ui.with_hit_test_depth_range(-5., 4.);
+    log.lock().unwrap().clear();
+    let _ = ui.input(&mouse_event(3., 4.), env);
+    assert!(order(&view).is_empty());
 }
 
 #[test]
@@ -2677,10 +2757,7 @@ fn standalone_input_is_isolated_and_clear_resets_the_window_without_losing_resou
     let field = InputView::node(1, &Arc::default(), vec![])
         .with_focus_policy(FocusPolicy::TabStop)
         .with_cursor(CursorIcon::Text)
-        .with_ime(ImeConfig {
-            position: [1.0, 2.0],
-            size: [3.0, 4.0],
-        });
+        .with_ime(Rect3::xy([1.0, 2.0], [3.0, 4.0]));
     let mut a = ready(&field);
     let mut b = ready(&field);
     let resource = a.resources_mut().insert_resource(42_u32);
@@ -2722,6 +2799,32 @@ fn standalone_input_is_isolated_and_clear_resets_the_window_without_losing_resou
     let _ = a.sync_input_state(env);
     assert_eq!(a.cursor_icon(), CursorIcon::Default);
     assert!(!a.is_ime_allowed());
+}
+
+#[test]
+fn keyboard_input_keeps_pointer_geometry_on_a_negative_z_focus_target() {
+    let log = Arc::default();
+    let mut leaf = InputView::node(2, &log, vec![]).with_focus_policy(FocusPolicy::TabStop);
+    leaf.placement.affine = translation(0., 0., -8.);
+    let root = InputView::node(1, &log, vec![leaf]);
+    let mut ui = ready(&root);
+    let env = FrameEnv::default();
+    let _ = ui.input(
+        &mouse_click_event(2., 2., PhysicalMouseButton::Left, ElementState::Pressed(1)),
+        env,
+    );
+    log.lock().unwrap().clear();
+    let _ = ui.input(
+        &key_event(
+            Key::Character("a".into()),
+            ElementState::Pressed(0),
+            Modifiers::empty(),
+        ),
+        env,
+    );
+    let log = log.lock().unwrap();
+    let key = log.iter().find(|d| d.key == 2 && !d.preview).unwrap();
+    assert_eq!(key.mouse, Some([0., 0.]));
 }
 
 #[test]
@@ -3151,6 +3254,35 @@ fn ime_routes_directly_without_bubbling_and_composition_suppresses_keydown_and_t
 }
 
 #[test]
+fn ime_projects_a_caret_on_a_local_yz_face() {
+    let log = Arc::default();
+    let mut field = InputView::node(2, &log, vec![])
+        .with_focus_policy(FocusPolicy::TabStop)
+        .with_ime(Rect3 {
+            origin: [0., 4., 8.],
+            u: [0., 0., -3.],
+            v: [0., 9., 0.],
+        });
+    field.placement.affine = translation(10., 20., 0.) * quarter_turn_about_y();
+    let mut ui = ready(&InputView::node(1, &log, vec![field]));
+    let _ = ui.input(
+        &key_event(
+            Key::Named(NamedKey::Tab),
+            ElementState::Pressed(0),
+            Modifiers::empty(),
+        ),
+        FrameEnv::default(),
+    );
+    assert_eq!(
+        ui.ime_cursor_area(),
+        Some(ScreenRect {
+            position: [15., 24.],
+            size: [3., 9.]
+        })
+    );
+}
+
+#[test]
 fn declarative_ime_follows_focused_widget_window_focus_and_transforms_local_area() {
     let log = Arc::default();
 
@@ -3163,10 +3295,7 @@ fn declarative_ime_follows_focused_widget_window_focus_and_transforms_local_area
     //                            = [118, 86]..[138, 104] => pos [118, 86], size [20, 18].
     let ime_field = InputView::node(3, &log, vec![])
         .with_focus_policy(FocusPolicy::TabStop)
-        .with_ime(ImeConfig {
-            position: [4.0, 2.0],
-            size: [10.0, 6.0],
-        })
+        .with_ime(Rect3::xy([4.0, 2.0], [10.0, 6.0]))
         .with_bounds(20.0, 20.0)
         .with_offset(5.0, 10.0);
 
@@ -3177,10 +3306,7 @@ fn declarative_ime_follows_focused_widget_window_focus_and_transforms_local_area
 
     let ime_other = InputView::node(4, &log, vec![])
         .with_focus_policy(FocusPolicy::TabStop)
-        .with_ime(ImeConfig {
-            position: [1.0, 2.0],
-            size: [8.0, 9.0],
-        })
+        .with_ime(Rect3::xy([1.0, 2.0], [8.0, 9.0]))
         .with_bounds(10.0, 10.0)
         .with_offset(0.0, 0.0);
 
@@ -3212,7 +3338,7 @@ fn declarative_ime_follows_focused_widget_window_focus_and_transforms_local_area
     assert!(ui.is_ime_allowed());
     assert_eq!(
         ui.ime_cursor_area(),
-        Some(ImeConfig {
+        Some(ScreenRect {
             position: [118.0, 86.0],
             size: [20.0, 18.0],
         })
@@ -3220,7 +3346,7 @@ fn declarative_ime_follows_focused_widget_window_focus_and_transforms_local_area
     // Verify DPI physical scaling in PlatformState (2x DPI => physical [236, 172], [40, 36]).
     assert_eq!(
         ui.services.platform.take_ime_cursor_area_push(true, 2.0),
-        Some(ImeConfig {
+        Some(ScreenRect {
             position: [236.0, 172.0],
             size: [40.0, 36.0],
         })
@@ -3235,7 +3361,7 @@ fn declarative_ime_follows_focused_widget_window_focus_and_transforms_local_area
     assert!(ui.is_ime_allowed());
     assert_eq!(
         ui.ime_cursor_area(),
-        Some(ImeConfig {
+        Some(ScreenRect {
             position: [118.0, 86.0],
             size: [20.0, 18.0],
         })
@@ -3253,7 +3379,7 @@ fn declarative_ime_follows_focused_widget_window_focus_and_transforms_local_area
     assert!(ui.is_ime_allowed());
     assert_eq!(
         ui.ime_cursor_area(),
-        Some(ImeConfig {
+        Some(ScreenRect {
             position: [1.0, 2.0],
             size: [8.0, 9.0],
         })

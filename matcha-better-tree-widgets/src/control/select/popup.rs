@@ -199,8 +199,11 @@ impl WidgetInput for SelectPopupBackdropWidget {
         }
     }
 
-    fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> bool {
-        self.last_open && rect_hit_test(bounds, ray)
+    fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> Option<f32> {
+        if !self.last_open {
+            return None;
+        }
+        rect_hit_test(bounds, ray)
     }
 }
 

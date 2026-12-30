@@ -548,11 +548,11 @@ impl Visual for ShapeStyle {
         }
     }
 
-    fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> bool {
-        bounds.z >= 0.0
-            && ray
-                .intersect_xy()
-                .is_some_and(|pt| self.shape.contains_point(bounds, pt))
+    fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> Option<f32> {
+        if bounds.z.is_nan() || bounds.z < 0.0 {
+            return None;
+        }
+        ray.hit_xy(|pt| self.shape.contains_point(bounds, pt))
     }
 
     fn clip_mask(&self, bounds: Bounds, _ctx: &mut Context<'_>) -> Option<Mask> {

@@ -6,7 +6,7 @@ use render_interface::{Object, Phase, PixelMask, PixelMaskIndex, Scene};
 use super::{LayerRoot, WindowEnv, portal_roots};
 use crate::arena::Id as NodeId;
 use crate::context::Context;
-use crate::layer::DetachedLayer;
+use crate::layer::{DepthLoad, DetachedLayer, Layer};
 use crate::metrics::Position;
 use crate::provide::InheritedScope;
 use crate::services::{PlatformState, SharedServices};
@@ -42,7 +42,10 @@ pub(crate) fn render_subtree(
     let mut portals = RenderPortals::default();
     validate_layout_and_collect_portals(tree, root, None, &env.inherited, &mut portals)?;
 
-    let mut scene = Scene::default();
+    let mut scene = Scene {
+        depth_range: Some(env.depth.range),
+        ..Scene::default()
+    };
     scene.phases.push(Phase::default());
     let default = LayerRoot {
         node: root,
@@ -50,25 +53,44 @@ pub(crate) fn render_subtree(
         inherited: env.inherited.clone(),
     };
     // All layer roots start at window identity, without an enclosing mask.
-    let roots = portals
-        .background
-        .into_iter()
-        .chain([default])
-        .chain(portals.overlay);
-    for entry in roots {
-        let mut ctx = Context::new(env.frame, Some(platform), services)
-            .with_inherited(entry.inherited)
-            .with_anchor(entry.anchor);
-        render_node(
-            tree,
-            entry.node,
-            Matrix4::identity(),
-            None,
-            &mut ctx,
-            &mut scene,
-        )?;
+    let layers = [
+        (Layer::Background, portals.background.as_slice()),
+        (Layer::Default, std::slice::from_ref(&default)),
+        (Layer::Overlay, portals.overlay.as_slice()),
+    ];
+    // Count color objects, not masks. A clear is independent of backdrop
+    // snapshots and can fall in the middle of a phase. Carry it across empty layers.
+    let mut pending_clear = false;
+    for (layer, roots) in layers {
+        pending_clear |= env.depth.test && env.depth.load(layer) == DepthLoad::Clear;
+        let before = pending_clear.then(|| object_count(&scene));
+        for entry in roots {
+            let mut ctx = Context::new(env.frame, Some(platform), services)
+                .with_inherited(entry.inherited.clone())
+                .with_anchor(entry.anchor);
+            render_node(
+                tree,
+                entry.node,
+                Matrix4::identity(),
+                None,
+                &mut ctx,
+                &mut scene,
+            )?;
+        }
+        if let Some(index) = before
+            && object_count(&scene) > index
+        {
+            if index > 0 {
+                scene.depth_clear_before.push(index);
+            }
+            pending_clear = false;
+        }
     }
     Ok(scene)
+}
+
+fn object_count(scene: &Scene) -> usize {
+    scene.phases.iter().map(|phase| phase.objects.len()).sum()
 }
 
 // Validate the entire window before the first draw callback, including detached content.

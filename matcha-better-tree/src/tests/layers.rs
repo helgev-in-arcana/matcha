@@ -78,7 +78,7 @@ struct LayeredHostView {
     hit_policy: HitPolicy,
     focus_policy: FocusPolicy,
     cursor: Option<CursorIcon>,
-    ime: Option<ImeConfig>,
+    ime: Option<Rect3>,
     read_anchor_in_layout: bool,
     read_anchor_in_render: bool,
     place_child_at_anchor: bool,
@@ -162,7 +162,7 @@ impl LayeredHostView {
         self
     }
 
-    fn with_ime(mut self, ime: ImeConfig) -> Self {
+    fn with_ime(mut self, ime: Rect3) -> Self {
         self.ime = Some(ime);
         self
     }
@@ -231,7 +231,7 @@ struct LayeredHostWidget {
     hit_policy: HitPolicy,
     focus_policy: FocusPolicy,
     cursor: Option<CursorIcon>,
-    ime: Option<ImeConfig>,
+    ime: Option<Rect3>,
     read_anchor_in_layout: bool,
     read_anchor_in_render: bool,
     place_child_at_anchor: bool,
@@ -439,7 +439,7 @@ impl WidgetInput for LayeredHostWidget {
         self.cursor
     }
 
-    fn ime(&self, _: Bounds, _: &mut Context) -> Option<ImeConfig> {
+    fn ime(&self, _: Bounds, _: &mut Context) -> Option<Rect3> {
         self.ime
     }
 }
@@ -821,6 +821,66 @@ fn nested_overlays_resolve_anchors_with_zero_frame_lag_and_stack_in_declaration_
 }
 
 #[test]
+fn layer_loads_control_depth_without_splitting_backdrop_phases() {
+    use crate::layer::DepthLoad::{Clear, Load};
+    let log = Arc::default();
+    let target = |key, z| {
+        let mut view = LayeredHostView::new(key)
+            .with_log(&log)
+            .with_draw(tagged_draw(0.5, key == 2, false))
+            .with_hit_policy(HitPolicy::OPAQUE);
+        view.pos.affine = translation(0., 0., z);
+        view
+    };
+    let root = LayeredHostView::new(0)
+        .with_background(LayeredHostView::new(10).with_child(target(1, -10.)))
+        .with_child(target(2, 0.))
+        .with_overlay(LayeredHostView::new(20).with_child(target(3, 10.)))
+        .with_overlay(LayeredHostView::new(30).with_child(target(4, 20.)));
+    let env = FrameEnv::default();
+    for (enabled, default, overlay, winner, clears) in [
+        (true, Clear, Clear, 3, vec![1, 2]),
+        (true, Load, Clear, 3, vec![2]),
+        (true, Clear, Load, 2, vec![1]),
+        (true, Load, Load, 1, vec![]),
+        (false, Clear, Clear, 4, vec![]),
+    ] {
+        let mut ui = StandaloneUi::new()
+            .with_depth_test(enabled)
+            .with_layer_depth(Layer::Default, default)
+            .with_layer_depth(Layer::Overlay, overlay);
+        ui.update(&root, env);
+        let _ = ui.poll(env);
+        ui.layout(bounds(), env);
+        let scene = ui.render(env).unwrap();
+        assert_eq!(scene.depth_clear_before, clears);
+        assert_eq!(scene.phases.len(), 2);
+        assert_eq!(scene.phases[1].objects[1].transform[(2, 3)], 10.);
+        let _ = ui.input(&mouse_event(3., 4.), env);
+        let mut log = log.lock().unwrap();
+        assert_eq!(log[0].0, winner);
+        log.clear();
+    }
+}
+
+#[test]
+fn empty_default_layer_preserves_a_clear_for_the_next_loaded_layer() {
+    let root = LayeredHostView::new(0)
+        .with_background(LayeredHostView::new(1).with_draw(tagged_draw(0.1, false, false)))
+        .with_overlay(LayeredHostView::new(2).with_draw(tagged_draw(0.2, false, false)));
+    let env = FrameEnv::default();
+    let mut ui = StandaloneUi::new()
+        .with_depth_test(true)
+        .with_layer_depth(Layer::Overlay, crate::layer::DepthLoad::Load);
+    ui.update(&root, env);
+    let _ = ui.poll(env);
+    ui.layout(bounds(), env);
+    let scene = ui.render(env).unwrap();
+    assert_eq!(scene.phases.len(), 1);
+    assert_eq!(scene.depth_clear_before, [1]);
+}
+
+#[test]
 fn hit_test_reverse_order_opaque_blocking_and_passthrough_fallthrough() {
     let log = Arc::default();
 
@@ -933,10 +993,7 @@ fn focus_keyboard_tab_ime_cursor_and_programmatic_focus_in_overlay_without_doubl
         .with_hit_policy(HitPolicy::OPAQUE)
         .with_focus_policy(FocusPolicy::TabStop)
         .with_cursor(CursorIcon::Text)
-        .with_ime(ImeConfig {
-            position: [5.0, 7.0],
-            size: [12.0, 16.0],
-        })
+        .with_ime(Rect3::xy([5.0, 7.0], [12.0, 16.0]))
         .with_on_input(|ev, ctx| {
             if let DeviceEventData::Keyboard(key) = ev.event()
                 && key.logical_key == Key::Named(NamedKey::Escape)
@@ -1008,7 +1065,7 @@ fn focus_keyboard_tab_ime_cursor_and_programmatic_focus_in_overlay_without_doubl
     assert_eq!(ui.cursor_icon(), CursorIcon::Text);
     assert_eq!(
         ui.ime_cursor_area(),
-        Some(ImeConfig {
+        Some(ScreenRect {
             position: [25.0, 37.0],
             size: [12.0, 16.0],
         }),

@@ -1006,12 +1006,11 @@ impl WidgetInput for AccordionWidget {
             .map(|_| CursorIcon::Pointer)
     }
 
-    fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> bool {
-        has_positive_xy(bounds)
-            && bounds.z >= 0.0
-            && ray
-                .intersect_xy()
-                .is_some_and(|pos| self.header_at(bounds, pos).is_some())
+    fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> Option<f32> {
+        if !has_positive_xy(bounds) || bounds.z.is_nan() || bounds.z < 0.0 {
+            return None;
+        }
+        ray.hit_xy(|pos| self.header_at(bounds, pos).is_some())
     }
 }
 

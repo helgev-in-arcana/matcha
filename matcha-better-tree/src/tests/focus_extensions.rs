@@ -417,14 +417,14 @@ impl WidgetInput for FocusWidget {
         }
     }
 
-    fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context) -> bool {
+    fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context) -> Option<f32> {
         if let Some(f) = &self.on_hit_test {
             f(ctx);
         }
-        bounds.z >= 0.0
-            && ray.intersect_xy().is_some_and(|[x, y]| {
-                (0.0..=bounds.x).contains(&x) && (0.0..=bounds.y).contains(&y)
-            })
+        if bounds.z.is_nan() || bounds.z < 0.0 {
+            return None;
+        }
+        ray.hit_xy(|[x, y]| (0.0..=bounds.x).contains(&x) && (0.0..=bounds.y).contains(&y))
     }
 }
 

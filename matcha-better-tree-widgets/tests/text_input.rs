@@ -633,7 +633,7 @@ fn ime_lifecycle_preedit_commit_disabled_and_focus_loss() {
 
     let mut ui = setup_ui(&root, Bounds::xy(240.0, 32.0), env);
 
-    // Focused TextInput enables IME and provides a valid in-bounds ImeConfig rect.
+    // Focused TextInput enables IME and provides a valid in-bounds IME area.
     assert!(ui.is_ime_allowed());
     let initial_area = ui.ime_cursor_area().expect("ime area while focused");
     assert!(initial_area.position[0] >= 0.0 && initial_area.position[0] <= 180.0);
@@ -658,7 +658,7 @@ fn ime_lifecycle_preedit_commit_disabled_and_focus_loss() {
     assert_eq!(state.text(), "前", "preedit must not mutate committed TextState");
     assert!(changes.lock().expect("lock").is_empty());
 
-    // Valid ImeConfig rect updates during composition.
+    // Valid IME area updates during composition.
     ui.layout(Bounds::xy(240.0, 32.0), env);
     let _ = ui.sync_input_state(env);
     let preedit_area = ui.ime_cursor_area().expect("ime area during preedit");
@@ -713,7 +713,7 @@ fn ime_lifecycle_preedit_commit_disabled_and_focus_loss() {
     assert!(eff_dis.dirty.contains(Dirty::LAYOUT | Dirty::RENDER));
     assert_eq!(state.text(), "前日本");
 
-    // 4. Focus loss cleanly discards active preedit and drops ImeConfig to None.
+    // 4. Focus loss cleanly discards active preedit and drops IME area to None.
     let _ = ui.input(
         &DeviceEvent::stateless(DeviceEventData::Ime(ImeEvent::Preedit {
             text: "途中".to_owned(),
@@ -729,7 +729,7 @@ fn ime_lifecycle_preedit_commit_disabled_and_focus_loss() {
     assert!(!ui.is_ime_allowed(), "focus loss must disable IME");
     assert!(
         ui.ime_cursor_area().is_none(),
-        "focus loss must drop ImeConfig to None"
+        "focus loss must drop IME area to None"
     );
     assert_eq!(state.text(), "前日本");
     ui.layout(Bounds::xy(240.0, 32.0), env);

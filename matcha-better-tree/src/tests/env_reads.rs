@@ -117,9 +117,9 @@ impl WidgetInput for ReadWidget {
         }
     }
 
-    fn hit_test(&self, _: Bounds, _: MouseRay, ctx: &mut Context) -> bool {
+    fn hit_test(&self, _: Bounds, _: MouseRay, ctx: &mut Context) -> Option<f32> {
         read(EnvMask::all(), ctx);
-        true
+        Some(0.0)
     }
 }
 

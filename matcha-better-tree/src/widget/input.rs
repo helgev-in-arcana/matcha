@@ -36,14 +36,14 @@ impl HitPolicy {
     pub const PASSTHROUGH: Self = Self::new(false, false);
 
     /// Do not clip descendants; hit this widget itself when no descendant is hit and
-    /// [`super::WidgetInput::hit_test`] returns `true`.
+    /// [`super::WidgetInput::hit_test`] returns `Some(t)`.
     pub const OPAQUE: Self = Self::new(false, true);
 
     /// Clip descendants to [`super::WidgetInput::hit_test`], and do not hit this widget itself.
     pub const CLIP_PASSTHROUGH: Self = Self::new(true, false);
 
     /// Clip descendants to [`super::WidgetInput::hit_test`], and hit this widget itself when no
-    /// descendant is hit and [`super::WidgetInput::hit_test`] returns `true`.
+    /// descendant is hit and [`super::WidgetInput::hit_test`] returns `Some(t)`.
     pub const CLIP_OPAQUE: Self = Self::new(true, true);
 
     /// Construct a policy from its child-clipping and self-hit flags.
@@ -55,7 +55,7 @@ impl HitPolicy {
         }
     }
 
-    /// Whether descendants are skipped when [`super::WidgetInput::hit_test`] returns `false`.
+    /// Whether descendants are skipped when [`super::WidgetInput::hit_test`] returns `None`.
     #[must_use]
     pub const fn clips_children(self) -> bool {
         self.clip_children
@@ -217,14 +217,6 @@ pub enum FocusReason {
     Pointer,
     Keyboard,
     Programmatic,
-}
-
-/// Declarative IME configuration returned by [`super::WidgetInput::ime`] for a focused widget.
-/// `position` and `size` specify the widget-local caret/preedit rectangle for OS candidate placement.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ImeConfig {
-    pub position: [f32; 2],
-    pub size: [f32; 2],
 }
 
 /// Framework state transitions delivered to [`super::WidgetInput::notify`].

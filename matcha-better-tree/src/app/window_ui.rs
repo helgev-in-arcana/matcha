@@ -29,6 +29,7 @@ use crate::window::config::{WindowConfig, WindowSpec};
 
 #[derive(Default)]
 pub struct WindowedUi {
+    depth_test: bool,
     tree: Tree,
     windows: WindowManager,
     shared: SharedServices,
@@ -130,8 +131,16 @@ impl ReconcileHost for WindowedReconcile<'_> {
 }
 
 impl WindowedUi {
+    #[cfg(test)]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn with_depth_test(depth_test: bool) -> Self {
+        Self {
+            depth_test,
+            ..Self::default()
+        }
     }
 
     pub fn set_redraw_queue(&mut self, queue: Option<Weak<RedrawQueue>>) {
@@ -224,6 +233,7 @@ impl WindowedUi {
                 self.changes.pending.push(pending);
                 continue;
             }
+            pending.spec.depth.test = self.depth_test;
             let entry = if let Some(entry) = self.windows.entry_for_node_mut(node) {
                 entry.update(pending.spec);
                 entry
@@ -424,9 +434,7 @@ impl WindowedUi {
         let (tree, mut host) = self.parts(Some(id));
         let mut summary = poll_subtree(tree, content, env, changed, true, &mut host);
         summary.dirty |= inherited_dirty;
-        if changed.contains(EnvMask::VIEWPORT_SIZE)
-            && self.tree.is_subtree_resized(content, env.frame.bounds())
-        {
+        if self.tree.is_subtree_resized(content, env.bounds()) {
             summary.dirty |= Dirty::LAYOUT;
         }
         Some(summary)
@@ -441,7 +449,7 @@ impl WindowedUi {
         layout_subtree(
             &mut self.tree,
             content,
-            env.frame.bounds(),
+            env.bounds(),
             env,
             entry.platform(),
             &mut self.shared,
@@ -459,7 +467,7 @@ impl WindowedUi {
             return Ok(None);
         };
         let content = self.tree.window_content(entry.node());
-        if self.tree.is_subtree_resized(content, env.frame.bounds()) {
+        if self.tree.is_subtree_resized(content, env.bounds()) {
             return Err(RenderError::LayoutRequired);
         }
         render_subtree(

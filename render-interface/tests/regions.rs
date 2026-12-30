@@ -478,6 +478,10 @@ fn render_snapshot_validates_logical_size_and_maps_logical_uvs() {
     }
 
     let snapshot = RenderSnapshot::new(region, [4.0, 3.0]).expect("valid logical snapshot");
+    assert!(snapshot.depth().is_none());
+    assert_eq!(snapshot.color().sample_count(), 1);
+    assert_eq!(snapshot.color().origin(), [2, 1]);
+    assert_eq!(snapshot.color().physical_size(), [8, 6]);
     assert_eq!(snapshot.view_format(), wgpu::TextureFormat::Rgba16Float);
     assert_eq!(snapshot.view().texture(), &backing);
     assert_eq!(snapshot.logical_size(), [4.0, 3.0]);
@@ -490,4 +494,79 @@ fn render_snapshot_validates_logical_size_and_maps_logical_uvs() {
         snapshot.uv_clamp(),
         [2.5 / 16.0, 1.5 / 12.0, 9.5 / 16.0, 6.5 / 12.0]
     );
+}
+
+fn snapshot_view(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    sample_count: u32,
+    width: u32,
+) -> wgpu::TextureView {
+    device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some("snapshot attachment"),
+            size: wgpu::Extent3d {
+                width,
+                height: 12,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        })
+        .create_view(&Default::default())
+}
+
+#[test]
+fn snapshot_preserves_color_and_depth_samples_in_the_same_subregion() {
+    use wgpu::TextureFormat::{Depth32Float, Rgba16Float};
+    let (device, _queue) = device();
+    for samples in [1, 4] {
+        let color_view = snapshot_view(&device, Rgba16Float, samples, 16);
+        let depth_view = snapshot_view(&device, Depth32Float, samples, 16);
+        let color = SnapshotTexture::new(&color_view, Rgba16Float, [2, 1], [8, 6]).unwrap();
+        let depth = SnapshotTexture::new(&depth_view, Depth32Float, [2, 1], [8, 6]).unwrap();
+        let snapshot = RenderSnapshot::from_textures(color, Some(depth), [4., 3.]).unwrap();
+        assert_eq!(snapshot.color().view(), &color_view);
+        assert_eq!(snapshot.color().sample_count(), samples);
+        assert_eq!(snapshot.uv_scale_bias(), [0.5, 0.5, 0.125, 1. / 12.]);
+        let depth = snapshot.depth().unwrap();
+        assert_eq!(depth.view(), &depth_view);
+        assert_eq!(depth.format(), Depth32Float);
+        assert_eq!(depth.sample_count(), samples);
+        assert_eq!(depth.origin(), [2, 1]);
+        assert_eq!(depth.physical_size(), snapshot.physical_size());
+        let color_only = RenderSnapshot::from_textures(color, None, [4., 3.]).unwrap();
+        assert!(color_only.depth().is_none());
+        assert_eq!(color_only.color().sample_count(), samples);
+    }
+}
+
+#[test]
+fn snapshot_rejects_incompatible_views_and_unpaired_samples() {
+    use wgpu::TextureFormat::{Depth32Float, Rgba16Float};
+    let (device, _queue) = device();
+    let color_view = snapshot_view(&device, Rgba16Float, 4, 16);
+    let depth_view = snapshot_view(&device, Depth32Float, 4, 16);
+    let single = snapshot_view(&device, Depth32Float, 1, 16);
+    let wider = snapshot_view(&device, Depth32Float, 4, 32);
+    let color = SnapshotTexture::new(&color_view, Rgba16Float, [2, 1], [8, 6]).unwrap();
+    let depth = SnapshotTexture::whole(&depth_view, Depth32Float).unwrap();
+    assert!(TextureRegion::whole(&color_view, Rgba16Float).is_err());
+    assert!(TextureRegion::whole(&single, Depth32Float).is_err());
+    assert!(SnapshotTexture::whole(&depth_view, Rgba16Float).is_err());
+    assert!(SnapshotTexture::new(&color_view, Rgba16Float, [9, 1], [8, 6]).is_err());
+    assert!(RenderSnapshot::from_textures(depth, None, [4., 3.]).is_err());
+    for mismatch in [
+        color,
+        SnapshotTexture::new(&depth_view, Depth32Float, [0, 1], [8, 6]).unwrap(),
+        SnapshotTexture::new(&depth_view, Depth32Float, [2, 1], [7, 6]).unwrap(),
+        SnapshotTexture::new(&single, Depth32Float, [2, 1], [8, 6]).unwrap(),
+        SnapshotTexture::new(&wider, Depth32Float, [2, 1], [8, 6]).unwrap(),
+    ] {
+        assert!(RenderSnapshot::from_textures(color, Some(mismatch), [4., 3.]).is_err());
+    }
 }

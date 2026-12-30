@@ -374,7 +374,8 @@ impl ScrollbarWidget {
     ) -> InputEffect {
         if !event
             .mouse_ray()
-            .is_some_and(|ray| self.hit_test(bounds, ray, ctx))
+            .and_then(|ray| self.hit_test(bounds, ray, ctx))
+            .is_some()
         {
             return InputEffect::default();
         }
@@ -540,19 +541,14 @@ impl WidgetInput for ScrollbarWidget {
         }
     }
 
-    fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> bool {
+    fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> Option<f32> {
         if self.auto_hide && self.axis_max_offset(self.state.metrics()) <= 0.0 {
-            return false;
+            return None;
         }
         rect_hit_test(bounds, ray)
     }
 
-    fn input(
-        &mut self,
-        bounds: Bounds,
-        event: &DeviceEvent,
-        ctx: &mut Context<'_>,
-    ) -> InputEffect {
+    fn input(&mut self, bounds: Bounds, event: &DeviceEvent, ctx: &mut Context<'_>) -> InputEffect {
         let DeviceEventData::MouseInput {
             event: mouse_event, ..
         } = event.event()

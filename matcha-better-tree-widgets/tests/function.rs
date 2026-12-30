@@ -1212,7 +1212,7 @@ impl<S: Copy + PartialEq + Send + Sync + 'static> Visual for RecordingVisual<S> 
         self.shape.paint(bounds, ctx, sink);
     }
 
-    fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context<'_>) -> bool {
+    fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context<'_>) -> Option<f32> {
         self.shape.hit_test(bounds, ray, ctx)
     }
 

@@ -20,7 +20,10 @@
 //! Returned scenes retain their resources after the tree clears its caches.
 //!
 //! [Pointer hit testing](StandaloneUi::input) maps a [mouse ray](widget::MouseRay) into each
-//! widget's local coordinates and visits siblings in reverse paint order. The default
+//! widget's local coordinates and visits siblings in reverse paint order. Both depth
+//! modes restrict targets to the configured input range. With depth testing enabled,
+//! the nearest eligible hit wins within layers sharing depth. Ties keep the later draw.
+//! The default
 //! [hit test](widget::WidgetInput::hit_test) uses the intersection with the local XY plane.
 //! Parents can query an individual child's shape through [`Child::hit_test`](widget::Child::hit_test)
 //! with a ray in the parent's coordinates.

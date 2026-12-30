@@ -8,7 +8,7 @@ pub mod render;
 use crate::arena::Id as NodeId;
 use crate::context::Context;
 use crate::env::FrameEnv;
-use crate::metrics::Position;
+use crate::metrics::{Bounds, Position};
 use crate::provide::InheritedScope;
 use crate::services::{PlatformState, SharedServices};
 use crate::tree::node::UiNode;
@@ -18,11 +18,18 @@ use crate::tree::node::UiNode;
 #[derive(Clone)]
 pub(crate) struct WindowEnv {
     pub scale: f64,
+    pub layout_depth: f32,
+    pub depth: crate::layer::DepthSettings,
     pub frame: FrameEnv,
     pub inherited: InheritedScope,
 }
 
 impl WindowEnv {
+    pub fn bounds(&self) -> Bounds {
+        let [width, height] = self.frame.viewport_size;
+        Bounds::new(width, height, self.layout_depth)
+    }
+
     fn context<'a>(
         &self,
         platform: &'a PlatformState,
@@ -37,6 +44,8 @@ impl From<FrameEnv> for WindowEnv {
         Self {
             // Standalone hosts supply logical coordinates.
             scale: 1.0,
+            layout_depth: 0.0,
+            depth: Default::default(),
             frame,
             inherited: InheritedScope::empty(),
         }

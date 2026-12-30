@@ -376,7 +376,7 @@ impl WidgetInput for TextFieldWidget {
         }
     }
 
-    fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context<'_>) -> bool {
+    fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context<'_>) -> Option<f32> {
         ShapeStyle::rounded_corners(self.appearance.layout_style().radius)
             .hit_test(bounds, ray, ctx)
     }

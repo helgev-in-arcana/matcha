@@ -12,12 +12,12 @@
 //! outside the child pass through. To dismiss on outside clicks, add a backdrop sibling in a [`Stack`].
 
 use matcha_better_tree::context::Context;
-use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
+use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position, Rect3};
 use matcha_better_tree::widget::{
     Children, Dirty, LayoutEffect, MeasureChildren, TreeContext, View, Widget, WidgetInput,
     WidgetRender,
 };
-use nalgebra::{Matrix4, Point3, Vector3};
+use nalgebra::{Matrix4, Vector3};
 
 use crate::metrics::{
     measure_flexible_viewport, sanitize_bounds, sanitize_finite, sanitize_measured,
@@ -135,6 +135,7 @@ impl AnchorPlacement {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct AnchoredConfig {
     pub placement: AnchorPlacement,
+    area: Option<Rect3>,
     offset: f32,
     viewport_margin: f32,
     flip: bool,
@@ -156,6 +157,7 @@ impl Default for AnchoredConfig {
     fn default() -> Self {
         Self {
             placement: AnchorPlacement::Bottom,
+            area: None,
             offset: 0.0,
             viewport_margin: 0.0,
             flip: true,
@@ -174,46 +176,23 @@ struct AnchorRect {
 }
 
 impl AnchorRect {
-    /// Computes the window-space axis-aligned bounding box of `pos` by transforming
-    /// the four corners of `(0..=pos.bounds.x, 0..=pos.bounds.y)` through `pos.affine`.
-    /// Returns `None` if any bound or transformed coordinate is non-finite.
-    fn from_position(pos: Position) -> Option<Self> {
-        if !pos.bounds.x.is_finite()
-            || !pos.bounds.y.is_finite()
-            || !pos.affine.iter().all(|v| v.is_finite())
-        {
-            return None;
-        }
-        let w = pos.bounds.x.max(0.0);
-        let h = pos.bounds.y.max(0.0);
-        let corners = [
-            Point3::new(0.0, 0.0, 0.0),
-            Point3::new(w, 0.0, 0.0),
-            Point3::new(0.0, h, 0.0),
-            Point3::new(w, h, 0.0),
-        ];
-        let mut min_x = f32::INFINITY;
-        let mut min_y = f32::INFINITY;
-        let mut max_x = f32::NEG_INFINITY;
-        let mut max_y = f32::NEG_INFINITY;
-        for corner in corners {
-            let p = pos.affine.transform_point(&corner);
-            if !p.x.is_finite() || !p.y.is_finite() {
-                return None;
+    fn from_position(pos: Position, area: Option<Rect3>) -> Option<Self> {
+        let area = match area {
+            Some(area) => area,
+            None => {
+                if !pos.bounds.x.is_finite() || !pos.bounds.y.is_finite() {
+                    return None;
+                }
+                Rect3::xy([0.0; 2], [pos.bounds.x.max(0.0), pos.bounds.y.max(0.0)])
             }
-            min_x = min_x.min(p.x);
-            min_y = min_y.min(p.y);
-            max_x = max_x.max(p.x);
-            max_y = max_y.max(p.y);
-        }
-        if !(max_x - min_x).is_finite() || !(max_y - min_y).is_finite() {
-            return None;
-        }
+        };
+        let rect = area.project(&pos.affine)?;
+        let [min_x, min_y] = rect.position;
         Some(Self {
             min_x,
             min_y,
-            max_x,
-            max_y,
+            max_x: min_x + rect.size[0],
+            max_y: min_y + rect.size[1],
         })
     }
 
@@ -340,6 +319,14 @@ impl<V: View> Anchored<V> {
         }
     }
 
+    /// Anchor to this region in the portal parent's local space. By default
+    /// the anchor covers its entire local XY face.
+    #[must_use]
+    pub fn anchor_rect(mut self, area: Rect3) -> Self {
+        self.config.area = Some(area);
+        self
+    }
+
     /// Sets the preferred placement relative to the anchor.
     #[must_use]
     pub fn placement(mut self, placement: AnchorPlacement) -> Self {
@@ -427,7 +414,9 @@ impl<V: View> Widget for AnchoredWidget<V> {
     ) -> LayoutEffect {
         let viewport = sanitize_bounds(bounds);
         // Always read `ctx.anchor()` so `EnvMask::ANCHOR` is recorded in layout cache dependencies.
-        let anchor_rect = ctx.anchor().and_then(AnchorRect::from_position);
+        let anchor_rect = ctx
+            .anchor()
+            .and_then(|pos| AnchorRect::from_position(pos, self.config.area));
 
         let margin = self.config.viewport_margin;
         let avail_w = (viewport.x - 2.0 * margin).max(0.0);
@@ -1185,7 +1174,32 @@ mod tests {
         click_at(140.0, 140.0);
         click_at(20.0, 20.0);
 
-        assert_eq!(log.lock().expect("log lock").hits, vec!["popup", "background"]);
+        assert_eq!(
+            log.lock().expect("log lock").hits,
+            vec!["popup", "background"]
+        );
+    }
+
+    #[test]
+    fn side_face_uses_the_anchors_local_z_axis() {
+        let anchor = Position {
+            bounds: Bounds::new(100., 40., 20.),
+            affine: Matrix4::new_translation(&Vector3::new(200., 200., 0.))
+                * Matrix4::from_axis_angle(&Vector3::y_axis(), std::f32::consts::FRAC_PI_2),
+        };
+        let area = Rect3 {
+            origin: [0., 10., 5.],
+            u: [0., 0., 15.],
+            v: [0., 10., 0.],
+        };
+        let pos = run_anchored_scene(
+            Bounds::xy(800., 600.),
+            anchor,
+            Anchored::new(PopupBox::new(40., 20., Arc::default()))
+                .anchor_rect(area)
+                .placement(AnchorPlacement::BottomStart),
+        );
+        assert_eq!(pos, [205., 220.]);
     }
 
     #[test]
