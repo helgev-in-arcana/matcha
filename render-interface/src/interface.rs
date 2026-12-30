@@ -118,8 +118,10 @@ pub struct PixelMaskIndex(pub u32);
 pub struct PixelMask {
     pub mesh: MeshId,
     pub texture: MaskId,
-    /// Absolute transform with the same projection rules as [`Object`]. Parent
-    /// masks contribute coverage, never an additional transform.
+    /// Absolute transform with the same X, Y and W projection as [`Object`].
+    /// Masks always use clip Z = 0, so transformed Z never clips mask coverage,
+    /// even when object depth testing is enabled. Parent masks contribute
+    /// coverage, never an additional transform.
     pub transform: Matrix4<f32>,
     /// Must refer to a strictly preceding element of Scene.pixel_masks.
     pub parent: Option<PixelMaskIndex>,

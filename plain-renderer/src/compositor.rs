@@ -13,13 +13,15 @@ use wgpu::util::DeviceExt;
 pub(crate) const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 pub(crate) const COVERAGE: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 pub(crate) const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+// Draw flag shared with compositor.wgsl. Bits 0 and 1 select screen and local masks.
+pub(crate) const INITIAL_IMAGE: u32 = 1 << 2;
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct Params {
     pub(crate) transform: Matrix4<f32>,
     pub(crate) viewport: [f32; 2],
     pub(crate) opacity: f32,
-    pub(crate) masked: u32,
+    pub(crate) flags: u32,
 }
 
 #[repr(C)]
@@ -123,28 +125,30 @@ impl Compositor {
             label: Some("plain renderer compositor"),
             source: wgpu::ShaderSource::Wgsl(source.into()),
         });
-        let working_pipeline = |format, fragment, blend| {
+        let working_pipeline = |format, fragment, blend, depth_test| {
             pipeline(
                 device,
                 &pipeline_layout,
                 &shader,
-                format,
-                fragment,
-                blend,
-                PlainRendererConfig {
-                    sample_count,
-                    depth_test: config.depth_test && format == COLOR,
+                wgpu::ColorTargetState {
+                    format,
+                    blend,
+                    write_mask: wgpu::ColorWrites::ALL,
                 },
+                fragment,
+                sample_count,
+                depth_test,
             )
         };
         let source_over = Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
-        let masked_color_pipeline = working_pipeline(COLOR, "masked_color", source_over);
+        let masked_color_pipeline =
+            working_pipeline(COLOR, "masked_color", source_over, config.depth_test);
         // The unmasked MSAA path shades each pixel once, including an initial
         // image whose texel-center samples must be broadcast to every sample.
         let color_pipeline = if sample_count == 1 {
             masked_color_pipeline.clone()
         } else {
-            working_pipeline(COLOR, "color", source_over)
+            working_pipeline(COLOR, "color", source_over, config.depth_test)
         };
         let maximum = wgpu::BlendComponent {
             src_factor: wgpu::BlendFactor::One,
@@ -158,8 +162,9 @@ impl Compositor {
                 color: maximum,
                 alpha: maximum,
             }),
+            false,
         );
-        let clear_pipeline = working_pipeline(COVERAGE, "color", None);
+        let clear_pipeline = working_pipeline(COVERAGE, "color", None, false);
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("plain renderer clamp"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -562,13 +567,13 @@ pub(crate) fn pipeline(
     device: &wgpu::Device,
     layout: &wgpu::PipelineLayout,
     shader: &wgpu::ShaderModule,
-    format: wgpu::TextureFormat,
+    target: wgpu::ColorTargetState,
     fragment: &str,
-    blend: Option<wgpu::BlendState>,
-    config: PlainRendererConfig,
+    sample_count: u32,
+    depth_test: bool,
 ) -> wgpu::RenderPipeline {
     let compilation_options = wgpu::PipelineCompilationOptions {
-        constants: if config.depth_test {
+        constants: if depth_test {
             &[("depth_test", 1.0)]
         } else {
             &[]
@@ -591,15 +596,11 @@ pub(crate) fn pipeline(
         fragment: Some(wgpu::FragmentState {
             module: shader,
             entry_point: Some(fragment),
-            targets: &[Some(wgpu::ColorTargetState {
-                format,
-                blend,
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
+            targets: &[Some(target)],
             compilation_options,
         }),
         primitive: Default::default(),
-        depth_stencil: config.depth_test.then_some(wgpu::DepthStencilState {
+        depth_stencil: depth_test.then_some(wgpu::DepthStencilState {
             format: DEPTH,
             depth_write_enabled: Some(true),
             depth_compare: Some(wgpu::CompareFunction::LessEqual),
@@ -607,7 +608,7 @@ pub(crate) fn pipeline(
             bias: Default::default(),
         }),
         multisample: wgpu::MultisampleState {
-            count: config.sample_count,
+            count: sample_count,
             ..Default::default()
         },
         multiview_mask: None,

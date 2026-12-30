@@ -13,8 +13,9 @@ pub struct PlainRendererConfig {
     ///
     /// After the object transform, WebGPU clips to `0 <= z <= w`. Smaller
     /// `z / w` is closer, and equal depths retain paint order. The depth
-    /// buffer starts at 1. Masks and the initial image do not occlude objects.
-    /// Zero-alpha fragments are discarded. Translucent fragments write depth,
+    /// buffer starts at 1. Masks use clip Z = 0 and skip depth testing.
+    /// The initial image blends over the clear color at depth 1.
+    /// Zero-alpha object fragments are discarded. Translucent fragments write depth,
     /// so draw translucent surfaces back to front after opaque geometry.
     pub depth_test: bool,
 }

@@ -238,7 +238,7 @@ fn record_operations(
         target.logical_size[1],
         1.,
     ));
-    let view_proj = scene_to_clip(target.logical_size, s.depth.is_some());
+    let view_proj = scene_to_clip(target.logical_size, compositor.config.depth_test);
     if let Some(initial) = target.initial {
         // Draw at the depth clear value so even far-plane objects can cover it.
         let mut background = full;
@@ -254,7 +254,7 @@ fn record_operations(
                 transform: background,
                 viewport: target.logical_size,
                 opacity: 1.,
-                masked: 0,
+                flags: INITIAL_IMAGE,
             },
             None,
             None,
@@ -313,7 +313,7 @@ fn record_operations(
                             transform: full,
                             viewport: target.logical_size,
                             opacity: 0.,
-                            masked: 0,
+                            flags: 0,
                         },
                         Some(scissor),
                         None,
@@ -337,7 +337,7 @@ fn record_operations(
                             transform: node.transform,
                             viewport: target.logical_size,
                             opacity: 1.,
-                            masked: u32::from(parent.is_some()),
+                            flags: u32::from(parent.is_some()),
                         },
                         Some(scissor),
                         None,
@@ -375,7 +375,7 @@ fn record_operations(
                             transform: object.transform,
                             viewport: target.logical_size,
                             opacity: object.opacity,
-                            masked: u32::from(screen_mask.is_some())
+                            flags: u32::from(screen_mask.is_some())
                                 | if local_mask.is_some() { 2 } else { 0 },
                         },
                         Some(scissor),
@@ -402,10 +402,10 @@ fn record_operations(
                 device,
                 &compositor.pipeline_layout,
                 &compositor.shader,
-                format,
+                format.into(),
                 "color",
-                None,
-                PlainRendererConfig::default(),
+                1,
+                false,
             )
         })
         .clone();
@@ -423,7 +423,7 @@ fn record_operations(
             transform: full,
             viewport: target.logical_size,
             opacity: 1.,
-            masked: 0,
+            flags: 0,
         },
         None,
         None,
