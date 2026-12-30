@@ -75,7 +75,7 @@ impl<V: View> Window<V> {
 
     /// Request a world-space scene range and use it for input unless overridden.
     /// Defaults to -10000..=10000 logical pixels. Requires finite near < far
-    /// and finite extent. PlainRenderer support for scene projection is pending.
+    /// and finite extent. PlainRenderer clips even with depth testing off.
     pub fn with_depth_range(mut self, near: f32, far: f32) -> Self {
         self.spec.depth.range = DepthRange::new(near, far);
         self

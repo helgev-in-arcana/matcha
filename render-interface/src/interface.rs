@@ -92,7 +92,7 @@ pub struct Scene {
     pub pixel_masks: Vec<PixelMask>,
     /// Requested world-space projection interval. None keeps the renderer's
     /// native depth convention. Object transforms remain in scene coordinates.
-    /// PlainRenderer does not yet implement this projection request.
+    /// PlainRenderer clips to this interval even when depth testing is off.
     pub depth_range: Option<DepthRange>,
     /// Request a depth-only clear before each specified object (zero-based
     /// across all phases, strictly increasing). Color and phase snapshots
@@ -119,8 +119,9 @@ pub struct Phase {
 /// Homogeneous `w` is preserved for clipping and perspective interpolation.
 /// Both triangle windings draw. By default, clip coordinates are
 /// `[2*p.x/width-p.w, p.w-2*p.y/height, 0, p.w]` and array order determines
-/// overlap. A renderer may explicitly enable depth testing, using `p.z` for
-/// clip Z in both drawing and [`ObjectTexturePrepareContext::object_to_clip`].
+/// overlap. PlainRenderer uses `(p.z - near * p.w) / (far - near)` for clip Z
+/// with [`Scene::depth_range`], or `p.z` with depth testing alone. Drawing and
+/// [`ObjectTexturePrepareContext::object_to_clip`] use the same projection.
 #[derive(Debug, Clone)]
 pub struct Object {
     pub mesh: MeshId,

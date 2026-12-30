@@ -19,7 +19,6 @@ pub(crate) const INITIAL_IMAGE: u32 = 1 << 2;
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct Params {
     pub(crate) transform: Matrix4<f32>,
-    pub(crate) viewport: [f32; 2],
     pub(crate) opacity: f32,
     pub(crate) flags: u32,
 }
@@ -28,6 +27,7 @@ pub(crate) struct Params {
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct GpuParams {
     pub(crate) base: Params,
+    padding: [u32; 2],
     pub(crate) source_uv: [f32; 4],
     pub(crate) local_uv: [f32; 4],
 }
@@ -309,6 +309,7 @@ impl Compositor {
         let local = local.unwrap_or_else(|| ImageRef::from(&self.white));
         let gpu_params = GpuParams {
             base: params,
+            padding: [0; 2],
             source_uv: image.uv,
             local_uv: local.uv,
         };
@@ -591,7 +592,7 @@ pub(crate) fn pipeline(
                 step_mode: wgpu::VertexStepMode::Vertex,
                 attributes: &wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x2],
             }],
-            compilation_options: compilation_options.clone(),
+            compilation_options: Default::default(),
         },
         fragment: Some(wgpu::FragmentState {
             module: shader,

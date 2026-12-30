@@ -10,6 +10,64 @@ fn plane(z: f32) -> Matrix4<f32> {
 }
 
 #[test]
+fn explicit_world_range_clips_without_requiring_a_depth_test() {
+    let _serial = gpu_test_lock();
+    let gpu = futures::executor::block_on(Gpu::new(gpu_descriptor())).expect("real GPU required");
+    let (device, queue) = gpu.context().expect("GPU ready");
+    let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let target = output(&device);
+    let mut scene = Scene {
+        depth_range: Some(DepthRange::new(-12., 8.)),
+        ..Default::default()
+    };
+    let quad = scene.resources.insert_mesh(sources::unit_quad()).unwrap();
+    let red = color(&mut scene, RED);
+    let blue = scene
+        .resources
+        .insert_texture(TextureSource::per_object(
+            TextureDescriptor::fixed([1, 1], wgpu::TextureFormat::Rgba8Unorm),
+            |mut c| {
+                assert_eq!(c.object_to_clip[(2, 3)], 2.);
+                assert_eq!(c.object_to_clip[(3, 3)], 2.);
+                upload_texture(&mut c.gpu, &c.target, &BLUE)
+            },
+        ))
+        .unwrap();
+    let mask = coverage(&mut scene, 255);
+    scene.pixel_masks.push(PixelMask {
+        mesh: quad,
+        texture: mask,
+        transform: plane(100.),
+        parent: None,
+    });
+    let mut near = Object::new(quad, red, plane(-12.));
+    near.transform[(0, 0)] = 32.;
+    near.mask = Some(PixelMaskIndex(0));
+    scene.phases.push(Phase {
+        objects: vec![
+            near,
+            Object::new(quad, blue, plane(8.) * 2.),
+            Object::new(quad, red, plane(-13.)),
+            Object::new(quad, red, plane(9.)),
+        ],
+    });
+    for depth_test in [false, true] {
+        let mut renderer = PlainRendererConfig {
+            sample_count: 1,
+            depth_test,
+        }
+        .bind(gpu.adapter(), &device, &queue)
+        .unwrap()
+        .create_renderer();
+        render(&mut renderer, &scene, &target, [64.; 2]);
+        let image = pixels(&device, &queue, &target);
+        assert_eq!(pixel(&image, 16, 32), if depth_test { RED } else { BLUE });
+        assert_eq!(pixel(&image, 48, 32), BLUE);
+    }
+    assert!(futures::executor::block_on(validation.pop()).is_none());
+}
+
+#[test]
 fn crossing_planes_use_per_sample_depth_across_phases_only_when_enabled() {
     let _serial = gpu_test_lock();
     let gpu = futures::executor::block_on(Gpu::new(gpu_descriptor())).expect("real GPU required");

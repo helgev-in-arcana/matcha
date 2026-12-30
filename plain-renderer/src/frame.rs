@@ -233,12 +233,16 @@ fn record_operations(
         },
         target.clear,
     );
-    let full = Matrix4::new_nonuniform_scaling(&nalgebra::Vector3::new(
-        target.logical_size[0],
-        target.logical_size[1],
-        1.,
-    ));
-    let view_proj = scene_to_clip(target.logical_size, compositor.config.depth_test);
+    let object_to_clip = |transform| {
+        to_clip(
+            transform,
+            target.logical_size,
+            scene.depth_range,
+            compositor.config.depth_test,
+        )
+    };
+    // The full-screen quad and coverage masks are independent of scene depth.
+    let full = to_clip(Matrix4::identity(), [1., 1.], None, false);
     if let Some(initial) = target.initial {
         // Draw at the depth clear value so even far-plane objects can cover it.
         let mut background = full;
@@ -252,7 +256,6 @@ fn record_operations(
             None,
             Params {
                 transform: background,
-                viewport: target.logical_size,
                 opacity: 1.,
                 flags: INITIAL_IMAGE,
             },
@@ -289,11 +292,10 @@ fn record_operations(
         };
         for &object_index in &preparation.object_textures {
             let object = &phase.objects[object_index];
-            let object_to_clip = view_proj * object.transform;
             let image = resources.prepare_object_texture(
                 scene,
                 object.texture,
-                object_to_clip,
+                object_to_clip(object.transform),
                 &mut frame.encoder,
                 snapshot,
             )?;
@@ -311,7 +313,6 @@ fn record_operations(
                         None,
                         Params {
                             transform: full,
-                            viewport: target.logical_size,
                             opacity: 0.,
                             flags: 0,
                         },
@@ -334,8 +335,7 @@ fn record_operations(
                         (&resources.masks[&node.texture].value).into(),
                         parent.map(|slot| &s.masks[slot]),
                         Params {
-                            transform: node.transform,
-                            viewport: target.logical_size,
+                            transform: to_clip(node.transform, target.logical_size, None, false),
                             opacity: 1.,
                             flags: u32::from(parent.is_some()),
                         },
@@ -372,8 +372,7 @@ fn record_operations(
                         image_ref,
                         screen_mask.map(|slot| &s.masks[slot]),
                         Params {
-                            transform: object.transform,
-                            viewport: target.logical_size,
+                            transform: object_to_clip(object.transform),
                             opacity: object.opacity,
                             flags: u32::from(screen_mask.is_some())
                                 | if local_mask.is_some() { 2 } else { 0 },
@@ -421,7 +420,6 @@ fn record_operations(
         None,
         Params {
             transform: full,
-            viewport: target.logical_size,
             opacity: 1.,
             flags: 0,
         },
@@ -434,23 +432,24 @@ fn record_operations(
     Ok(())
 }
 
-fn scene_to_clip(logical_size: [f32; 2], depth_test: bool) -> Matrix4<f32> {
-    Matrix4::new(
-        2.0 / logical_size[0],
-        0.0,
-        0.0,
-        -1.0,
-        0.0,
-        -2.0 / logical_size[1],
-        0.0,
-        1.0,
-        0.0,
-        0.0,
-        f32::from(depth_test),
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        1.0,
-    )
+/// Compose the orthographic projection once per transform. Both the vertex
+/// shader and per-object sources consume this same local-to-clip matrix.
+fn to_clip(
+    mut transform: Matrix4<f32>,
+    [width, height]: [f32; 2],
+    range: Option<DepthRange>,
+    depth_test: bool,
+) -> Matrix4<f32> {
+    for mut p in transform.column_iter_mut() {
+        p.x = 2. * p.x / width - p.w;
+        p.y = p.w - 2. * p.y / height;
+        // Subtract before dividing to keep translations onto the near and
+        // far planes exactly at the inclusive clip boundaries.
+        p.z = match range {
+            Some(r) => (p.z - r.near() * p.w) / (r.far() - r.near()),
+            None if depth_test => p.z,
+            None => 0.,
+        };
+    }
+    transform
 }
