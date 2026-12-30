@@ -2,12 +2,61 @@
 
 use std::marker::PhantomData;
 
+use render_interface::DepthRange;
+
 use crate::context::Context;
 use crate::metrics::{Bounds, Constraints, Measured};
 use crate::widget::{
     Children, Dirty, LayoutEffect, MeasureChildren, MouseRay, TreeContext, View, Widget,
     WidgetInput, WidgetRender,
 };
+
+/// Depth at the start of a window-global layer. Color is always preserved.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum DepthLoad {
+    /// Keep the preceding layer's depth and compare hits across the boundary.
+    Load,
+    /// Begin an independent depth comparison, retaining earlier layers on a miss.
+    #[default]
+    Clear,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct DepthSettings {
+    pub test: bool,
+    pub range: DepthRange,
+    default_layer: DepthLoad,
+    overlay: DepthLoad,
+}
+
+impl Default for DepthSettings {
+    fn default() -> Self {
+        Self {
+            test: false,
+            range: DepthRange::new(-10000.0, 10000.0),
+            default_layer: DepthLoad::Clear,
+            overlay: DepthLoad::Clear,
+        }
+    }
+}
+
+impl DepthSettings {
+    pub fn set_load(&mut self, layer: Layer, load: DepthLoad) {
+        match layer {
+            Layer::Background => {} // There is no preceding layer.
+            Layer::Default => self.default_layer = load,
+            Layer::Overlay => self.overlay = load,
+        }
+    }
+
+    pub fn load(self, layer: Layer) -> DepthLoad {
+        match layer {
+            Layer::Background => DepthLoad::Clear,
+            Layer::Default => self.default_layer,
+            Layer::Overlay => self.overlay,
+        }
+    }
+}
 
 /// Window-global stacking layer.
 ///

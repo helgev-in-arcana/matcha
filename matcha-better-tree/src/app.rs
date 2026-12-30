@@ -82,7 +82,7 @@ impl<V: View> App<V> {
         gpu: Gpu,
         config: PlainRendererConfig,
     ) -> Result<Self, UnsupportedSampleCount> {
-        let ui = WindowedUi::new();
+        let ui = WindowedUi::with_depth_test(config.depth_test);
         let runtime = ui.runtime();
         Ok(Self {
             root: Some(view),

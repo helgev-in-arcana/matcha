@@ -11,6 +11,7 @@ pub(crate) type CloseHandler = dyn Fn();
 pub(crate) struct WindowSpec {
     pub config: WindowConfig,
     pub layout_depth: f32,
+    pub depth: crate::layer::DepthSettings,
     pub on_close_requested: Option<Arc<CloseHandler>>,
 }
 

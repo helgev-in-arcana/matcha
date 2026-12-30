@@ -19,6 +19,7 @@ use crate::tree::node::UiNode;
 pub(crate) struct WindowEnv {
     pub scale: f64,
     pub layout_depth: f32,
+    pub depth: crate::layer::DepthSettings,
     pub frame: FrameEnv,
     pub inherited: InheritedScope,
 }
@@ -44,6 +45,7 @@ impl From<FrameEnv> for WindowEnv {
             // Standalone hosts supply logical coordinates.
             scale: 1.0,
             layout_depth: 0.0,
+            depth: Default::default(),
             frame,
             inherited: InheritedScope::empty(),
         }

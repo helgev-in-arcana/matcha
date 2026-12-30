@@ -2,7 +2,10 @@
 
 use std::sync::Arc;
 
+use render_interface::DepthRange;
+
 use crate::context::Context;
+use crate::layer::{DepthLoad, Layer};
 use crate::metrics::{Bounds, Constraints, Measured};
 use crate::shared::Shared;
 use crate::widget::{
@@ -67,6 +70,21 @@ impl<V: View> Window<V> {
 
     pub fn with_key(mut self, key: u64) -> Self {
         self.key = Some(key);
+        self
+    }
+
+    /// Request a world-space scene range and use it for input unless overridden.
+    /// Defaults to -10000..=10000 logical pixels. Requires finite near < far
+    /// and finite extent. PlainRenderer support for scene projection is pending.
+    pub fn with_depth_range(mut self, near: f32, far: f32) -> Self {
+        self.spec.depth.range = DepthRange::new(near, far);
+        self
+    }
+
+    /// Select whether this layer inherits depth. Defaults to clear. Background
+    /// always starts clear. PlainRenderer support for depth clears is pending.
+    pub fn with_layer_depth(mut self, layer: Layer, load: DepthLoad) -> Self {
+        self.spec.depth.set_load(layer, load);
         self
     }
 

@@ -821,6 +821,23 @@ fn nested_overlays_resolve_anchors_with_zero_frame_lag_and_stack_in_declaration_
 }
 
 #[test]
+fn empty_default_layer_preserves_a_clear_for_the_next_loaded_layer() {
+    let root = LayeredHostView::new(0)
+        .with_background(LayeredHostView::new(1).with_draw(tagged_draw(0.1, false, false)))
+        .with_overlay(LayeredHostView::new(2).with_draw(tagged_draw(0.2, false, false)));
+    let env = FrameEnv::default();
+    let mut ui = StandaloneUi::new()
+        .with_depth_test(true)
+        .with_layer_depth(Layer::Overlay, crate::layer::DepthLoad::Load);
+    ui.update(&root, env);
+    let _ = ui.poll(env);
+    ui.layout(bounds(), env);
+    let scene = ui.render(env).unwrap();
+    assert_eq!(scene.phases.len(), 1);
+    assert_eq!(scene.depth_clear_before, [1]);
+}
+
+#[test]
 fn hit_test_reverse_order_opaque_blocking_and_passthrough_fallthrough() {
     let log = Arc::default();
 
