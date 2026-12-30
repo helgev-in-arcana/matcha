@@ -78,7 +78,7 @@ struct LayeredHostView {
     hit_policy: HitPolicy,
     focus_policy: FocusPolicy,
     cursor: Option<CursorIcon>,
-    ime: Option<ImeConfig>,
+    ime: Option<Rect3>,
     read_anchor_in_layout: bool,
     read_anchor_in_render: bool,
     place_child_at_anchor: bool,
@@ -162,7 +162,7 @@ impl LayeredHostView {
         self
     }
 
-    fn with_ime(mut self, ime: ImeConfig) -> Self {
+    fn with_ime(mut self, ime: Rect3) -> Self {
         self.ime = Some(ime);
         self
     }
@@ -231,7 +231,7 @@ struct LayeredHostWidget {
     hit_policy: HitPolicy,
     focus_policy: FocusPolicy,
     cursor: Option<CursorIcon>,
-    ime: Option<ImeConfig>,
+    ime: Option<Rect3>,
     read_anchor_in_layout: bool,
     read_anchor_in_render: bool,
     place_child_at_anchor: bool,
@@ -439,7 +439,7 @@ impl WidgetInput for LayeredHostWidget {
         self.cursor
     }
 
-    fn ime(&self, _: Bounds, _: &mut Context) -> Option<ImeConfig> {
+    fn ime(&self, _: Bounds, _: &mut Context) -> Option<Rect3> {
         self.ime
     }
 }
@@ -933,10 +933,7 @@ fn focus_keyboard_tab_ime_cursor_and_programmatic_focus_in_overlay_without_doubl
         .with_hit_policy(HitPolicy::OPAQUE)
         .with_focus_policy(FocusPolicy::TabStop)
         .with_cursor(CursorIcon::Text)
-        .with_ime(ImeConfig {
-            position: [5.0, 7.0],
-            size: [12.0, 16.0],
-        })
+        .with_ime(Rect3::xy([5.0, 7.0], [12.0, 16.0]))
         .with_on_input(|ev, ctx| {
             if let DeviceEventData::Keyboard(key) = ev.event()
                 && key.logical_key == Key::Named(NamedKey::Escape)
@@ -1008,7 +1005,7 @@ fn focus_keyboard_tab_ime_cursor_and_programmatic_focus_in_overlay_without_doubl
     assert_eq!(ui.cursor_icon(), CursorIcon::Text);
     assert_eq!(
         ui.ime_cursor_area(),
-        Some(ImeConfig {
+        Some(ScreenRect {
             position: [25.0, 37.0],
             size: [12.0, 16.0],
         }),

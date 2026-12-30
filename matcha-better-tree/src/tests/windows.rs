@@ -385,7 +385,7 @@ fn keyed_windows_reorder_without_recreation_and_removal_invalidates_old_ids() {
 fn platform_getters_default_outside_window_scope_and_reflect_declarative_ime() {
     struct ImeProbe {
         inspect: fn(&mut Context),
-        ime: Option<ImeConfig>,
+        ime: Option<Rect3>,
         windows: Vec<Window<ImeProbe>>,
     }
 
@@ -417,7 +417,7 @@ fn platform_getters_default_outside_window_scope_and_reflect_declarative_ime() {
     }
 
     struct ImeProbeWidget {
-        ime: Option<ImeConfig>,
+        ime: Option<Rect3>,
     }
     impl Widget for ImeProbeWidget {
         type V = ImeProbe;
@@ -440,7 +440,7 @@ fn platform_getters_default_outside_window_scope_and_reflect_declarative_ime() {
             }
         }
 
-        fn ime(&self, _: Bounds, _: &mut Context) -> Option<ImeConfig> {
+        fn ime(&self, _: Bounds, _: &mut Context) -> Option<Rect3> {
             self.ime
         }
     }
@@ -453,7 +453,7 @@ fn platform_getters_default_outside_window_scope_and_reflect_declarative_ime() {
         assert_eq!(ctx.ime_cursor_area(), None);
     }
 
-    const AREA: ImeConfig = ImeConfig {
+    const AREA: ScreenRect = ScreenRect {
         position: [10.0, 20.0],
         size: [30.0, 40.0],
     };
@@ -466,8 +466,12 @@ fn platform_getters_default_outside_window_scope_and_reflect_declarative_ime() {
     };
     let mut root = ImeProbe {
         inspect: assert_defaults,
-        ime: Some(AREA),
-        windows: vec![window(assert_defaults, Some(AREA), vec![])],
+        ime: Some(Rect3::xy(AREA.position, AREA.size)),
+        windows: vec![window(
+            assert_defaults,
+            Some(Rect3::xy(AREA.position, AREA.size)),
+            vec![],
+        )],
     };
     let event_loop = HeadlessEventLoop::new();
     let mut ui = WindowedUi::new();
@@ -492,7 +496,7 @@ fn platform_getters_default_outside_window_scope_and_reflect_declarative_ime() {
             assert!(ctx.is_ime_allowed());
             assert_eq!(ctx.ime_cursor_area(), Some(AREA));
         },
-        Some(AREA),
+        Some(Rect3::xy(AREA.position, AREA.size)),
         vec![window(assert_defaults, None, vec![])],
     );
     update(&mut ui, &event_loop, &root);

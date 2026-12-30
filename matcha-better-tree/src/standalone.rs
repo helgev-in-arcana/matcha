@@ -5,7 +5,7 @@ use render_interface::Scene;
 
 use crate::app::redraw::RedrawQueue;
 use crate::env::{EnvMask, FrameEnv};
-use crate::metrics::Bounds;
+use crate::metrics::{Bounds, ScreenRect};
 use crate::pass::poll::PollSummary;
 use crate::pass::render::RenderError;
 use crate::pass::{input, layout, poll, render};
@@ -13,7 +13,7 @@ use crate::services::{Services, SharedServices};
 use crate::shared::Shared;
 use crate::tree::Tree;
 use crate::tree::reconcile::host::ReconcileHost;
-use crate::widget::{AppLifecycle, DeviceEvent, Dirty, ImeConfig, InputEffect, View};
+use crate::widget::{AppLifecycle, DeviceEvent, Dirty, InputEffect, View};
 
 /// A retained UI with its own input state, clipboard, and typed resources.
 ///
@@ -197,7 +197,7 @@ impl StandaloneUi {
         self.services.platform.is_ime_allowed()
     }
 
-    pub fn ime_cursor_area(&self) -> Option<ImeConfig> {
+    pub fn ime_cursor_area(&self) -> Option<ScreenRect> {
         self.services.platform.ime_cursor_area()
     }
 

@@ -238,7 +238,7 @@ impl WidgetInput for FullProbeWidget {
         })
     }
 
-    fn ime(&self, _: Bounds, ctx: &mut Context) -> Option<ImeConfig> {
+    fn ime(&self, _: Bounds, ctx: &mut Context) -> Option<Rect3> {
         let val = read_token(ctx);
         let mut log = self.log.lock().unwrap();
         log.ime_calls += 1;
@@ -247,10 +247,7 @@ impl WidgetInput for FullProbeWidget {
             return None;
         }
         let x = val.unwrap_or(0) as f32;
-        Some(ImeConfig {
-            position: [x, 0.0],
-            size: [10.0, 20.0],
-        })
+        Some(Rect3::xy([x, 0.0], [10.0, 20.0]))
     }
 
     fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context) -> Option<f32> {
@@ -552,7 +549,7 @@ fn provide_propagates_non_clone_value_across_all_callbacks() {
     assert_eq!(ui.cursor_icon(), CursorIcon::Pointer);
     assert_eq!(
         ui.ime_cursor_area(),
-        Some(ImeConfig {
+        Some(ScreenRect {
             position: [1.0, 0.0],
             size: [10.0, 20.0],
         })
@@ -592,7 +589,7 @@ fn provide_propagates_non_clone_value_across_all_callbacks() {
     assert_eq!(ui.cursor_icon(), CursorIcon::Text);
     assert_eq!(
         ui.ime_cursor_area(),
-        Some(ImeConfig {
+        Some(ScreenRect {
             position: [2.0, 0.0],
             size: [10.0, 20.0],
         })
@@ -1069,7 +1066,7 @@ fn overlay_and_background_portals_inherit_and_invalidate_live_without_invalidati
     assert_eq!(ui.cursor_icon(), CursorIcon::Pointer);
     assert_eq!(
         ui.ime_cursor_area(),
-        Some(ImeConfig {
+        Some(ScreenRect {
             position: [1.0, 0.0],
             size: [10.0, 20.0],
         })
@@ -1152,7 +1149,7 @@ fn overlay_and_background_portals_inherit_and_invalidate_live_without_invalidati
     assert_eq!(ui.cursor_icon(), CursorIcon::Text);
     assert_eq!(
         ui.ime_cursor_area(),
-        Some(ImeConfig {
+        Some(ScreenRect {
             position: [2.0, 0.0],
             size: [10.0, 20.0],
         })
@@ -1368,8 +1365,12 @@ fn provide_selectively_invalidates_across_window_boundaries_and_respects_shadowi
         CursorIcon::Pointer
     );
     assert_eq!(
-        ui.windows().entry(id_a).unwrap().platform().ime_cursor_area(),
-        Some(ImeConfig {
+        ui.windows()
+            .entry(id_a)
+            .unwrap()
+            .platform()
+            .ime_cursor_area(),
+        Some(ScreenRect {
             position: [1.0, 0.0],
             size: [10.0, 20.0],
         })
@@ -1439,8 +1440,12 @@ fn provide_selectively_invalidates_across_window_boundaries_and_respects_shadowi
         CursorIcon::Text
     );
     assert_eq!(
-        ui.windows().entry(id_a).unwrap().platform().ime_cursor_area(),
-        Some(ImeConfig {
+        ui.windows()
+            .entry(id_a)
+            .unwrap()
+            .platform()
+            .ime_cursor_area(),
+        Some(ScreenRect {
             position: [2.0, 0.0],
             size: [10.0, 20.0],
         })

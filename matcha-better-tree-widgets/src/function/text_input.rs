@@ -21,9 +21,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use matcha_better_tree::context::Context;
-use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
+use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Rect3};
 use matcha_better_tree::widget::{
-    Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, HitPolicy, ImeConfig, InputEffect,
+    Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, HitPolicy, InputEffect,
     InputPolicy, LayoutEffect, MeasureChildren, MouseRay, NextPoll, Paint, PointerCapture,
     PollEffect, TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender, WidgetState,
 };
@@ -1624,7 +1624,7 @@ impl WidgetInput for TextInputWidget {
         }
     }
 
-    fn ime(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Option<ImeConfig> {
+    fn ime(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Option<Rect3> {
         if !self.focused || self.disabled || self.read_only || !has_positive_xy(bounds) {
             return None;
         }
@@ -1652,10 +1652,7 @@ impl WidgetInput for TextInputWidget {
         let h = if bh > 0.0 { raw_h.min(bh) } else { raw_h };
         let x = sanitize_finite(rect.x - self.scroll_offset[0], 0.0).clamp(0.0, (bw - w).max(0.0));
         let y = sanitize_finite(rect.y - self.scroll_offset[1], 0.0).clamp(0.0, (bh - h).max(0.0));
-        Some(ImeConfig {
-            position: [x, y],
-            size: [w, h],
-        })
+        Some(Rect3::xy([x, y], [w, h]))
     }
 
     fn input(

@@ -6,7 +6,7 @@ use matcha_window::event::device_event::{
 use matcha_window::window::Window as OsWindow;
 use nalgebra::{Matrix4, Vector3};
 
-use crate::widget::ImeConfig;
+use crate::metrics::ScreenRect;
 
 pub fn normalize_scale_factor(scale_factor: f64) -> f64 {
     if scale_factor.is_finite() && scale_factor > 0.0 {
@@ -25,9 +25,9 @@ pub fn logical_size_from_physical(physical_size: [u32; 2], scale_factor: f64) ->
     physical_size.map(|pixels| (f64::from(pixels) / scale) as f32)
 }
 
-pub fn scale_ime_cursor_area(area: ImeConfig, scale_factor: f64) -> ImeConfig {
+pub fn scale_ime_cursor_area(area: ScreenRect, scale_factor: f64) -> ScreenRect {
     let scale = normalize_scale_factor(scale_factor) as f32;
-    ImeConfig {
+    ScreenRect {
         position: area.position.map(|v| v * scale),
         size: area.size.map(|v| v * scale),
     }

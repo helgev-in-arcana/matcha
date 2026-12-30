@@ -27,7 +27,7 @@ struct InputView {
     notify_update: Dirty,
     hit_policy: HitPolicy,
     focus_policy: FocusPolicy,
-    ime: Option<ImeConfig>,
+    ime: Option<Rect3>,
     hit_self: bool,
     hidden: bool,
     retain_on_exit: bool,
@@ -75,7 +75,7 @@ impl InputView {
         self
     }
 
-    fn with_ime(mut self, config: ImeConfig) -> Self {
+    fn with_ime(mut self, config: Rect3) -> Self {
         self.ime = Some(config);
         self
     }
@@ -262,7 +262,7 @@ impl WidgetInput for InputWidget {
         self.view.cursor
     }
 
-    fn ime(&self, _: Bounds, _: &mut Context) -> Option<ImeConfig> {
+    fn ime(&self, _: Bounds, _: &mut Context) -> Option<Rect3> {
         self.view.ime
     }
 
@@ -2677,10 +2677,7 @@ fn standalone_input_is_isolated_and_clear_resets_the_window_without_losing_resou
     let field = InputView::node(1, &Arc::default(), vec![])
         .with_focus_policy(FocusPolicy::TabStop)
         .with_cursor(CursorIcon::Text)
-        .with_ime(ImeConfig {
-            position: [1.0, 2.0],
-            size: [3.0, 4.0],
-        });
+        .with_ime(Rect3::xy([1.0, 2.0], [3.0, 4.0]));
     let mut a = ready(&field);
     let mut b = ready(&field);
     let resource = a.resources_mut().insert_resource(42_u32);
@@ -3151,6 +3148,35 @@ fn ime_routes_directly_without_bubbling_and_composition_suppresses_keydown_and_t
 }
 
 #[test]
+fn ime_projects_a_caret_on_a_local_yz_face() {
+    let log = Arc::default();
+    let mut field = InputView::node(2, &log, vec![])
+        .with_focus_policy(FocusPolicy::TabStop)
+        .with_ime(Rect3 {
+            origin: [0., 4., 8.],
+            u: [0., 0., -3.],
+            v: [0., 9., 0.],
+        });
+    field.placement.affine = translation(10., 20., 0.) * quarter_turn_about_y();
+    let mut ui = ready(&InputView::node(1, &log, vec![field]));
+    let _ = ui.input(
+        &key_event(
+            Key::Named(NamedKey::Tab),
+            ElementState::Pressed(0),
+            Modifiers::empty(),
+        ),
+        FrameEnv::default(),
+    );
+    assert_eq!(
+        ui.ime_cursor_area(),
+        Some(ScreenRect {
+            position: [15., 24.],
+            size: [3., 9.]
+        })
+    );
+}
+
+#[test]
 fn declarative_ime_follows_focused_widget_window_focus_and_transforms_local_area() {
     let log = Arc::default();
 
@@ -3163,10 +3189,7 @@ fn declarative_ime_follows_focused_widget_window_focus_and_transforms_local_area
     //                            = [118, 86]..[138, 104] => pos [118, 86], size [20, 18].
     let ime_field = InputView::node(3, &log, vec![])
         .with_focus_policy(FocusPolicy::TabStop)
-        .with_ime(ImeConfig {
-            position: [4.0, 2.0],
-            size: [10.0, 6.0],
-        })
+        .with_ime(Rect3::xy([4.0, 2.0], [10.0, 6.0]))
         .with_bounds(20.0, 20.0)
         .with_offset(5.0, 10.0);
 
@@ -3177,10 +3200,7 @@ fn declarative_ime_follows_focused_widget_window_focus_and_transforms_local_area
 
     let ime_other = InputView::node(4, &log, vec![])
         .with_focus_policy(FocusPolicy::TabStop)
-        .with_ime(ImeConfig {
-            position: [1.0, 2.0],
-            size: [8.0, 9.0],
-        })
+        .with_ime(Rect3::xy([1.0, 2.0], [8.0, 9.0]))
         .with_bounds(10.0, 10.0)
         .with_offset(0.0, 0.0);
 
@@ -3212,7 +3232,7 @@ fn declarative_ime_follows_focused_widget_window_focus_and_transforms_local_area
     assert!(ui.is_ime_allowed());
     assert_eq!(
         ui.ime_cursor_area(),
-        Some(ImeConfig {
+        Some(ScreenRect {
             position: [118.0, 86.0],
             size: [20.0, 18.0],
         })
@@ -3220,7 +3240,7 @@ fn declarative_ime_follows_focused_widget_window_focus_and_transforms_local_area
     // Verify DPI physical scaling in PlatformState (2x DPI => physical [236, 172], [40, 36]).
     assert_eq!(
         ui.services.platform.take_ime_cursor_area_push(true, 2.0),
-        Some(ImeConfig {
+        Some(ScreenRect {
             position: [236.0, 172.0],
             size: [40.0, 36.0],
         })
@@ -3235,7 +3255,7 @@ fn declarative_ime_follows_focused_widget_window_focus_and_transforms_local_area
     assert!(ui.is_ime_allowed());
     assert_eq!(
         ui.ime_cursor_area(),
-        Some(ImeConfig {
+        Some(ScreenRect {
             position: [118.0, 86.0],
             size: [20.0, 18.0],
         })
@@ -3253,7 +3273,7 @@ fn declarative_ime_follows_focused_widget_window_focus_and_transforms_local_area
     assert!(ui.is_ime_allowed());
     assert_eq!(
         ui.ime_cursor_area(),
-        Some(ImeConfig {
+        Some(ScreenRect {
             position: [1.0, 2.0],
             size: [8.0, 9.0],
         })

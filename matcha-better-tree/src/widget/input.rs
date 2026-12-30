@@ -219,14 +219,6 @@ pub enum FocusReason {
     Programmatic,
 }
 
-/// Declarative IME configuration returned by [`super::WidgetInput::ime`] for a focused widget.
-/// `position` and `size` specify the widget-local caret/preedit rectangle for OS candidate placement.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ImeConfig {
-    pub position: [f32; 2],
-    pub size: [f32; 2],
-}
-
 /// Framework state transitions delivered to [`super::WidgetInput::notify`].
 ///
 /// Pointer notifications describe changes to targeting or capture. They are

@@ -8,8 +8,8 @@ pub(crate) mod lifecycle;
 pub use crate::tree::mount::{AnyView, TreeContext};
 pub use draw::{Draw, Mask, Paint};
 pub use input::{
-    FocusHandle, FocusPolicy, FocusReason, FocusScope, HitPolicy, ImeConfig, InputEffect,
-    InputPolicy, PointerCapture, Presence, Propagation, UiId, WidgetEvent,
+    FocusHandle, FocusPolicy, FocusReason, FocusScope, HitPolicy, InputEffect, InputPolicy,
+    PointerCapture, Presence, Propagation, UiId, WidgetEvent,
 };
 pub use layout::{Child, Children, LayoutEffect, MeasureChild, MeasureChildren};
 pub use lifecycle::{AppLifecycle, Dirty, NextPoll, PollEffect, WidgetState};
@@ -19,7 +19,7 @@ pub use matcha_window::window::CursorIcon;
 use std::any::Any;
 
 use crate::context::Context;
-use crate::metrics::{Bounds, Constraints, Measured};
+use crate::metrics::{Bounds, Constraints, Measured, Rect3};
 
 pub trait View: Any + utils::MaybeSendSync {
     /// State owned by each independent mount of this view.
@@ -213,9 +213,9 @@ pub trait WidgetInput {
 
     /// Declaratively opt in to OS IME input while this widget holds keyboard focus.
     ///
-    /// Return `Some(config)` to enable IME and report the widget-local caret/preedit rectangle
+    /// Return `Some(rect)` to enable IME and report the widget-local caret/preedit rectangle
     /// for OS candidate window placement. Defaults to `None` (IME disabled).
-    fn ime(&self, bounds: Bounds, ctx: &mut Context) -> Option<ImeConfig> {
+    fn ime(&self, bounds: Bounds, ctx: &mut Context) -> Option<Rect3> {
         let _ = (bounds, ctx);
         None
     }
