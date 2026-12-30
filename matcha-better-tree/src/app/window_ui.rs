@@ -424,9 +424,7 @@ impl WindowedUi {
         let (tree, mut host) = self.parts(Some(id));
         let mut summary = poll_subtree(tree, content, env, changed, true, &mut host);
         summary.dirty |= inherited_dirty;
-        if changed.contains(EnvMask::VIEWPORT_SIZE)
-            && self.tree.is_subtree_resized(content, env.frame.bounds())
-        {
+        if self.tree.is_subtree_resized(content, env.bounds()) {
             summary.dirty |= Dirty::LAYOUT;
         }
         Some(summary)
@@ -441,7 +439,7 @@ impl WindowedUi {
         layout_subtree(
             &mut self.tree,
             content,
-            env.frame.bounds(),
+            env.bounds(),
             env,
             entry.platform(),
             &mut self.shared,
@@ -459,7 +457,7 @@ impl WindowedUi {
             return Ok(None);
         };
         let content = self.tree.window_content(entry.node());
-        if self.tree.is_subtree_resized(content, env.frame.bounds()) {
+        if self.tree.is_subtree_resized(content, env.bounds()) {
             return Err(RenderError::LayoutRequired);
         }
         render_subtree(

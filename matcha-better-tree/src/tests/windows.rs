@@ -59,6 +59,29 @@ fn measure_content(ui: &mut WindowedUi, window: NodeId, now: Instant) -> Bounds 
 }
 
 #[test]
+fn changing_only_layout_depth_resizes_window_content() {
+    let events = HeadlessEventLoop::new();
+    let mut ui = WindowedUi::new();
+    let log = Arc::new(Mutex::new(Observations::default()));
+    let view = || Window::new(ProbeView(log.clone()));
+    update(&mut ui, &events, &view());
+    let id = ui.window_ids()[0];
+    let now = Instant::now();
+    present(&mut ui, id, now);
+    update(&mut ui, &events, &view().with_layout_depth(40.0));
+    present(&mut ui, id, now);
+    let log = log.lock().unwrap();
+    assert_eq!(log.layout_bounds[0].z, 0.0);
+    assert_eq!(
+        log.layout_bounds[1],
+        Bounds {
+            z: 40.0,
+            ..log.layout_bounds[0]
+        }
+    );
+}
+
+#[test]
 fn resizing_during_a_frame_affects_only_the_next_frame() {
     let events = HeadlessEventLoop::new();
     let log = Arc::new(Mutex::new(Observations::default()));

@@ -10,6 +10,7 @@ pub(crate) type CloseHandler = dyn Fn();
 #[derive(Clone, Default)]
 pub(crate) struct WindowSpec {
     pub config: WindowConfig,
+    pub layout_depth: f32,
     pub on_close_requested: Option<Arc<CloseHandler>>,
 }
 

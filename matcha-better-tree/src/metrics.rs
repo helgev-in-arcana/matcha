@@ -1,3 +1,9 @@
+//! Layout uses logical pixels on all axes. X points right, Y down and Z into
+//! the screen at the window root. Local axes follow the placement transform.
+//! Bounds describe extents, including thickness on Z. Translation belongs to
+//! Position. Sibling z-index orders painting independently of both.
+//! Layout does not normalize Z to the renderer's depth range.
+
 use nalgebra::Matrix4;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]

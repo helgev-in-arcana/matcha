@@ -70,6 +70,14 @@ impl<V: View> Window<V> {
         self
     }
 
+    /// Thickness available to the root layout and detached layers, in logical pixels.
+    /// Defaults to zero. Does not move the root or enable renderer depth testing.
+    pub fn with_layout_depth(mut self, depth: f32) -> Self {
+        assert!(depth.is_finite() && depth >= 0.0, "invalid layout depth");
+        self.spec.layout_depth = depth;
+        self
+    }
+
     pub fn with_config(mut self, config: WindowConfig) -> Self {
         self.spec.config = config;
         self
