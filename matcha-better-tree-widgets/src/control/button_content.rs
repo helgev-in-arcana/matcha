@@ -127,7 +127,7 @@ pub(super) fn layout_button_content(
         child.layout(
             Position {
                 bounds: Bounds::new(width, height, measured.preferred.z),
-                affine: Matrix4::new_translation(&Vector3::new(x, y, 0.0)),
+                affine: Matrix4::new_translation(&Vector3::new(x, y, padding.front())),
             },
             ctx,
         );
