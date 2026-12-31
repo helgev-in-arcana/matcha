@@ -7,6 +7,7 @@ use matcha_window::event::device_event::DeviceEvent;
 use matcha_window::event::window_event::WindowEvent;
 use matcha_window::window::{Window as OsWindow, WindowError, WindowId};
 use plain_renderer::PlainRendererConfig;
+#[cfg(test)]
 use render_interface::Scene;
 use web_time::Instant;
 

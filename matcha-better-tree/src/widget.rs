@@ -280,7 +280,7 @@ pub trait WidgetRender {
     /// parameters; mutable external resources require an explicit update result.
     /// Any color generator reading the phase-start snapshot must mark `Color::reads_backdrop`.
     /// Reading [Context::frame_time] here does not invalidate the cached draw on
-    /// later frames. See [Widget::poll] for time-based updates.
+    /// later frames. See [Self::animate] for time-based updates to cached paints.
     /// The default draws nothing locally. Children still render normally.
     fn render(&self, _bounds: Bounds, _ctx: &mut Context) -> Draw {
         Draw::default()
