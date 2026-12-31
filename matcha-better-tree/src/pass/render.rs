@@ -12,7 +12,7 @@ use crate::provide::InheritedScope;
 use crate::services::{PlatformState, SharedServices};
 use crate::tree::Tree;
 use crate::tree::caches::CompactDraw;
-use crate::widget::{Mask, NextPoll, PaintParams};
+use crate::widget::{Mask, NextPoll, PaintParams, RenderMode};
 
 /// Scene and the wake request contributed by its visible animations.
 pub struct RenderedFrame {
@@ -40,6 +40,14 @@ pub enum RenderError {
 struct RenderPortals {
     background: Vec<LayerRoot>,
     overlay: Vec<LayerRoot>,
+}
+
+// A hidden object can separate two depth-sorted runs or carry a layer
+// transition that must precede a later phase's backdrop snapshot. Keep
+// looking for the next paint in either case, even through culled ancestors.
+struct PaintOrder {
+    depth_test: bool,
+    retain_next: bool,
 }
 
 pub(crate) fn render_subtree(
@@ -88,6 +96,10 @@ pub(crate) fn render_subtree(
     // snapshots and can fall in the middle of a phase. Carry it across empty layers.
     let mut pending_clear = false;
     let mut current = (scene.camera, env.depth.range);
+    let mut order = PaintOrder {
+        depth_test: env.depth.test,
+        retain_next: false,
+    };
     let default_camera = if env.cameras.is_none() {
         render_interface::CameraTransform::new(
             scene.camera,
@@ -108,6 +120,13 @@ pub(crate) fn render_subtree(
         let visibility = Visibility::new(camera);
         pending_clear |= env.depth.test && env.depth.load(layer) == DepthLoad::Clear;
         let before = (pending_clear || env.cameras.is_some()).then(|| object_count(&scene));
+        if before.is_some_and(|index| index > 0) {
+            let camera_change = env.cameras.as_ref().is_some_and(|cameras| {
+                let selected = cameras.get(layer);
+                (selected.camera, selected.range) != current
+            });
+            order.retain_next |= pending_clear || camera_change;
+        }
         for entry in roots {
             // Standalone hosts can render after a bounds-only update without layout.
             super::layout::refresh_spatial(tree, entry.node);
@@ -120,7 +139,8 @@ pub(crate) fn render_subtree(
                 entry.node,
                 Matrix4::identity(),
                 None,
-                visibility,
+                Some(visibility),
+                &mut order,
                 &mut ctx,
                 &mut scene,
                 &mut next_animation,
@@ -220,7 +240,8 @@ fn render_node(
     id: NodeId,
     parent_transform: Matrix4<f32>,
     parent_mask: Option<PixelMaskIndex>,
-    visibility: Visibility<'_>,
+    visibility: Option<Visibility<'_>>,
+    order: &mut PaintOrder,
     ctx: &mut Context,
     scene: &mut Scene,
     next_animation: &mut NextPoll,
@@ -233,7 +254,8 @@ fn render_node(
         let placement = node.placement().expect("layout validated before rendering");
         let world = parent_transform * placement.affine();
         let spatial = node.caches().spatial;
-        if spatial.is_some_and(|s| !visibility.visible(s.paint, world)) {
+        let visibility = visibility.filter(|v| spatial.is_none_or(|s| v.visible(s.paint, world)));
+        if visibility.is_none() && !order.retain_next {
             return Ok(());
         }
         let child_count = node.body().branch().child_count();
@@ -246,14 +268,19 @@ fn render_node(
                 resources::manage(draw).map(|draw| (draw, reads.into_deps(anchor_bits)))
             })?;
 
-        let Some(visibility) = visibility.clipped(draw.mask.as_deref(), world) else {
+        let visibility = visibility.and_then(|v| v.clipped(draw.mask.as_deref(), world));
+        if visibility.is_none() && !order.retain_next {
             return Ok(());
-        };
+        }
         let subtree_mask = extend_mask(scene, world, draw.mask.as_deref(), parent_mask)?;
         // A parent's mask still applies when only the children are visible.
-        if !draw.color.is_empty() && spatial.is_none_or(|s| visibility.visible(s.own, world)) {
+        let visible = visibility.is_some_and(|v| spatial.is_none_or(|s| v.visible(s.own, world)));
+        if let Some(last) = draw.color.last()
+            && (visible || order.retain_next)
+        {
+            order.retain_next = order.depth_test && last.render_mode != RenderMode::Ordered;
             let mut params = smallvec::SmallVec::<[PaintParams; 1]>::new();
-            if !draw.animated.is_empty() {
+            if visible && !draw.animated.is_empty() {
                 params.extend(
                     draw.color[draw.animated.clone()]
                         .iter()
@@ -265,7 +292,10 @@ fn render_node(
                 let next = widget.animate(placement.bounds(), ctx.frame_time(), &mut params);
                 *next_animation = next_animation.merge(next);
             }
-            append_colors(scene, draw, world, subtree_mask, &params)?;
+            append_colors(scene, draw, world, subtree_mask, &params, visible)?;
+            if visibility.is_none() && !order.retain_next {
+                return Ok(());
+            }
         }
         (world, subtree_mask, child_count, provided, visibility)
     };
@@ -285,6 +315,7 @@ fn render_node(
                 world,
                 subtree_mask,
                 visibility,
+                order,
                 ctx,
                 scene,
                 next_animation,
@@ -300,6 +331,7 @@ fn append_colors(
     world: Matrix4<f32>,
     subtree_mask: Option<PixelMaskIndex>,
     params: &[PaintParams],
+    visible: bool,
 ) -> Result<(), RenderError> {
     for (i, color) in draw.color.iter().enumerate() {
         let animated = params.get(i.wrapping_sub(draw.animated.start));
@@ -330,7 +362,13 @@ fn append_colors(
                 texture,
                 transform: world * animated.map_or(color.transform, |p| p.transform),
                 mask: color_mask,
-                opacity: animated.map_or(color.opacity, |p| p.opacity),
+                // A retained boundary must be inert even if the base transform
+                // differs from the (unsampled) animation's offscreen position.
+                opacity: if visible {
+                    animated.map_or(color.opacity, |p| p.opacity)
+                } else {
+                    0.
+                },
                 render_mode: color.render_mode,
             });
     }

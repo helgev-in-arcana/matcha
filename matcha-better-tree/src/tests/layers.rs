@@ -74,6 +74,7 @@ fn key_press(key: Key) -> DeviceEvent {
 
 /// Wrapper that owns its `Overlay` / `Background` children for `View::apply` to borrow.
 struct LayeredHostView {
+    bounded: bool,
     key: u64,
     pos: Position,
     draw: Draw,
@@ -104,6 +105,7 @@ struct LayeredHostView {
 impl LayeredHostView {
     fn new(key: u64) -> Self {
         Self {
+            bounded: false,
             key,
             pos: Position {
                 bounds: Bounds::xy(100.0, 100.0),
@@ -228,6 +230,7 @@ impl LayeredHostView {
 }
 
 struct LayeredHostWidget {
+    bounded: bool,
     key: u64,
     draw: Draw,
     hit_policy: HitPolicy,
@@ -285,6 +288,7 @@ impl View for LayeredHostView {
             widget
         } else {
             Box::new(LayeredHostWidget {
+                bounded: self.bounded,
                 key: self.key,
                 draw: self.draw.clone(),
                 hit_policy: self.hit_policy,
@@ -447,6 +451,14 @@ impl WidgetInput for LayeredHostWidget {
 }
 
 impl WidgetRender for LayeredHostWidget {
+    fn paint_bounds(&self, bounds: Bounds) -> crate::metrics::Extent {
+        if self.bounded {
+            crate::metrics::Extent::xy(bounds)
+        } else {
+            crate::metrics::Extent::Unbounded
+        }
+    }
+
     fn render(&self, _: Bounds, ctx: &mut Context) -> Draw {
         self.render_calls.fetch_add(1, Ordering::Relaxed);
         if self.read_anchor_in_render {
@@ -820,6 +832,30 @@ fn nested_overlays_resolve_anchors_with_zero_frame_lag_and_stack_in_declaration_
             (29, "input", Some([110.0, 85.0])),
         ]
     );
+}
+
+#[test]
+fn offscreen_overlay_prefix_clears_depth_before_the_next_backdrop_snapshot() {
+    let mut prefix = LayeredHostView::new(2)
+        .with_offset(0., 200.)
+        .with_draw(tagged_draw(0.4, false, false));
+    prefix.bounded = true;
+    let overlay = LayeredHostView::new(1)
+        .with_child(prefix)
+        .with_child(LayeredHostView::new(3).with_draw(tagged_draw(0.8, true, false)));
+    let root = LayeredHostView::new(0)
+        .with_draw(tagged_draw(0.2, false, false))
+        .with_overlay(overlay);
+    let env = FrameEnv::default().with_viewport_size([100.; 2]);
+    let mut ui = StandaloneUi::new().with_depth_test(true);
+    ui.update(&root, env);
+    let _ = ui.poll(env);
+    ui.layout(Bounds::xy(100., 100.), env);
+    let scene = ui.render(env).unwrap();
+    assert_eq!(scene.depth_clear_before, [1]);
+    assert_eq!(scene.phases.len(), 2);
+    assert_eq!(scene.phases[0].objects.len(), 2);
+    assert_eq!(scene_opacities(&scene), [0.2, 0., 0.8]);
 }
 
 #[test]

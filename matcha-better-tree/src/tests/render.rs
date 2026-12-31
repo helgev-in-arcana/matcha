@@ -614,3 +614,39 @@ fn only_visible_animated_paints_request_frames_and_reuse_their_sources() {
     assert_eq!(objects[1].mesh, first.scene.phases[0].objects[1].mesh);
     assert_eq!(objects[1].texture, first.scene.phases[0].objects[1].texture);
 }
+
+#[test]
+fn culling_preserves_sort_runs_and_backdrop_boundaries_without_waking_hidden_paints() {
+    use crate::metrics::Extent;
+    use render_interface::RenderMode::{Ordered, Transparent};
+    let draw = |mode, backdrop| {
+        let mut draw = Draw::default();
+        let mut paint = make_color(dummy_mesh(), dummy_texture(), None, 0.5, backdrop);
+        paint.render_mode = mode;
+        draw.color.push(paint);
+        draw
+    };
+    for (mode, backdrop) in [(Ordered, false), (Transparent, false), (Transparent, true)] {
+        let mut hidden = RenderTestView::new(3, draw(mode, backdrop));
+        hidden.extent = Extent::xy(bounds());
+        hidden.draw.animated = 0..1;
+        let mut group =
+            RenderTestView::new(2, Draw::default()).with_child(hidden, Matrix4::identity());
+        group.extent = Extent::Empty;
+        let view = RenderTestView::new(1, draw(Transparent, false))
+            .with_child(group, translation(0., 200., 0.))
+            .with_child(
+                RenderTestView::new(4, draw(Transparent, false)),
+                translation(0., 0., 5.),
+            );
+        let env = FrameEnv::default().with_viewport_size([100.; 2]);
+        let mut ui = laid_out_ui(&view, env).with_depth_test(true);
+        let frame = ui.render_frame(env).unwrap();
+        assert_eq!(frame.next_animation, crate::widget::NextPoll::Wait);
+        assert_eq!(frame.scene.phases.len(), if backdrop { 2 } else { 1 });
+        let objects: Vec<_> = frame.scene.phases.iter().flat_map(|p| &p.objects).collect();
+        assert_eq!(objects.len(), 3);
+        assert_eq!(objects[1].render_mode, mode);
+        assert_eq!(objects[1].opacity, 0.);
+    }
+}
