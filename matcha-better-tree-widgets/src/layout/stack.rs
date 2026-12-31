@@ -9,13 +9,26 @@ use matcha_better_tree::widget::{
 use nalgebra::{Matrix4, Vector3};
 
 use super::{LayoutChild, declare_children};
-use crate::metrics::{Alignment, loosen_xy, sanitize_bounds, sanitize_finite, sanitize_measured};
+use crate::metrics::{
+    Alignment, AxisAlign, loosen_xy, sanitize_bounds, sanitize_finite, sanitize_measured,
+};
 
 /// Placement mode for an individual child inside [`Stack`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum StackPlacement {
     /// Aligns the child inside the stack bounds according to [`Alignment`].
     Aligned(Alignment),
+    /// Overrides both the XY and depth alignment of this child.
+    AlignedXYZ { xy: Alignment, z: AxisAlign },
+    /// Pins faces on all axes. Opposite pins stretch the child along that axis.
+    PositionedXYZ {
+        left: Option<f32>,
+        top: Option<f32>,
+        right: Option<f32>,
+        bottom: Option<f32>,
+        front: Option<f32>,
+        back: Option<f32>,
+    },
     /// Pins edges relative to the stack bounds; opposite pinned edges stretch the child.
     Positioned {
         left: Option<f32>,
@@ -59,6 +72,38 @@ impl StackItem {
         }
     }
 
+    /// Aligns a child on all axes. Z runs from front to back.
+    #[must_use]
+    pub const fn aligned_xyz(xy: Alignment, z: AxisAlign) -> Self {
+        Self {
+            placement: Some(StackPlacement::AlignedXYZ { xy, z }),
+        }
+    }
+
+    /// Positions a child by optional face offsets. As with [`Self::positioned`],
+    /// the child does not contribute to the stack's intrinsic size.
+    #[must_use]
+    pub fn positioned_xyz(
+        left: Option<f32>,
+        top: Option<f32>,
+        right: Option<f32>,
+        bottom: Option<f32>,
+        front: Option<f32>,
+        back: Option<f32>,
+    ) -> Self {
+        let finite = |v| sanitize_finite(v, 0.);
+        Self {
+            placement: Some(StackPlacement::PositionedXYZ {
+                left: left.map(finite),
+                top: top.map(finite),
+                right: right.map(finite),
+                bottom: bottom.map(finite),
+                front: front.map(finite),
+                back: back.map(finite),
+            }),
+        }
+    }
+
     /// Positions the child by optional edge insets (sanitized to finite values).
     #[must_use]
     pub fn positioned(
@@ -76,6 +121,7 @@ impl StackItem {
 /// Declarative container overlaying children in declaration / `z_index` order.
 pub struct Stack {
     alignment: Alignment,
+    z: AxisAlign,
     children: Vec<LayoutChild<StackItem>>,
     key: Option<u64>,
     label: Option<String>,
@@ -93,6 +139,7 @@ impl Stack {
     pub fn new() -> Self {
         Self {
             alignment: Alignment::TOP_LEFT,
+            z: AxisAlign::START,
             children: Vec::new(),
             key: None,
             label: None,
@@ -103,6 +150,14 @@ impl Stack {
     #[must_use]
     pub fn alignment(mut self, alignment: Alignment) -> Self {
         self.alignment = alignment;
+        self
+    }
+
+    /// Default depth alignment for aligned children, including those with an
+    /// explicit XY alignment. Positioned children use their own pins.
+    #[must_use]
+    pub fn align_z(mut self, alignment: AxisAlign) -> Self {
+        self.z = alignment;
         self
     }
 
@@ -138,6 +193,7 @@ impl Stack {
     }
 
     /// Appends a child with explicit [`StackItem`] metadata and stacking `z_index`.
+    /// The index controls paint order independently of the child's Z position.
     #[must_use]
     pub fn child_with_z(mut self, view: impl View, item: StackItem, z_index: i32) -> Self {
         self.children.push(LayoutChild::new(view, item, z_index));
@@ -158,23 +214,14 @@ impl View for Stack {
         widget: Option<Box<Self::W>>,
         ctx: TreeContext<'_, StackItem>,
     ) -> (Box<Self::W>, Dirty) {
-        let (widget, dirty) = if let Some(mut widget) = widget {
-            let changed = widget.alignment != self.alignment;
-            widget.alignment = self.alignment;
-            let dirty = if changed {
-                Dirty::LAYOUT
-            } else {
-                Dirty::empty()
-            };
-            (widget, dirty)
-        } else {
-            (
-                Box::new(StackWidget {
-                    alignment: self.alignment,
-                }),
-                Dirty::empty(),
-            )
-        };
+        let (widget, dirty) = super::apply_settings(
+            widget,
+            StackWidget {
+                alignment: self.alignment,
+                z: self.z,
+            },
+            |w| (w.alignment, w.z),
+        );
         declare_children(ctx, &self.children);
         (widget, dirty)
     }
@@ -182,6 +229,7 @@ impl View for Stack {
 
 pub struct StackWidget {
     alignment: Alignment,
+    z: AxisAlign,
 }
 
 fn positioned_axis_constraint(start: Option<f32>, end: Option<f32>, bound: f32) -> [f32; 2] {
@@ -227,7 +275,10 @@ impl Widget for StackWidget {
         let mut measured = Measured::default();
 
         children.for_each(|item, mut child| {
-            if matches!(item.placement, Some(StackPlacement::Positioned { .. })) {
+            if matches!(
+                item.placement,
+                Some(StackPlacement::Positioned { .. } | StackPlacement::PositionedXYZ { .. })
+            ) {
                 return;
             }
             let raw = child.measure(child_constraints, ctx);
@@ -244,49 +295,58 @@ impl Widget for StackWidget {
         ctx: &mut Context,
     ) -> LayoutEffect {
         let bounds = sanitize_bounds(bounds);
-        let aligned_constraints = Constraints::from_max_bounds(bounds);
-
-        children.for_each(|item, mut child| match item.placement {
-            None | Some(StackPlacement::Aligned(_)) => {
-                let align = match item.placement {
-                    Some(StackPlacement::Aligned(a)) => a,
-                    _ => self.alignment,
-                };
-                let raw = child.measure(aligned_constraints, ctx);
-                let m = sanitize_measured(raw.min, raw.preferred, raw.max);
-                let child_bounds = m.preferred;
-                let [ox, oy] = align.offset(bounds, child_bounds);
-                child.layout(
+        children.for_each(|item, mut child| {
+            let placement = item
+                .placement
+                .unwrap_or(StackPlacement::Aligned(self.alignment));
+            let position = match placement {
+                StackPlacement::Aligned(xy) | StackPlacement::AlignedXYZ { xy, .. } => {
+                    let z = match placement {
+                        StackPlacement::AlignedXYZ { z, .. } => z,
+                        _ => self.z,
+                    };
+                    let raw = child.measure(Constraints::from_max_bounds(bounds), ctx);
+                    let size = sanitize_measured(raw.min, raw.preferred, raw.max).preferred;
+                    let offset = xy.offset_xyz(bounds, size, z);
                     Position {
-                        bounds: child_bounds,
-                        affine: Matrix4::new_translation(&Vector3::new(ox, oy, 0.0)),
-                    },
-                    ctx,
-                );
-            }
-            Some(StackPlacement::Positioned {
-                left,
-                top,
-                right,
-                bottom,
-            }) => {
-                let c = Constraints::new(
-                    positioned_axis_constraint(left, right, bounds.x),
-                    positioned_axis_constraint(top, bottom, bounds.y),
-                    [0.0, bounds.z],
-                );
-                let raw = child.measure(c, ctx);
-                let m = sanitize_measured(raw.min, raw.preferred, raw.max);
-                let (w, ox) = resolve_positioned_axis(left, right, bounds.x, m.preferred.x);
-                let (h, oy) = resolve_positioned_axis(top, bottom, bounds.y, m.preferred.y);
-                child.layout(
+                        bounds: size,
+                        affine: Matrix4::new_translation(&Vector3::from(offset)),
+                    }
+                }
+                StackPlacement::Positioned {
+                    left,
+                    top,
+                    right,
+                    bottom,
+                }
+                | StackPlacement::PositionedXYZ {
+                    left,
+                    top,
+                    right,
+                    bottom,
+                    ..
+                } => {
+                    let (front, back) = match placement {
+                        StackPlacement::PositionedXYZ { front, back, .. } => (front, back),
+                        _ => (None, None),
+                    };
+                    let c = Constraints::new(
+                        positioned_axis_constraint(left, right, bounds.x),
+                        positioned_axis_constraint(top, bottom, bounds.y),
+                        positioned_axis_constraint(front, back, bounds.z),
+                    );
+                    let raw = child.measure(c, ctx);
+                    let size = sanitize_measured(raw.min, raw.preferred, raw.max).preferred;
+                    let (w, ox) = resolve_positioned_axis(left, right, bounds.x, size.x);
+                    let (h, oy) = resolve_positioned_axis(top, bottom, bounds.y, size.y);
+                    let (d, oz) = resolve_positioned_axis(front, back, bounds.z, size.z);
                     Position {
-                        bounds: Bounds::new(w, h, m.preferred.z),
-                        affine: Matrix4::new_translation(&Vector3::new(ox, oy, 0.0)),
-                    },
-                    ctx,
-                );
-            }
+                        bounds: Bounds::new(w, h, d),
+                        affine: Matrix4::new_translation(&Vector3::new(ox, oy, oz)),
+                    }
+                }
+            };
+            child.layout(position, ctx);
         });
 
         LayoutEffect::Unchanged
@@ -365,6 +425,45 @@ mod tests {
         assert_eq!(log.lock().expect("log").measures[0].z, [4.0, 10.0]);
         assert_eq!(measured.preferred, Bounds::new(40.0, 20.0, 4.0));
         assert_eq!([measured.min.z, measured.max.z], [4.0, 4.0]);
+    }
+
+    #[test]
+    fn depth_alignment_and_pins_are_independent_of_paint_order() {
+        let size = Bounds::new(10., 10., 4.);
+        let (a, _) = BoxLeaf::ranged(1, size, size, size);
+        let (b, _) = BoxLeaf::ranged(2, size, size, size);
+        let (c, log) = BoxLeaf::flexible(3, 10., 10.);
+        let (d, _) = BoxLeaf::ranged(4, size, size, size);
+        let view = Stack::new()
+            .align_z(AxisAlign::CENTER)
+            .child(a)
+            .child_with_z(
+                b,
+                StackItem::aligned_xyz(Alignment::CENTER, AxisAlign::END),
+                -1,
+            )
+            .child_with(
+                c,
+                StackItem::positioned_xyz(Some(2.), None, None, None, Some(3.), Some(5.)),
+            )
+            .child_with(
+                d,
+                StackItem::positioned_xyz(None, None, None, None, None, Some(2.)),
+            );
+        let bounds = Bounds::new(50., 30., 20.);
+        let (m, scene) = measure_and_render(view, Constraints::from_max_bounds(bounds), bounds);
+        assert_eq!(m, Measured::exact(size));
+        assert_eq!(object_xy(&scene, 0), (20., 10., 2));
+        assert_eq!(object_xy(&scene, 2), (2., 0., 3));
+        let zs = scene.phases[0]
+            .objects
+            .iter()
+            .map(|o| o.transform[(2, 3)])
+            .collect::<Vec<_>>();
+        assert_eq!(zs, [16., 8., 3., 14.]);
+        let log = log.lock().unwrap();
+        assert_eq!(log.measures[0].z, [12., 12.]);
+        assert_eq!(log.layouts[0].z, 12.);
     }
 
     #[test]

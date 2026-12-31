@@ -236,6 +236,55 @@ fn assert_point_close(actual: Point3<f32>, expected: Point3<f32>) {
 }
 
 #[test]
+fn composed_depth_layout_updates_placement_and_removes_children() {
+    use matcha_better_tree_widgets::layout::LayoutExt;
+
+    let leaf = TaggedLeaf::new(1, Measured::exact(Bounds::xy(20., 10.)), Arc::default());
+    let bounds = Bounds::new(100., 80., 60.);
+    let env = FrameEnv::default();
+    let mut ui = StandaloneUi::new();
+    for (front, expected_z) in [(4., 30.), (12., 34.)] {
+        let panel = leaf
+            .clone()
+            .transform()
+            .translate_z(2.)
+            .depth(Length::px(8.))
+            .padding(EdgeInsets::all(5.).with_depth(3., 1.))
+            .center()
+            .align_z(AxisAlign::CENTER);
+        let view = Stack::new().child_with(
+            panel,
+            StackItem::positioned_xyz(None, None, None, None, Some(front), Some(2.)),
+        );
+        ui.update(&view, env);
+        let _ = ui.poll(env);
+        ui.layout(bounds, env);
+        let scene = ui.render(env).unwrap();
+        // Center a padded 12-deep box between the pins, then add front
+        // padding (3) and the layout-neutral translation (2).
+        assert_point_close(
+            scene.phases[0].objects[0]
+                .transform
+                .transform_point(&Point3::origin()),
+            Point3::new(40., 35., expected_z),
+        );
+    }
+    assert_eq!(
+        leaf.records
+            .lock()
+            .unwrap()
+            .iter()
+            .flat_map(|r| &r.layout_bounds)
+            .next_back(),
+        Some(&Bounds::new(20., 10., 8.)),
+    );
+    ui.update(&Stack::new(), env);
+    let _ = ui.poll(env);
+    ui.layout(bounds, env);
+    assert!(object_ids(&ui.render(env).unwrap()).is_empty());
+}
+
+#[test]
 fn composed_dashboard_layout_world_transforms_and_z_ordering() {
     let records = Arc::new(Mutex::new(Vec::new()));
 
