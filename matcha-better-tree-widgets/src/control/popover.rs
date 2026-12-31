@@ -292,11 +292,15 @@ impl<C: View> View for PopoverBackdrop<C> {
         mut ctx: TreeContext<'_>,
     ) -> (Box<Self::W>, Dirty) {
         let (widget, dirty) = if let Some(mut widget) = widget {
+            let mut dirty = Dirty::empty();
+            if widget.dismiss_on_outside_click != self.dismiss_on_outside_click {
+                dirty |= Dirty::BOUNDS;
+            }
             widget.dismiss_on_outside_click = self.dismiss_on_outside_click;
             widget.dismiss_on_escape = self.dismiss_on_escape;
             widget.trap_focus = self.trap_focus;
             widget.on_dismiss = self.on_dismiss.clone();
-            (widget, Dirty::empty())
+            (widget, dirty)
         } else {
             ctx.context().request_focus_within();
             (
@@ -370,6 +374,10 @@ impl<C: View> Widget for PopoverBackdropWidget<C> {
 }
 
 impl<C: View> WidgetInput for PopoverBackdropWidget<C> {
+    fn hit_bounds(&self, bounds: Bounds) -> Extent {
+        Extent::xy(bounds)
+    }
+
     fn input_policy(&self) -> InputPolicy {
         InputPolicy {
             hit: if self.dismiss_on_outside_click {

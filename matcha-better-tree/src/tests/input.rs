@@ -627,6 +627,29 @@ fn a_widget_can_hit_a_custom_3d_surface_and_keep_its_local_ray_during_capture() 
 }
 
 #[test]
+fn bounds_only_input_reopens_spatial_ancestors_without_layout() {
+    let log = Arc::default();
+    let mut leaf = InputView::node(2, &log, vec![]);
+    leaf.bounded = true;
+    leaf.input.dirty = Dirty::BOUNDS;
+    let view = InputView::node(1, &log, vec![leaf]);
+    let mut ui = ready(&view);
+    let env = FrameEnv::default();
+    let root = ui.tree.root().unwrap();
+    let child = find(&ui.tree, 2);
+    let _ = ui.input(&mouse_event(3., 4.), env);
+    for id in [root, child] {
+        let caches = ui.tree.node_ref(id).unwrap().caches();
+        assert!(caches.has_layout());
+        assert!(caches.spatial.is_none());
+    }
+    ui.layout(bounds(), env);
+    for id in [root, child] {
+        assert!(ui.tree.node_ref(id).unwrap().caches().spatial.is_some());
+    }
+}
+
+#[test]
 fn bounded_branches_prune_misses_and_farther_siblings_without_losing_fallbacks() {
     let log = Arc::default();
     let leaf = |key, x, z| {

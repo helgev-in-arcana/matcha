@@ -473,8 +473,9 @@ pub(super) fn dispatch_normal_path(
             InputPhase::Bubble => widget.input(*bounds, event, &mut node_ctx),
         };
         result.dirty |= response.dirty;
-        if response.dirty.contains(Dirty::RENDER) {
-            tree.invalidate_node(*id, Dirty::RENDER);
+        let local = response.dirty & (Dirty::RENDER | Dirty::BOUNDS);
+        if !local.is_empty() {
+            tree.invalidate_node(*id, local);
         }
         if response.dirty.contains(Dirty::LAYOUT) {
             deepest_changed = Some(deepest_changed.map_or(index, |old| old.max(index)));
