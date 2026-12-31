@@ -73,6 +73,14 @@ impl<V: View> Window<V> {
         self
     }
 
+    /// Override the app's rendering settings for this window. Omitting this
+    /// on the next declaration restores the app defaults. Unsupported sample
+    /// counts fall back to 1x while preserving the requested depth test.
+    pub fn with_renderer_config(mut self, config: plain_renderer::PlainRendererConfig) -> Self {
+        self.spec.renderer = Some(config);
+        self
+    }
+
     /// Common camera for the window and all layers without an override.
     /// Perspective requires a strictly positive depth range.
     pub fn with_camera(mut self, camera: render_interface::Camera) -> Self {

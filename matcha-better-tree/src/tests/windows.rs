@@ -89,7 +89,10 @@ fn perspective_camera_tracks_the_logical_viewport_on_resize() {
         .with_config(config("perspective", Some(Apply::Init([640, 480].into()))))
         .with_camera_for_viewport(move |size| render_interface::Camera::perspective_ui(size, distance))
         .with_depth_range(1., 2000.);
-    let mut ui = WindowedUi::with_depth_test(true);
+    let mut ui = WindowedUi::with_renderer_config(plain_renderer::PlainRendererConfig {
+        depth_test: true,
+        ..Default::default()
+    });
     update(&mut ui, &events, &view);
     let id = ui.window_ids()[0];
     let now = Instant::now();
@@ -723,11 +726,58 @@ fn frame_time_read_in_render_reuses_the_draw_until_poll_requests_render() {
 }
 
 #[test]
+fn renderer_overrides_update_independently_and_can_return_to_app_defaults() {
+    use plain_renderer::PlainRendererConfig;
+    let events = HeadlessEventLoop::new();
+    let defaults = PlainRendererConfig {
+        sample_count: 4,
+        depth_test: true,
+    };
+    let mut ui = WindowedUi::with_renderer_config(defaults);
+    let view = |config| {
+        let mut b = Window::new(probe()).with_key(2);
+        if let Some(config) = config {
+            b = b.with_renderer_config(config);
+        }
+        WindowList(vec![Window::new(probe()).with_key(1), b])
+    };
+    let flat = PlainRendererConfig::default();
+    update(&mut ui, &events, &view(Some(flat)));
+    let root = ui.tree().root().unwrap();
+    let a = native_id(&ui, child_at(ui.tree(), root, 0));
+    let b = native_id(&ui, child_at(ui.tree(), root, 1));
+    let now = Instant::now();
+    let frame = |ui: &mut WindowedUi, id, expected: PlainRendererConfig| {
+        let env = ui.begin_frame(id, now).unwrap();
+        assert_eq!(env.sample_count, expected.sample_count);
+        assert_eq!(env.depth.test, expected.depth_test);
+        let _ = ui.poll_frame(id, &env).unwrap();
+        assert!(ui.layout_frame(id, &env));
+        ui.render_frame(id, &env).unwrap().unwrap();
+        ui.end_frame(id, env);
+    };
+    for config in [
+        Some(flat),
+        Some(PlainRendererConfig { depth_test: true, ..flat }),
+        Some(PlainRendererConfig { sample_count: 4, ..flat }),
+        None,
+    ] {
+        update(&mut ui, &events, &view(config));
+        frame(&mut ui, a, defaults);
+        frame(&mut ui, b, config.unwrap_or(defaults));
+    }
+    assert_eq!(events.created_window_ids().len(), 2);
+}
+
+#[test]
 fn input_uses_the_presented_depth_range_until_the_next_successful_frame() {
     let events = HeadlessEventLoop::new();
     let log = Arc::new(Mutex::new(Observations::default()));
     let view = || Window::new(ProbeView(log.clone())).with_depth_range(-12., 8.);
-    let mut ui = WindowedUi::with_depth_test(true);
+    let mut ui = WindowedUi::with_renderer_config(plain_renderer::PlainRendererConfig {
+        depth_test: true,
+        ..Default::default()
+    });
     update(&mut ui, &events, &view());
     let id = ui.window_ids()[0];
     let now = Instant::now();

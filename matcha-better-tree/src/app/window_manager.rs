@@ -134,15 +134,22 @@ impl WindowEntry {
     pub fn snapshot(&self, tree: &Tree, frame_time: Instant) -> WindowEnv {
         let scale = window_scale_factor(&self.window);
         let viewport_size = self.logical_viewport(scale);
+        let renderer = self
+            .spec
+            .renderer
+            .expect("renderer resolved on window declaration");
+        let mut depth = self.spec.depth;
+        depth.test = renderer.depth_test;
         WindowEnv {
+            sample_count: renderer.sample_count,
             cameras: crate::layer::Cameras::resolve(
                 self.spec.cameras.as_deref(),
                 viewport_size,
-                self.spec.depth,
+                depth,
             ),
             scale,
             layout_depth: self.spec.layout_depth,
-            depth: self.spec.depth,
+            depth,
             frame: FrameEnv {
                 viewport_size,
                 frame_time,

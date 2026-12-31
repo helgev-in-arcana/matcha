@@ -7,6 +7,7 @@ use render_interface::{Scene, TextureRegion};
 
 pub(super) struct Presentation {
     instance: wgpu::Instance,
+    adapter: wgpu::Adapter,
     device: wgpu::Device,
     renderer: PlainRenderer,
     surface_config: wgpu::SurfaceConfiguration,
@@ -29,6 +30,7 @@ impl Presentation {
         };
         Ok(Self {
             instance: gpu.instance().clone(),
+            adapter: gpu.adapter().clone(),
             device,
             renderer,
             surface_config,
@@ -72,8 +74,22 @@ impl Presentation {
         window: &Window,
         frame: Frame,
         scene: &Scene,
-        logical_size: [f32; 2],
+        env: &crate::pass::WindowEnv,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let config = PlainRendererConfig {
+            sample_count: env.sample_count,
+            depth_test: env.depth.test,
+        };
+        if let Err(error) = self.renderer.set_config(&self.adapter, config) {
+            log::warn!("{error}. Using single-sample rendering for this window.");
+            self.renderer.set_config(
+                &self.adapter,
+                PlainRendererConfig {
+                    sample_count: 1,
+                    ..config
+                },
+            )?;
+        }
         let Frame::Surface(frame) = frame else {
             return Ok(());
         };
@@ -83,7 +99,7 @@ impl Presentation {
             scene,
             PlainTarget {
                 region,
-                logical_size,
+                logical_size: env.frame.viewport_size,
                 clear: wgpu::Color::TRANSPARENT,
                 initial: None,
             },

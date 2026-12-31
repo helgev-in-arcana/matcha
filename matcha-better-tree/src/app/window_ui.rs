@@ -29,7 +29,7 @@ use crate::window::config::{WindowConfig, WindowSpec};
 
 #[derive(Default)]
 pub struct WindowedUi {
-    depth_test: bool,
+    default_renderer: plain_renderer::PlainRendererConfig,
     tree: Tree,
     windows: WindowManager,
     shared: SharedServices,
@@ -136,9 +136,9 @@ impl WindowedUi {
         Self::default()
     }
 
-    pub fn with_depth_test(depth_test: bool) -> Self {
+    pub fn with_renderer_config(default_renderer: plain_renderer::PlainRendererConfig) -> Self {
         Self {
-            depth_test,
+            default_renderer,
             ..Self::default()
         }
     }
@@ -233,7 +233,7 @@ impl WindowedUi {
                 self.changes.pending.push(pending);
                 continue;
             }
-            pending.spec.depth.test = self.depth_test;
+            pending.spec.renderer.get_or_insert(self.default_renderer);
             let entry = if let Some(entry) = self.windows.entry_for_node_mut(node) {
                 entry.update(pending.spec);
                 entry

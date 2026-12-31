@@ -10,6 +10,7 @@ pub(crate) type CloseHandler = dyn Fn();
 #[derive(Clone, Default)]
 pub(crate) struct WindowSpec {
     pub config: WindowConfig,
+    pub renderer: Option<plain_renderer::PlainRendererConfig>,
     pub layout_depth: f32,
     pub cameras: Option<Box<crate::layer::CameraSettings>>,
     pub depth: crate::layer::DepthSettings,

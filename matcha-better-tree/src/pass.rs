@@ -21,6 +21,7 @@ pub(crate) struct WindowEnv {
     pub scale: f64,
     pub layout_depth: f32,
     pub depth: crate::layer::DepthSettings,
+    pub sample_count: u32,
     pub frame: FrameEnv,
     pub inherited: InheritedScope,
 }
@@ -50,6 +51,7 @@ impl From<FrameEnv> for WindowEnv {
             cameras: None,
             layout_depth: 0.0,
             depth: Default::default(),
+            sample_count: 1,
             frame,
             inherited: InheritedScope::empty(),
         }

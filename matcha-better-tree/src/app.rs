@@ -67,7 +67,8 @@ impl<V: View> App<V> {
     }
 
     /// Validate the renderer configuration before opening any window.
-    /// All windows in this app share one renderer with these fixed settings.
+    /// All windows share one renderer and inherit these settings unless
+    /// overridden with [`crate::window::Window::with_renderer_config`].
     ///
     /// ```no_run
     /// # use gpu_utils::gpu::Gpu;
@@ -82,7 +83,7 @@ impl<V: View> App<V> {
         gpu: Gpu,
         config: PlainRendererConfig,
     ) -> Result<Self, UnsupportedSampleCount> {
-        let ui = WindowedUi::with_depth_test(config.depth_test);
+        let ui = WindowedUi::with_renderer_config(config);
         let runtime = ui.runtime();
         Ok(Self {
             root: Some(view),
@@ -224,7 +225,7 @@ impl<V: View> App<V> {
         };
         if let Err(err) = self
             .presentation
-            .present(window, frame, &scene, env.frame.viewport_size)
+            .present(window, frame, &scene, &env)
         {
             log::error!("Presenting frame: {err}");
             schedule.record(id, retry);
