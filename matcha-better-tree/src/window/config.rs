@@ -17,7 +17,8 @@ pub(crate) struct WindowSpec {
 }
 
 /// Declarative window settings. Optional fields use None for "leave unspecified"
-/// at creation and "do not update" afterwards; None does not clear an OS setting.
+/// at creation and "do not update" afterwards. For resettable settings use
+/// `Some(Apply::OnChange(None))` to explicitly remove the OS setting.
 #[derive(Debug, Clone)]
 pub struct WindowConfig {
     pub title: String,
@@ -26,19 +27,19 @@ pub struct WindowConfig {
     #[cfg(web)]
     pub canvas_id: Option<String>,
     pub inner_size: Option<Apply<Size>>,
-    pub min_inner_size: Option<Apply<Size>>,
-    pub max_inner_size: Option<Apply<Size>>,
+    pub min_inner_size: Option<Apply<Option<Size>>>,
+    pub max_inner_size: Option<Apply<Option<Size>>>,
     pub resizable: Apply<bool>,
-    pub resize_increments: Option<Apply<Size>>,
+    pub resize_increments: Option<Apply<Option<Size>>>,
     pub position: Option<Apply<Position>>,
 
     pub maximized: Apply<bool>,
-    pub fullscreen: Option<Apply<Fullscreen>>,
+    pub fullscreen: Option<Apply<Option<Fullscreen>>>,
 
     pub visible: Apply<bool>,
     pub transparent: bool,
     pub decorations: Apply<bool>,
-    pub preferred_theme: Option<Apply<Theme>>,
+    pub preferred_theme: Option<Apply<Option<Theme>>>,
 
     pub enabled_buttons: Apply<WindowButtons>,
     pub active: bool,
@@ -50,12 +51,15 @@ pub enum Apply<T> {
     Always(T),
     /// Use only when the native window is first created.
     Init(T),
+    /// Apply at creation and when the declaration changes. An unchanged
+    /// declaration preserves changes made by the user or window manager.
+    OnChange(T),
 }
 
 impl<T> Apply<T> {
     pub fn into_value(self) -> T {
         match self {
-            Self::Always(value) | Self::Init(value) => value,
+            Self::Always(value) | Self::Init(value) | Self::OnChange(value) => value,
         }
     }
 }
@@ -102,55 +106,77 @@ impl WindowConfig {
             title: self.title.clone(),
             inner_size: self.inner_size.map(Apply::into_value),
             surface_config,
-            min_inner_size: self.min_inner_size.map(Apply::into_value),
-            max_inner_size: self.max_inner_size.map(Apply::into_value),
+            min_inner_size: self.min_inner_size.and_then(Apply::into_value),
+            max_inner_size: self.max_inner_size.and_then(Apply::into_value),
             position: self.position.map(Apply::into_value),
             resizable: self.resizable.into_value(),
             enabled_buttons: self.enabled_buttons.into_value(),
             maximized: self.maximized.into_value(),
-            fullscreen: self.fullscreen.map(Apply::into_value),
+            fullscreen: self.fullscreen.and_then(Apply::into_value),
             visible: self.visible.into_value(),
             transparent: self.transparent,
             decorations: self.decorations.into_value(),
-            preferred_theme: self.preferred_theme.map(Apply::into_value),
-            resize_increments: self.resize_increments.map(Apply::into_value),
+            preferred_theme: self.preferred_theme.and_then(Apply::into_value),
+            resize_increments: self.resize_increments.and_then(Apply::into_value),
             active: self.active,
         }
     }
 
-    pub(crate) fn apply_updates(&self, window: &OsWindow) {
-        fn apply<T>(setting: impl Into<Option<Apply<T>>>, set: impl FnOnce(T)) {
-            if let Some(Apply::Always(value)) = setting.into() {
-                set(value);
-            }
-        }
-
+    pub(crate) fn apply_updates(&self, previous: &Self, window: &OsWindow) {
         window.set_title(&self.title);
-        apply(self.inner_size, |size| {
+        apply(self.inner_size, previous.inner_size, |size| {
             let [width, height] = physical_size(size, window.dpi());
             window.request_inner_size(width, height);
         });
-        apply(self.min_inner_size, |size| {
-            window.set_min_inner_size(Some(size))
+        apply(self.min_inner_size, previous.min_inner_size, |value| {
+            window.set_min_inner_size(value)
         });
-        apply(self.max_inner_size, |size| {
-            window.set_max_inner_size(Some(size))
+        apply(self.max_inner_size, previous.max_inner_size, |value| {
+            window.set_max_inner_size(value)
         });
-        apply(self.resize_increments, |size| {
-            window.set_resize_increments(Some(size))
+        apply(
+            self.resize_increments,
+            previous.resize_increments,
+            |value| window.set_resize_increments(value),
+        );
+        apply(self.position, previous.position, |value| {
+            window.set_outer_position(value)
         });
-        apply(self.position, |position| {
-            window.set_outer_position(position)
+        apply(self.resizable, previous.resizable, |value| {
+            window.set_resizable(value)
         });
-        apply(self.resizable, |resizable| window.set_resizable(resizable));
-        apply(self.maximized, |maximized| window.set_maximized(maximized));
-        apply(self.fullscreen, |mode| window.set_fullscreen(Some(mode)));
-        apply(self.visible, |visible| window.set_visible(visible));
-        apply(self.decorations, |enabled| window.set_decorations(enabled));
-        apply(self.preferred_theme, |theme| window.set_theme(Some(theme)));
-        apply(self.enabled_buttons, |buttons| {
-            window.set_enabled_buttons(buttons)
+        apply(self.maximized, previous.maximized, |value| {
+            window.set_maximized(value)
         });
+        apply(self.fullscreen, previous.fullscreen, |value| {
+            window.set_fullscreen(value)
+        });
+        apply(self.visible, previous.visible, |value| {
+            window.set_visible(value)
+        });
+        apply(self.decorations, previous.decorations, |value| {
+            window.set_decorations(value)
+        });
+        apply(self.preferred_theme, previous.preferred_theme, |value| {
+            window.set_theme(value)
+        });
+        apply(self.enabled_buttons, previous.enabled_buttons, |value| {
+            window.set_enabled_buttons(value)
+        });
+    }
+}
+
+fn apply<T: Copy + PartialEq>(
+    setting: impl Into<Option<Apply<T>>>,
+    previous: impl Into<Option<Apply<T>>>,
+    set: impl FnOnce(T),
+) {
+    match setting.into() {
+        Some(Apply::Always(value)) => set(value),
+        Some(Apply::OnChange(value)) if previous.into() != Some(Apply::OnChange(value)) => {
+            set(value)
+        }
+        _ => {}
     }
 }
 
@@ -170,6 +196,17 @@ fn physical_size(size: Size, dpi: f64) -> [u32; 2] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn optional_updates_distinguish_clear_from_omission() {
+        let initial = Some(Apply::OnChange(Some(Fullscreen::Borderless)));
+        let clear = Some(Apply::OnChange(None));
+        let mut writes = Vec::new();
+        apply(None, initial, |value| writes.push(value));
+        apply(clear, initial, |value| writes.push(value));
+        apply(clear, clear, |value| writes.push(value));
+        assert_eq!(writes, [None]);
+    }
 
     #[test]
     fn logical_size_uses_live_dpi_while_physical_size_is_unchanged() {

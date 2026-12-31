@@ -42,7 +42,7 @@ impl WindowEntry {
     }
 
     pub fn update(&mut self, spec: WindowSpec) {
-        spec.config.apply_updates(&self.window);
+        spec.config.apply_updates(&self.spec.config, &self.window);
         self.spec = spec;
     }
 

@@ -101,7 +101,7 @@ fn showcase_window(tab: ShowcaseTab) -> impl View {
         .with_config(WindowConfig {
             title: "Matcha Widgets Showcase".into(),
             inner_size: Some(Apply::Init([1280, 860].into())),
-            min_inner_size: Some(Apply::Init([720, 520].into())),
+            min_inner_size: Some(Apply::Init(Some([720, 520].into()))),
             ..Default::default()
         })
         .on_close_requested(|| {
