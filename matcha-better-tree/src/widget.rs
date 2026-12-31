@@ -166,7 +166,7 @@ pub trait Widget: Any + utils::MaybeSendSync + WidgetInput + WidgetRender {
 /// Input routing, state notifications and device queries for a mounted widget.
 pub trait WidgetInput {
     /// Local envelope of all eligible target points, independent of child clips.
-    /// Report Dirty::BOUNDS when this changes without layout. Unknown shapes
+    /// Report Dirty::BOUNDS when this or hit eligibility changes without layout. Unknown shapes
     /// stay on the exact hit-test path.
     fn hit_bounds(&self, _bounds: Bounds) -> crate::metrics::Extent {
         crate::metrics::Extent::Unbounded

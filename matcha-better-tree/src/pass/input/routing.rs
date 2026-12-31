@@ -49,14 +49,23 @@ pub(super) fn visit_active(tree: &Tree, id: NodeId, visit: &mut impl FnMut(NodeI
 
 pub(super) fn collect_active_portals(tree: &Tree, root: NodeId) -> ActivePortals {
     let mut portals = ActivePortals::default();
-    visit_active(tree, root, &mut |id, node| {
-        if let Some(layer) = node.detached_layer() {
-            match layer {
-                DetachedLayer::Background => portals.background.push(id),
-                DetachedLayer::Overlay => portals.overlay.push(id),
-            }
+    fn collect(tree: &Tree, id: NodeId, out: &mut ActivePortals) {
+        let Some(node) = active_node(tree, id) else {
+            return;
+        };
+        if node.caches().spatial.is_some_and(|s| !s.has_portals) {
+            return;
         }
-    });
+        match node.detached_layer() {
+            Some(DetachedLayer::Background) => out.background.push(id),
+            Some(DetachedLayer::Overlay) => out.overlay.push(id),
+            None => {}
+        }
+        for child in node.child_ids() {
+            collect(tree, child, out);
+        }
+    }
+    collect(tree, root, &mut portals);
     portals
 }
 
@@ -166,6 +175,7 @@ fn hit_subtree(
     id: NodeId,
     ray: MouseRay,
     depth_test: bool,
+    limit: f32,
     clip_limits: [f32; 2],
     ctx: &mut Context,
 ) -> Option<Hit> {
@@ -176,6 +186,13 @@ fn hit_subtree(
     let mut scoped = ctx.unobserved();
     let placement = node.placement()?;
     let ray = placement.local_ray(ray)?;
+    if node
+        .caches()
+        .spatial
+        .is_some_and(|s| !s.hit.intersects(ray, limit))
+    {
+        return None;
+    }
     let widget = node.body().widget();
     let policy = widget.input_policy().hit;
     // Screen-space clipping ignores both depth limits. Only the parent uses
@@ -195,9 +212,12 @@ fn hit_subtree(
         None
     };
     let hit = scoped.with_child_scope(node.provided_value(), |ctx| {
-        let mut best = None;
+        let mut best: Option<Hit> = None;
         for child in node.child_ids_in_z_order().rev() {
-            if let Some(hit) = hit_subtree(tree, child, ray, depth_test, clip_limits, ctx)
+            // Only siblings can bound one another. A deeper child still
+            // suppresses its own parent even when another branch is nearer.
+            let limit = best.map_or(ray.max_t, |h| h.t);
+            if let Some(hit) = hit_subtree(tree, child, ray, depth_test, limit, clip_limits, ctx)
                 && consider(&mut best, hit, depth_test)
             {
                 break;
@@ -273,8 +293,15 @@ pub(super) fn hit_test_path(
         let Some(ray) = projected else { continue };
         let inherited = ctx.inherited_scope().resolve_in_window(tree, visual_root);
         let mut scoped = ctx.unobserved().with_inherited(inherited);
-        if let Some(hit) = hit_subtree(tree, visual_root, ray, depth.test, clip_limits, &mut scoped)
-            && consider(&mut best, hit, depth.test)
+        if let Some(hit) = hit_subtree(
+            tree,
+            visual_root,
+            ray,
+            depth.test,
+            ray.max_t,
+            clip_limits,
+            &mut scoped,
+        ) && consider(&mut best, hit, depth.test)
         {
             break;
         }

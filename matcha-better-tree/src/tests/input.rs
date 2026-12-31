@@ -28,6 +28,7 @@ struct InputView {
     hit_policy: HitPolicy,
     focus_policy: FocusPolicy,
     ime: Option<Rect3>,
+    bounded: bool,
     hit_self: bool,
     hidden: bool,
     retain_on_exit: bool,
@@ -53,6 +54,7 @@ impl InputView {
             hit_policy: HitPolicy::OPAQUE,
             focus_policy: FocusPolicy::None,
             ime: None,
+            bounded: false,
             hit_self: true,
             hidden: false,
             retain_on_exit: false,
@@ -227,6 +229,14 @@ impl Widget for InputWidget {
 }
 
 impl WidgetInput for InputWidget {
+    fn hit_bounds(&self, bounds: Bounds) -> crate::metrics::Extent {
+        if self.view.bounded {
+            crate::metrics::Extent::xy(bounds)
+        } else {
+            crate::metrics::Extent::Unbounded
+        }
+    }
+
     fn preview_input(&mut self, _: Bounds, event: &DeviceEvent, ctx: &mut Context) -> InputEffect {
         self.record(true, event, ctx)
     }
@@ -614,6 +624,30 @@ fn a_widget_can_hit_a_custom_3d_surface_and_keep_its_local_ray_during_capture() 
     assert_eq!(rays[1].origin, nalgebra::Point3::new(10005.0, 2.0, 80.0));
     assert_eq!(rays[0].direction, -Vector3::x());
     assert_eq!(rays[1].direction, -Vector3::x());
+}
+
+#[test]
+fn bounded_branches_prune_misses_and_farther_siblings_without_losing_fallbacks() {
+    let log = Arc::default();
+    let leaf = |key, x, z| {
+        let mut view = InputView::node(key, &log, vec![]);
+        view.bounded = true;
+        view.placement.affine = translation(x, 0., z);
+        view
+    };
+    let mut parent = InputView::node(4, &log, vec![leaf(5, 0., 8.)]);
+    parent.bounded = true;
+    let view = InputView::node(
+        1,
+        &log,
+        vec![leaf(2, 0., 7.), parent, leaf(3, 0., 3.), leaf(6, 100., 0.)],
+    );
+    let mut ui = ready(&view).with_depth_test(true);
+    let _ = ui.input(&mouse_event(3., 4.), FrameEnv::default());
+    assert!(order(&view).contains(&(3, false)));
+    assert_eq!(view.children[0].hit_test_count(), 0);
+    assert_eq!(view.children[1].children[0].hit_test_count(), 1);
+    assert_eq!(view.children[3].hit_test_count(), 0);
 }
 
 #[test]
