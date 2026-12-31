@@ -346,6 +346,13 @@ impl WindowedUi {
         self.windows.entry_mut(id)?.drawable()
     }
 
+    pub fn presentation_target(
+        &mut self,
+        id: WindowId,
+    ) -> Option<(&OsWindow, &mut plain_renderer::RenderHistory)> {
+        Some(self.windows.entry_mut(id)?.presentation_target())
+    }
+
     pub fn destroy_surfaces(&mut self) {
         self.windows.destroy_surfaces();
     }
