@@ -2,12 +2,14 @@
 //!
 //! Run with:
 //! `cargo run -p matcha-better-tree-widgets --example showcase`
+//! Append `-- --3d` to start on the 3D tab.
 //!
 //! Keyboard shortcuts:
 //! - `Alt+0`: show all sections
-//! - `Alt+1`..`Alt+5`: jump to Layout / Model / Interact / TextInput / Controls
+//! - `Alt+1`..`Alt+6`: jump to Layout / Model / Interact / TextInput / Controls / 3D
 //! - `Home` or `Alt+Home`: scroll back to the top
 
+mod sec_3d;
 mod sec_controls;
 mod sec_interact;
 mod sec_layout;
@@ -33,16 +35,18 @@ enum ShowcaseTab {
     Interact,
     TextInput,
     Controls,
+    ThreeD,
 }
 
 impl ShowcaseTab {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::All,
         Self::Layout,
         Self::Model,
         Self::Interact,
         Self::TextInput,
         Self::Controls,
+        Self::ThreeD,
     ];
 
     const fn label(self) -> &'static str {
@@ -53,17 +57,19 @@ impl ShowcaseTab {
             Self::Interact => "Interact",
             Self::TextInput => "TextInput",
             Self::Controls => "Controls",
+            Self::ThreeD => "3D",
         }
     }
 
     const fn status_badge(self) -> (&'static str, Color) {
         match self {
-            Self::All => ("ALL · 5 SECTIONS", theme::ACCENT),
+            Self::All => ("ALL · 6 SECTIONS", theme::ACCENT),
             Self::Layout => ("LAYOUT", theme::CYAN),
             Self::Model => ("MODEL & VISUALS", theme::PURPLE),
             Self::Interact => ("INTERACTION", theme::SUCCESS),
             Self::TextInput => ("TEXT INPUT", theme::WARNING),
             Self::Controls => ("CONTROLS", theme::INFO),
+            Self::ThreeD => ("3D", theme::CYAN),
         }
     }
 }
@@ -76,8 +82,22 @@ enum ShowcaseMsg {
     Scrolled(ScrollMetrics),
 }
 
-fn showcase_window() -> impl View {
-    Window::new(ComponentView::<ShowcaseRoot>::new(ShowcaseTab::All))
+const LAYOUT_DEPTH: f32 = 384.;
+const NEAR: f32 = 300.;
+const FAR: f32 = 12000.;
+
+fn main_camera(viewport: [f32; 2]) -> render_interface::Camera {
+    // Keep Z=0 in logical pixels. Leave room for the tilted panels on
+    // small screens and limit parallax near the edges of tall windows.
+    let distance = (viewport[1] * 2.4).clamp(2100., 7500.);
+    render_interface::Camera::perspective_ui(viewport, distance)
+}
+
+fn showcase_window(tab: ShowcaseTab) -> impl View {
+    Window::new(ComponentView::<ShowcaseRoot>::new(tab))
+        .with_camera_for_viewport(main_camera)
+        .with_depth_range(NEAR, FAR)
+        .with_layout_depth(LAYOUT_DEPTH)
         .with_config(WindowConfig {
             title: "Matcha Widgets Showcase".into(),
             inner_size: Some(Apply::Init([1280, 860].into())),
@@ -157,6 +177,7 @@ impl ShowcaseRoot {
             Code::Digit3 => return Some(ShowcaseMsg::SelectTab(ShowcaseTab::Interact)),
             Code::Digit4 => return Some(ShowcaseMsg::SelectTab(ShowcaseTab::TextInput)),
             Code::Digit5 => return Some(ShowcaseMsg::SelectTab(ShowcaseTab::Controls)),
+            Code::Digit6 => return Some(ShowcaseMsg::SelectTab(ShowcaseTab::ThreeD)),
             _ => {}
         }
         match key.logical_key() {
@@ -166,6 +187,7 @@ impl ShowcaseRoot {
             Key::Character(c) if c == "3" => Some(ShowcaseMsg::SelectTab(ShowcaseTab::Interact)),
             Key::Character(c) if c == "4" => Some(ShowcaseMsg::SelectTab(ShowcaseTab::TextInput)),
             Key::Character(c) if c == "5" => Some(ShowcaseMsg::SelectTab(ShowcaseTab::Controls)),
+            Key::Character(c) if c == "6" => Some(ShowcaseMsg::SelectTab(ShowcaseTab::ThreeD)),
             Key::Named(NamedKey::Home) => Some(ShowcaseMsg::ScrollToTop),
             _ => None,
         }
@@ -197,7 +219,7 @@ impl ShowcaseRoot {
             .gap(10.0)
             .cross_align(CrossAlign::Center)
             .child(
-                Text::new("Alt+0..5 Tabs · Home Top")
+                Text::new("Alt+0..6 Tabs · Home Top")
                     .style(theme::caption_style())
                     .wrap(TextWrap::NoWrap),
             )
@@ -293,6 +315,7 @@ impl ShowcaseRoot {
             .child(self.section::<sec_interact::InteractSection>(ShowcaseTab::Interact))
             .child(self.section::<sec_text_input::TextInputSection>(ShowcaseTab::TextInput))
             .child(self.section::<sec_controls::ControlsSection>(ShowcaseTab::Controls))
+            .child(self.section::<sec_3d::DepthSection>(ShowcaseTab::ThreeD))
             .padding_xy(28.0, 24.0)
             .width(Length::FULL)
             .max_width(1240.0)
@@ -387,18 +410,25 @@ impl Component for ShowcaseRoot {
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     use gpu_utils::gpu::{Gpu, GpuDescriptor};
-    use matcha_better_tree::app::{App, PlainRendererConfig};
+    use matcha_better_tree::app::App;
     use matcha_window::adapter::Adapter;
 
     let gpu = futures::executor::block_on(Gpu::new(GpuDescriptor::standard()))?;
-    let config = PlainRendererConfig {
-        sample_count: 4,
-        ..Default::default()
+    let tab = if std::env::args_os().any(|arg| arg == "--3d") {
+        ShowcaseTab::ThreeD
+    } else {
+        ShowcaseTab::All
     };
-    let app = App::with_renderer_config(showcase_window(), gpu, config)?;
+    let app = App::with_renderer_config(showcase_window(tab), gpu, RENDERER)?;
     Adapter::new(app).run()?;
     Ok(())
 }
+
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+const RENDERER: plain_renderer::PlainRendererConfig = plain_renderer::PlainRendererConfig {
+    sample_count: 4,
+    depth_test: true,
+};
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 fn main() {
@@ -420,10 +450,18 @@ mod tests {
         NamedKey,
     };
     use matcha_window::headless_interface::{HeadlessEventLoop, HeadlessEventLoopProxy};
-    use plain_renderer::{PlainRenderer, PlainTarget};
+    use plain_renderer::PlainTarget;
     use render_interface::TextureRegion;
 
-    use super::{ShowcaseRoot, ShowcaseTab, showcase_window};
+    use super::{
+        FAR, LAYOUT_DEPTH, NEAR, RENDERER, ShowcaseRoot, ShowcaseTab, main_camera, showcase_window,
+    };
+
+    // The noop adapter cannot allocate multisampled attachments.
+    const HEADLESS: plain_renderer::PlainRendererConfig = plain_renderer::PlainRendererConfig {
+        sample_count: 1,
+        ..RENDERER
+    };
 
     #[test]
     fn hiding_a_section_unmounts_its_controls_but_preserves_its_state() {
@@ -487,21 +525,38 @@ mod tests {
             view_formats: &[],
         });
         let target_view = target_tex.create_view(&wgpu::TextureViewDescriptor::default());
-        let mut renderer = PlainRenderer::new(&device, &queue);
+        let mut renderer = HEADLESS
+            .bind(gpu.adapter(), &device, &queue)
+            .unwrap()
+            .create_renderer();
 
-        let env = FrameEnv::default();
-        let viewport = Bounds::xy(1280.0, 860.0);
+        let size = [1280.0, 860.0];
+        let env = FrameEnv::default().with_viewport_size(size);
+        let viewport = Bounds::new(size[0], size[1], LAYOUT_DEPTH);
 
         for tab in ShowcaseTab::ALL {
             let view = ComponentView::<ShowcaseRoot>::new(tab);
 
-            let mut ui = StandaloneUi::new();
+            let mut ui = StandaloneUi::new()
+                .with_depth_test(HEADLESS.depth_test)
+                .with_camera(main_camera(size))
+                .with_depth_range(NEAR, FAR);
             ui.update(&view, env);
             let _ = ui.poll(env);
             ui.layout(viewport, env);
             let _ = ui.sync_input_state(env);
 
             let scene = ui.render(env).expect("showcase render pass succeeds");
+
+            if matches!(tab, ShowcaseTab::ThreeD | ShowcaseTab::All) {
+                let objects = scene.phases.iter().flat_map(|phase| &phase.objects);
+                for sign in [-1., 1.] {
+                    assert!(
+                        objects.clone().any(|obj| sign * obj.transform[(2, 0)] > 0.),
+                        "tab {tab:?} should include planes tilted in both directions"
+                    );
+                }
+            }
 
             assert!(
                 !scene.phases.is_empty(),
@@ -552,7 +607,9 @@ mod tests {
     fn showcase_app_mounts_window_and_handles_tab_shortcuts_headlessly() {
         let gpu = futures::executor::block_on(Gpu::new(GpuDescriptor::noop()))
             .expect("noop gpu initializes");
-        let mut adapter = Adapter::new(App::new(showcase_window(), gpu));
+        let app = App::with_renderer_config(showcase_window(ShowcaseTab::All), gpu, HEADLESS)
+            .expect("single-sample depth renderer");
+        let mut adapter = Adapter::new(app);
         let event_loop = HeadlessEventLoop::new();
         let proxy = HeadlessEventLoopProxy::new();
 
@@ -572,6 +629,7 @@ mod tests {
             (Code::Digit3, Key::Character("3".into()), true),
             (Code::Digit4, Key::Character("4".into()), true),
             (Code::Digit5, Key::Character("5".into()), true),
+            (Code::Digit6, Key::Character("6".into()), true),
             (Code::Digit0, Key::Character("0".into()), true),
             (Code::Home, Key::Named(NamedKey::Home), false),
         ];
