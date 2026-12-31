@@ -15,7 +15,7 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 
 use matcha_better_tree::context::Context;
-use matcha_better_tree::metrics::Bounds;
+use matcha_better_tree::metrics::{Bounds, Extent};
 use matcha_better_tree::widget::{
     CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, HitPolicy, InputEffect, InputPolicy,
     MouseRay, PointerCapture, Presence, TreeContext, View, Widget, WidgetEvent, WidgetInput,
@@ -512,6 +512,7 @@ impl<V: View, M: Visual, R: Visual> ClickAreaWidget<V, M, R> {
             self.press_count = None;
             self.pointer_inside_while_pressed = false;
         }
+        let hit_changed = self.hit_shape != view.hit_shape;
         self.hit_shape = view.hit_shape.clone();
         self.clip = view.clip;
         self.button = view.button;
@@ -523,9 +524,12 @@ impl<V: View, M: Visual, R: Visual> ClickAreaWidget<V, M, R> {
         self.on_hover_change = view.on_hover_change.clone();
         self.on_active_change = view.on_active_change.clone();
         self.on_focus_change = view.on_focus_change.clone();
-        let visual_dirty = self
+        let mut visual_dirty = self
             .visual
             .sync_resolver(view.visual.clone(), self.current_state());
+        if hit_changed {
+            visual_dirty |= Dirty::BOUNDS;
+        }
         if clip_changed {
             visual_dirty | Dirty::RENDER
         } else {
@@ -539,6 +543,10 @@ impl<V: View, M: Visual, R: Visual> Widget for ClickAreaWidget<V, M, R> {
 }
 
 impl<V: View, M: Visual, R: Visual> WidgetInput for ClickAreaWidget<V, M, R> {
+    fn hit_bounds(&self, bounds: Bounds) -> Extent {
+        self.visual.hit_bounds(self.hit_shape.as_ref(), bounds)
+    }
+
     fn input(&mut self, bounds: Bounds, event: &DeviceEvent, ctx: &mut Context<'_>) -> InputEffect {
         match event.event() {
             DeviceEventData::MouseInput {
@@ -616,6 +624,10 @@ impl<V: View, M: Visual, R: Visual> WidgetInput for ClickAreaWidget<V, M, R> {
 }
 
 impl<V: View, M: Visual, R: Visual> WidgetRender for ClickAreaWidget<V, M, R> {
+    fn paint_bounds(&self, bounds: Bounds) -> Extent {
+        self.visual.paint_bounds(bounds)
+    }
+
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         self.visual
             .render_with(self.hit_shape.as_ref(), self.clip, bounds, ctx)

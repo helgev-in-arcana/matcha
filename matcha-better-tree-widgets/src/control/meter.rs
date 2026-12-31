@@ -9,7 +9,7 @@
 use std::ops::RangeInclusive;
 
 use matcha_better_tree::context::Context;
-use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
+use matcha_better_tree::metrics::{Bounds, Constraints, Extent, Measured};
 use matcha_better_tree::widget::{
     Dirty, Draw, MeasureChildren, NextPoll, PollEffect, TreeContext, View, Widget, WidgetInput,
     WidgetRender, WidgetState,
@@ -381,6 +381,10 @@ impl Widget for MeterWidget {
 impl WidgetInput for MeterWidget {}
 
 impl WidgetRender for MeterWidget {
+    fn paint_bounds(&self, bounds: Bounds) -> Extent {
+        Extent::xy(bounds)
+    }
+
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         let mut draw = Draw::default();
         if !has_positive_xy(bounds) {

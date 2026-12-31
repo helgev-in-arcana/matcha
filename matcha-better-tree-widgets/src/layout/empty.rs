@@ -1,7 +1,7 @@
 //! Zero-size placeholder layout leaf (`Empty`).
 
 use matcha_better_tree::context::Context;
-use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
+use matcha_better_tree::metrics::{Bounds, Constraints, Extent, Measured};
 use matcha_better_tree::widget::{
     Dirty, MeasureChildren, TreeContext, View, Widget, WidgetInput, WidgetRender,
 };
@@ -55,7 +55,11 @@ impl Widget for EmptyWidget {
 
 impl WidgetInput for EmptyWidget {}
 
-impl WidgetRender for EmptyWidget {}
+impl WidgetRender for EmptyWidget {
+    fn paint_bounds(&self, _bounds: Bounds) -> Extent {
+        Extent::Empty
+    }
+}
 
 #[cfg(test)]
 mod tests {

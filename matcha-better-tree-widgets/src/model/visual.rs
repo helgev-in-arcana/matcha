@@ -5,7 +5,7 @@
 //! uniformly into `Surface`, `Clip`, and `Graphic` widgets.
 
 use matcha_better_tree::context::Context;
-use matcha_better_tree::metrics::Bounds;
+use matcha_better_tree::metrics::{Bounds, Extent};
 use matcha_better_tree::widget::{Draw, Mask, MouseRay, Paint};
 
 use super::resources;
@@ -34,6 +34,16 @@ impl<'a> PaintSink<'a> {
 
 /// Pure, reusable description of a widget's appearance, hit-test shape, and clip mask.
 pub trait Visual: Clone + PartialEq + Send + Sync + 'static {
+    /// Conservative local coverage including all paint transforms.
+    fn paint_bounds(&self, _bounds: Bounds) -> Extent {
+        Extent::Unbounded
+    }
+
+    /// Conservative local target region, independent of painting and clipping.
+    fn hit_bounds(&self, _bounds: Bounds) -> Extent {
+        Extent::Unbounded
+    }
+
     /// Appends paint commands covering `bounds` into `sink`.
     fn paint(&self, bounds: Bounds, ctx: &mut Context<'_>, sink: &mut PaintSink<'_>);
 
@@ -61,6 +71,14 @@ pub trait Visual: Clone + PartialEq + Send + Sync + 'static {
 pub struct EmptyVisual;
 
 impl Visual for EmptyVisual {
+    fn paint_bounds(&self, _bounds: Bounds) -> Extent {
+        Extent::Empty
+    }
+
+    fn hit_bounds(&self, _bounds: Bounds) -> Extent {
+        Extent::Empty
+    }
+
     fn paint(&self, _bounds: Bounds, _ctx: &mut Context<'_>, _sink: &mut PaintSink<'_>) {}
 
     fn hit_test(&self, _bounds: Bounds, _ray: MouseRay, _ctx: &mut Context<'_>) -> Option<f32> {
@@ -82,6 +100,14 @@ impl Visual for EmptyVisual {
 /// Because `hit_test` is the union while `clip_mask` selects a single layer, ensure `B`
 /// lies within `A` (or wrap with an explicit `Clip`) when using a tuple as a clip mask.
 impl<A: Visual, B: Visual> Visual for (A, B) {
+    fn paint_bounds(&self, bounds: Bounds) -> Extent {
+        self.0.paint_bounds(bounds).union(self.1.paint_bounds(bounds))
+    }
+
+    fn hit_bounds(&self, bounds: Bounds) -> Extent {
+        self.0.hit_bounds(bounds).union(self.1.hit_bounds(bounds))
+    }
+
     fn paint(&self, bounds: Bounds, ctx: &mut Context<'_>, sink: &mut PaintSink<'_>) {
         self.0.paint(bounds, ctx, sink);
         self.1.paint(bounds, ctx, sink);

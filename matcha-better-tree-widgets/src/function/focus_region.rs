@@ -6,6 +6,7 @@
 
 use std::marker::PhantomData;
 
+use matcha_better_tree::metrics::Extent;
 use matcha_better_tree::widget::{
     Dirty, FocusPolicy, FocusScope, InputPolicy, TreeContext, View, Widget, WidgetInput,
     WidgetRender,
@@ -116,7 +117,11 @@ impl<V: View> WidgetInput for FocusRegionWidget<V> {
     }
 }
 
-impl<V: View> WidgetRender for FocusRegionWidget<V> {}
+impl<V: View> WidgetRender for FocusRegionWidget<V> {
+    fn paint_bounds(&self, _bounds: matcha_better_tree::metrics::Bounds) -> Extent {
+        Extent::Empty
+    }
+}
 
 #[cfg(test)]
 mod tests {

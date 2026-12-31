@@ -11,7 +11,7 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 
 use matcha_better_tree::context::Context;
-use matcha_better_tree::metrics::Bounds;
+use matcha_better_tree::metrics::{Bounds, Extent};
 use matcha_better_tree::widget::{
     CursorIcon, DeviceEvent, Dirty, Draw, HitPolicy, InputEffect, InputPolicy, MouseRay, Presence,
     TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender,
@@ -184,17 +184,21 @@ impl<V: View, M: Visual, R: Visual> View for HoverArea<V, M, R> {
         let (widget, dirty) = if let Some(mut widget) = widget {
             let clip_changed =
                 widget.clip != self.clip || (self.clip && widget.hit_shape != self.hit_shape);
+            let hit_changed = widget.hit_shape != self.hit_shape;
             widget.hit_shape = self.hit_shape.clone();
             widget.clip = self.clip;
             widget.cursor = self.cursor;
             widget.on_hover_change = self.on_hover_change.clone();
             widget.on_pointer_move = self.on_pointer_move.clone();
-            let visual_dirty = widget.visual.sync_resolver(
+            let mut visual_dirty = widget.visual.sync_resolver(
                 self.visual.clone(),
                 HoverState {
                     hovered: widget.hovered,
                 },
             );
+            if hit_changed {
+                visual_dirty |= Dirty::BOUNDS;
+            }
             let dirty = if clip_changed {
                 visual_dirty | Dirty::RENDER
             } else {
@@ -237,6 +241,10 @@ impl<V: View, M: Visual, R: Visual> Widget for HoverAreaWidget<V, M, R> {
 }
 
 impl<V: View, M: Visual, R: Visual> WidgetInput for HoverAreaWidget<V, M, R> {
+    fn hit_bounds(&self, bounds: Bounds) -> Extent {
+        self.visual.hit_bounds(self.hit_shape.as_ref(), bounds)
+    }
+
     fn input(&mut self, bounds: Bounds, event: &DeviceEvent, ctx: &mut Context<'_>) -> InputEffect {
         if self.hovered
             && matches!(
@@ -300,6 +308,10 @@ impl<V: View, M: Visual, R: Visual> WidgetInput for HoverAreaWidget<V, M, R> {
 }
 
 impl<V: View, M: Visual, R: Visual> WidgetRender for HoverAreaWidget<V, M, R> {
+    fn paint_bounds(&self, bounds: Bounds) -> Extent {
+        self.visual.paint_bounds(bounds)
+    }
+
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         self.visual
             .render_with(self.hit_shape.as_ref(), self.clip, bounds, ctx)

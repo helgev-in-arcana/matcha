@@ -12,7 +12,7 @@
 //! outside the child pass through. To dismiss on outside clicks, add a backdrop sibling in a [`Stack`].
 
 use matcha_better_tree::context::Context;
-use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position, Rect3};
+use matcha_better_tree::metrics::{Bounds, Constraints, Extent, Measured, Position, Rect3};
 use matcha_better_tree::widget::{
     Children, Dirty, LayoutEffect, MeasureChildren, TreeContext, View, Widget, WidgetInput,
     WidgetRender,
@@ -489,7 +489,11 @@ impl<V: View> Widget for AnchoredWidget<V> {
 
 impl<V: View> WidgetInput for AnchoredWidget<V> {}
 
-impl<V: View> WidgetRender for AnchoredWidget<V> {}
+impl<V: View> WidgetRender for AnchoredWidget<V> {
+    fn paint_bounds(&self, _bounds: Bounds) -> Extent {
+        Extent::Empty
+    }
+}
 
 #[cfg(test)]
 mod tests {

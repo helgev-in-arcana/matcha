@@ -9,7 +9,7 @@
 use std::f32::consts::{PI, TAU};
 
 use matcha_better_tree::context::Context;
-use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
+use matcha_better_tree::metrics::{Bounds, Constraints, Extent, Measured};
 use matcha_better_tree::widget::{
     Children, Dirty, Draw, LayoutEffect, MeasureChildren, NextPoll, Paint, PollEffect, TreeContext,
     View, Widget, WidgetInput, WidgetRender, WidgetState, apply_widget,
@@ -374,6 +374,10 @@ impl Widget for SpinnerWidget {
 impl WidgetInput for SpinnerWidget {}
 
 impl WidgetRender for SpinnerWidget {
+    fn paint_bounds(&self, bounds: Bounds) -> Extent {
+        Extent::xy(bounds)
+    }
+
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         let mut draw = Draw::default();
         let Some((r_outer, r_inner)) = self.ring_radii(bounds) else {

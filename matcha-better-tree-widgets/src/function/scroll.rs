@@ -19,7 +19,7 @@ use std::marker::PhantomData;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use matcha_better_tree::context::Context;
-use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
+use matcha_better_tree::metrics::{Bounds, Constraints, Extent, Measured, Position};
 use matcha_better_tree::widget::{
     Children, DeviceEvent, Dirty, Draw, HitPolicy, InputEffect, InputPolicy, LayoutEffect,
     MeasureChildren, MouseRay, NextPoll, PointerCapture, PollEffect, TreeContext, View, Widget,
@@ -663,6 +663,10 @@ impl<V: View> WidgetInput for ScrollViewWidget<V> {
         }
     }
 
+    fn hit_bounds(&self, bounds: Bounds) -> Extent {
+        Extent::xy(bounds)
+    }
+
     fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> Option<f32> {
         rect_hit_test(bounds, ray)
     }
@@ -757,6 +761,10 @@ impl<V: View> WidgetInput for ScrollViewWidget<V> {
 }
 
 impl<V: View> WidgetRender for ScrollViewWidget<V> {
+    fn paint_bounds(&self, _bounds: Bounds) -> Extent {
+        Extent::Empty
+    }
+
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         Draw {
             color: Default::default(),

@@ -10,7 +10,7 @@
 use std::sync::Arc;
 
 use matcha_better_tree::context::Context;
-use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
+use matcha_better_tree::metrics::{Bounds, Constraints, Extent, Measured};
 use matcha_better_tree::widget::{
     Children, CursorIcon, Dirty, Draw, FocusPolicy, HitPolicy, InputPolicy, LayoutEffect,
     MeasureChildren, MouseRay, TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender,
@@ -374,6 +374,10 @@ impl WidgetInput for TextFieldWidget {
         } else {
             Some(CursorIcon::Text)
         }
+    }
+
+    fn hit_bounds(&self, bounds: Bounds) -> Extent {
+        Extent::xy(bounds)
     }
 
     fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context<'_>) -> Option<f32> {

@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 use matcha_better_tree::context::Context;
-use matcha_better_tree::metrics::Bounds;
+use matcha_better_tree::metrics::{Bounds, Extent};
 use matcha_better_tree::widget::{Dirty, Draw, MouseRay};
 
 use crate::model::resources::empty_clip_mask;
@@ -59,7 +59,7 @@ impl<S, R: Visual> VisualSlot<S, R> {
             Self::Resolved { visual, .. } => Some(visual),
         };
         if previous.as_ref() != self.resolved() {
-            Dirty::RENDER
+            Dirty::RENDER | Dirty::BOUNDS
         } else {
             Dirty::empty()
         }
@@ -76,7 +76,7 @@ impl<S, R: Visual> VisualSlot<S, R> {
         let next = resolver(current_state);
         if *visual != next {
             *visual = next;
-            Dirty::RENDER
+            Dirty::RENDER | Dirty::BOUNDS
         } else {
             Dirty::empty()
         }
@@ -89,6 +89,20 @@ impl<S, R: Visual> VisualSlot<S, R> {
         match self {
             Self::Headless => None,
             Self::Resolved { visual, .. } => Some(visual),
+        }
+    }
+
+    pub(super) fn paint_bounds(&self, bounds: Bounds) -> Extent {
+        self.resolved().map_or(Extent::Empty, |v| v.paint_bounds(bounds))
+    }
+
+    pub(super) fn hit_bounds<M: Visual>(&self, shape: Option<&M>, bounds: Bounds) -> Extent {
+        if let Some(shape) = shape {
+            shape.hit_bounds(bounds)
+        } else if let Some(visual) = self.resolved() {
+            visual.hit_bounds(bounds)
+        } else {
+            Extent::xy(bounds)
         }
     }
 
@@ -220,7 +234,7 @@ mod tests {
         assert_eq!(slot.sync_state(false), Dirty::empty());
 
         // Different resolved visual -> Dirty::RENDER and updated cache.
-        assert_eq!(slot.sync_state(true), Dirty::RENDER);
+        assert_eq!(slot.sync_state(true), Dirty::RENDER | Dirty::BOUNDS);
         assert_eq!(slot.resolved(), Some(&ShapeStyle::rect().fill(Color::WHITE)));
 
         // Re-evaluating unchanged state -> Dirty::empty().
@@ -237,20 +251,20 @@ mod tests {
             }
         });
         assert_eq!(slot.sync_resolver(Some(resolver_b), true), Dirty::empty());
-        assert_eq!(slot.sync_state(false), Dirty::RENDER);
+        assert_eq!(slot.sync_state(false), Dirty::RENDER | Dirty::BOUNDS);
         assert_eq!(slot.resolved(), Some(&ShapeStyle::rect().fill(red)));
 
         // Replacing with a resolver that immediately yields a different visual -> Dirty::RENDER.
         let resolver_c: VisualResolver<bool, ShapeStyle> =
             Arc::new(|_| ShapeStyle::rounded(8.0).fill(Color::WHITE));
-        assert_eq!(slot.sync_resolver(Some(resolver_c), false), Dirty::RENDER);
+        assert_eq!(slot.sync_resolver(Some(resolver_c), false), Dirty::RENDER | Dirty::BOUNDS);
         assert_eq!(
             slot.resolved(),
             Some(&ShapeStyle::rounded(8.0).fill(Color::WHITE))
         );
 
         // Clearing resolver -> Dirty::RENDER once, then Dirty::empty().
-        assert_eq!(slot.sync_resolver(None, false), Dirty::RENDER);
+        assert_eq!(slot.sync_resolver(None, false), Dirty::RENDER | Dirty::BOUNDS);
         assert!(slot.resolved().is_none());
         assert_eq!(slot.sync_resolver(None, false), Dirty::empty());
     }

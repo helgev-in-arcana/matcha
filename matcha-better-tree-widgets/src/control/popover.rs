@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use matcha_better_tree::context::Context;
 use matcha_better_tree::layer::Overlay;
-use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
+use matcha_better_tree::metrics::{Bounds, Constraints, Extent, Measured, Position};
 use matcha_better_tree::widget::{
     Children, DeviceEvent, Dirty, Draw, FocusPolicy, FocusScope, HitPolicy, InputEffect,
     InputPolicy, LayoutEffect, MeasureChildren, MouseRay, PointerCapture, TreeContext, View,
@@ -268,7 +268,11 @@ impl<T: View, C: View> Widget for PopoverWidget<T, C> {
 
 impl<T: View, C: View> WidgetInput for PopoverWidget<T, C> {}
 
-impl<T: View, C: View> WidgetRender for PopoverWidget<T, C> {}
+impl<T: View, C: View> WidgetRender for PopoverWidget<T, C> {
+    fn paint_bounds(&self, _bounds: Bounds) -> Extent {
+        Extent::Empty
+    }
+}
 
 struct PopoverBackdrop<C: View> {
     dismiss_on_outside_click: bool,
@@ -414,7 +418,11 @@ impl<C: View> WidgetInput for PopoverBackdropWidget<C> {
     }
 }
 
-impl<C: View> WidgetRender for PopoverBackdropWidget<C> {}
+impl<C: View> WidgetRender for PopoverBackdropWidget<C> {
+    fn paint_bounds(&self, _bounds: Bounds) -> Extent {
+        Extent::Empty
+    }
+}
 
 struct PopoverPanel<C: View> {
     content: C,
@@ -566,6 +574,10 @@ impl<C: View> WidgetInput for PopoverPanelWidget<C> {
             hit: HitPolicy::OPAQUE,
             ..Default::default()
         }
+    }
+
+    fn hit_bounds(&self, bounds: Bounds) -> Extent {
+        Extent::xy(bounds)
     }
 
     fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context<'_>) -> Option<f32> {

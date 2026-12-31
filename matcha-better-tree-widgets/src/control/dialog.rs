@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use matcha_better_tree::context::Context;
 use matcha_better_tree::layer::Overlay;
-use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
+use matcha_better_tree::metrics::{Bounds, Constraints, Extent, Measured, Position};
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusScope, HitPolicy,
     InputEffect, InputPolicy, LayoutEffect, MeasureChildren, MouseRay, NextPoll, PointerCapture,
@@ -312,7 +312,11 @@ impl<C: View> WidgetInput for DialogHostWidget<C> {
     }
 }
 
-impl<C: View> WidgetRender for DialogHostWidget<C> {}
+impl<C: View> WidgetRender for DialogHostWidget<C> {
+    fn paint_bounds(&self, _bounds: Bounds) -> Extent {
+        Extent::Empty
+    }
+}
 
 struct DialogSurface<C: View> {
     props: DialogProps,

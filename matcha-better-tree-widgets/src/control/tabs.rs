@@ -9,7 +9,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use matcha_better_tree::context::Context;
-use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
+use matcha_better_tree::metrics::{Bounds, Constraints, Extent, Measured};
 use matcha_better_tree::widget::{
     AnyView, Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy,
     InputEffect, InputPolicy, LayoutEffect, MeasureChildren, MouseRay, NextPoll, Paint, PollEffect,
@@ -290,7 +290,11 @@ impl Widget for TabsWidget {
 
 impl WidgetInput for TabsWidget {}
 
-impl WidgetRender for TabsWidget {}
+impl WidgetRender for TabsWidget {
+    fn paint_bounds(&self, _bounds: Bounds) -> Extent {
+        Extent::Empty
+    }
+}
 
 struct TabPanelSlot {
     index: usize,
@@ -320,7 +324,11 @@ impl Widget for TabPanelSlotWidget {
 
 impl WidgetInput for TabPanelSlotWidget {}
 
-impl WidgetRender for TabPanelSlotWidget {}
+impl WidgetRender for TabPanelSlotWidget {
+    fn paint_bounds(&self, _bounds: Bounds) -> Extent {
+        Extent::Empty
+    }
+}
 
 #[derive(Clone, PartialEq, Eq)]
 struct TabHeader {
@@ -679,6 +687,10 @@ impl WidgetInput for TabBarWidget {
 
     fn cursor(&self, _bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> Option<CursorIcon> {
         self.enabled_tab_at(ray).map(|_| CursorIcon::Pointer)
+    }
+
+    fn hit_bounds(&self, bounds: Bounds) -> Extent {
+        Extent::xy(bounds)
     }
 
     fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> Option<f32> {

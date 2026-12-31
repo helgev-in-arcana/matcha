@@ -8,7 +8,7 @@
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use matcha_better_tree::context::Context;
-use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
+use matcha_better_tree::metrics::{Bounds, Constraints, Extent, Measured};
 use matcha_better_tree::widget::{
     Children, Dirty, Draw, LayoutEffect, MeasureChildren, MouseRay, NextPoll, PollEffect,
     TreeContext, View, Widget, WidgetInput, WidgetRender, WidgetState,
@@ -276,6 +276,10 @@ impl TextVisual {
 }
 
 impl Visual for TextVisual {
+    fn hit_bounds(&self, bounds: Bounds) -> Extent {
+        Extent::xy(bounds)
+    }
+
     fn paint(&self, bounds: Bounds, ctx: &mut Context<'_>, sink: &mut PaintSink<'_>) {
         if !has_positive_xy(bounds) || self.opacity <= 0.0 || !self.has_content() {
             return;

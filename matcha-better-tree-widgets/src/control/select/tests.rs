@@ -178,7 +178,11 @@ impl<V: View> WidgetInput for SelectTestSceneWidget<V> {
     }
 }
 
-impl<V: View> WidgetRender for SelectTestSceneWidget<V> {}
+impl<V: View> WidgetRender for SelectTestSceneWidget<V> {
+    fn paint_bounds(&self, _bounds: matcha_better_tree::metrics::Bounds) -> matcha_better_tree::metrics::Extent {
+        matcha_better_tree::metrics::Extent::Empty
+    }
+}
 
 fn setup_ui<V: View>(view: &V, viewport: Bounds) -> (StandaloneUi, FrameEnv) {
     let env = FrameEnv::default().with_viewport_size([viewport.x, viewport.y]);
