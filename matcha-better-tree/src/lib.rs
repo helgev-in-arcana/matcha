@@ -16,13 +16,14 @@
 //! Geometry depends on the constraints or bounds and the environment read by the
 //! callback, including child results it used. Changing only the placement transform
 //! preserves local layout and drawing. [Rendering](StandaloneUi::render) requires current
-//! layout, caches successfully prepared draws, and paints siblings in stable z-order.
+//! layout, caches successfully prepared draws, and emits siblings in stable z-order.
 //! Returned scenes retain their resources after the tree clears its caches.
 //!
 //! [Pointer hit testing](StandaloneUi::input) maps a [mouse ray](widget::MouseRay) into each
 //! widget's local coordinates and visits siblings in reverse paint order. Both depth
 //! modes restrict targets to the configured input range. With depth testing enabled,
-//! the nearest eligible hit wins within layers sharing depth. Ties keep the later draw.
+//! the nearest eligible hit wins within layers sharing depth. Ties use the original
+//! widget order, independent of any renderer-side [sorting](widget::RenderMode).
 //! The default
 //! [hit test](widget::WidgetInput::hit_test) uses the intersection with the local XY plane.
 //! Parents can query an individual child's shape through [`Child::hit_test`](widget::Child::hit_test)

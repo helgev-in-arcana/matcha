@@ -14,8 +14,9 @@ pub struct PlainRendererConfig {
     ///
     /// An explicit Scene depth range clips objects even without a depth test.
     /// Otherwise only depth-tested objects are clipped to `0 <= z <= w`.
-    /// Smaller projected `z / w` is closer, and equal depths retain paint order. The depth
-    /// buffer starts at 1. Masks use clip Z = 0 and skip depth testing.
+    /// Smaller projected `z / w` is closer. Equal depths follow draw order
+    /// after any RenderMode sorting. The depth buffer starts at 1.
+    /// Masks use clip Z = 0 and skip depth testing.
     /// The initial image blends over the clear color at depth 1.
     /// Zero-alpha fragments are discarded. Ordered and Opaque write depth.
     /// Transparent tests without writes and sorts back to front within a run.
