@@ -119,6 +119,7 @@ mod tests {
                 transform: Matrix4::identity(),
                 opacity: 1.0,
                 mask: None,
+                render_mode: Default::default(),
                 reads_backdrop: false,
             }]
             .into(),
@@ -161,6 +162,7 @@ mod tests {
                     transform: Matrix4::identity(),
                     opacity: 1.0,
                     mask: None,
+                    render_mode: Default::default(),
                     reads_backdrop: false,
                 },
                 Paint {
@@ -169,6 +171,7 @@ mod tests {
                     transform: Matrix4::identity(),
                     opacity: 1.0,
                     mask: None,
+                    render_mode: Default::default(),
                     reads_backdrop: false,
                 },
             ]
@@ -207,6 +210,7 @@ mod tests {
                     transform: Matrix4::identity(),
                     opacity: 1.0,
                     mask: Some(mask_template.clone()),
+                    render_mode: Default::default(),
                     reads_backdrop: false,
                 },
                 Paint {
@@ -219,6 +223,7 @@ mod tests {
                         mask: other_mask.clone(),
                         transform: Matrix4::identity(),
                     }),
+                    render_mode: Default::default(),
                     reads_backdrop: false,
                 },
             ]
@@ -269,6 +274,7 @@ mod tests {
                     mask: conflicting,
                     transform: Matrix4::identity(),
                 }),
+                render_mode: Default::default(),
                 reads_backdrop: false,
             }]
             .into(),
@@ -297,6 +303,7 @@ mod tests {
                 transform: Matrix4::identity(),
                 opacity: 1.0,
                 mask: None,
+                render_mode: Default::default(),
                 reads_backdrop: true,
             }]
             .into(),

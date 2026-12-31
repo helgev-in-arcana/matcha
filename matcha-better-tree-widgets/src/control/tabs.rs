@@ -714,6 +714,7 @@ impl WidgetRender for TabBarWidget {
                 transform,
                 opacity: 1.0,
                 mask: None,
+                render_mode: Default::default(),
                 reads_backdrop: false,
             });
         }
@@ -759,6 +760,7 @@ impl WidgetRender for TabBarWidget {
                     transform,
                     opacity: 1.0,
                     mask: None,
+                    render_mode: Default::default(),
                     reads_backdrop: false,
                 });
             }

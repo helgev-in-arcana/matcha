@@ -368,6 +368,7 @@ mod tests {
                     )),
                     opacity: 1.0,
                     mask: None,
+                    render_mode: Default::default(),
                     reads_backdrop: false,
                 });
             })

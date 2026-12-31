@@ -526,6 +526,7 @@ impl Visual for ShapeStyle {
                     transform,
                     opacity: self.opacity,
                     mask: None,
+                    render_mode: Default::default(),
                     reads_backdrop: false,
                 });
             }
@@ -543,6 +544,7 @@ impl Visual for ShapeStyle {
                 transform,
                 opacity: self.opacity,
                 mask: None,
+                render_mode: Default::default(),
                 reads_backdrop: false,
             });
         }

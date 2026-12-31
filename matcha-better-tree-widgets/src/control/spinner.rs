@@ -400,6 +400,7 @@ impl WidgetRender for SpinnerWidget {
                 transform: translation_2d(cx, cy),
                 opacity: 1.0,
                 mask: None,
+                render_mode: Default::default(),
                 reads_backdrop: false,
             });
         }
@@ -411,6 +412,7 @@ impl WidgetRender for SpinnerWidget {
                 transform: translate_rotate_2d(cx, cy, self.angle),
                 opacity: 1.0,
                 mask: None,
+                render_mode: Default::default(),
                 reads_backdrop: false,
             });
         }

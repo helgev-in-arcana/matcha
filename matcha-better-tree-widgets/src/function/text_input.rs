@@ -1917,6 +1917,7 @@ fn push_solid_rect(
         transform: *scroll_tx * rect_tx,
         opacity: 1.0,
         mask: None,
+        render_mode: Default::default(),
         reads_backdrop: false,
     });
 }

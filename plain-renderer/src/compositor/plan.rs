@@ -12,7 +12,7 @@
 //! two-slot ping-pong storage. Planning state survives phase boundaries, but never
 //! frame boundaries. Vector capacity survives rebuilds, including phase shrinkage.
 
-use render_interface::{CameraTransform, MeshDescriptor, MeshId, Scene};
+use render_interface::{CameraTransform, MeshDescriptor, MeshId, Object, RenderMode, Scene};
 
 use super::{intersection, mask_slot, pixel_bounds};
 use crate::PlainError;
@@ -53,6 +53,56 @@ pub(crate) struct DrawPlan {
     chain: Vec<usize>,
     prefix: Vec<usize>,
     mask_bounds: Vec<[u32; 4]>,
+    order: Vec<SortEntry>,
+}
+
+struct SortEntry {
+    index: usize,
+    // Opaque entries sort first and in declaration order.
+    transparent_z: Option<f32>,
+}
+
+/// Build only the current opt-in run. Source preparation and per-object
+/// textures continue to use the original phase indices.
+fn sort_run(
+    order: &mut Vec<SortEntry>,
+    scene: &Scene,
+    camera: &CameraTransform,
+    objects: &[Object],
+    start: usize,
+) -> Result<(), PlainError> {
+    order.clear();
+    for (index, object) in objects.iter().enumerate().skip(start) {
+        let transparent_z = match object.render_mode {
+            RenderMode::Ordered => break,
+            RenderMode::Opaque => None,
+            RenderMode::Transparent => {
+                let [x, y, z] = descriptor(scene, object.mesh)?
+                    .bounds
+                    .map_or([0.; 3], |[min, max]| {
+                        std::array::from_fn(|i| min[i] * 0.5 + max[i] * 0.5)
+                    });
+                let center =
+                    camera.view() * (object.transform * nalgebra::Vector4::new(x, y, z, 1.));
+                let z = center.z / center.w;
+                Some(if z.is_finite() { z } else { 0. })
+            }
+        };
+        order.push(SortEntry {
+            index,
+            transparent_z,
+        });
+    }
+    order.sort_unstable_by(|a, b| {
+        match (a.transparent_z, b.transparent_z) {
+            (None, None) => std::cmp::Ordering::Equal,
+            (None, Some(_)) => std::cmp::Ordering::Less,
+            (Some(_), None) => std::cmp::Ordering::Greater,
+            (Some(a), Some(b)) => b.partial_cmp(&a).expect("finite sort depths"),
+        }
+        .then_with(|| a.index.cmp(&b.index))
+    });
+    Ok(())
 }
 
 fn descriptor(scene: &Scene, id: MeshId) -> Result<&MeshDescriptor, PlainError> {
@@ -173,6 +223,7 @@ impl DrawPlan {
         let mut offset = 0;
         for (phase, operations) in scene.phases.iter().zip(&mut self.phases) {
             let mut non_draws = 0;
+            let mut run = 0..0;
             for (index, object) in phase.objects.iter().enumerate() {
                 // A layer boundary survives culling, even at the end of a phase.
                 let change = scene
@@ -196,6 +247,32 @@ impl DrawPlan {
                     operations.push(DrawOp::ClearDepth);
                     non_draws += 1;
                 }
+                let index = if depth_test && object.render_mode != RenderMode::Ordered {
+                    if !run.contains(&index) {
+                        let next_clear = clears.first().copied().unwrap_or(usize::MAX);
+                        let next_camera = scene
+                            .camera_changes
+                            .get(camera_index)
+                            .map_or(usize::MAX, |c| c.before);
+                        let end = next_clear
+                            .min(next_camera)
+                            .saturating_sub(offset)
+                            .min(phase.objects.len());
+                        let objects = phase
+                            .objects
+                            .get(..end)
+                            .filter(|_| end > index)
+                            .ok_or_else(|| {
+                                PlainError::Invalid("unordered camera or depth boundary".into())
+                            })?;
+                        sort_run(&mut self.order, scene, camera, objects, index)?;
+                        run = index..index + self.order.len();
+                    }
+                    self.order[index - run.start].index
+                } else {
+                    index
+                };
+                let object = &phase.objects[index];
                 let mesh = descriptor(scene, object.mesh)?;
                 let object_mask = object.mask.map(|mask| mask.0 as usize);
                 let local_mask = if let Some(mask_index) = object_mask {
@@ -342,6 +419,62 @@ mod tests {
         Object {
             mask: mask.map(|index| PixelMaskIndex(index as u32)),
             ..Object::new(mesh, texture, Matrix4::identity())
+        }
+    }
+
+    #[test]
+    fn sort_only_opted_in_runs_within_each_depth_group_and_camera() {
+        use render_interface::{Camera, CameraChange, RenderMode::*};
+        let (mut scene, mesh, texture, _) = base();
+        let make = |z, render_mode| {
+            let mut o = object(mesh, texture, None);
+            o.transform[(2, 3)] = z;
+            o.render_mode = render_mode;
+            o
+        };
+        scene.phases = vec![
+            Phase {
+                objects: vec![
+                    make(1., Transparent),
+                    make(2., Transparent),
+                    make(2., Transparent),
+                    make(3., Opaque),
+                    make(0., Ordered),
+                    make(4., Transparent),
+                    make(5., Transparent),
+                    make(6., Transparent),
+                    make(7., Opaque),
+                    make(2., Transparent),
+                    make(1., Transparent),
+                ],
+            },
+            Phase {
+                objects: vec![make(0., Opaque)],
+            },
+        ];
+        scene.depth_clear_before = vec![7];
+        let mut camera = Camera::default();
+        camera.view[(2, 2)] = -1.;
+        scene.camera_changes = vec![CameraChange {
+            before: 9,
+            camera,
+            depth_range: None,
+        }];
+        let mut plan = DrawPlan::default();
+        for depth in [false, true] {
+            plan.rebuild(&scene, [16.; 2], [16; 2], depth).unwrap();
+            let indices: Vec<_> = plan.phases[0]
+                .iter()
+                .filter_map(|op| match op {
+                    DrawOp::Object { index, .. } => Some(*index),
+                    _ => None,
+                })
+                .collect();
+            if depth {
+                assert_eq!(indices, [3, 1, 2, 0, 4, 6, 5, 8, 7, 10, 9]);
+            } else {
+                assert_eq!(indices, (0..11).collect::<Vec<_>>());
+            }
         }
     }
 

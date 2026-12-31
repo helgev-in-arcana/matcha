@@ -7,6 +7,7 @@ pub(crate) mod lifecycle;
 
 pub use crate::tree::mount::{AnyView, TreeContext};
 pub use draw::{Draw, Mask, Paint};
+pub use render_interface::RenderMode;
 pub use input::{
     FocusHandle, FocusPolicy, FocusReason, FocusScope, HitPolicy, InputEffect, InputPolicy,
     PointerCapture, Presence, Propagation, UiId, WidgetEvent,

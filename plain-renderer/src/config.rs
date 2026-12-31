@@ -17,8 +17,8 @@ pub struct PlainRendererConfig {
     /// Smaller projected `z / w` is closer, and equal depths retain paint order. The depth
     /// buffer starts at 1. Masks use clip Z = 0 and skip depth testing.
     /// The initial image blends over the clear color at depth 1.
-    /// Zero-alpha object fragments are discarded. Translucent fragments write depth,
-    /// so draw translucent surfaces back to front after opaque geometry.
+    /// Zero-alpha fragments are discarded. Ordered and Opaque write depth.
+    /// Transparent tests without writes and sorts back to front within a run.
     pub depth_test: bool,
 }
 

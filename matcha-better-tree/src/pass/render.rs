@@ -257,6 +257,7 @@ fn append_draw(
                 transform: world * color.transform,
                 mask: color_mask,
                 opacity: color.opacity,
+                render_mode: color.render_mode,
             });
     }
     Ok(subtree_mask)

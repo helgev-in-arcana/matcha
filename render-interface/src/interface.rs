@@ -54,7 +54,7 @@ pub trait Renderer {
 }
 
 // Ordered drawing data. Phase scheduling belongs to the calling framework;
-// renderers execute the supplied order and own no UI hierarchy.
+// renderers schedule opted-in runs within phases and own no UI hierarchy.
 
 /// Inclusive world-space depth interval, increasing away from the viewer.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -103,7 +103,9 @@ pub struct Scene {
     pub depth_clear_before: Vec<usize>,
 }
 
-/// One ordered group whose generators all read the same phase-start snapshot.
+/// One group whose generators all read the same phase-start snapshot.
+/// Sorting is confined to consecutive Opaque/Transparent objects within a
+/// phase and cannot cross depth clears or camera changes. Equal keys keep order.
 ///
 /// Sources are prepared on their first referenced phase, including references
 /// through mask ancestors. A source reused by later phases keeps that content.
@@ -113,22 +115,37 @@ pub struct Phase {
     pub objects: Vec<Object>,
 }
 
-/// One triangle mesh composited in array order using premultiplied linear RGBA
+/// Scheduling when depth testing is enabled. With testing off all objects
+/// retain array order. The renderer never infers opacity from texture data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RenderMode {
+    /// Preserve order and write depth. Ends the preceding sortable run.
+    #[default]
+    Ordered,
+    /// Write depth before drawing transparent objects in the same run.
+    Opaque,
+    /// Back-to-front by camera-space mesh center (origin without bounds).
+    /// Test depth without writing it. Intersecting surfaces may require splitting.
+    Transparent,
+}
+
+/// One triangle mesh composited using premultiplied linear RGBA
 /// and source-over. Opacity scales its channels, not an isolated group image.
 ///
 /// Transforms must contain finite values. For `p = transform * [x, y, z, 1]`,
-/// the projected position is `[p.x / p.w, p.y / p.w]` in Y-down logical Scene
+/// the default projected position is `[p.x / p.w, p.y / p.w]` in Y-down logical Scene
 /// coordinates. The renderer's logical Scene extent is `[width, height]`.
 /// Homogeneous `w` is preserved for clipping and perspective interpolation.
 /// Both triangle windings draw. By default, clip coordinates are
 /// `[2*p.x/width-p.w, p.w-2*p.y/height, 0, p.w]` and array order determines
-/// overlap. PlainRenderer uses `(p.z - near * p.w) / (far - near)` for clip Z
+/// overlap. With the default camera PlainRenderer uses `(p.z - near * p.w) / (far - near)` for clip Z
 /// with [`Scene::depth_range`], or `p.z` with depth testing alone. Drawing and
 /// [`ObjectTexturePrepareContext::object_to_clip`] use the same projection.
 #[derive(Debug, Clone)]
 pub struct Object {
     pub mesh: MeshId,
     pub texture: TextureId,
+    pub render_mode: RenderMode,
     pub transform: Matrix4<f32>,
     pub mask: Option<PixelMaskIndex>,
     /// Finite value in `0.0..=1.0`, multiplying all premultiplied channels.
@@ -141,6 +158,7 @@ impl Object {
         Self {
             mesh,
             texture,
+            render_mode: RenderMode::Ordered,
             transform,
             mask: None,
             opacity: 1.0,

@@ -52,6 +52,7 @@ fn tagged_draw(tag: f32, reads_backdrop: bool, with_mask: bool) -> Draw {
             transform: Matrix4::identity(),
             opacity: tag,
             mask: None,
+            render_mode: Default::default(),
             reads_backdrop,
         }]
         .into(),

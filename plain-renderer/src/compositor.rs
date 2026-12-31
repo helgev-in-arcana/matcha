@@ -58,6 +58,18 @@ impl<'a> From<TextureRegion<'a>> for ImageRef<'a> {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum DepthAccess {
+    Off,
+    Write,
+    ReadOnly,
+}
+
+pub(crate) struct ColorPipelines {
+    pub plain: wgpu::RenderPipeline,
+    pub masked: wgpu::RenderPipeline,
+}
+
 pub(crate) struct Compositor {
     pub(crate) device: wgpu::Device,
     pub(crate) config: PlainRendererConfig,
@@ -66,8 +78,8 @@ pub(crate) struct Compositor {
     pub(crate) shader: wgpu::ShaderModule,
     sampler: wgpu::Sampler,
     unused_coverage: wgpu::TextureView,
-    pub(crate) color_pipeline: wgpu::RenderPipeline,
-    pub(crate) masked_color_pipeline: wgpu::RenderPipeline,
+    pub color: ColorPipelines,
+    pub transparent: Option<ColorPipelines>,
     pub(crate) mask_pipeline: wgpu::RenderPipeline,
     pub(crate) clear_pipeline: wgpu::RenderPipeline,
     pub(crate) outputs: HashMap<wgpu::TextureFormat, wgpu::RenderPipeline>,
@@ -141,15 +153,22 @@ impl Compositor {
             )
         };
         let source_over = Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
-        let masked_color_pipeline =
-            working_pipeline(COLOR, "masked_color", source_over, config.depth_test);
-        // The unmasked MSAA path shades each pixel once, including an initial
-        // image whose texel-center samples must be broadcast to every sample.
-        let color_pipeline = if sample_count == 1 {
-            masked_color_pipeline.clone()
-        } else {
-            working_pipeline(COLOR, "color", source_over, config.depth_test)
+        let colors = |depth| {
+            let masked = working_pipeline(COLOR, "masked_color", source_over, depth);
+            // Only masked MSAA draws require sample-rate shading.
+            let plain = if sample_count == 1 {
+                masked.clone()
+            } else {
+                working_pipeline(COLOR, "color", source_over, depth)
+            };
+            ColorPipelines { plain, masked }
         };
+        let color = colors(if config.depth_test {
+            DepthAccess::Write
+        } else {
+            DepthAccess::Off
+        });
+        let transparent = config.depth_test.then(|| colors(DepthAccess::ReadOnly));
         let maximum = wgpu::BlendComponent {
             src_factor: wgpu::BlendFactor::One,
             dst_factor: wgpu::BlendFactor::One,
@@ -162,9 +181,9 @@ impl Compositor {
                 color: maximum,
                 alpha: maximum,
             }),
-            false,
+            DepthAccess::Off,
         );
-        let clear_pipeline = working_pipeline(COVERAGE, "color", None, false);
+        let clear_pipeline = working_pipeline(COVERAGE, "color", None, DepthAccess::Off);
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("plain renderer clamp"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -248,8 +267,8 @@ impl Compositor {
             shader,
             sampler,
             unused_coverage,
-            color_pipeline,
-            masked_color_pipeline,
+            color,
+            transparent,
             mask_pipeline,
             clear_pipeline,
             outputs: HashMap::new(),
@@ -579,8 +598,9 @@ pub(crate) fn pipeline(
     target: wgpu::ColorTargetState,
     fragment: &str,
     sample_count: u32,
-    depth_test: bool,
+    depth: DepthAccess,
 ) -> wgpu::RenderPipeline {
+    let depth_test = !matches!(depth, DepthAccess::Off);
     let compilation_options = wgpu::PipelineCompilationOptions {
         constants: if depth_test {
             &[("depth_test", 1.0)]
@@ -611,7 +631,7 @@ pub(crate) fn pipeline(
         primitive: Default::default(),
         depth_stencil: depth_test.then_some(wgpu::DepthStencilState {
             format: DEPTH,
-            depth_write_enabled: Some(true),
+            depth_write_enabled: Some(matches!(depth, DepthAccess::Write)),
             depth_compare: Some(wgpu::CompareFunction::LessEqual),
             stencil: Default::default(),
             bias: Default::default(),

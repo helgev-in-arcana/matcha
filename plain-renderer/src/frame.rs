@@ -285,7 +285,7 @@ fn record_operations(
         compositor.draw(
             frame,
             &color_target,
-            &compositor.color_pipeline,
+            &compositor.color.plain,
             &compositor.quad,
             initial.into(),
             None,
@@ -410,10 +410,15 @@ fn record_operations(
                         .and_then(Option::as_ref)
                         .unwrap_or_else(|| &resources.textures[&object.texture].value)
                         .into();
-                    let pipeline = if screen_mask.is_some() {
-                        &compositor.masked_color_pipeline
+                    let colors = if object.render_mode == RenderMode::Transparent {
+                        compositor.transparent.as_ref().unwrap_or(&compositor.color)
                     } else {
-                        &compositor.color_pipeline
+                        &compositor.color
+                    };
+                    let pipeline = if screen_mask.is_some() {
+                        &colors.masked
+                    } else {
+                        &colors.plain
                     };
                     compositor.draw(
                         frame,
@@ -457,7 +462,7 @@ fn record_operations(
                 format.into(),
                 "color",
                 1,
-                false,
+                DepthAccess::Off,
             )
         })
         .clone();

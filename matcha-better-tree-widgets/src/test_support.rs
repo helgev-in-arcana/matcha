@@ -122,6 +122,7 @@ pub(crate) fn probe_draw(key: u64) -> Draw {
         transform: Matrix4::identity(),
         opacity: 1.0,
         mask: None,
+        render_mode: Default::default(),
         reads_backdrop: false,
     });
     draw

@@ -131,6 +131,7 @@ mod tests {
                 transform: Matrix4::identity(),
                 opacity: self.opacity,
                 mask: None,
+                render_mode: Default::default(),
                 reads_backdrop: false,
             });
         }
