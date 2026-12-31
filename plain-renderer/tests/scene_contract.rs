@@ -15,6 +15,8 @@ use std::sync::{
 mod depth;
 #[path = "../examples/support/effects.rs"]
 mod effects;
+#[path = "scene_contract/incremental.rs"]
+mod incremental;
 #[path = "scene_contract/msaa.rs"]
 mod msaa;
 #[path = "../examples/support/private_3d.rs"]
