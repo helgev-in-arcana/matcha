@@ -32,7 +32,8 @@ pub use crate::layout::{
     Wrap, column, row,
 };
 pub use crate::metrics::{
-    Alignment, Axis, AxisAlign, CrossAlign, EdgeInsets, Length, MainAlign,
+    Alignment, Axis, Axis3, AxisAlign, CrossAlign, Distribution, EdgeInsets, ItemAlign, Length,
+    MainAlign,
 };
 pub use crate::model::{
     Border, Brush, Canvas, CanvasVisual, Clip, Color, ColorStop, ContentFit, CornerRadius,

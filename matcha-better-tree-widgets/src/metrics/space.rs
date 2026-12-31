@@ -1,13 +1,18 @@
-//! Axis projections, edge insets, and 1D/2D alignment distributions.
-//!
-//! Having `Axis` project between `(main, cross)` and `(x, y)` lets row and column
-//! layouts share one implementation without duplicating branch logic.
+//! Physical layout axes, planar axis projections, insets and alignment.
 
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 
 use super::geometry::{
     AxisMeasured, sanitize_limit, sanitize_measured, sanitize_non_negative,
 };
+
+/// A physical layout axis. The order passed to Flex or Wrap determines its role.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Axis3 {
+    X,
+    Y,
+    Z,
+}
 
 /// Primary layout axis for 1D containers (`Row` / `Column`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -365,9 +370,9 @@ pub struct MainDistribution {
     pub gap: f32,
 }
 
-/// Main-axis spacing and alignment mode for linear containers (`Flex` / `Row` / `Column`).
+/// Distribute items, runs or planes along one axis.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
-pub enum MainAlign {
+pub enum Distribution {
     #[default]
     Start,
     Center,
@@ -377,7 +382,7 @@ pub enum MainAlign {
     SpaceEvenly,
 }
 
-impl MainAlign {
+impl Distribution {
     /// Distributes free main-axis space into an initial offset and inter-child gap.
     #[must_use]
     pub fn distribute(
@@ -458,9 +463,9 @@ impl MainAlign {
     }
 }
 
-/// Cross-axis alignment mode for linear and stacked containers.
+/// Align a child within the extent allocated on one axis.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
-pub enum CrossAlign {
+pub enum ItemAlign {
     #[default]
     Start,
     Center,

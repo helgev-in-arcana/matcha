@@ -1,22 +1,17 @@
-//! Linear multi-child container (`Row` / `Column`) using [`Axis`](crate::metrics::Axis).
-//!
-//! Each [`Flex`] mount retains its own [`FlexWidget`].
+//! Flex layout on ordered physical axes.
 
+use super::flow::{Flow, flow_builders};
 use matcha_better_tree::context::Context;
-use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
+use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 use matcha_better_tree::widget::{
     Children, Dirty, LayoutEffect, MeasureChildren, TreeContext, View, Widget, WidgetInput,
     WidgetRender,
 };
-use nalgebra::{Matrix4, Vector3};
 
 use super::{LayoutChild, declare_children};
 use crate::metrics::{
-    Axis, AxisMeasured, CrossAlign, MainAlign, sanitize_limit, sanitize_measured,
-    sanitize_non_negative,
+    Axis, Axis3, CrossAlign, Distribution, ItemAlign, MainAlign, sanitize_non_negative,
 };
-
-const EPSILON: f32 = 1e-4;
 
 /// Sizing strategy for a child inside [`Flex`].
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -130,12 +125,9 @@ impl FlexItem {
     }
 }
 
-/// Declarative linear container arranging children along [`Axis::Horizontal`] or [`Axis::Vertical`].
+/// Flex layout. Use [`Self::axes`] to specify the flow order.
 pub struct Flex {
-    axis: Axis,
-    gap: f32,
-    main_align: MainAlign,
-    cross_align: CrossAlign,
+    flow: Flow,
     children: Vec<LayoutChild<FlexItem>>,
     key: Option<u64>,
     label: Option<String>,
@@ -145,11 +137,21 @@ impl Flex {
     /// Creates an empty [`Flex`] container along `axis`.
     #[must_use]
     pub fn new(axis: Axis) -> Self {
+        match axis {
+            Axis::Horizontal => Self::axes([Axis3::X]),
+            Axis::Vertical => Self::axes([Axis3::Y]),
+        }
+    }
+
+    flow_builders!();
+
+    /// Flow in the given order. One axis makes a line, two wrap into runs,
+    /// three wrap complete runs into planes. No axes overlays all children.
+    /// Panics if an axis appears twice.
+    #[must_use]
+    pub fn axes<const N: usize>(axes: [Axis3; N]) -> Self {
         Self {
-            axis,
-            gap: 0.0,
-            main_align: MainAlign::Start,
-            cross_align: CrossAlign::Start,
+            flow: Flow::new(&axes),
             children: Vec::new(),
             key: None,
             label: None,
@@ -168,24 +170,24 @@ impl Flex {
         Self::new(Axis::Vertical)
     }
 
-    /// Sets the inter-child gap along the main axis (sanitized to finite non-negative).
+    /// Sets the gap on every active axis.
     #[must_use]
     pub fn gap(mut self, gap: f32) -> Self {
-        self.gap = sanitize_non_negative(gap);
+        self.flow.set_all_gaps(gap);
         self
     }
 
     /// Sets main-axis space distribution.
     #[must_use]
     pub fn main_align(mut self, align: MainAlign) -> Self {
-        self.main_align = align;
+        self.flow.set_distribution(self.flow.primary(), align);
         self
     }
 
     /// Sets default cross-axis alignment for children without an explicit [`FlexItem::align`].
     #[must_use]
     pub fn cross_align(mut self, align: CrossAlign) -> Self {
-        self.cross_align = align;
+        self.flow.set_align(self.flow.secondary(), align);
         self
     }
 
@@ -240,374 +242,31 @@ impl View for Flex {
         widget: Option<Box<Self::W>>,
         ctx: TreeContext<'_, FlexItem>,
     ) -> (Box<Self::W>, Dirty) {
-        let next = FlexWidget {
-            axis: self.axis,
-            gap: self.gap,
-            main_align: self.main_align,
-            cross_align: self.cross_align,
-        };
-        let result = super::apply_settings(widget, next, |w| *w);
+        let result = super::apply_settings(widget, FlexWidget(self.flow), |w| w.0);
         declare_children(ctx, &self.children);
         result
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
-pub struct FlexWidget {
-    axis: Axis,
-    gap: f32,
-    main_align: MainAlign,
-    cross_align: CrossAlign,
-}
-
-struct ChildPass {
-    sizing: FlexSizing,
-    align: CrossAlign,
-    main: AxisMeasured,
-    cross: AxisMeasured,
-    z: AxisMeasured,
-    assigned_main: f32,
-}
-
-impl ChildPass {
-    fn new(axis: Axis, sizing: FlexSizing, align: CrossAlign, raw: Measured) -> Self {
-        let m = sanitize_measured(raw.min, raw.preferred, raw.max);
-        Self {
-            sizing,
-            align,
-            main: axis.main_measured(m),
-            cross: axis.cross_measured(m),
-            z: AxisMeasured::new(m.min.z, m.preferred.z, m.max.z),
-            assigned_main: 0.0,
-        }
-    }
-
-    fn needs_refinement(&self) -> bool {
-        self.assigned_main < self.main.preferred
-            || (self.assigned_main - self.main.preferred).abs() > EPSILON
-    }
-
-    fn refine(&mut self, axis: Axis, raw: Measured) {
-        let m = sanitize_measured(raw.min, raw.preferred, raw.max);
-        self.cross = axis.cross_measured(m);
-        self.z = AxisMeasured::new(m.min.z, m.preferred.z, m.max.z);
-    }
-}
-
-fn layout_cross_range(align: CrossAlign, size: f32) -> [f32; 2] {
-    if align == CrossAlign::Stretch {
-        [size, size]
-    } else {
-        [0.0, size]
-    }
-}
-
-struct WaterSlot {
-    weight: f32,
-    headroom: f32,
-    allocated: f32,
-    frozen: bool,
-}
-
-/// Distributes `budget >= 0.0` across weighted slots capped by `headroom` via water-filling.
-fn water_fill(budget: f32, slots: &mut [WaterSlot]) {
-    let mut remaining = budget;
-    let max_iters = slots.len() + 1;
-    for _ in 0..max_iters {
-        if remaining <= EPSILON {
-            break;
-        }
-        let total_weight: f32 = slots
-            .iter()
-            .filter(|slot| !slot.frozen)
-            .map(|slot| slot.weight)
-            .sum();
-        if total_weight <= 0.0 {
-            break;
-        }
-        let mut used = 0.0;
-        for slot in slots.iter_mut() {
-            if slot.frozen {
-                continue;
-            }
-            let share = remaining * (slot.weight / total_weight);
-            let next = slot.allocated + share;
-            if slot.headroom.is_finite() && next >= slot.headroom {
-                let delta = (slot.headroom - slot.allocated).max(0.0);
-                slot.allocated = slot.headroom;
-                slot.frozen = true;
-                used += delta;
-            } else {
-                slot.allocated = next;
-                used += share;
-            }
-        }
-        remaining = (remaining - used).max(0.0);
-    }
-}
-
-/// Resolves `assigned_main` for every child in `passes` given `available_main` (gaps excluded).
-fn allocate_main(available_main: f32, passes: &mut [ChildPass]) {
-    for p in passes.iter_mut() {
-        p.assigned_main = match p.sizing {
-            FlexSizing::Content { .. } => p.main.preferred,
-            FlexSizing::Expand(_) => 0.0,
-        };
-    }
-
-    let base_sum: f32 = passes.iter().map(|p| p.assigned_main).sum();
-    let delta = available_main - base_sum;
-
-    if delta == 0.0 || delta.is_nan() {
-        return;
-    }
-
-    let growing = delta > 0.0;
-    let mut slots: Vec<_> = passes
-        .iter()
-        .map(|p| {
-            let (weight, headroom) = match p.sizing {
-                FlexSizing::Content { grow, .. } if growing => {
-                    (grow, p.main.max - p.main.preferred)
-                }
-                FlexSizing::Content { shrink, .. } => (shrink, p.main.preferred - p.main.min),
-                FlexSizing::Expand(weight) if growing => (weight, f32::INFINITY),
-                FlexSizing::Expand(_) => (0.0, 0.0),
-            };
-            let weight = sanitize_non_negative(weight);
-            WaterSlot {
-                weight,
-                headroom,
-                allocated: 0.0,
-                frozen: weight <= 0.0 || headroom <= 0.0,
-            }
-        })
-        .collect();
-    water_fill(delta.abs(), &mut slots);
-    for (p, slot) in passes.iter_mut().zip(slots) {
-        if growing {
-            p.assigned_main += slot.allocated;
-        } else {
-            p.assigned_main -= slot.allocated;
-        }
-    }
-}
+pub struct FlexWidget(Flow);
 
 impl Widget for FlexWidget {
     type V = Flex;
-
     fn measure(
         &self,
-        constraints: Constraints,
-        mut children: MeasureChildren<'_, FlexItem>,
+        c: Constraints,
+        children: MeasureChildren<'_, FlexItem>,
         ctx: &mut Context,
     ) -> Measured {
-        let count = children.len();
-        if count == 0 {
-            return Measured::exact(Bounds::default());
-        }
-
-        let main_limit = sanitize_limit(self.axis.main_range(constraints)[1]);
-        let cross_limit = sanitize_limit(self.axis.cross_range(constraints)[1]);
-        let total_gap = self.gap * count.saturating_sub(1) as f32;
-        let pass1_main_max = if main_limit.is_finite() {
-            (main_limit - total_gap).max(0.0)
-        } else {
-            Constraints::UNBOUNDED
-        };
-        let child_constraints = self.axis.constraints(
-            [0.0, pass1_main_max],
-            [0.0, cross_limit],
-            constraints.z,
-        );
-
-        let mut passes = Vec::with_capacity(count);
-        let mut main_min = 0.0f32;
-        let mut main_max = 0.0f32;
-        let mut main_max_unbounded = false;
-
-        children.for_each(|&item, mut child| {
-            let raw = child.measure(child_constraints, ctx);
-            let align = item.align.unwrap_or(self.cross_align);
-            let pass = ChildPass::new(self.axis, item.sizing, align, raw);
-            let c_main = pass.main;
-
-            match item.sizing {
-                FlexSizing::Content { grow, shrink } => {
-                    let grow = sanitize_non_negative(grow);
-                    let shrink = sanitize_non_negative(shrink);
-                    main_min += if shrink > 0.0 {
-                        c_main.min
-                    } else {
-                        c_main.preferred
-                    };
-                    if grow > 0.0 {
-                        if c_main.max.is_finite() {
-                            main_max += c_main.max;
-                        } else {
-                            main_max_unbounded = true;
-                        }
-                    } else {
-                        main_max += c_main.preferred;
-                    }
-                }
-                FlexSizing::Expand(w) => {
-                    let w = sanitize_non_negative(w);
-                    if w > 0.0 {
-                        main_max_unbounded = true;
-                    }
-                }
-            }
-
-            passes.push(pass);
-        });
-
-        let main_pref = if main_limit.is_finite() {
-            allocate_main(pass1_main_max, &mut passes);
-
-            let mut idx = 0usize;
-            children.for_each(|_, mut child| {
-                let p = &mut passes[idx];
-                idx += 1;
-                if p.needs_refinement() {
-                    let refine_c = self.axis.constraints(
-                        [p.assigned_main, p.assigned_main],
-                        [0.0, cross_limit],
-                        constraints.z,
-                    );
-                    p.refine(self.axis, child.measure(refine_c, ctx));
-                }
-            });
-
-            passes.iter().map(|p| p.assigned_main).sum::<f32>() + total_gap
-        } else {
-            let mut content_sum = 0.0f32;
-            let mut expand_weight_sum = 0.0f32;
-            let mut max_expand_unit = 0.0f32;
-            for p in &passes {
-                match p.sizing {
-                    FlexSizing::Expand(w) => {
-                        let w = sanitize_non_negative(w);
-                        if w > 0.0 {
-                            expand_weight_sum += w;
-                            max_expand_unit = max_expand_unit.max(p.main.preferred / w);
-                        }
-                    }
-                    FlexSizing::Content { .. } => {
-                        content_sum += p.main.preferred;
-                    }
-                }
-            }
-            content_sum + max_expand_unit * expand_weight_sum + total_gap
-        };
-
-        let mut cross_min = 0.0f32;
-        let mut cross_pref = 0.0f32;
-        let mut cross_max = 0.0f32;
-        let mut z_min = 0.0f32;
-        let mut z_pref = 0.0f32;
-        let mut z_max = 0.0f32;
-
-        for p in &passes {
-            cross_min = cross_min.max(p.cross.min);
-            cross_pref = cross_pref.max(p.cross.preferred);
-            cross_max = cross_max.max(p.cross.max);
-            z_min = z_min.max(p.z.min);
-            z_pref = z_pref.max(p.z.preferred);
-            z_max = z_max.max(p.z.max);
-        }
-
-        let main = AxisMeasured::sanitized(
-            main_min + total_gap,
-            main_pref,
-            if main_max_unbounded {
-                Constraints::UNBOUNDED
-            } else {
-                main_max + total_gap
-            },
-        );
-        let cross = AxisMeasured::sanitized(cross_min, cross_pref, cross_max);
-        let z = AxisMeasured::sanitized(z_min, z_pref, z_max);
-        self.axis.measured(main, cross, z)
+        self.0.measure(c, children, ctx, |item| *item)
     }
-
     fn layout(
         &mut self,
         bounds: Bounds,
-        mut children: Children<'_, FlexItem>,
+        children: Children<'_, FlexItem>,
         ctx: &mut Context,
     ) -> LayoutEffect {
-        let n = children.len();
-        if n == 0 {
-            return LayoutEffect::Unchanged;
-        }
-
-        let main_bound = sanitize_non_negative(self.axis.main_of(bounds));
-        let cross_size = sanitize_non_negative(self.axis.cross_of(bounds));
-        let z_limit = sanitize_non_negative(bounds.z);
-        let total_gap = self.gap * (n - 1) as f32;
-        let available_main = (main_bound - total_gap).max(0.0);
-
-        let mut passes = Vec::with_capacity(n);
-        children.for_each(|&item, mut child| {
-            let eff_align = item.align.unwrap_or(self.cross_align);
-            let cross_range = layout_cross_range(eff_align, cross_size);
-            let child_c = self
-                .axis
-                .constraints([0.0, available_main], cross_range, [0.0, z_limit]);
-            let raw = child.measure(child_c, ctx);
-            passes.push(ChildPass::new(self.axis, item.sizing, eff_align, raw));
-        });
-
-        allocate_main(available_main, &mut passes);
-
-        let total_allocated_main: f32 = passes.iter().map(|p| p.assigned_main).sum();
-        let dist = self
-            .main_align
-            .distribute(main_bound, total_allocated_main, n, self.gap);
-        let mut cursor = dist.start_offset;
-        let mut idx = 0usize;
-
-        children.for_each(|_, mut child| {
-            let p = &mut passes[idx];
-            idx += 1;
-
-            if p.needs_refinement() {
-                let refine_c = self.axis.constraints(
-                    [p.assigned_main, p.assigned_main],
-                    layout_cross_range(p.align, cross_size),
-                    [0.0, z_limit],
-                );
-                p.refine(self.axis, child.measure(refine_c, ctx));
-            }
-
-            let assigned_cross = if p.align == CrossAlign::Stretch {
-                cross_size
-            } else {
-                p.cross.preferred
-            };
-
-            let cross_offset = match p.align {
-                CrossAlign::Start | CrossAlign::Stretch => 0.0,
-                CrossAlign::Center => (cross_size - assigned_cross) * 0.5,
-                CrossAlign::End => cross_size - assigned_cross,
-            };
-
-            let origin = self.axis.bounds(cursor, cross_offset, 0.0);
-            let child_bounds = self
-                .axis
-                .bounds(p.assigned_main, assigned_cross, p.z.preferred);
-            child.layout(
-                Position {
-                    bounds: child_bounds,
-                    affine: Matrix4::new_translation(&Vector3::new(origin.x, origin.y, 0.0)),
-                },
-                ctx,
-            );
-            cursor += p.assigned_main + dist.gap;
-        });
-
-        LayoutEffect::Unchanged
+        self.0.layout(bounds, children, ctx, |item| *item)
     }
 }
 
@@ -631,6 +290,56 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn wraps_before_shrinking_and_gives_expand_its_natural_break_size() {
+        use Axis3::*;
+        let content = |id| BoxLeaf::ranged(id,
+            Bounds::xy(10., 10.), Bounds::xy(40., 10.), Bounds::xy(80., 10.)).0;
+        let shrink = FlexItem::default().shrink(1.);
+        let view = Flex::axes([X, Y])
+            .child_with(content(1), shrink)
+            .child_with(content(2), shrink)
+            .expand(content(3), 1.)
+            .expand(content(4), 1.)
+            .expand(content(5), 1.)
+            .distribution_y(Distribution::SpaceBetween);
+        let bounds = Bounds::xy(100., 50.);
+        let (m, s) = measure_and_render(view, Constraints::from_max_bounds(bounds), bounds);
+        assert_eq!(m.preferred, Bounds::xy(100., 30.));
+        assert_eq!(object_xy(&s, 1), (40., 0., 2));
+        assert_eq!(object_xy(&s, 2), (0., 20., 3));
+        assert_eq!(object_xy(&s, 3), (50., 20., 4));
+        assert_eq!(object_xy(&s, 4), (0., 40., 5));
+    }
+
+    #[test]
+    fn z_first_allocation_and_overlay_respect_physical_alignment() {
+        let size = Bounds::new(20., 10., 6.);
+        let (a, _) = BoxLeaf::ranged(1, size, size, size);
+        let (b, _) = BoxLeaf::ranged(2, size, size, size);
+        let bounds = Bounds::new(100., 40., 30.);
+        let view = Flex::axes([Axis3::Z]).gap_z(2.)
+            .align_x(ItemAlign::End).align_y(ItemAlign::Center)
+            .align_z(ItemAlign::Center)
+            .expand(a.clone(), 1.).expand(b.clone(), 1.);
+        let s = run_layout_and_render(&view, bounds);
+        assert_eq!(object_xy(&s, 0), (80., 15., 1));
+        assert_eq!(s.phases[0].objects[0].transform[(2, 3)], 4.);
+        assert_eq!(s.phases[0].objects[1].transform[(2, 3)], 20.);
+        let overlay = Flex::axes([]).gap(20.).align_z(ItemAlign::End).child(a).child(b);
+        let (m, s) = measure_and_render(overlay, Constraints::from_max_bounds(bounds), bounds);
+        assert_eq!(m, Measured::exact(size));
+        for obj in &s.phases[0].objects {
+            assert_eq!(obj.transform[(2, 3)], 24.);
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "distinct")]
+    fn rejects_repeated_axes() {
+        let _ = Flex::axes([Axis3::Z, Axis3::Y, Axis3::Z]);
+    }
 
     #[test]
     fn empty_flex_measures_zero_and_layouts_cleanly() {

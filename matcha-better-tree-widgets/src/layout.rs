@@ -9,6 +9,7 @@ mod anchored;
 mod aspect_ratio;
 mod empty;
 mod flex;
+mod flow;
 mod grid;
 mod padding;
 mod sized;
