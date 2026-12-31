@@ -865,6 +865,30 @@ fn layer_loads_control_depth_without_splitting_backdrop_phases() {
 }
 
 #[test]
+fn custom_camera_keeps_projected_parent_clips_on_the_near_plane() {
+    use crate::layer::{Camera, Projection};
+    let log = Arc::default();
+    let mut child = LayeredHostView::new(1)
+        .with_log(&log)
+        .with_hit_policy(HitPolicy::OPAQUE);
+    child.pos.affine = translation(0., 0., 0.5);
+    let view = LayeredHostView::new(0)
+        .with_hit_policy(HitPolicy::CLIP_OPAQUE)
+        .with_child(child);
+    let camera = Camera {
+        projection: Projection::Custom(Matrix4::identity()),
+        ..Camera::default()
+    };
+    let mut ui = StandaloneUi::new().with_camera(camera);
+    let env = FrameEnv::default().with_viewport_size([100.; 2]);
+    ui.update(&view, env);
+    let _ = ui.poll(env);
+    ui.layout(Bounds::xy(100., 100.), env);
+    let _ = ui.input(&mouse_event(75., 25.), env);
+    assert_eq!(log.lock().unwrap()[0].2, Some([0.5, 0.5]));
+}
+
+#[test]
 fn layer_cameras_route_hover_capture_and_ime_in_the_receivers_space() {
     use crate::layer::{Camera, DepthRange};
     let log = Arc::default();
@@ -888,7 +912,8 @@ fn layer_cameras_route_hover_capture_and_ime_in_the_receivers_space() {
     let root = LayeredHostView::new(0)
         .with_child(target)
         .with_overlay(LayeredHostView::new(3).with_child(overlay));
-    let env = FrameEnv::default().with_viewport_size([200.; 2]);
+    // Standalone hosts may supply only the root bounds.
+    let env = FrameEnv::default();
     let mut ui = StandaloneUi::new()
         .with_camera(Camera::perspective_ui([200.; 2], 100.))
         .with_depth_range(1., 400.)

@@ -45,11 +45,20 @@ use crate::widget::{AppLifecycle, DeviceEvent, Dirty, InputEffect, View};
 /// A panic in a widget callback can leave reconciliation incomplete. Discard
 /// the UI if the host catches such a panic.
 pub struct StandaloneUi {
-    cameras: Option<Box<crate::layer::CameraSettings>>,
+    cameras: Option<Box<StandaloneCameras>>,
     depth: crate::layer::DepthSettings,
     pub(crate) tree: Tree,
     pub(crate) services: Services,
     redraw: Shared<RedrawQueue>,
+}
+
+/// The host may omit FrameEnv's logical viewport. Keep the last layout
+/// extent as a fallback, including across camera changes between frames.
+#[derive(Default)]
+struct StandaloneCameras {
+    settings: crate::layer::CameraSettings,
+    bounds: [f32; 2],
+    prepared: Option<std::sync::Arc<crate::layer::Cameras>>,
 }
 
 impl Default for StandaloneUi {
@@ -76,14 +85,51 @@ impl StandaloneUi {
 
     /// Match the host renderer's depth test setting (off by default).
     pub fn with_depth_test(mut self, enabled: bool) -> Self {
-        self.depth.test = enabled;
+        self.depth_settings().test = enabled;
         self
+    }
+
+    fn depth_settings(&mut self) -> &mut crate::layer::DepthSettings {
+        if let Some(cameras) = &mut self.cameras {
+            cameras.prepared = None;
+        }
+        &mut self.depth
+    }
+
+    fn camera_settings(&mut self) -> &mut crate::layer::CameraSettings {
+        let cameras = self.cameras.get_or_insert_with(Default::default);
+        cameras.prepared = None;
+        &mut cameras.settings
+    }
+
+    fn window_env(&mut self, frame: FrameEnv) -> crate::pass::WindowEnv {
+        let cameras = self.cameras.as_mut().and_then(|state| {
+            let viewport = if frame.viewport_size == [0.; 2] {
+                state.bounds
+            } else {
+                frame.viewport_size
+            };
+            if state
+                .prepared
+                .as_ref()
+                .is_none_or(|c| c.get(Layer::Default).transform.viewport() != viewport)
+            {
+                state.prepared =
+                    crate::layer::Cameras::resolve(Some(&state.settings), viewport, self.depth);
+            }
+            state.prepared.clone()
+        });
+        crate::pass::WindowEnv {
+            depth: self.depth,
+            cameras,
+            ..frame.into()
+        }
     }
 
     /// Common camera for the window and all layers without an override.
     /// Perspective requires a strictly positive depth range.
     pub fn with_camera(mut self, camera: render_interface::Camera) -> Self {
-        self.cameras.get_or_insert_with(Default::default).default = camera;
+        self.camera_settings().default = camera;
         self
     }
 
@@ -96,7 +142,7 @@ impl StandaloneUi {
         camera: render_interface::Camera,
         range: DepthRange,
     ) -> Self {
-        let cameras = self.cameras.get_or_insert_with(Default::default);
+        let cameras = self.camera_settings();
         match layer {
             Layer::Default => {
                 cameras.default = camera;
@@ -112,21 +158,21 @@ impl StandaloneUi {
     /// Defaults to -10000..=10000 logical pixels. Requires finite near < far
     /// and finite extent. PlainRenderer clips even with depth testing off.
     pub fn with_depth_range(mut self, near: f32, far: f32) -> Self {
-        self.depth.range = DepthRange::new(near, far);
+        self.depth_settings().range = DepthRange::new(near, far);
         self
     }
 
     /// Override the pointer interval independently of rendering, in either
     /// depth mode. Requires finite near < far and finite extent.
     pub fn with_hit_test_depth_range(mut self, near: f32, far: f32) -> Self {
-        self.depth.hit_range = Some(DepthRange::new(near, far));
+        self.depth_settings().hit_range = Some(DepthRange::new(near, far));
         self
     }
 
     /// Select whether this layer inherits depth. Defaults to clear. Background
     /// always starts clear.
     pub fn with_layer_depth(mut self, layer: Layer, load: DepthLoad) -> Self {
-        self.depth.set_load(layer, load);
+        self.depth_settings().set_load(layer, load);
         self
     }
 
@@ -194,8 +240,11 @@ impl StandaloneUi {
         let Some(root) = self.tree.root() else {
             return;
         };
+        if let Some(cameras) = &mut self.cameras {
+            cameras.bounds = [bounds.x, bounds.y];
+        }
+        let env = self.window_env(env);
         let (platform, shared) = self.services.parts();
-        let env = crate::pass::WindowEnv::standalone(env, self.depth, self.cameras.as_deref());
         layout::layout_subtree(&mut self.tree, root, bounds, &env, platform, shared);
     }
 
@@ -208,21 +257,26 @@ impl StandaloneUi {
     pub fn render(&mut self, env: FrameEnv) -> Result<Scene, RenderError> {
         let Some(root) = self.tree.root() else {
             return Ok(Scene {
-                camera: self.cameras.as_ref().map(|c| c.default).unwrap_or_default(),
+                camera: self
+                    .cameras
+                    .as_ref()
+                    .map(|c| c.settings.default)
+                    .unwrap_or_default(),
                 depth_range: Some(self.depth.range),
                 ..Scene::default()
             });
         };
+        let env = self.window_env(env);
         let (platform, shared) = self.services.parts();
-        let env = crate::pass::WindowEnv::standalone(env, self.depth, self.cameras.as_deref());
         render::render_subtree(&mut self.tree, root, &env, platform, shared)
     }
 
     fn input_pass(&mut self, env: FrameEnv) -> input::InputPass<'_> {
+        let env = self.window_env(env);
         input::InputPass {
             root: self.tree.root(),
             tree: &mut self.tree,
-            env: crate::pass::WindowEnv::standalone(env, self.depth, self.cameras.as_deref()),
+            env,
             platform: &mut self.services.platform,
             services: &mut self.services.shared,
             state: &mut self.services.input,

@@ -26,17 +26,6 @@ pub(crate) struct WindowEnv {
 }
 
 impl WindowEnv {
-    pub fn standalone(
-        frame: FrameEnv,
-        depth: crate::layer::DepthSettings,
-        settings: Option<&crate::layer::CameraSettings>,
-    ) -> Self {
-        Self {
-            depth,
-            cameras: crate::layer::Cameras::resolve(settings, frame.viewport_size, depth),
-            ..frame.into()
-        }
-    }
     pub fn bounds(&self) -> Bounds {
         let [width, height] = self.frame.viewport_size;
         Bounds::new(width, height, self.layout_depth)

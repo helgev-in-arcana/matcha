@@ -36,11 +36,25 @@ impl LayerCamera {
         })
     }
 
-    pub fn clip_min(&self) -> f32 {
+    /// Projected masks ignore near/far, but only positive homogeneous W
+    /// contributes coverage. Keep the same t interval through local affines.
+    pub fn clip_limits(&self, ray: MouseRay) -> [f32; 2] {
+        let full = [f32::NEG_INFINITY, f32::INFINITY];
         match self.camera.projection {
-            Projection::Orthographic => f32::NEG_INFINITY,
-            Projection::Perspective { .. } => -self.hit.near(),
-            Projection::Custom(_) => 0.,
+            Projection::Orthographic => full,
+            Projection::Perspective { .. } => [-self.hit.near(), f32::INFINITY],
+            Projection::Custom(_) => {
+                let m = self.transform.world_to_clip();
+                let w = (m * ray.origin.to_homogeneous()).w;
+                let slope = (m * ray.direction.to_homogeneous()).w;
+                if slope > 0. {
+                    [-w / slope, f32::INFINITY]
+                } else if slope < 0. {
+                    [f32::NEG_INFINITY, -w / slope]
+                } else {
+                    full
+                }
+            }
         }
     }
 }

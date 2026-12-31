@@ -166,7 +166,7 @@ fn hit_subtree(
     id: NodeId,
     ray: MouseRay,
     depth_test: bool,
-    clip_min: f32,
+    clip_limits: [f32; 2],
     ctx: &mut Context,
 ) -> Option<Hit> {
     let node = active_node(tree, id)?;
@@ -182,14 +182,14 @@ fn hit_subtree(
     // the projected line. Children and target selection keep the original ray.
     let clip = if policy.clips_children() {
         let line = MouseRay {
-            min_t: clip_min,
-            max_t: f32::INFINITY,
+            min_t: clip_limits[0],
+            max_t: clip_limits[1],
             ..ray
         };
         Some(
             widget
                 .hit_test(placement.bounds(), line, &mut scoped)
-                .filter(|t| t.is_finite() && *t > clip_min)?,
+                .filter(|t| t.is_finite() && *t > clip_limits[0] && *t < clip_limits[1])?,
         )
     } else {
         None
@@ -197,7 +197,7 @@ fn hit_subtree(
     let hit = scoped.with_child_scope(node.provided_value(), |ctx| {
         let mut best = None;
         for child in node.child_ids_in_z_order().rev() {
-            if let Some(hit) = hit_subtree(tree, child, ray, depth_test, clip_min, ctx)
+            if let Some(hit) = hit_subtree(tree, child, ray, depth_test, clip_limits, ctx)
                 && consider(&mut best, hit, depth_test)
             {
                 break;
@@ -254,7 +254,7 @@ pub(super) fn hit_test_path(
     let mut previous = Layer::Overlay;
     let mut current = None;
     let mut projected = Some(ray);
-    let mut clip_min = f32::NEG_INFINITY;
+    let mut clip_limits = [f32::NEG_INFINITY, f32::INFINITY];
     for (layer, visual_root) in layered_roots(tree, root) {
         if layer != previous && best.is_some() && depth.load(previous) == DepthLoad::Clear {
             break;
@@ -265,13 +265,15 @@ pub(super) fn hit_test_path(
             if current.is_none_or(|prev| !std::ptr::eq(prev, camera)) {
                 current = Some(camera);
                 projected = camera.ray(ray);
-                clip_min = camera.clip_min();
+                if let Some(ray) = projected {
+                    clip_limits = camera.clip_limits(ray);
+                }
             }
         }
         let Some(ray) = projected else { continue };
         let inherited = ctx.inherited_scope().resolve_in_window(tree, visual_root);
         let mut scoped = ctx.unobserved().with_inherited(inherited);
-        if let Some(hit) = hit_subtree(tree, visual_root, ray, depth.test, clip_min, &mut scoped)
+        if let Some(hit) = hit_subtree(tree, visual_root, ray, depth.test, clip_limits, &mut scoped)
             && consider(&mut best, hit, depth.test)
         {
             break;
