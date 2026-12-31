@@ -313,7 +313,7 @@ fn native_poll_uses_window_scope_and_skips_nested_windows() {
     let view = ContainerView {
         child: Window::new(ContainerView {
             child: Window::new(probe).with_config(WindowConfig {
-                inner_size: Some(Apply::Init([240, 120].into())),
+                inner_size: Apply::Init([240, 120].into()),
                 ..WindowConfig::default()
             }),
             child_position: position(Matrix4::identity()),

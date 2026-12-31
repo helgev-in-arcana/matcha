@@ -206,7 +206,7 @@ impl Component for Counter {
             observed: self.observed.clone(),
         })
         .with_config(WindowConfig {
-            inner_size: Some(Apply::Init([64, 64].into())),
+            inner_size: Apply::Init([64, 64].into()),
             ..WindowConfig::default()
         });
         let observed = self.observed.clone();

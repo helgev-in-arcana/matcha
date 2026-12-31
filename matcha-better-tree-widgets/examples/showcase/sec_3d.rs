@@ -319,10 +319,10 @@ impl DepthSection {
                         config.sample_count,
                         if config.depth_test { "on" } else { "off" }
                     ),
-                    inner_size: Some(Apply::OnChange(Size::Logical {
+                    inner_size: Apply::OnChange(Size::Logical {
                         width: 520.,
                         height: 440.,
-                    })),
+                    }),
                     ..Default::default()
                 })
                 .on_close_requested(events.emit(Msg::Preview(false))),

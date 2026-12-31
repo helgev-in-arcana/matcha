@@ -22,7 +22,7 @@ fn demo() -> Window<MovingSquare> {
     Window::new(MovingSquare)
         .with_config(WindowConfig {
             title: "Matcha · poll animation".into(),
-            inner_size: Some(Apply::Init([640, 200].into())),
+            inner_size: Apply::Init([640, 200].into()),
             ..Default::default()
         })
         .on_close_requested(|| std::process::exit(0))

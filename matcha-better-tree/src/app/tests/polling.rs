@@ -195,7 +195,7 @@ impl Component for ProbeRoot {
                     Window::new(Probe(Arc::clone(state)))
                         .with_key(index as u64)
                         .with_config(WindowConfig {
-                            inner_size: Some(Apply::Init([64, 64].into())),
+                            inner_size: Apply::Init([64, 64].into()),
                             ..WindowConfig::default()
                         })
                 })
