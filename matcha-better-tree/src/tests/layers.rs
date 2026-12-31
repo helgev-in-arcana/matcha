@@ -56,6 +56,7 @@ fn tagged_draw(tag: f32, reads_backdrop: bool, with_mask: bool) -> Draw {
             reads_backdrop,
         }]
         .into(),
+        ..Draw::default()
     }
 }
 

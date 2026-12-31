@@ -12,7 +12,13 @@ use crate::provide::InheritedScope;
 use crate::services::{PlatformState, SharedServices};
 use crate::tree::Tree;
 use crate::tree::caches::CompactDraw;
-use crate::widget::draw::Mask;
+use crate::widget::{Mask, NextPoll, PaintParams};
+
+/// Scene and the wake request contributed by its visible animations.
+pub struct RenderedFrame {
+    pub scene: Scene,
+    pub next_animation: NextPoll,
+}
 
 mod resources;
 mod visibility;
@@ -20,6 +26,8 @@ use visibility::Visibility;
 
 #[derive(Debug, thiserror::Error)]
 pub enum RenderError {
+    #[error("animated paint range is outside Draw::color")]
+    InvalidAnimationRange,
     #[error("layout must be up to date before rendering")]
     LayoutRequired,
     #[error(transparent)]
@@ -40,7 +48,8 @@ pub(crate) fn render_subtree(
     env: &WindowEnv,
     platform: &PlatformState,
     services: &mut SharedServices,
-) -> Result<Scene, RenderError> {
+) -> Result<RenderedFrame, RenderError> {
+    let mut next_animation = NextPoll::Wait;
     let mut portals = RenderPortals::default();
     validate_layout_and_collect_portals(
         tree,
@@ -111,6 +120,7 @@ pub(crate) fn render_subtree(
                 visibility,
                 &mut ctx,
                 &mut scene,
+                &mut next_animation,
             )?;
         }
         if let Some(index) = before
@@ -138,7 +148,10 @@ pub(crate) fn render_subtree(
             pending_clear = false;
         }
     }
-    Ok(scene)
+    Ok(RenderedFrame {
+        scene,
+        next_animation,
+    })
 }
 
 fn object_count(scene: &Scene) -> usize {
@@ -198,6 +211,7 @@ fn validate_layout_and_collect_portals(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_node(
     tree: &mut Tree,
     id: NodeId,
@@ -206,6 +220,7 @@ fn render_node(
     visibility: Visibility<'_>,
     ctx: &mut Context,
     scene: &mut Scene,
+    next_animation: &mut NextPoll,
 ) -> Result<(), RenderError> {
     let (world, subtree_mask, child_count, provided, visibility) = {
         let node = tree.node_ref_mut(id).expect("live render tree");
@@ -222,7 +237,7 @@ fn render_node(
         let provided = node.provided_value();
         let anchor_bits = ctx.anchor_bits();
 
-        let draw =
+        let (widget, draw) =
             node.cached_or_render(placement.bounds(), anchor_bits.clone(), |widget, bounds| {
                 let (draw, reads) = ctx.observe_reads(|ctx| widget.render(bounds, ctx));
                 resources::manage(draw).map(|draw| (draw, reads.into_deps(anchor_bits)))
@@ -234,7 +249,20 @@ fn render_node(
         let subtree_mask = extend_mask(scene, world, draw.mask.as_deref(), parent_mask)?;
         // A parent's mask still applies when only the children are visible.
         if !draw.color.is_empty() && spatial.is_none_or(|s| visibility.visible(s.own, world)) {
-            append_colors(scene, draw, world, subtree_mask)?;
+            let mut params = smallvec::SmallVec::<[PaintParams; 1]>::new();
+            if !draw.animated.is_empty() {
+                params.extend(
+                    draw.color[draw.animated.clone()]
+                        .iter()
+                        .map(|paint| PaintParams {
+                            transform: paint.transform,
+                            opacity: paint.opacity,
+                        }),
+                );
+                let next = widget.animate(placement.bounds(), ctx.frame_time(), &mut params);
+                *next_animation = next_animation.merge(next);
+            }
+            append_colors(scene, draw, world, subtree_mask, &params)?;
         }
         (world, subtree_mask, child_count, provided, visibility)
     };
@@ -248,7 +276,16 @@ fn render_node(
                 .body()
                 .branch()
                 .child_id_at_z_order_index(index);
-            render_node(tree, child, world, subtree_mask, visibility, ctx, scene)?;
+            render_node(
+                tree,
+                child,
+                world,
+                subtree_mask,
+                visibility,
+                ctx,
+                scene,
+                next_animation,
+            )?;
         }
         Ok(())
     })
@@ -259,8 +296,10 @@ fn append_colors(
     draw: &CompactDraw,
     world: Matrix4<f32>,
     subtree_mask: Option<PixelMaskIndex>,
+    params: &[PaintParams],
 ) -> Result<(), RenderError> {
-    for color in &draw.color {
+    for (i, color) in draw.color.iter().enumerate() {
+        let animated = params.get(i.wrapping_sub(draw.animated.start));
         if color.reads_backdrop
             && scene
                 .phases
@@ -286,9 +325,9 @@ fn append_colors(
             .push(Object {
                 mesh,
                 texture,
-                transform: world * color.transform,
+                transform: world * animated.map_or(color.transform, |p| p.transform),
                 mask: color_mask,
-                opacity: color.opacity,
+                opacity: animated.map_or(color.opacity, |p| p.opacity),
                 render_mode: color.render_mode,
             });
     }

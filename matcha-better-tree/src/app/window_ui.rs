@@ -20,7 +20,7 @@ use crate::env::{EnvMask, FrameEnv};
 use crate::pass::WindowEnv;
 use crate::pass::layout::layout_subtree;
 use crate::pass::poll::{PollSummary, poll_subtree};
-use crate::pass::render::{RenderError, render_subtree};
+use crate::pass::render::{RenderError, RenderedFrame, render_subtree};
 use crate::services::SharedServices;
 use crate::shared::{Shared, Weak};
 use crate::tree::Tree;
@@ -476,7 +476,7 @@ impl WindowedUi {
         &mut self,
         id: WindowId,
         env: &WindowEnv,
-    ) -> Result<Option<Scene>, RenderError> {
+    ) -> Result<Option<RenderedFrame>, RenderError> {
         let Some(entry) = self.windows.entry(id) else {
             return Ok(None);
         };
@@ -592,6 +592,6 @@ impl WindowedUi {
         let Some(env) = self.prepare_content(id, now) else {
             return Ok(None);
         };
-        self.render_frame(id, &env)
+        self.render_frame(id, &env).map(|f| f.map(|f| f.scene))
     }
 }

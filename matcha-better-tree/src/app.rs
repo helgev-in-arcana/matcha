@@ -207,7 +207,6 @@ impl<V: View> App<V> {
             .runtime
             .with_context(|| self.ui.poll_frame(id, &env))
             .unwrap_or_default();
-        schedule.record(id, summary.next_poll);
         schedule.retain_live(|id| self.ui.window(id).is_some());
         if self.ui.has_pending_windows(now)
             && let Some(request) = &self.request
@@ -215,7 +214,7 @@ impl<V: View> App<V> {
             request.windows();
         }
         self.ui.layout_frame(id, &env);
-        let scene = match self.ui.render_frame(id, &env) {
+        let rendered = match self.ui.render_frame(id, &env) {
             Ok(Some(scene)) => scene,
             Ok(None) => return,
             Err(err) => {
@@ -227,11 +226,12 @@ impl<V: View> App<V> {
         let Some(window) = self.ui.window(id) else {
             return;
         };
-        if let Err(err) = self.presentation.present(window, frame, &scene, &env) {
+        if let Err(err) = self.presentation.present(window, frame, &rendered.scene, &env) {
             log::error!("Presenting frame: {err}");
             schedule.record(id, retry);
             return;
         }
+        schedule.record(id, summary.next_poll.merge(rendered.next_animation));
         self.ui.end_frame(id, env);
         // Hover changes may request another frame, never loop back into this one.
         let _ = self.ui.sync_input_state_window(id, now);

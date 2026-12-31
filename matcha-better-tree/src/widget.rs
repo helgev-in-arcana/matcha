@@ -6,7 +6,7 @@ pub(crate) mod layout;
 pub(crate) mod lifecycle;
 
 pub use crate::tree::mount::{AnyView, TreeContext};
-pub use draw::{Draw, Mask, Paint};
+pub use draw::{Draw, Mask, Paint, PaintParams};
 pub use render_interface::RenderMode;
 pub use input::{
     FocusHandle, FocusPolicy, FocusReason, FocusScope, HitPolicy, InputEffect, InputPolicy,
@@ -259,6 +259,20 @@ pub trait WidgetRender {
     /// when uncertain. Report Dirty::BOUNDS when this changes without layout.
     fn paint_bounds(&self, _bounds: Bounds) -> crate::metrics::Extent {
         crate::metrics::Extent::Unbounded
+    }
+
+    /// Sample visible animation after layout, even when the local Draw is cached.
+    /// The slice corresponds to [Draw::animated]. Its parameters start from the
+    /// cached values on every call and only affect the current scene. Keep all
+    /// animated colors within the declared paint envelope. Invisible branches
+    /// receive no calls or wakeups. Use [Widget::poll] for lifecycle work.
+    fn animate(
+        &self,
+        _bounds: Bounds,
+        _now: web_time::Instant,
+        _paints: &mut [PaintParams],
+    ) -> NextPoll {
+        NextPoll::Wait
     }
 
     /// Produce widget-local drawing definitions. The framework assigns the submitted content

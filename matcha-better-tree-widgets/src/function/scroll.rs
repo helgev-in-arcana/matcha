@@ -767,12 +767,12 @@ impl<V: View> WidgetRender for ScrollViewWidget<V> {
 
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         Draw {
-            color: Default::default(),
             mask: Some(
                 ShapeStyle::rect()
                     .clip_mask(bounds, ctx)
                     .unwrap_or_else(empty_clip_mask),
             ),
+            ..Draw::default()
         }
     }
 }

@@ -1734,12 +1734,12 @@ impl WidgetRender for TextInputWidget {
             return Draw::default();
         }
         let mut draw = Draw {
-            color: Default::default(),
             mask: Some(
                 ShapeStyle::rect()
                     .clip_mask(bounds, ctx)
                     .unwrap_or_else(empty_clip_mask),
             ),
+            ..Draw::default()
         };
 
         let colors = self.resolve_colors(ctx);

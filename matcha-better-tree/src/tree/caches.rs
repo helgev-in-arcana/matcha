@@ -49,6 +49,7 @@ impl<T: PartialEq> GeometryInputs<T> {
 /// Retain only the colors and masks a widget returned. An empty draw still
 /// has cache dependencies, but needs no heap storage for drawing data.
 pub struct CompactDraw {
+    pub animated: std::ops::Range<usize>,
     pub color: Box<[CompactPaint]>,
     pub mask: Option<Box<Mask>>,
 }
@@ -79,6 +80,7 @@ impl From<Draw> for CompactDraw {
             });
         }
         Self {
+            animated: draw.animated,
             color: color.into_boxed_slice(),
             mask: draw.mask.map(Box::new),
         }

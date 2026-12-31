@@ -269,12 +269,12 @@ impl<V: View, M: Visual> WidgetRender for ClipWidget<V, M> {
 
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         Draw {
-            color: Default::default(),
             mask: Some(
                 self.mask
                     .clip_mask(bounds, ctx)
                     .unwrap_or_else(empty_clip_mask),
             ),
+            ..Draw::default()
         }
     }
 }

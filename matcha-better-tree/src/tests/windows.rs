@@ -103,7 +103,7 @@ fn perspective_camera_tracks_the_logical_viewport_on_resize() {
         let env = ui.begin_frame(id, now).unwrap();
         let _ = ui.poll_frame(id, &env).unwrap();
         ui.layout_frame(id, &env);
-        let scene = ui.render_frame(id, &env).unwrap().unwrap();
+        let scene = ui.render_frame(id, &env).unwrap().unwrap().scene;
         assert_eq!(
             scene.camera,
             render_interface::Camera::perspective_ui(size, 800.)
@@ -785,7 +785,7 @@ fn input_uses_the_presented_depth_range_until_the_next_successful_frame() {
     assert!(env.depth.test);
     let _ = ui.poll_frame(id, &env).unwrap();
     assert!(ui.layout_frame(id, &env));
-    let scene = ui.render_frame(id, &env).unwrap().unwrap();
+    let scene = ui.render_frame(id, &env).unwrap().unwrap().scene;
     assert_eq!(
         scene.depth_range,
         Some(render_interface::DepthRange::new(-12., 8.))

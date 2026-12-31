@@ -121,7 +121,7 @@ impl WidgetRender for Square {
         };
         Draw {
             color: smallvec::smallvec![square],
-            mask: None,
+            ..Draw::default()
         }
     }
 }

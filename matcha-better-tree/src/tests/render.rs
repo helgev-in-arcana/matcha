@@ -111,6 +111,18 @@ impl Widget for RenderTestWidget {
 impl WidgetInput for RenderTestWidget {}
 
 impl WidgetRender for RenderTestWidget {
+    fn animate(
+        &self,
+        _: Bounds,
+        _: web_time::Instant,
+        paints: &mut [crate::widget::PaintParams],
+    ) -> crate::widget::NextPoll {
+        for paint in paints {
+            paint.opacity *= 0.5;
+        }
+        crate::widget::NextPoll::Poll
+    }
+
     fn paint_bounds(&self, _: Bounds) -> crate::metrics::Extent {
         self.extent
     }
@@ -219,6 +231,7 @@ fn per_color_masks_compose_under_draw_mask_without_leaking_to_siblings_or_childr
         ]
         .into(),
         mask: Some(parent_subtree_mask),
+        ..Draw::default()
     };
     let child_draw = Draw {
         color: vec![
@@ -233,6 +246,7 @@ fn per_color_masks_compose_under_draw_mask_without_leaking_to_siblings_or_childr
         ]
         .into(),
         mask: None,
+        ..Draw::default()
     };
 
     let child_affine = translation(10.0, 20.0, 0.0);
@@ -299,6 +313,7 @@ fn shared_mask_source_across_colors_reuses_managed_mask_id_in_scene() {
         ]
         .into(),
         mask: None,
+        ..Draw::default()
     };
 
     let view = RenderTestView::new(1, draw);
@@ -325,13 +340,17 @@ fn cached_paint_keeps_its_explicit_render_mode() {
         Draw {
             color: vec![paint].into(),
             mask: None,
+            ..Draw::default()
         },
     );
     let env = FrameEnv::default();
     let mut ui = laid_out_ui(&view, env);
     for _ in 0..2 {
         let scene = ui.render(env).unwrap();
-        assert_eq!(scene.phases[0].objects[0].render_mode, RenderMode::Transparent);
+        assert_eq!(
+            scene.phases[0].objects[0].render_mode,
+            RenderMode::Transparent
+        );
     }
 }
 
@@ -351,6 +370,7 @@ fn reads_backdrop_splits_phases_mid_widget_and_reuses_empty_leading_phase() {
             ]
             .into(),
             mask: None,
+            ..Draw::default()
         },
     );
     let mut leading_ui = laid_out_ui(&leading_view, env);
@@ -374,6 +394,7 @@ fn reads_backdrop_splits_phases_mid_widget_and_reuses_empty_leading_phase() {
             ]
             .into(),
             mask: None,
+            ..Draw::default()
         },
     );
     let mut mid_ui = laid_out_ui(&mid_view, env);
@@ -413,10 +434,12 @@ fn reads_backdrop_refreshes_texture_id_per_scene_while_keeping_draw_and_child_ca
         ]
         .into(),
         mask: None,
+        ..Draw::default()
     };
     let child_draw = Draw {
         color: vec![make_color(mesh, child_tex, None, 0.5, false)].into(),
         mask: None,
+        ..Draw::default()
     };
 
     let child_view = RenderTestView::new(2, child_draw);
@@ -484,6 +507,7 @@ fn per_object_backdrop_texture_splits_phase_without_per_scene_id_churn() {
         ]
         .into(),
         mask: None,
+        ..Draw::default()
     };
     let view = RenderTestView::new(1, draw);
     let calls = Arc::clone(&view.render_calls);
@@ -514,12 +538,11 @@ fn viewport_skips_render_callbacks_and_reopens_on_extent_change() {
     let mut leaf = RenderTestView::new(3, Draw::default());
     leaf.extent = Extent::xy(bounds());
     let calls = leaf.render_calls.clone();
-    let mut group = RenderTestView::new(2, Draw::default())
-        .with_child(leaf, Matrix4::identity());
+    let mut group = RenderTestView::new(2, Draw::default()).with_child(leaf, Matrix4::identity());
     group.extent = Extent::Empty;
     let group_calls = group.render_calls.clone();
-    let mut view = RenderTestView::new(1, Draw::default())
-        .with_child(group, translation(0., 200., 0.));
+    let mut view =
+        RenderTestView::new(1, Draw::default()).with_child(group, translation(0., 200., 0.));
     let mut ui = laid_out_ui(&view, env);
     ui.render(env).unwrap();
     assert_eq!(calls.load(Ordering::Relaxed), 0);
@@ -528,9 +551,60 @@ fn viewport_skips_render_callbacks_and_reopens_on_extent_change() {
     view.children[0].0.children[0].0.extent = Extent::new([0., -190., 0.], [10., -180., 0.]);
     ui.update(&view, env);
     let _ = ui.poll(env);
-    assert!(ui.tree.node_ref(ui.tree.root().unwrap()).unwrap().caches().has_layout());
+    assert!(
+        ui.tree
+            .node_ref(ui.tree.root().unwrap())
+            .unwrap()
+            .caches()
+            .has_layout()
+    );
     ui.layout(bounds(), env);
     ui.render(env).unwrap();
     assert_eq!(calls.load(Ordering::Relaxed), 1);
     assert_eq!(group_calls.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn only_visible_animated_paints_request_frames_and_reuse_their_sources() {
+    use crate::metrics::Extent;
+    use crate::widget::NextPoll;
+    let env = FrameEnv::default().with_viewport_size([100.; 2]);
+    let mut draw = Draw::default();
+    draw.color
+        .push(make_color(dummy_mesh(), dummy_texture(), None, 1., false));
+    draw.color
+        .push(make_color(dummy_mesh(), dummy_texture(), None, 1., false));
+    draw.animated = 1..2;
+    let mut leaf = RenderTestView::new(2, draw);
+    leaf.extent = Extent::xy(bounds());
+    let mut view = RenderTestView::new(
+        1,
+        Draw {
+            mask: Some(Mask {
+                mesh: render_interface::unit_quad(),
+                mask: dummy_mask(),
+                transform: Matrix4::new_scaling(10.),
+            }),
+            ..Draw::default()
+        },
+    )
+    .with_child(leaf, translation(0., 50., 0.));
+    let mut ui = laid_out_ui(&view, env);
+    let hidden = ui.render_frame(env).unwrap();
+    assert_eq!(hidden.next_animation, NextPoll::Wait);
+    assert!(hidden.scene.phases[0].objects.is_empty());
+
+    view.children[0].1 = Matrix4::identity();
+    ui.update(&view, env);
+    let _ = ui.poll(env);
+    ui.layout(bounds(), env);
+    let first = ui.render_frame(env).unwrap();
+    let second = ui.render_frame(env).unwrap();
+    assert_eq!(first.next_animation, NextPoll::Poll);
+    assert_eq!(second.next_animation, NextPoll::Poll);
+    let objects = &second.scene.phases[0].objects;
+    assert_eq!(objects[0].opacity, 1.);
+    assert_eq!(objects[1].opacity, 0.5);
+    assert_eq!(objects[1].mesh, first.scene.phases[0].objects[1].mesh);
+    assert_eq!(objects[1].texture, first.scene.phases[0].objects[1].texture);
 }
