@@ -341,6 +341,13 @@ impl Alignment {
         Self { x, y }
     }
 
+    /// Computes the offset on all three axes with a separate depth alignment.
+    #[must_use]
+    pub fn offset_xyz(self, container: Bounds, child: Bounds, z: AxisAlign) -> [f32; 3] {
+        let [x, y] = self.offset(container, child);
+        [x, y, z.offset(container.z, child.z)]
+    }
+
     /// Computes `[x, y]` placement offset for `child` inside `container`.
     #[must_use]
     pub fn offset(self, container: Bounds, child: Bounds) -> [f32; 2] {
