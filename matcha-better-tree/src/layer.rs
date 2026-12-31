@@ -1,7 +1,7 @@
 //! Declarative window-global layers (`Background` < `Default` < `Overlay`).
 
 mod camera;
-pub(crate) use camera::{CameraSettings, Cameras};
+pub(crate) use camera::{CameraSettings, Cameras, WindowCamera};
 pub use render_interface::{Camera, DepthRange, Projection};
 use std::marker::PhantomData;
 
