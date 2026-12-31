@@ -2,7 +2,7 @@ use crate::{PlainRenderer, compositor};
 use wgpu::{Adapter, Device, DownlevelFlags, Features, Queue, TextureFormatFeatureFlags};
 
 /// Settings for the plain renderer, independent of a GPU or output window.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlainRendererConfig {
     /// Samples per pixel for mesh and clip edges. WebGPU supports 1 and 4.
     /// Native counts of 2, 8 or 16 also require the device feature
@@ -48,6 +48,15 @@ impl PlainRendererConfig {
         device: &Device,
         queue: &Queue,
     ) -> Result<PlainRendererFactory, UnsupportedSampleCount> {
+        self.validate(adapter, device)?;
+        Ok(PlainRendererFactory::with_config(device, queue, self))
+    }
+
+    pub(crate) fn validate(
+        self,
+        adapter: &Adapter,
+        device: &Device,
+    ) -> Result<(), UnsupportedSampleCount> {
         let count = self.sample_count;
         let error = |reason| UnsupportedSampleCount { count, reason };
         match count {
@@ -97,7 +106,7 @@ impl PlainRendererConfig {
             }
             _ => return Err(error("expected 1, 2, 4, 8 or 16")),
         }
-        Ok(PlainRendererFactory::with_config(device, queue, self))
+        Ok(())
     }
 }
 
@@ -124,7 +133,7 @@ impl PlainRendererFactory {
         }
     }
 
-    /// Creates a renderer with fixed sample count and depth testing settings.
+    /// Creates a renderer with the validated initial settings.
     pub fn create_renderer(&self) -> PlainRenderer {
         PlainRenderer::from_device(&self.device, &self.queue, self.config)
     }
