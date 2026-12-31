@@ -56,8 +56,21 @@ impl<'a> Visibility<'a> {
                 }
             };
             let p = m * Vector4::new(point(0), point(1), point(2), 1.);
-            if p.w <= 0. || !p.iter().all(|v| v.is_finite()) {
+            if !p.iter().all(|v| v.is_finite()) {
                 return Some(self);
+            }
+            if p.w <= 0. {
+                // Reject only when even the corner with greatest W is behind the eye.
+                let mut max_w = m[(3, 3)];
+                for j in 0..3 {
+                    let k = m[(3, j)];
+                    max_w += k * if k < 0. { b.min[j] } else { b.max[j] };
+                }
+                return if max_w.is_finite() && max_w < -1e-5 {
+                    None
+                } else {
+                    Some(self)
+                };
             }
             for j in 0..3 {
                 let v = p[j] / p.w;
@@ -89,6 +102,21 @@ mod tests {
     use crate::metrics::Bounds;
     use nalgebra::Vector3;
     use render_interface::{Camera, DepthRange};
+
+    #[test]
+    fn behind_the_eye_is_hidden_but_crossing_the_eye_is_conservative() {
+        let cam = CameraTransform::new(
+            Camera::perspective_ui([100.; 2], 100.),
+            [100.; 2],
+            Some(DepthRange::new(1., 200.)),
+            true,
+        )
+        .unwrap();
+        let view = Visibility::new(Some(&cam));
+        let world = Matrix4::identity();
+        assert!(!view.visible(Extent::new([0., 0., -200.], [100., 100., -150.]), world));
+        assert!(view.visible(Extent::new([0., 0., -200.], [100., 100., 0.]), world));
+    }
 
     #[test]
     fn viewport_masks_and_depth_are_independent() {
