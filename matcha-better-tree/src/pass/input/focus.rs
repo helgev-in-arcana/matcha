@@ -423,7 +423,12 @@ impl LogicalFocus {
             .body()
             .widget()
             .ime(bounds, &mut ime_ctx)?;
-        rect.project(&world)
+        if let Some(cameras) = ctx.cameras {
+            let layer = super::routing::path_layer(tree, path);
+            rect.project_camera(&world, &cameras.get(layer).transform, Some)
+        } else {
+            rect.project(&world)
+        }
     }
 }
 

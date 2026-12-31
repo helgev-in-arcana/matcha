@@ -143,11 +143,30 @@ fn consider(best: &mut Option<Hit>, candidate: Hit, depth_test: bool) -> bool {
     !depth_test || candidate.t == 0.0
 }
 
+/// A visual path starts at the window root or immediately inside its portal.
+pub(super) fn path_layer(tree: &Tree, ids: &[NodeId]) -> Layer {
+    ids.first()
+        .and_then(|&id| tree.node_ref(id)?.parent())
+        .and_then(|id| tree.node_ref(id)?.detached_layer())
+        .map(Layer::from)
+        .unwrap_or_default()
+}
+
+fn path_event(tree: &Tree, ids: &[NodeId], event: &DeviceEvent, ctx: &Context) -> DeviceEvent {
+    if let Some(cameras) = ctx.cameras {
+        let camera = cameras.get(path_layer(tree, ids));
+        event.map_mouse_rays(|ray| camera.ray(ray))
+    } else {
+        event.clone()
+    }
+}
+
 fn hit_subtree(
     tree: &Tree,
     id: NodeId,
     ray: MouseRay,
     depth_test: bool,
+    clip_min: f32,
     ctx: &mut Context,
 ) -> Option<Hit> {
     let node = active_node(tree, id)?;
@@ -163,14 +182,14 @@ fn hit_subtree(
     // the projected line. Children and target selection keep the original ray.
     let clip = if policy.clips_children() {
         let line = MouseRay {
-            min_t: f32::NEG_INFINITY,
+            min_t: clip_min,
             max_t: f32::INFINITY,
             ..ray
         };
         Some(
             widget
                 .hit_test(placement.bounds(), line, &mut scoped)
-                .filter(|t| t.is_finite())?,
+                .filter(|t| t.is_finite() && *t > clip_min)?,
         )
     } else {
         None
@@ -178,7 +197,7 @@ fn hit_subtree(
     let hit = scoped.with_child_scope(node.provided_value(), |ctx| {
         let mut best = None;
         for child in node.child_ids_in_z_order().rev() {
-            if let Some(hit) = hit_subtree(tree, child, ray, depth_test, ctx)
+            if let Some(hit) = hit_subtree(tree, child, ray, depth_test, clip_min, ctx)
                 && consider(&mut best, hit, depth_test)
             {
                 break;
@@ -233,14 +252,26 @@ pub(super) fn hit_test_path(
 ) -> Vec<NodeId> {
     let mut best = None;
     let mut previous = Layer::Overlay;
+    let mut current = None;
+    let mut projected = Some(ray);
+    let mut clip_min = f32::NEG_INFINITY;
     for (layer, visual_root) in layered_roots(tree, root) {
         if layer != previous && best.is_some() && depth.load(previous) == DepthLoad::Clear {
             break;
         }
         previous = layer;
+        if let Some(cameras) = ctx.cameras {
+            let camera = cameras.get(layer);
+            if current.is_none_or(|prev| !std::ptr::eq(prev, camera)) {
+                current = Some(camera);
+                projected = camera.ray(ray);
+                clip_min = camera.clip_min();
+            }
+        }
+        let Some(ray) = projected else { continue };
         let inherited = ctx.inherited_scope().resolve_in_window(tree, visual_root);
         let mut scoped = ctx.unobserved().with_inherited(inherited);
-        if let Some(hit) = hit_subtree(tree, visual_root, ray, depth.test, &mut scoped)
+        if let Some(hit) = hit_subtree(tree, visual_root, ray, depth.test, clip_min, &mut scoped)
             && consider(&mut best, hit, depth.test)
         {
             break;
@@ -326,8 +357,9 @@ pub(super) fn local_event_for_path(
     tree: &Tree,
     ids: &[NodeId],
     event: &DeviceEvent,
+    ctx: &Context,
 ) -> Option<(Bounds, DeviceEvent)> {
-    let mut local_event = event.clone();
+    let mut local_event = path_event(tree, ids, event, ctx);
     let mut last_bounds = None;
     for &id in ids {
         let placement = tree.node_ref(id)?.placement()?;
@@ -346,7 +378,7 @@ pub(super) fn deliver_direct(
     ctx: &mut Context,
 ) -> Option<InputEffect> {
     let ids = active_visual_path(tree, root, id)?;
-    let (bounds, local_event) = local_event_for_path(tree, &ids, event)?;
+    let (bounds, local_event) = local_event_for_path(tree, &ids, event, ctx)?;
     let inherited = ctx.inherited_scope().resolve_in_window(tree, id);
     let mut node_ctx = ctx.for_focus_node(id).with_inherited(inherited);
     let response =
@@ -377,7 +409,7 @@ pub(super) fn dispatch_normal_path(
     if ids.is_empty() {
         return InputEffect::default();
     }
-    let mut local_event = event.clone();
+    let mut local_event = path_event(tree, ids, event, ctx);
     let mut scope = ctx.inherited_scope().resolve_in_window(tree, ids[0]);
     let mut path = Vec::with_capacity(ids.len());
     for &id in ids {

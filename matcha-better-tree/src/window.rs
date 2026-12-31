@@ -73,7 +73,38 @@ impl<V: View> Window<V> {
         self
     }
 
-    /// Request a world-space scene range and use it for input unless overridden.
+    /// Common camera for the window and all layers without an override.
+    /// Perspective requires a strictly positive depth range.
+    pub fn with_camera(mut self, camera: render_interface::Camera) -> Self {
+        self.spec
+            .cameras
+            .get_or_insert_with(Default::default)
+            .default = camera;
+        self
+    }
+
+    /// Override a layer's camera and its camera-space clipping interval.
+    /// Default sets the common camera. Different adjacent cameras or ranges
+    /// require DepthLoad::Clear. Invalid combinations panic at frame setup.
+    pub fn with_layer_camera(
+        mut self,
+        layer: Layer,
+        camera: render_interface::Camera,
+        range: DepthRange,
+    ) -> Self {
+        let cameras = self.spec.cameras.get_or_insert_with(Default::default);
+        match layer {
+            Layer::Default => {
+                cameras.default = camera;
+                self.spec.depth.range = range;
+            }
+            Layer::Background => cameras.background = Some((camera, range)),
+            Layer::Overlay => cameras.overlay = Some((camera, range)),
+        }
+        self
+    }
+
+    /// Request a camera-space scene range and use it for input unless overridden.
     /// Defaults to -10000..=10000 logical pixels. Requires finite near < far
     /// and finite extent. PlainRenderer clips even with depth testing off.
     pub fn with_depth_range(mut self, near: f32, far: f32) -> Self {

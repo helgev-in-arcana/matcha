@@ -176,7 +176,7 @@ struct AnchorRect {
 }
 
 impl AnchorRect {
-    fn from_position(pos: Position, area: Option<Rect3>) -> Option<Self> {
+    fn from_position(pos: Position, area: Option<Rect3>, ctx: &mut Context) -> Option<Self> {
         let area = match area {
             Some(area) => area,
             None => {
@@ -186,7 +186,7 @@ impl AnchorRect {
                 Rect3::xy([0.0; 2], [pos.bounds.x.max(0.0), pos.bounds.y.max(0.0)])
             }
         };
-        let rect = area.project(&pos.affine)?;
+        let rect = ctx.project_anchor(area)?;
         let [min_x, min_y] = rect.position;
         Some(Self {
             min_x,
@@ -416,7 +416,7 @@ impl<V: View> Widget for AnchoredWidget<V> {
         // Always read `ctx.anchor()` so `EnvMask::ANCHOR` is recorded in layout cache dependencies.
         let anchor_rect = ctx
             .anchor()
-            .and_then(|pos| AnchorRect::from_position(pos, self.config.area));
+            .and_then(|pos| AnchorRect::from_position(pos, self.config.area, ctx));
 
         let margin = self.config.viewport_margin;
         let avail_w = (viewport.x - 2.0 * margin).max(0.0);
@@ -1256,6 +1256,35 @@ mod tests {
             Anchored::new(PopupBox::new(100.0, 60.0, log_nf)),
         );
         assert_eq!(pos_nf, [150.0, 120.0]);
+    }
+
+    #[test]
+    fn popup_tracks_perspective_camera_changes_in_an_orthographic_overlay() {
+        use matcha_better_tree::layer::{Camera, DepthRange, Layer};
+        let env = FrameEnv::default().with_viewport_size([200.; 2]);
+        let mut anchor = anchor_at(0., 0., 40., 40.);
+        anchor.affine[(2, 3)] = 100.;
+        let popup = Anchored::new(PopupBox::new(20., 10., Arc::default()))
+            .placement(AnchorPlacement::BottomStart);
+        let view = SceneWithOverlay::new(anchor, popup);
+        let mut ui = StandaloneUi::new()
+            .with_depth_range(1., 500.)
+            .with_layer_camera(
+                Layer::Overlay,
+                Camera::default(),
+                DepthRange::new(-10., 10.),
+            );
+        ui.update(&view, env);
+        let _ = ui.poll(env);
+        for (distance, x, y) in [(100., 50., 70.), (300., 25., 55.)] {
+            ui = ui.with_camera(Camera::perspective_ui([200.; 2], distance));
+            ui.layout(Bounds::xy(200., 200.), env);
+            let t = ui.render(env).unwrap().phases[0].objects[0].transform;
+            assert!(
+                (t[(0, 3)] - x).abs() < 0.001 && (t[(1, 3)] - y).abs() < 0.001,
+                "{t}"
+            );
+        }
     }
 
     #[test]

@@ -42,6 +42,10 @@ pub(crate) enum PendingFocusRequest {
 /// and [`WidgetInput::ime`](crate::widget::WidgetInput::ime).
 pub struct Context<'a> {
     env: FrameEnv,
+    pub(crate) cameras: Option<&'a crate::layer::Cameras>,
+    pub(crate) layer: crate::layer::Layer,
+    source: crate::layer::Layer,
+    camera_key: Option<std::sync::Arc<[u32; 34]>>,
     anchor: Option<Position>,
     overrides: EnvMask,
     reads: Option<&'a mut ReadRecorder>,
@@ -61,6 +65,10 @@ impl<'a> Context<'a> {
     ) -> Self {
         Self {
             env,
+            cameras: None,
+            layer: Default::default(),
+            source: Default::default(),
+            camera_key: None,
             anchor: None,
             overrides: EnvMask::empty(),
             reads: None,
@@ -159,6 +167,10 @@ impl<'a> Context<'a> {
     pub fn reborrow(&mut self) -> Context<'_> {
         Context {
             env: self.env,
+            cameras: self.cameras,
+            layer: self.layer,
+            source: self.source,
+            camera_key: self.camera_key.clone(),
             anchor: self.anchor,
             overrides: self.overrides,
             reads: self.reads.as_deref_mut(),
@@ -212,13 +224,43 @@ impl<'a> Context<'a> {
         GeometryEnvironment::from_env(self.env, self.overrides)
     }
 
-    pub(crate) fn with_anchor(mut self, anchor: Option<Position>) -> Self {
+    pub(crate) fn with_cameras(mut self, cameras: Option<&'a crate::layer::Cameras>) -> Self {
+        self.cameras = cameras;
+        self
+    }
+    pub(crate) fn with_anchor(
+        mut self,
+        anchor: Option<Position>,
+        source: crate::layer::Layer,
+        layer: crate::layer::Layer,
+    ) -> Self {
+        self.layer = layer;
+        self.source = source;
+        self.camera_key = self.cameras.filter(|_| anchor.is_some()).map(|c| {
+            let from = &c.get(source).transform;
+            let to = &c.get(layer).transform;
+            let mut key = [0; 34];
+            for (dst, v) in key.iter_mut().zip(
+                from.world_to_clip()
+                    .iter()
+                    .chain(to.world_to_clip().iter())
+                    .copied()
+                    .chain(from.viewport()),
+            ) {
+                *dst = v.to_bits();
+            }
+            std::sync::Arc::new(key)
+        });
         self.anchor = anchor;
         self
     }
 
     pub(crate) fn anchor_bits(&self) -> Option<PositionBits> {
-        self.anchor.map(PositionBits::from_position)
+        self.anchor.map(|pos| {
+            let mut bits = PositionBits::from_position(pos);
+            bits.cameras = self.camera_key.clone();
+            bits
+        })
     }
 
     pub fn with_viewport_size(mut self, viewport_size: [f32; 2]) -> Self {
@@ -261,6 +303,22 @@ impl Context<'_> {
     pub fn anchor(&mut self) -> Option<Position> {
         self.record_env_read(EnvMask::ANCHOR);
         self.anchor
+    }
+
+    /// Project a portal anchor onto the destination layer's Z=0 layout plane.
+    pub fn project_anchor(&mut self, area: crate::metrics::Rect3) -> Option<ScreenRect> {
+        let anchor = self.anchor()?;
+        let Some(cameras) = self.cameras else {
+            return area.project(&anchor.affine);
+        };
+        let source = &cameras.get(self.source).transform;
+        let target = cameras.get(self.layer);
+        area.project_camera(&anchor.affine, source, |xy| {
+            let mut ray = target.ray(crate::widget::MouseRay::from_screen(xy))?;
+            ray.min_t = f32::NEG_INFINITY;
+            ray.max_t = f32::INFINITY;
+            ray.intersect_xy()
+        })
     }
 
     // --- Inherited Values ---

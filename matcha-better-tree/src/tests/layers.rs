@@ -864,6 +864,90 @@ fn layer_loads_control_depth_without_splitting_backdrop_phases() {
 }
 
 #[test]
+fn layer_cameras_route_hover_capture_and_ime_in_the_receivers_space() {
+    use crate::layer::{Camera, DepthRange};
+    let log = Arc::default();
+    let mut target = LayeredHostView::new(1)
+        .with_draw(tagged_draw(1., false, false))
+        .with_bounds(40., 40.)
+        .with_focus_policy(FocusPolicy::TabStop)
+        .with_ime(Rect3::xy([4., 8.], [16., 8.]))
+        .with_hit_policy(HitPolicy::OPAQUE)
+        .with_on_input(|_, _| InputEffect {
+            capture: PointerCapture::Shared,
+            ..Default::default()
+        })
+        .with_log(&log);
+    target.pos.affine = translation(0., 0., 100.);
+    let overlay = LayeredHostView::new(2)
+        .with_draw(tagged_draw(1., false, false))
+        .with_hit_policy(HitPolicy::OPAQUE)
+        .with_bounds(20., 20.)
+        .with_log(&log);
+    let root = LayeredHostView::new(0)
+        .with_child(target)
+        .with_overlay(LayeredHostView::new(3).with_child(overlay));
+    let env = FrameEnv::default().with_viewport_size([200.; 2]);
+    let mut ui = StandaloneUi::new()
+        .with_camera(Camera::perspective_ui([200.; 2], 100.))
+        .with_depth_range(1., 400.)
+        .with_layer_camera(
+            Layer::Overlay,
+            Camera::default(),
+            DepthRange::new(-10., 10.),
+        );
+    ui.update(&root, env);
+    let _ = ui.poll(env);
+    ui.layout(Bounds::xy(200., 200.), env);
+    let scene = ui.render(env).unwrap();
+    assert_eq!(scene.camera_changes.len(), 1);
+    assert_eq!(scene.camera_changes[0].before, 1);
+    let _ = ui.input(
+        &mouse_click_event(
+            60.,
+            60.,
+            PhysicalMouseButton::Left,
+            ElementState::Pressed(0),
+        ),
+        env,
+    );
+    let area = ui.ime_cursor_area().unwrap();
+    for (v, expected) in area
+        .position
+        .into_iter()
+        .chain(area.size)
+        .zip([52., 54., 8., 4.])
+    {
+        assert!((v - expected).abs() < 0.001);
+    }
+    log.lock().unwrap().clear();
+    let _ = ui.input(&mouse_event(10., 10.), env);
+    let log = log.lock().unwrap();
+    for (key, x) in [(1, -80.), (2, 10.)] {
+        let xy = log
+            .iter()
+            .find(|e| e.0 == key && e.1 == "input")
+            .unwrap()
+            .2
+            .unwrap();
+        assert!((xy[0] - x).abs() < 0.001 && (xy[1] - x).abs() < 0.001);
+    }
+}
+
+#[test]
+#[should_panic(expected = "cannot load depth into a different Overlay camera")]
+fn different_cameras_reject_shared_depth() {
+    use crate::layer::{Camera, DepthLoad, DepthRange};
+    let mut ui = StandaloneUi::new()
+        .with_layer_camera(Layer::Overlay, Camera::default(), DepthRange::new(-1., 1.))
+        .with_layer_depth(Layer::Overlay, DepthLoad::Load);
+    let env = FrameEnv::default().with_viewport_size([100.; 2]);
+    ui.update(&LayeredHostView::new(0), env);
+    let _ = ui.poll(env);
+    ui.layout(bounds(), env);
+}
+
+#[test]
 fn empty_default_layer_preserves_a_clear_for_the_next_loaded_layer() {
     let root = LayeredHostView::new(0)
         .with_background(LayeredHostView::new(1).with_draw(tagged_draw(0.1, false, false)))

@@ -32,6 +32,62 @@ impl Rect3 {
         }
     }
 
+    /// Clip each edge against the near and far planes before dividing by W.
+    pub(crate) fn project_camera(
+        self,
+        world: &Matrix4<f32>,
+        camera: &render_interface::CameraTransform,
+        map: impl Fn([f32; 2]) -> Option<[f32; 2]>,
+    ) -> Option<ScreenRect> {
+        let m = camera.object_to_clip(*world);
+        let origin = m * Point3::from(self.origin).to_homogeneous();
+        let u = m * Vector3::from(self.u).to_homogeneous();
+        let v = m * Vector3::from(self.v).to_homogeneous();
+        let points = [origin, origin + u, origin + u + v, origin + v];
+        let [w, h] = camera.viewport();
+        let mut min = [f32::INFINITY; 2];
+        let mut max = [f32::NEG_INFINITY; 2];
+        for i in 0..4 {
+            let a = points[i];
+            let b = points[(i + 1) % 4];
+            let (mut start, mut end) = (0_f32, 1_f32);
+            for (p, q) in [(a.z, b.z), (a.w - a.z, b.w - b.z)] {
+                if p < 0. && q < 0. {
+                    end = -1.;
+                    break;
+                }
+                if p < 0. {
+                    start = start.max(p / (p - q));
+                }
+                if q < 0. {
+                    end = end.min(p / (p - q));
+                }
+            }
+            if start > end {
+                continue;
+            }
+            for t in [start, end] {
+                let p = a + (b - a) * t;
+                if p.w <= 0. {
+                    return None;
+                }
+                let xy = map([(1. + p.x / p.w) * w * 0.5, (1. - p.y / p.w) * h * 0.5])?;
+                for j in 0..2 {
+                    if !xy[j].is_finite() {
+                        return None;
+                    }
+                    min[j] = min[j].min(xy[j]);
+                    max[j] = max[j].max(xy[j]);
+                }
+            }
+        }
+        let size = [max[0] - min[0], max[1] - min[1]];
+        size.iter().all(|v| v.is_finite()).then_some(ScreenRect {
+            position: min,
+            size,
+        })
+    }
+
     /// Orthographic bounds after an affine local-to-window transform.
     pub fn project(self, affine: &Matrix4<f32>) -> Option<ScreenRect> {
         let origin = affine.transform_point(&Point3::from(self.origin));

@@ -40,15 +40,29 @@ pub(crate) fn render_subtree(
     services: &mut SharedServices,
 ) -> Result<Scene, RenderError> {
     let mut portals = RenderPortals::default();
-    validate_layout_and_collect_portals(tree, root, None, &env.inherited, &mut portals)?;
+    validate_layout_and_collect_portals(
+        tree,
+        root,
+        Layer::Default,
+        None,
+        &env.inherited,
+        &mut portals,
+    )?;
 
     let mut scene = Scene {
+        camera: env
+            .cameras
+            .as_ref()
+            .map(|c| c.get(Layer::Default).camera)
+            .unwrap_or_default(),
         depth_range: Some(env.depth.range),
         ..Scene::default()
     };
     scene.phases.push(Phase::default());
     let default = LayerRoot {
         node: root,
+        layer: Layer::Default,
+        source: Layer::Default,
         anchor: None,
         inherited: env.inherited.clone(),
     };
@@ -61,13 +75,15 @@ pub(crate) fn render_subtree(
     // Count color objects, not masks. A clear is independent of backdrop
     // snapshots and can fall in the middle of a phase. Carry it across empty layers.
     let mut pending_clear = false;
+    let mut current = (scene.camera, env.depth.range);
     for (layer, roots) in layers {
         pending_clear |= env.depth.test && env.depth.load(layer) == DepthLoad::Clear;
-        let before = pending_clear.then(|| object_count(&scene));
+        let before = (pending_clear || env.cameras.is_some()).then(|| object_count(&scene));
         for entry in roots {
-            let mut ctx = Context::new(env.frame, Some(platform), services)
+            let mut ctx = env
+                .context(platform, services)
                 .with_inherited(entry.inherited.clone())
-                .with_anchor(entry.anchor);
+                .with_anchor(entry.anchor, entry.source, entry.layer);
             render_node(
                 tree,
                 entry.node,
@@ -80,7 +96,23 @@ pub(crate) fn render_subtree(
         if let Some(index) = before
             && object_count(&scene) > index
         {
-            if index > 0 {
+            if let Some(cameras) = &env.cameras {
+                let selected = cameras.get(layer);
+                let next = (selected.camera, selected.range);
+                if index == 0 {
+                    scene.camera = next.0;
+                    scene.depth_range = Some(next.1);
+                } else if next != current {
+                    scene.camera_changes.push(render_interface::CameraChange {
+                        before: index,
+                        camera: next.0,
+                        depth_range: Some(next.1),
+                    });
+                    pending_clear = false;
+                }
+                current = next;
+            }
+            if index > 0 && pending_clear {
                 scene.depth_clear_before.push(index);
             }
             pending_clear = false;
@@ -97,6 +129,7 @@ fn object_count(scene: &Scene) -> usize {
 fn validate_layout_and_collect_portals(
     tree: &Tree,
     id: NodeId,
+    source: Layer,
     parent_anchor: Option<Position>,
     inherited: &InheritedScope,
     out: &mut RenderPortals,
@@ -111,10 +144,10 @@ fn validate_layout_and_collect_portals(
             DetachedLayer::Overlay => &mut out.overlay,
         };
         // Keep all siblings together before collecting any nested portals.
-        roots.extend(portal_roots(node, parent_anchor, inherited));
+        roots.extend(portal_roots(node, source, parent_anchor, inherited));
         // Portal content starts at window identity; nested portals compose from there.
         for child in node.child_ids() {
-            validate_layout_and_collect_portals(tree, child, None, inherited, out)?;
+            validate_layout_and_collect_portals(tree, child, layer.into(), None, inherited, out)?;
         }
         return Ok(());
     }
@@ -132,7 +165,14 @@ fn validate_layout_and_collect_portals(
         affine: parent_world * placement.affine(),
     };
     for child in children {
-        validate_layout_and_collect_portals(tree, child, Some(anchor), &child_inherited, out)?;
+        validate_layout_and_collect_portals(
+            tree,
+            child,
+            source,
+            Some(anchor),
+            &child_inherited,
+            out,
+        )?;
     }
     Ok(())
 }
@@ -156,10 +196,11 @@ fn render_node(
         let provided = node.provided_value();
         let anchor_bits = ctx.anchor_bits();
 
-        let draw = node.cached_or_render(placement.bounds(), anchor_bits, |widget, bounds| {
-            let (draw, reads) = ctx.observe_reads(|ctx| widget.render(bounds, ctx));
-            resources::manage(draw).map(|draw| (draw, reads.into_deps(anchor_bits)))
-        })?;
+        let draw =
+            node.cached_or_render(placement.bounds(), anchor_bits.clone(), |widget, bounds| {
+                let (draw, reads) = ctx.observe_reads(|ctx| widget.render(bounds, ctx));
+                resources::manage(draw).map(|draw| (draw, reads.into_deps(anchor_bits)))
+            })?;
 
         let subtree_mask = append_draw(scene, draw, world, parent_mask)?;
         (world, subtree_mask, child_count, provided)

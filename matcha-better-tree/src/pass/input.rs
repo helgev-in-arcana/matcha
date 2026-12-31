@@ -82,7 +82,14 @@ impl InputPass<'_> {
         };
         let depth = self.env.depth;
         let source = event.mouse_ray();
-        let event = &event.map_mouse_rays(|ray| Some(depth.ray(ray)));
+        // With camera overrides, keep screen rays until the receiving path is known.
+        let mapped;
+        let event = if self.env.cameras.is_some() {
+            event
+        } else {
+            mapped = event.map_mouse_rays(|ray| Some(depth.ray(ray)));
+            &mapped
+        };
         let ctx = self.env.context(self.platform, self.services);
         let (pointer, focus, mut ctx) = self.state.routing_parts(ctx);
         let result = match event.event() {
