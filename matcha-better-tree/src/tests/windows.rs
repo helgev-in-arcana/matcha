@@ -84,9 +84,10 @@ fn changing_only_layout_depth_resizes_window_content() {
 #[test]
 fn perspective_camera_tracks_the_logical_viewport_on_resize() {
     let events = HeadlessEventLoop::new();
+    let distance = 800.;
     let view = Window::new(probe())
         .with_config(config("perspective", Some(Apply::Init([640, 480].into()))))
-        .with_camera_for_viewport(|size| render_interface::Camera::perspective_ui(size, 800.))
+        .with_camera_for_viewport(move |size| render_interface::Camera::perspective_ui(size, distance))
         .with_depth_range(1., 2000.);
     let mut ui = WindowedUi::with_depth_test(true);
     update(&mut ui, &events, &view);
@@ -278,6 +279,14 @@ fn init_preserves_native_changes_and_always_reapplies_unchanged_values() {
     );
     assert_eq!(ui.window(id).unwrap().inner_size(), [900, 800]);
     assert_eq!(ui.window(id).unwrap().title(), "updated");
+    let changed = Some(Apply::OnChange([400, 300].into()));
+    update(&mut ui, &event_loop, &view("on change", changed));
+    assert_eq!(ui.window(id).unwrap().inner_size(), [400, 300]);
+    ui.window(id).unwrap().request_inner_size(900, 800);
+    update(&mut ui, &event_loop, &view("same size", changed));
+    assert_eq!(ui.window(id).unwrap().inner_size(), [900, 800]);
+    update(&mut ui, &event_loop, &view("new size", Some(Apply::OnChange([500, 400].into()))));
+    assert_eq!(ui.window(id).unwrap().inner_size(), [500, 400]);
     let controlled = Some(Apply::Always(Size::Logical {
         width: 320.0,
         height: 240.0,

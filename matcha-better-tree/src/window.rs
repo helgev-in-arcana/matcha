@@ -88,12 +88,12 @@ impl<V: View> Window<V> {
     /// resize and DPI changes. Perspective requires a positive depth range.
     pub fn with_camera_for_viewport(
         mut self,
-        make: fn([f32; 2]) -> render_interface::Camera,
+        make: impl Fn([f32; 2]) -> render_interface::Camera + utils::MaybeSendSync + 'static,
     ) -> Self {
         self.spec
             .cameras
             .get_or_insert_with(Default::default)
-            .default = WindowCamera::ForViewport(make);
+            .default = WindowCamera::ForViewport(Shared::new(make));
         self
     }
 
