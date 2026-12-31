@@ -54,6 +54,7 @@ pub mod pass;
 pub mod provide;
 pub mod services;
 mod shared;
+mod spatial;
 mod standalone;
 pub mod tree;
 pub mod widget;

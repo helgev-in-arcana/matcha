@@ -156,11 +156,11 @@ impl Tree {
         while let Some(id) = current {
             let node = self.node_ref_mut(id).expect("live invalidation target");
             node.caches_mut().invalidate(flags);
-            if !flags.contains(Dirty::LAYOUT) || node.starts_layout_scope() {
+            if !flags.intersects(Dirty::LAYOUT | Dirty::BOUNDS) || node.starts_layout_scope() {
                 break;
             }
             current = node.parent();
-            flags = Dirty::LAYOUT;
+            flags &= Dirty::LAYOUT | Dirty::BOUNDS;
         }
     }
 

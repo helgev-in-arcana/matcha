@@ -165,6 +165,13 @@ pub trait Widget: Any + utils::MaybeSendSync + WidgetInput + WidgetRender {
 
 /// Input routing, state notifications and device queries for a mounted widget.
 pub trait WidgetInput {
+    /// Local envelope of all eligible target points, independent of child clips.
+    /// Report Dirty::BOUNDS when this changes without layout. Unknown shapes
+    /// stay on the exact hit-test path.
+    fn hit_bounds(&self, _bounds: Bounds) -> crate::metrics::Extent {
+        crate::metrics::Extent::Unbounded
+    }
+
     /// Current pointer and focus policies. Defaults to pass-through with no focus.
     /// Called during target lookup, so keep this query inexpensive.
     fn input_policy(&self) -> InputPolicy {
@@ -247,6 +254,13 @@ pub trait WidgetInput {
 
 /// Local drawing. Children are rendered independently.
 pub trait WidgetRender {
+    /// Local coverage of this widget's own colors, including paint transforms,
+    /// overflow and all animation states. Excludes children. Return Unbounded
+    /// when uncertain. Report Dirty::BOUNDS when this changes without layout.
+    fn paint_bounds(&self, _bounds: Bounds) -> crate::metrics::Extent {
+        crate::metrics::Extent::Unbounded
+    }
+
     /// Produce widget-local drawing definitions. The framework assigns the submitted content
     /// IDs and retains them while the draw cache is valid. Generators must capture immutable
     /// parameters; mutable external resources require an explicit update result.

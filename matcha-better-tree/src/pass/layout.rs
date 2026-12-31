@@ -141,6 +141,7 @@ fn layout_detached_portals_under(
     window_position: Position,
     ctx: &mut Context,
 ) {
+    refresh_spatial(tree, subtree_root);
     let mut portals = Vec::new();
     collect_direct_portals(
         tree,
@@ -180,6 +181,9 @@ fn collect_direct_portals(
     }
     if node.is_detached_layer() {
         out.extend(portal_roots(node, source, parent_anchor, inherited));
+        return;
+    }
+    if node.caches().spatial.is_some_and(|s| !s.has_portals) {
         return;
     }
     let children = node.child_ids();
@@ -259,4 +263,57 @@ fn layout_node(
         result,
         reads_child_state,
     );
+}
+
+// Each visual root owns its own coordinate system. Moving a whole subtree
+// only changes its contribution to its parent's box.
+fn refresh_spatial(tree: &mut Tree, id: NodeId) {
+    use crate::spatial::{Extent, Spatial};
+    let node = tree.node_ref(id).expect("live layout root");
+    if node.starts_layout_scope() || !node.is_participating() || node.caches().spatial.is_some() {
+        return;
+    }
+    let Some(place) = node.current_placement() else {
+        return;
+    };
+    let widget = node.body().widget();
+    let own = widget.paint_bounds(place.bounds()).checked();
+    let hit = if widget.input_policy().hit.hits_self() {
+        widget.hit_bounds(place.bounds()).checked()
+    } else {
+        Extent::Empty
+    };
+    let mut spatial = Spatial {
+        own,
+        paint: own,
+        hit,
+        has_portals: false,
+    };
+    tree.for_each_child(id, |tree, child| {
+        let node = tree.node_ref(child).expect("live child");
+        if node.is_detached_layer() {
+            spatial.has_portals = true;
+            return;
+        }
+        if node.is_window() || !node.is_participating() {
+            return;
+        }
+        refresh_spatial(tree, child);
+        let node = tree.node_ref(child).expect("live child");
+        if let (Some(local), Some(place)) = (node.caches().spatial, node.current_placement()) {
+            spatial.has_portals |= local.has_portals;
+            spatial.paint = spatial
+                .paint
+                .union(local.paint.transformed(&place.affine()));
+            spatial.hit = spatial.hit.union(local.hit.transformed(&place.affine()));
+        } else {
+            spatial.has_portals = true;
+            spatial.paint = Extent::Unbounded;
+            spatial.hit = Extent::Unbounded;
+        }
+    });
+    tree.node_ref_mut(id)
+        .expect("live layout root")
+        .caches_mut()
+        .spatial = Some(spatial);
 }

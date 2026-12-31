@@ -4,6 +4,7 @@
 //! Position. Sibling z-index orders painting independently of both.
 //! Layout does not normalize Z to the renderer's depth range.
 
+pub use crate::spatial::{Aabb, Extent};
 use nalgebra::{Matrix4, Point3, Vector3};
 
 /// A local rectangular region on any plane. The two edge vectors include their lengths.

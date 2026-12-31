@@ -13,6 +13,9 @@ bitflags::bitflags! {
         const LAYOUT = 1 << 0;
         /// Invalidate this widget's local drawing without invalidating measurement/layout.
         const RENDER = 1 << 1;
+        /// Refresh paint/hit envelopes and their ancestors without remeasuring.
+        /// Also report RENDER if the cached drawing definitions changed.
+        const BOUNDS = 1 << 2;
     }
 }
 
