@@ -191,6 +191,8 @@ impl Grid {
     /// Enables depth wrapping. An empty template uses Auto tracks.
     /// Explicit rows are retained. Additional rows wrap when their natural
     /// heights exceed the available height. Unbounded height never wraps.
+    /// At finite layout height, positive fractional rows consume the remaining
+    /// height, so extra rows can move to another plane after unbounded measurement.
     #[must_use]
     pub fn depths(mut self, tracks: impl Into<Vec<TrackSize>>) -> Self {
         self.settings.depths = Some(
@@ -715,13 +717,17 @@ impl GridWidget {
         children.for_each(|&item, _| items.push(item));
         let c = Constraints::new([0., x_limit], [0., y_limit], z);
         let mut grid = self.resolve_xy(children, &items, c, usize::MAX, ctx);
-        if !grid.depth_tracks.is_empty() {
-            if y_limit.is_finite() {
-                let capacity = self.rows_per_plane(&items, &grid.row_heights, y_limit);
-                if capacity < grid.row_heights.len() {
-                    grid = self.resolve_xy(children, &items, c, capacity, ctx);
-                }
+        if !grid.depth_tracks.is_empty() && y_limit.is_finite() {
+            let capacity = self.rows_per_plane(&items, &grid.row_heights, y_limit);
+            if capacity < grid.row_heights.len() {
+                grid = self.resolve_xy(children, &items, c, capacity, ctx);
             }
+        }
+        // Even an undivided depth can depend on the resolved fractional row
+        // height (for example, a child with a YZ aspect ratio).
+        if !grid.depth_tracks.is_empty()
+            || (z[1] > 0. && span_has_positive_fraction(&self.rows, 0, self.rows.len()))
+        {
             self.resolve_depth(&mut grid, children, sanitize_limit(c.max_z()), ctx);
         }
         Some(grid)
@@ -877,12 +883,14 @@ impl GridWidget {
                 cell.measured = Some(sanitize_measured(raw.min, raw.preferred, raw.max));
             }
         });
-        grid.thicknesses = resolve_tracks(
-            &grid.depth_tracks,
-            self.depth_gap,
-            limit,
-            &depth_requests(&grid.cells, |m| m.preferred.z),
-        );
+        if !grid.depth_tracks.is_empty() {
+            grid.thicknesses = resolve_tracks(
+                &grid.depth_tracks,
+                self.depth_gap,
+                limit,
+                &depth_requests(&grid.cells, |m| m.preferred.z),
+            );
+        }
     }
 }
 
@@ -1117,6 +1125,17 @@ mod tests {
         assert_eq!(s.phases[0].objects[1].transform[(2, 3)], 2.);
         assert_eq!(object_xy(&s, 2), (40., 0., 3));
         assert_eq!(s.phases[0].objects[2].transform[(2, 3)], 18.);
+    }
+
+    #[test]
+    fn undivided_depth_uses_resolved_fractional_row_heights() {
+        let view = Grid::fixed_columns(1)
+            .rows([TrackSize::fr(1.); 2])
+            .child(crate::layout::AspectRatio::yz(1., 1., solid(1, 10., 10., 10.)));
+        let bounds = Bounds::new(10., 100., 100.);
+        let (m, scene) = measure_and_render(view, Constraints::from_max_bounds(bounds), bounds);
+        assert_eq!(m.preferred.z, 50.);
+        assert_eq!(scene.phases[0].objects[0].transform[(2, 3)], 0.);
     }
 
     #[test]
