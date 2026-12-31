@@ -109,19 +109,18 @@ impl<'a, P: PartialEq> DeclContext<'a, P> {
         links: &mut Vec<ChildLink<P>>,
         update: &mut BodyUpdate,
     ) {
-        // A newly attached portal need not change the layout membership.
+        // Attaching or removing a portal need not change layout membership.
         let before = links.iter().any(|link| {
             tree.node_ref(link.node)
                 .is_some_and(UiNode::is_detached_layer)
         });
         let previous_active: Vec<_> = tree.parent_layout_ids(links).collect();
         self.reconcile_children(tree, rec, links, update);
-        if !before
-            && links.iter().any(|link| {
-                tree.node_ref(link.node)
-                    .is_some_and(UiNode::is_detached_layer)
-            })
-        {
+        let after = links.iter().any(|link| {
+            tree.node_ref(link.node)
+                .is_some_and(UiNode::is_detached_layer)
+        });
+        if before != after {
             update.dirty |= Dirty::BOUNDS;
         }
         if tree.parent_layout_ids(links).ne(previous_active) {

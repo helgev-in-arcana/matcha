@@ -650,6 +650,29 @@ fn detached_portals_are_excluded_from_parent_layout_children_and_cache_invalidat
 }
 
 #[test]
+fn dropping_the_last_portal_clears_the_cached_flag_without_relayout() {
+    let env = FrameEnv::default();
+    let mut ui = StandaloneUi::new();
+    let view = LayeredHostView::new(0)
+        .with_child(LayeredHostView::new(1).with_overlay(LayeredHostView::new(2)));
+    ui.update(&view, env);
+    let _ = ui.poll(env);
+    ui.layout(bounds(), env);
+    let root = ui.tree.root().unwrap();
+    let has_portals = |ui: &StandaloneUi| {
+        ui.tree.node_ref(root).unwrap().caches().spatial.unwrap().has_portals
+    };
+    assert!(has_portals(&ui));
+
+    let without = LayeredHostView::new(0).with_child(LayeredHostView::new(1));
+    ui.update(&without, env);
+    let _ = ui.poll(env);
+    ui.layout(bounds(), env);
+    assert!(!has_portals(&ui));
+    assert_eq!(without.layout_calls.load(Ordering::Relaxed), 0);
+}
+
+#[test]
 fn zero_frame_lag_anchor_tracks_scroll_affine_while_caching_anchor_and_static_overlays() {
     let anchored_anchors = Arc::default();
     let anchored_layouts = Arc::new(AtomicUsize::new(0));
