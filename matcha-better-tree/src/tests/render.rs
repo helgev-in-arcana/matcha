@@ -13,6 +13,7 @@ struct RenderTestView {
     key: u64,
     draw: Draw,
     children: Vec<(RenderTestView, Matrix4<f32>)>,
+    extent: crate::metrics::Extent,
     render_calls: Arc<AtomicUsize>,
 }
 
@@ -22,6 +23,7 @@ impl RenderTestView {
             key,
             draw,
             children: Vec::new(),
+            extent: crate::metrics::Extent::Unbounded,
             render_calls: Arc::new(AtomicUsize::new(0)),
         }
     }
@@ -34,6 +36,7 @@ impl RenderTestView {
 
 struct RenderTestWidget {
     draw: Draw,
+    extent: crate::metrics::Extent,
     render_calls: Arc<AtomicUsize>,
 }
 
@@ -51,11 +54,17 @@ impl View for RenderTestView {
         ctx: TreeContext<'_, Matrix4<f32>>,
     ) -> (Box<Self::W>, Dirty) {
         let (widget, dirty) = if let Some(mut widget) = widget {
+            let mut dirty = Dirty::RENDER;
+            if widget.extent != self.extent {
+                dirty |= Dirty::BOUNDS;
+                widget.extent = self.extent;
+            }
             widget.draw = self.draw.clone();
-            (widget, Dirty::RENDER)
+            (widget, dirty)
         } else {
             (
                 Box::new(RenderTestWidget {
+                    extent: self.extent,
                     draw: self.draw.clone(),
                     render_calls: Arc::clone(&self.render_calls),
                 }),
@@ -102,6 +111,10 @@ impl Widget for RenderTestWidget {
 impl WidgetInput for RenderTestWidget {}
 
 impl WidgetRender for RenderTestWidget {
+    fn paint_bounds(&self, _: Bounds) -> crate::metrics::Extent {
+        self.extent
+    }
+
     fn render(&self, _: Bounds, _: &mut Context) -> Draw {
         self.render_calls.fetch_add(1, Ordering::Relaxed);
         self.draw.clone()
@@ -492,4 +505,32 @@ fn per_object_backdrop_texture_splits_phase_without_per_scene_id_churn() {
     assert!(src.is_per_object());
     assert_eq!(*src.descriptor(), backdrop_desc);
     assert_eq!(src.output_layout(), PrepareOutputLayout::AnyRegion);
+}
+
+#[test]
+fn viewport_skips_render_callbacks_and_reopens_on_extent_change() {
+    use crate::metrics::Extent;
+    let env = FrameEnv::default().with_viewport_size([100.; 2]);
+    let mut leaf = RenderTestView::new(3, Draw::default());
+    leaf.extent = Extent::xy(bounds());
+    let calls = leaf.render_calls.clone();
+    let mut group = RenderTestView::new(2, Draw::default())
+        .with_child(leaf, Matrix4::identity());
+    group.extent = Extent::Empty;
+    let group_calls = group.render_calls.clone();
+    let mut view = RenderTestView::new(1, Draw::default())
+        .with_child(group, translation(0., 200., 0.));
+    let mut ui = laid_out_ui(&view, env);
+    ui.render(env).unwrap();
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+    assert_eq!(group_calls.load(Ordering::Relaxed), 0);
+
+    view.children[0].0.children[0].0.extent = Extent::new([0., -190., 0.], [10., -180., 0.]);
+    ui.update(&view, env);
+    let _ = ui.poll(env);
+    assert!(ui.tree.node_ref(ui.tree.root().unwrap()).unwrap().caches().has_layout());
+    ui.layout(bounds(), env);
+    ui.render(env).unwrap();
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    assert_eq!(group_calls.load(Ordering::Relaxed), 1);
 }

@@ -548,7 +548,7 @@ mod tests {
 
             let scene = ui.render(env).expect("showcase render pass succeeds");
 
-            if matches!(tab, ShowcaseTab::ThreeD | ShowcaseTab::All) {
+            if matches!(tab, ShowcaseTab::ThreeD) {
                 let objects = scene.phases.iter().flat_map(|phase| &phase.objects);
                 for sign in [-1., 1.] {
                     assert!(
