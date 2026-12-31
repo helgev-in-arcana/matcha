@@ -407,6 +407,7 @@ impl Visual for ImageVisual {
             transform,
             opacity: self.opacity,
             mask,
+            render_mode: Default::default(),
             reads_backdrop: false,
         });
     }

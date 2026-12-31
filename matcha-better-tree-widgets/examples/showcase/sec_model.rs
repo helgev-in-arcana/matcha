@@ -1179,6 +1179,7 @@ fn push_rect(
         transform,
         opacity,
         mask: None,
+        render_mode: Default::default(),
         reads_backdrop: false,
     });
 }
@@ -1322,6 +1323,7 @@ fn paint_audio_timeline(
         transform: Matrix4::identity(),
         opacity: 1.0,
         mask: None,
+        render_mode: Default::default(),
         reads_backdrop: false,
     });
 }

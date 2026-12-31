@@ -19,7 +19,6 @@ pub(crate) const INITIAL_IMAGE: u32 = 1 << 2;
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct Params {
     pub(crate) transform: Matrix4<f32>,
-    pub(crate) viewport: [f32; 2],
     pub(crate) opacity: f32,
     pub(crate) flags: u32,
 }
@@ -28,6 +27,7 @@ pub(crate) struct Params {
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct GpuParams {
     pub(crate) base: Params,
+    padding: [u32; 2],
     pub(crate) source_uv: [f32; 4],
     pub(crate) local_uv: [f32; 4],
 }
@@ -58,6 +58,18 @@ impl<'a> From<TextureRegion<'a>> for ImageRef<'a> {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum DepthAccess {
+    Off,
+    Write,
+    ReadOnly,
+}
+
+pub(crate) struct ColorPipelines {
+    pub plain: wgpu::RenderPipeline,
+    pub masked: wgpu::RenderPipeline,
+}
+
 pub(crate) struct Compositor {
     pub(crate) device: wgpu::Device,
     pub(crate) config: PlainRendererConfig,
@@ -66,8 +78,8 @@ pub(crate) struct Compositor {
     pub(crate) shader: wgpu::ShaderModule,
     sampler: wgpu::Sampler,
     unused_coverage: wgpu::TextureView,
-    pub(crate) color_pipeline: wgpu::RenderPipeline,
-    pub(crate) masked_color_pipeline: wgpu::RenderPipeline,
+    pub color: ColorPipelines,
+    pub transparent: Option<ColorPipelines>,
     pub(crate) mask_pipeline: wgpu::RenderPipeline,
     pub(crate) clear_pipeline: wgpu::RenderPipeline,
     pub(crate) outputs: HashMap<wgpu::TextureFormat, wgpu::RenderPipeline>,
@@ -141,15 +153,22 @@ impl Compositor {
             )
         };
         let source_over = Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
-        let masked_color_pipeline =
-            working_pipeline(COLOR, "masked_color", source_over, config.depth_test);
-        // The unmasked MSAA path shades each pixel once, including an initial
-        // image whose texel-center samples must be broadcast to every sample.
-        let color_pipeline = if sample_count == 1 {
-            masked_color_pipeline.clone()
-        } else {
-            working_pipeline(COLOR, "color", source_over, config.depth_test)
+        let colors = |depth| {
+            let masked = working_pipeline(COLOR, "masked_color", source_over, depth);
+            // Only masked MSAA draws require sample-rate shading.
+            let plain = if sample_count == 1 {
+                masked.clone()
+            } else {
+                working_pipeline(COLOR, "color", source_over, depth)
+            };
+            ColorPipelines { plain, masked }
         };
+        let color = colors(if config.depth_test {
+            DepthAccess::Write
+        } else {
+            DepthAccess::Off
+        });
+        let transparent = config.depth_test.then(|| colors(DepthAccess::ReadOnly));
         let maximum = wgpu::BlendComponent {
             src_factor: wgpu::BlendFactor::One,
             dst_factor: wgpu::BlendFactor::One,
@@ -162,9 +181,9 @@ impl Compositor {
                 color: maximum,
                 alpha: maximum,
             }),
-            false,
+            DepthAccess::Off,
         );
-        let clear_pipeline = working_pipeline(COVERAGE, "color", None, false);
+        let clear_pipeline = working_pipeline(COVERAGE, "color", None, DepthAccess::Off);
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("plain renderer clamp"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -248,8 +267,8 @@ impl Compositor {
             shader,
             sampler,
             unused_coverage,
-            color_pipeline,
-            masked_color_pipeline,
+            color,
+            transparent,
             mask_pipeline,
             clear_pipeline,
             outputs: HashMap::new(),
@@ -309,6 +328,7 @@ impl Compositor {
         let local = local.unwrap_or_else(|| ImageRef::from(&self.white));
         let gpu_params = GpuParams {
             base: params,
+            padding: [0; 2],
             source_uv: image.uv,
             local_uv: local.uv,
         };
@@ -525,6 +545,14 @@ pub(crate) fn flush_resolving(frame: &mut DrawFrame, resolve: Option<&wgpu::Text
     }
     frame.storage.pending.clear();
 }
+pub(crate) fn clear_depth(encoder: &mut wgpu::CommandEncoder, target: &PassTarget) {
+    let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("plain renderer depth clear"),
+        depth_stencil_attachment: target.depth_attachment(wgpu::LoadOp::Clear(1.0)),
+        ..Default::default()
+    });
+}
+
 pub(crate) fn clear(
     encoder: &mut wgpu::CommandEncoder,
     target: &PassTarget,
@@ -570,8 +598,9 @@ pub(crate) fn pipeline(
     target: wgpu::ColorTargetState,
     fragment: &str,
     sample_count: u32,
-    depth_test: bool,
+    depth: DepthAccess,
 ) -> wgpu::RenderPipeline {
+    let depth_test = !matches!(depth, DepthAccess::Off);
     let compilation_options = wgpu::PipelineCompilationOptions {
         constants: if depth_test {
             &[("depth_test", 1.0)]
@@ -591,7 +620,7 @@ pub(crate) fn pipeline(
                 step_mode: wgpu::VertexStepMode::Vertex,
                 attributes: &wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x2],
             }],
-            compilation_options: compilation_options.clone(),
+            compilation_options: Default::default(),
         },
         fragment: Some(wgpu::FragmentState {
             module: shader,
@@ -602,7 +631,7 @@ pub(crate) fn pipeline(
         primitive: Default::default(),
         depth_stencil: depth_test.then_some(wgpu::DepthStencilState {
             format: DEPTH,
-            depth_write_enabled: Some(true),
+            depth_write_enabled: Some(matches!(depth, DepthAccess::Write)),
             depth_compare: Some(wgpu::CompareFunction::LessEqual),
             stencil: Default::default(),
             bias: Default::default(),
@@ -631,7 +660,6 @@ pub(crate) fn intersection(a: [u32; 4], b: [u32; 4]) -> [u32; 4] {
 pub(crate) fn pixel_bounds(
     bounds: Option<[[f32; 3]; 2]>,
     transform: &Matrix4<f32>,
-    viewport: [f32; 2],
     size: [u32; 2],
 ) -> [u32; 4] {
     let full = [0, 0, size[0], size[1]];
@@ -647,8 +675,11 @@ pub(crate) fn pixel_bounds(
                 if p.w <= 0. || p.iter().any(|v| !v.is_finite()) {
                     return full;
                 }
-                for (i, v) in [p.x / p.w, p.y / p.w].into_iter().enumerate() {
-                    let v = v * size[i] as f32 / viewport[i];
+                for (i, v) in [(p.x / p.w + 1.) * 0.5, (1. - p.y / p.w) * 0.5]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let v = v * size[i] as f32;
                     low[i] = low[i].min(v);
                     high[i] = high[i].max(v);
                 }

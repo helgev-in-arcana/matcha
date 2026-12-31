@@ -65,7 +65,7 @@ fn native_sample_counts_follow_device_and_format_support() {
 }
 
 #[test]
-fn phase_snapshot_resolves_edges_and_later_drawing_preserves_their_samples() {
+fn source_resolves_raw_snapshot_edges_and_later_drawing_preserves_their_samples() {
     let _serial = gpu_test_lock();
     let gpu = futures::executor::block_on(Gpu::new(gpu_descriptor())).expect("real GPU required");
     let (device, queue) = gpu.context().expect("GPU ready");
@@ -102,7 +102,8 @@ fn phase_snapshot_resolves_edges_and_later_drawing_preserves_their_samples() {
     let snapshot = scene
         .resources
         .insert_texture(TextureSource::new(desc, |mut c| {
-            assert_eq!(c.gpu.snapshot.view().texture().sample_count(), 1);
+            assert_eq!(c.gpu.snapshot.color().sample_count(), 4);
+            assert!(c.gpu.snapshot.depth().is_none());
             sources::copy_snapshot(&mut c.gpu, &c.target)
         }))
         .expect("snapshot copy");

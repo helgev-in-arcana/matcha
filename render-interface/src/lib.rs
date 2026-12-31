@@ -30,9 +30,10 @@
 //! Explicit pool composition deduplicates IDs; direct duplicate insertions remain
 //! errors. Closure pointer equality is not a substitute for logical content identity.
 //!
-//! Phases and objects are composited in array order, using premultiplied linear
-//! RGBA and source-over. Vertex positions are object-local, Y-down; transforms
-//! map them to logical Scene coordinates. UVs are normalized, clamped and linearly
+//! Phases retain array order. Within a phase, [`RenderMode`] explicitly opts
+//! objects into depth sorting. Composition uses premultiplied linear RGBA and
+//! source-over. Object transforms map vertices to the world coordinates used
+//! by the active [`Camera`]. UVs are normalized, clamped and linearly
 //! filtered. The fixed vertex ABI gives producers and renderers shared meanings
 //! for position and texture coordinates.
 //!
@@ -81,6 +82,8 @@
 //! callers may construct `Scene` directly and choose their own scheduling and
 //! definition-retention policy.
 
+mod camera;
+pub use camera::*;
 mod interface;
 #[cfg(feature = "scene-builder")]
 mod scene_builder;

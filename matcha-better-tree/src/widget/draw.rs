@@ -22,6 +22,9 @@ pub struct Paint {
     /// Object-local -> widget-local; ancestors' placement is composed during Scene assembly.
     pub transform: Matrix4<f32>,
     pub opacity: f32,
+    /// Explicit depth and scheduling policy. Default preserves paint order.
+    /// Sorting affects rendering only. Equal-depth hits still follow UI paint order.
+    pub render_mode: render_interface::RenderMode,
     /// Coverage applied only to this paint, composed under any enclosing [`Draw::mask`].
     /// `mask.transform` is mask-local -> widget-local, matching [`Draw::mask`].
     pub mask: Option<Mask>,

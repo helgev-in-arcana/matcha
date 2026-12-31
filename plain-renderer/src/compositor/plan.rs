@@ -2,7 +2,7 @@
 //!
 //! This plan is independent of resource preparation. An object culled here still
 //! participates in the separate first-use preparation plan and therefore cannot
-//! postpone a snapshot-dependent source to a later phase. Each operation consumes
+//! postpone a snapshot-dependent source to a later phase. Each draw consumes
 //! one uniform record; initial-image and final-output operations are added by the
 //! frame recorder, not counted here.
 //!
@@ -12,13 +12,15 @@
 //! two-slot ping-pong storage. Planning state survives phase boundaries, but never
 //! frame boundaries. Vector capacity survives rebuilds, including phase shrinkage.
 
-use render_interface::{MeshDescriptor, MeshId, Scene};
+use render_interface::{CameraTransform, MeshDescriptor, MeshId, Object, RenderMode, Scene};
 
 use super::{intersection, mask_slot, pixel_bounds};
 use crate::PlainError;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DrawOp {
+    ClearDepth,
+    Camera(usize),
     ClearMask {
         slot: usize,
         scissor: [u32; 4],
@@ -46,10 +48,61 @@ pub(crate) enum DrawOp {
 pub(crate) struct DrawPlan {
     pub(crate) phases: Vec<Vec<DrawOp>>,
     pub(crate) uniform_count: usize,
+    pub cameras: Vec<CameraTransform>,
     spare_phases: Vec<Vec<DrawOp>>,
     chain: Vec<usize>,
     prefix: Vec<usize>,
     mask_bounds: Vec<[u32; 4]>,
+    order: Vec<SortEntry>,
+}
+
+struct SortEntry {
+    index: usize,
+    // Opaque entries sort first and in declaration order.
+    transparent_z: Option<f32>,
+}
+
+/// Build only the current opt-in run. Source preparation and per-object
+/// textures continue to use the original phase indices.
+fn sort_run(
+    order: &mut Vec<SortEntry>,
+    scene: &Scene,
+    camera: &CameraTransform,
+    objects: &[Object],
+    start: usize,
+) -> Result<(), PlainError> {
+    order.clear();
+    for (index, object) in objects.iter().enumerate().skip(start) {
+        let transparent_z = match object.render_mode {
+            RenderMode::Ordered => break,
+            RenderMode::Opaque => None,
+            RenderMode::Transparent => {
+                let [x, y, z] = descriptor(scene, object.mesh)?
+                    .bounds
+                    .map_or([0.; 3], |[min, max]| {
+                        std::array::from_fn(|i| min[i] * 0.5 + max[i] * 0.5)
+                    });
+                let center =
+                    camera.view() * (object.transform * nalgebra::Vector4::new(x, y, z, 1.));
+                let z = center.z / center.w;
+                Some(if z.is_finite() { z } else { 0. })
+            }
+        };
+        order.push(SortEntry {
+            index,
+            transparent_z,
+        });
+    }
+    order.sort_unstable_by(|a, b| {
+        match (a.transparent_z, b.transparent_z) {
+            (None, None) => std::cmp::Ordering::Equal,
+            (None, Some(_)) => std::cmp::Ordering::Less,
+            (Some(_), None) => std::cmp::Ordering::Greater,
+            (Some(a), Some(b)) => b.partial_cmp(&a).expect("finite sort depths"),
+        }
+        .then_with(|| a.index.cmp(&b.index))
+    });
+    Ok(())
 }
 
 fn descriptor(scene: &Scene, id: MeshId) -> Result<&MeshDescriptor, PlainError> {
@@ -60,12 +113,41 @@ fn descriptor(scene: &Scene, id: MeshId) -> Result<&MeshDescriptor, PlainError> 
         .ok_or_else(|| PlainError::Invalid("draw plan references a missing mesh definition".into()))
 }
 
+fn project_masks(
+    scene: &Scene,
+    camera: &CameraTransform,
+    size: [u32; 2],
+    mask_bounds: &mut Vec<[u32; 4]>,
+) -> Result<(), PlainError> {
+    mask_bounds.clear();
+    for (index, mask) in scene.pixel_masks.iter().enumerate() {
+        let own = pixel_bounds(
+            descriptor(scene, mask.mesh)?.bounds,
+            &camera.object_to_clip(mask.transform),
+            size,
+        );
+        let bounds = if let Some(parent) = mask.parent {
+            let parent = parent.0 as usize;
+            if parent >= index {
+                return Err(PlainError::Invalid("mask parent must precede child".into()));
+            }
+            intersection(mask_bounds[parent], own)
+        } else {
+            own
+        };
+        mask_bounds.push(bounds);
+    }
+
+    Ok(())
+}
+
 impl DrawPlan {
     pub(crate) fn rebuild(
         &mut self,
         scene: &Scene,
         viewport: [f32; 2],
         size: [u32; 2],
+        depth_test: bool,
     ) -> Result<(), PlainError> {
         for phase in &mut self.phases {
             phase.clear();
@@ -85,7 +167,7 @@ impl DrawPlan {
         self.chain.clear();
         self.prefix.clear();
         self.mask_bounds.clear();
-        let result = self.rebuild_inner(scene, viewport, size);
+        let result = self.rebuild_inner(scene, viewport, size, depth_test);
         if result.is_err() {
             // A failed rebuild exposes no operations from either the rejected
             // frame or the preceding plan. Vector capacity remains reusable.
@@ -105,6 +187,7 @@ impl DrawPlan {
         scene: &Scene,
         viewport: [f32; 2],
         size: [u32; 2],
+        depth_test: bool,
     ) -> Result<(), PlainError> {
         if viewport
             .iter()
@@ -115,29 +198,81 @@ impl DrawPlan {
                 "invalid draw-plan viewport or target extent".into(),
             ));
         }
-        for (index, mask) in scene.pixel_masks.iter().enumerate() {
-            let own = pixel_bounds(
-                descriptor(scene, mask.mesh)?.bounds,
-                &mask.transform,
-                viewport,
-                size,
+        self.cameras.clear();
+        for (camera, range) in std::iter::once((scene.camera, scene.depth_range)).chain(
+            scene
+                .camera_changes
+                .iter()
+                .map(|c| (c.camera, c.depth_range)),
+        ) {
+            self.cameras.push(
+                CameraTransform::new(camera, viewport, range, depth_test)
+                    .map_err(|err| PlainError::Invalid(err.into()))?,
             );
-            let bounds = if let Some(parent) = mask.parent {
-                let parent = parent.0 as usize;
-                if parent >= index {
-                    return Err(PlainError::Invalid("mask parent must precede child".into()));
-                }
-                intersection(self.mask_bounds[parent], own)
-            } else {
-                own
-            };
-            self.mask_bounds.push(bounds);
         }
-
+        let mut camera_index = 0;
+        let mut camera = &self.cameras[0];
+        project_masks(scene, camera, size, &mut self.mask_bounds)?;
         let mut last_mask = None;
         let mut active_slot = 0;
+        let mut clears = if depth_test {
+            scene.depth_clear_before.as_slice()
+        } else {
+            &[]
+        };
+        let mut offset = 0;
         for (phase, operations) in scene.phases.iter().zip(&mut self.phases) {
+            let mut non_draws = 0;
+            let mut run = 0..0;
             for (index, object) in phase.objects.iter().enumerate() {
+                // A layer boundary survives culling, even at the end of a phase.
+                let change = scene
+                    .camera_changes
+                    .get(camera_index)
+                    .is_some_and(|c| c.before == offset + index);
+                if change {
+                    camera_index += 1;
+                    camera = &self.cameras[camera_index];
+                    operations.push(DrawOp::Camera(camera_index));
+                    non_draws += 1;
+                    project_masks(scene, camera, size, &mut self.mask_bounds)?;
+                    last_mask = None;
+                    self.prefix.clear();
+                }
+                let clear = clears.first() == Some(&(offset + index));
+                if clear {
+                    clears = &clears[1..];
+                }
+                if clear || (change && depth_test) {
+                    operations.push(DrawOp::ClearDepth);
+                    non_draws += 1;
+                }
+                let index = if depth_test && object.render_mode != RenderMode::Ordered {
+                    if !run.contains(&index) {
+                        let next_clear = clears.first().copied().unwrap_or(usize::MAX);
+                        let next_camera = scene
+                            .camera_changes
+                            .get(camera_index)
+                            .map_or(usize::MAX, |c| c.before);
+                        let end = next_clear
+                            .min(next_camera)
+                            .saturating_sub(offset)
+                            .min(phase.objects.len());
+                        let objects = phase
+                            .objects
+                            .get(..end)
+                            .filter(|_| end > index)
+                            .ok_or_else(|| {
+                                PlainError::Invalid("unordered camera or depth boundary".into())
+                            })?;
+                        sort_run(&mut self.order, scene, camera, objects, index)?;
+                        run = index..index + self.order.len();
+                    }
+                    self.order[index - run.start].index
+                } else {
+                    index
+                };
+                let object = &phase.objects[index];
                 let mesh = descriptor(scene, object.mesh)?;
                 let object_mask = object.mask.map(|mask| mask.0 as usize);
                 let local_mask = if let Some(mask_index) = object_mask {
@@ -156,7 +291,8 @@ impl DrawPlan {
                         .parent
                         .map(|parent| parent.0 as usize)
                 });
-                let mut scissor = pixel_bounds(mesh.bounds, &object.transform, viewport, size);
+                let mut scissor =
+                    pixel_bounds(mesh.bounds, &camera.object_to_clip(object.transform), size);
                 if let Some(mask_index) = screen_mask {
                     scissor = intersection(scissor, self.mask_bounds[mask_index]);
                 }
@@ -213,10 +349,21 @@ impl DrawPlan {
                     scissor,
                 });
             }
+            offset += phase.objects.len();
             self.uniform_count = self
                 .uniform_count
-                .checked_add(operations.len())
+                .checked_add(operations.len() - non_draws)
                 .ok_or_else(|| PlainError::Invalid("draw operation count overflow".into()))?;
+        }
+        if camera_index != scene.camera_changes.len() {
+            return Err(PlainError::Invalid(
+                "camera changes must be strictly increasing and in bounds".into(),
+            ));
+        }
+        if !clears.is_empty() {
+            return Err(PlainError::Invalid(
+                "depth clear indices must be strictly increasing and in bounds".into(),
+            ));
         }
         Ok(())
     }
@@ -276,6 +423,89 @@ mod tests {
     }
 
     #[test]
+    fn sort_only_opted_in_runs_within_each_depth_group_and_camera() {
+        use render_interface::{Camera, CameraChange, RenderMode::*};
+        let (mut scene, mesh, texture, _) = base();
+        let make = |z, render_mode| {
+            let mut o = object(mesh, texture, None);
+            o.transform[(2, 3)] = z;
+            o.render_mode = render_mode;
+            o
+        };
+        scene.phases = vec![
+            Phase {
+                objects: vec![
+                    make(1., Transparent),
+                    make(2., Transparent),
+                    make(2., Transparent),
+                    make(3., Opaque),
+                    make(0., Ordered),
+                    make(4., Transparent),
+                    make(5., Transparent),
+                    make(6., Transparent),
+                    make(7., Opaque),
+                    make(2., Transparent),
+                    make(1., Transparent),
+                ],
+            },
+            Phase {
+                objects: vec![make(0., Opaque)],
+            },
+        ];
+        scene.depth_clear_before = vec![7];
+        let mut camera = Camera::default();
+        camera.view[(2, 2)] = -1.;
+        scene.camera_changes = vec![CameraChange {
+            before: 9,
+            camera,
+            depth_range: None,
+        }];
+        let mut plan = DrawPlan::default();
+        for depth in [false, true] {
+            plan.rebuild(&scene, [16.; 2], [16; 2], depth).unwrap();
+            let indices: Vec<_> = plan.phases[0]
+                .iter()
+                .filter_map(|op| match op {
+                    DrawOp::Object { index, .. } => Some(*index),
+                    _ => None,
+                })
+                .collect();
+            if depth {
+                assert_eq!(indices, [3, 1, 2, 0, 4, 6, 5, 8, 7, 10, 9]);
+            } else {
+                assert_eq!(indices, (0..11).collect::<Vec<_>>());
+            }
+        }
+    }
+
+    #[test]
+    fn clear_indices_are_checked_before_recording_and_do_not_need_uniforms() {
+        let (mut scene, mesh, texture, _) = base();
+        scene.phases.push(Phase {
+            objects: vec![object(mesh, texture, None); 2],
+        });
+        let mut plan = DrawPlan::default();
+        for invalid in [vec![1, 0], vec![1, 1], vec![2]] {
+            scene.depth_clear_before = invalid;
+            assert!(plan.rebuild(&scene, [16., 16.], [16, 16], true).is_err());
+            assert!(plan.phases[0].is_empty());
+            plan.rebuild(&scene, [16., 16.], [16, 16], false).unwrap();
+            assert_eq!(plan.phases[0].len(), 2);
+        }
+        scene.depth_clear_before = vec![1];
+        plan.rebuild(&scene, [16., 16.], [16, 16], true).unwrap();
+        assert!(matches!(
+            plan.phases[0].as_slice(),
+            [
+                DrawOp::Object { index: 0, .. },
+                DrawOp::ClearDepth,
+                DrawOp::Object { index: 1, .. }
+            ]
+        ));
+        assert_eq!(plan.uniform_count, 2);
+    }
+
+    #[test]
     fn ten_thousand_objects_sharing_a_deep_mask_need_only_actual_uniforms() {
         let (mut scene, mesh, texture, coverage) = base();
         scene.pixel_masks = (0usize..100)
@@ -287,7 +517,7 @@ mod tests {
                 .collect(),
         });
         let mut plan = DrawPlan::default();
-        plan.rebuild(&scene, [32., 32.], [32, 32])
+        plan.rebuild(&scene, [32., 32.], [32, 32], false)
             .expect("valid scene");
         assert_eq!(plan.uniform_count, 10_200);
         assert_eq!(plan.phases[0].len(), 10_200);
@@ -309,7 +539,7 @@ mod tests {
         ));
         let capacity = plan.phases[0].capacity();
         let pointer = plan.phases[0].as_ptr();
-        plan.rebuild(&scene, [32., 32.], [32, 32])
+        plan.rebuild(&scene, [32., 32.], [32, 32], false)
             .expect("warm planning");
         assert_eq!(plan.phases[0].capacity(), capacity);
         assert_eq!(plan.phases[0].as_ptr(), pointer);
@@ -333,7 +563,7 @@ mod tests {
             },
         ];
         let mut plan = DrawPlan::default();
-        plan.rebuild(&scene, [16., 16.], [16, 16])
+        plan.rebuild(&scene, [16., 16.], [16, 16], false)
             .expect("valid scene");
         assert_eq!(plan.phases[0].len(), 6);
         assert_eq!(plan.phases[1].len(), 3);
@@ -349,11 +579,11 @@ mod tests {
         ));
         let second_pointer = plan.phases[1].as_ptr();
         let second = scene.phases.pop().expect("second phase");
-        plan.rebuild(&scene, [16., 16.], [16, 16])
+        plan.rebuild(&scene, [16., 16.], [16, 16], false)
             .expect("fewer phases");
         assert_eq!(plan.phases.len(), 1);
         scene.phases.push(second);
-        plan.rebuild(&scene, [16., 16.], [16, 16])
+        plan.rebuild(&scene, [16., 16.], [16, 16], false)
             .expect("phase returns");
         assert_eq!(plan.phases[1].as_ptr(), second_pointer);
     }
@@ -371,7 +601,7 @@ mod tests {
                 .collect(),
         });
         let mut plan = DrawPlan::default();
-        plan.rebuild(&scene, [16., 16.], [16, 16])
+        plan.rebuild(&scene, [16., 16.], [16, 16], false)
             .expect("ancestor reads do not change stored coverage");
         let masks: Vec<_> = plan.phases[0]
             .iter()
@@ -410,7 +640,7 @@ mod tests {
                 .collect(),
         });
         let mut plan = DrawPlan::default();
-        plan.rebuild(&scene, [16., 16.], [16, 16])
+        plan.rebuild(&scene, [16., 16.], [16, 16], false)
             .expect("branch overwrite invalidates the old dependent prefix");
         let masks: Vec<_> = plan.phases[0]
             .iter()
@@ -441,7 +671,7 @@ mod tests {
             ],
         });
         let mut plan = DrawPlan::default();
-        plan.rebuild(&scene, [16., 16.], [16, 16])
+        plan.rebuild(&scene, [16., 16.], [16, 16], false)
             .expect("valid direct masks");
         assert_eq!(plan.uniform_count, 4);
         assert!(matches!(
@@ -483,7 +713,7 @@ mod tests {
             ],
         });
         let mut plan = DrawPlan::default();
-        plan.rebuild(&scene, [16., 16.], [16, 16])
+        plan.rebuild(&scene, [16., 16.], [16, 16], false)
             .expect("valid bounded scene");
         assert_eq!(plan.uniform_count, 1);
         assert_eq!(
@@ -532,13 +762,14 @@ mod tests {
             scene.phases.push(Phase { objects });
         }
         let mut plan = DrawPlan::default();
-        plan.rebuild(&scene, [16., 16.], [16, 16])
+        plan.rebuild(&scene, [16., 16.], [16, 16], false)
             .expect("valid forest");
         let mut slots: [Option<Vec<usize>>; 6] = Default::default();
         let mut objects = 0;
         for (phase, operations) in scene.phases.iter().zip(&plan.phases) {
             for operation in operations {
                 match *operation {
+                    DrawOp::ClearDepth | DrawOp::Camera(_) => unreachable!(),
                     DrawOp::ClearMask { slot, .. } => slots[slot] = None,
                     DrawOp::Mask {
                         index,
@@ -587,14 +818,14 @@ mod tests {
             objects: vec![object(mesh, texture, None)],
         });
         let mut plan = DrawPlan::default();
-        plan.rebuild(&scene, [16., 16.], [16, 16])
+        plan.rebuild(&scene, [16., 16.], [16, 16], false)
             .expect("first valid frame");
         scene.phases[0].objects.push(object(mesh, texture, Some(0)));
-        assert!(plan.rebuild(&scene, [16., 16.], [16, 16]).is_err());
+        assert!(plan.rebuild(&scene, [16., 16.], [16, 16], false).is_err());
         assert_eq!(plan.uniform_count, 0);
         assert!(plan.phases.iter().all(Vec::is_empty));
         scene.phases[0].objects.pop();
-        plan.rebuild(&scene, [16., 16.], [16, 16])
+        plan.rebuild(&scene, [16., 16.], [16, 16], false)
             .expect("repaired frame");
         assert_eq!(plan.uniform_count, 1);
     }

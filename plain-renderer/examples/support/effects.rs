@@ -69,18 +69,18 @@ pub fn compute_image(
     let [lw, lh] = gpu.snapshot.logical_size();
     let [output_x, output_y] = target.region.origin();
     let [output_w, output_h] = target.region.size();
+    let snapshot = super::sources::snapshot_shader(gpu.snapshot);
     let code = format!(
         r#"
-@group(0) @binding(0) var input_image: texture_2d<f32>;
-@group(0) @binding(1) var input_sampler: sampler;
-@group(0) @binding(2) var output_image: texture_storage_2d<rgba8unorm,write>;
+{snapshot}
+@group(0) @binding(1) var output_image: texture_storage_2d<rgba8unorm,write>;
 fn sample_at(snap_uv: vec2<f32>) -> vec4<f32> {{
     let phys = clamp(
         snap_uv * vec2<f32>({sx:?}, {sy:?}) + vec2<f32>({bx:?}, {by:?}),
         vec2<f32>({cx0:?}, {cy0:?}),
         vec2<f32>({cx1:?}, {cy1:?}),
     );
-    return textureSampleLevel(input_image, input_sampler, phys, 0.0);
+    return read_snapshot(phys);
 }}
 @compute @workgroup_size(8,8) fn main(@builtin(global_invocation_id) id:vec3<u32>) {{
     let size=vec2<u32>({output_w}u,{output_h}u);
@@ -122,12 +122,6 @@ fn sample_at(snap_uv: vec2<f32>) -> vec4<f32> {{
             compilation_options: Default::default(),
             cache: None,
         });
-    let sampler = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
-        label: Some("scene effect snapshot sampler"),
-        mag_filter: wgpu::FilterMode::Nearest,
-        min_filter: wgpu::FilterMode::Nearest,
-        ..Default::default()
-    });
     let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("effect targets"),
         layout: &pipeline.get_bind_group_layout(0),
@@ -138,10 +132,6 @@ fn sample_at(snap_uv: vec2<f32>) -> vec4<f32> {{
             },
             wgpu::BindGroupEntry {
                 binding: 1,
-                resource: wgpu::BindingResource::Sampler(&sampler),
-            },
-            wgpu::BindGroupEntry {
-                binding: 2,
                 resource: wgpu::BindingResource::TextureView(target.region.view()),
             },
         ],

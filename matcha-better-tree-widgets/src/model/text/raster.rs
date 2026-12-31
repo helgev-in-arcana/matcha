@@ -782,6 +782,7 @@ pub(crate) fn build_text_paint(
         transform,
         opacity,
         mask: None,
+        render_mode: Default::default(),
         reads_backdrop: false,
     })
 }

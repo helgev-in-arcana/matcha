@@ -167,6 +167,7 @@ fn make_color(
         transform: Matrix4::identity(),
         opacity,
         mask,
+        render_mode: Default::default(),
         reads_backdrop,
     }
 }
@@ -299,6 +300,26 @@ fn shared_mask_source_across_colors_reuses_managed_mask_id_in_scene() {
     assert_eq!(scene.pixel_masks[1].transform, translation(12.0, 8.0, 0.0));
     assert_eq!(scene.phases[0].objects[0].mask, Some(PixelMaskIndex(0)));
     assert_eq!(scene.phases[0].objects[1].mask, Some(PixelMaskIndex(1)));
+}
+
+#[test]
+fn cached_paint_keeps_its_explicit_render_mode() {
+    use crate::widget::RenderMode;
+    let mut paint = make_color(dummy_mesh(), dummy_texture(), None, 1., false);
+    paint.render_mode = RenderMode::Transparent;
+    let view = RenderTestView::new(
+        1,
+        Draw {
+            color: vec![paint].into(),
+            mask: None,
+        },
+    );
+    let env = FrameEnv::default();
+    let mut ui = laid_out_ui(&view, env);
+    for _ in 0..2 {
+        let scene = ui.render(env).unwrap();
+        assert_eq!(scene.phases[0].objects[0].render_mode, RenderMode::Transparent);
+    }
 }
 
 #[test]

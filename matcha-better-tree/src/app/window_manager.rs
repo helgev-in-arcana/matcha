@@ -133,12 +133,18 @@ impl WindowEntry {
 
     pub fn snapshot(&self, tree: &Tree, frame_time: Instant) -> WindowEnv {
         let scale = window_scale_factor(&self.window);
+        let viewport_size = self.logical_viewport(scale);
         WindowEnv {
+            cameras: crate::layer::Cameras::resolve(
+                self.spec.cameras.as_deref(),
+                viewport_size,
+                self.spec.depth,
+            ),
             scale,
             layout_depth: self.spec.layout_depth,
             depth: self.spec.depth,
             frame: FrameEnv {
-                viewport_size: self.logical_viewport(scale),
+                viewport_size,
                 frame_time,
             },
             inherited: InheritedScope::resolve_ancestors(tree, self.node),

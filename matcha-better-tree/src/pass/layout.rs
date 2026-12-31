@@ -56,7 +56,8 @@ impl ChildGeometry {
         let env = ctx.geometry_environment();
         let anchor = ctx.anchor_bits();
         if let Some((measured, dependencies)) =
-            node.caches().cached_measure(constraints, &env, anchor)
+            node.caches()
+                .cached_measure(constraints, &env, anchor.clone())
         {
             self.dependencies.merge_deps(dependencies);
             return measured;
@@ -147,13 +148,15 @@ fn layout_detached_portals_under(
         Matrix4::identity(),
         None,
         ctx.inherited_scope(),
+        ctx.layer,
         &mut portals,
     );
     for entry in portals {
-        let mut portal_ctx = ctx
-            .reborrow()
-            .with_inherited(entry.inherited)
-            .with_anchor(entry.anchor);
+        let mut portal_ctx = ctx.reborrow().with_inherited(entry.inherited).with_anchor(
+            entry.anchor,
+            entry.source,
+            entry.layer,
+        );
         layout_node(tree, entry.node, window_position, &mut portal_ctx, None);
         // Nested portals start a new coordinate space, even directly under a portal.
         layout_detached_portals_under(tree, entry.node, window_position, &mut portal_ctx);
@@ -166,6 +169,7 @@ fn collect_direct_portals(
     parent_world: Matrix4<f32>,
     parent_anchor: Option<Position>,
     inherited: &InheritedScope,
+    source: crate::layer::Layer,
     out: &mut Vec<LayerRoot>,
 ) {
     let Some(node) = tree.node_ref(id) else {
@@ -175,7 +179,7 @@ fn collect_direct_portals(
         return;
     }
     if node.is_detached_layer() {
-        out.extend(portal_roots(node, parent_anchor, inherited));
+        out.extend(portal_roots(node, source, parent_anchor, inherited));
         return;
     }
     let children = node.child_ids();
@@ -195,7 +199,15 @@ fn collect_direct_portals(
         None => (parent_world, None),
     };
     for child in children {
-        collect_direct_portals(tree, child, world, self_anchor, &child_inherited, out);
+        collect_direct_portals(
+            tree,
+            child,
+            world,
+            self_anchor,
+            &child_inherited,
+            source,
+            out,
+        );
     }
 }
 
@@ -218,7 +230,10 @@ fn layout_node(
     // Movement changes placement but does not invalidate the children's local layout.
     let env = ctx.geometry_environment();
     let anchor = ctx.anchor_bits();
-    if let Some(dependencies) = node.caches().cached_layout(position.bounds, &env, anchor) {
+    if let Some(dependencies) = node
+        .caches()
+        .cached_layout(position.bounds, &env, anchor.clone())
+    {
         if let Some(out) = deps_out {
             out.merge_deps(dependencies);
         }

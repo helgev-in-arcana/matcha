@@ -11,7 +11,7 @@ use smallvec::SmallVec;
 use super::routing::{
     ActivePortals, InputPhase, active_node, active_visual_path, collect_active_portals,
     deliver_direct, diff_and_notify_path, dispatch_normal_path, hit_test_path,
-    is_live_active_in_subtree, notify_if_present,
+    is_live_active_in_subtree, notify_if_present, path_layer,
 };
 use crate::arena::Id as NodeId;
 use crate::context::Context;
@@ -343,7 +343,19 @@ impl PointerState {
             let hit_path = self
                 .position
                 .inside()
-                .map(|pos| hit_test_path(tree, root, depth.ray(pos), depth, ctx))
+                .map(|pos| {
+                    hit_test_path(
+                        tree,
+                        root,
+                        if ctx.cameras.is_some() {
+                            pos
+                        } else {
+                            depth.ray(pos)
+                        },
+                        depth,
+                        ctx,
+                    )
+                })
                 .unwrap_or_default();
             self.sync_hover_path(tree, hit_path, ctx)
         } else {
@@ -479,12 +491,12 @@ impl PointerState {
                 .last_known()
                 .and_then(|pos| {
                     let path = active_visual_path(tree, root, *cap_id)?;
-                    query_cursor_along_path(tree, &path, depth.ray(pos), ctx)
+                    query_cursor_along_path(tree, &path, pos, depth, ctx)
                 })
                 .unwrap_or(CursorIcon::Default),
             CaptureState::Shared(_) => {
                 let hover_icon = self.position.inside().and_then(|pos| {
-                    query_cursor_along_path(tree, &self.hover_path, depth.ray(pos), ctx)
+                    query_cursor_along_path(tree, &self.hover_path, pos, depth, ctx)
                 });
                 hover_icon
                     .or_else(|| {
@@ -493,7 +505,7 @@ impl PointerState {
                             .front_to_back(tree, root)
                             .into_iter()
                             .find_map(|cap_id| {
-                                query_cursor_for_node(tree, root, cap_id, depth.ray(pos), ctx)
+                                query_cursor_for_node(tree, root, cap_id, pos, depth, ctx)
                             })
                     })
                     .unwrap_or(CursorIcon::Default)
@@ -567,13 +579,28 @@ fn local_rays_along_path<'a>(
     })
 }
 
+fn cursor_ray(
+    tree: &Tree,
+    path: &[NodeId],
+    pos: MouseRay,
+    depth: DepthSettings,
+    ctx: &Context,
+) -> Option<MouseRay> {
+    match ctx.cameras {
+        Some(c) => c.get(path_layer(tree, path)).ray(pos),
+        None => Some(depth.ray(pos)),
+    }
+}
+
 fn query_cursor_along_path(
     tree: &Tree,
     nodes: &[NodeId],
     root_ray: MouseRay,
+    depth: DepthSettings,
     ctx: &mut Context,
 ) -> Option<CursorIcon> {
     let &first = nodes.first()?;
+    let root_ray = cursor_ray(tree, nodes, root_ray, depth, ctx)?;
     let mut scope = ctx.inherited_scope().resolve_in_window(tree, first);
     let mut mapped = Vec::with_capacity(nodes.len());
     for (id, bounds, ray) in local_rays_along_path(tree, nodes, root_ray) {
@@ -598,9 +625,11 @@ fn query_cursor_for_node(
     root: NodeId,
     id: NodeId,
     root_ray: MouseRay,
+    depth: DepthSettings,
     ctx: &mut Context,
 ) -> Option<CursorIcon> {
     let path = active_visual_path(tree, root, id)?;
+    let root_ray = cursor_ray(tree, &path, root_ray, depth, ctx)?;
     let (mapped, bounds, ray) = local_rays_along_path(tree, &path, root_ray).last()?;
     if mapped != id {
         return None;

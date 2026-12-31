@@ -170,6 +170,7 @@ impl WidgetRender for ClickLeaf {
                 )),
                 opacity: 1.0,
                 mask: None,
+                render_mode: Default::default(),
                 reads_backdrop: false,
             });
         }
@@ -355,6 +356,7 @@ fn noop_plain_renderer_executes_all_model_prepare_callbacks() {
                 )),
                 opacity: 0.9,
                 mask: None,
+                render_mode: Default::default(),
                 reads_backdrop: false,
             });
         }),
@@ -720,6 +722,7 @@ fn canvas_visual_with_revision_skips_redraw_until_revision_increments() {
                 )),
                 opacity: 1.0,
                 mask: None,
+                render_mode: Default::default(),
                 reads_backdrop: false,
             });
         });

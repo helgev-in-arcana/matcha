@@ -103,8 +103,10 @@ impl ReadRecorder {
 }
 
 /// Bit-exact representation of [`Position`] for cache key comparisons.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PositionBits {
+    pub cameras: Option<std::sync::Arc<[u32; 34]>>,
+    pub depth_range: [u32; 2],
     bounds: [u32; 3],
     affine: [u32; 16],
 }
@@ -116,6 +118,8 @@ impl PositionBits {
             *dst = src.to_bits();
         }
         Self {
+            cameras: None,
+            depth_range: [0; 2],
             bounds: [
                 position.bounds.x.to_bits(),
                 position.bounds.y.to_bits(),
@@ -189,19 +193,19 @@ mod tests {
     fn anchor_cache_distinguishes_unread_absent_and_present() {
         let anchor = PositionBits::from_position(Position::default());
         let mut reads = ReadRecorder::default();
-        let unread = reads.clone().into_deps(Some(anchor));
+        let unread = reads.clone().into_deps(Some(anchor.clone()));
         assert!(unread.anchor.is_none());
         assert!(unread.matches_anchor(None));
-        assert!(unread.matches_anchor(Some(anchor)));
+        assert!(unread.matches_anchor(Some(anchor.clone())));
 
         reads.record_env(EnvMask::ANCHOR);
         let absent = reads.clone().into_deps(None);
         assert!(absent.anchor.is_none());
         assert!(absent.matches_anchor(None));
-        assert!(!absent.matches_anchor(Some(anchor)));
+        assert!(!absent.matches_anchor(Some(anchor.clone())));
 
-        let present = reads.into_deps(Some(anchor));
+        let present = reads.into_deps(Some(anchor.clone()));
         assert!(!present.matches_anchor(None));
-        assert!(present.matches_anchor(Some(anchor)));
+        assert!(present.matches_anchor(Some(anchor.clone())));
     }
 }

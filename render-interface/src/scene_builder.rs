@@ -102,8 +102,10 @@ pub struct Frame {
 }
 
 impl Frame {
-    /// Begin a fresh submission, clearing draw records, source registrations and
-    /// the previous error. Producers retain reusable Sources and register them
+    /// Begin a fresh submission, clearing draw records, object-indexed camera
+    /// changes and depth clears, source registrations and the previous error.
+    /// The initial camera and depth range persist across submissions.
+    /// Producers retain reusable Sources and register them
     /// again as needed; the renderer's GPU cache is unaffected.
     pub fn begin(&mut self) {
         for p in &mut self.scene.phases {
@@ -113,6 +115,8 @@ impl Frame {
             self.scene.phases.push(Phase::default());
         }
         self.scene.pixel_masks.clear();
+        self.scene.camera_changes.clear();
+        self.scene.depth_clear_before.clear();
         self.scene.resources.clear();
         self.phase = 0;
         self.error = None;
@@ -361,6 +365,33 @@ pub fn push_quad(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn begin_discards_object_boundaries_but_keeps_the_initial_view() {
+        let mut frame = Frame::default();
+        frame.begin();
+        let camera = crate::Camera::perspective_ui([80., 60.], 50.);
+        let range = Some(crate::DepthRange::new(1., 100.));
+        frame.scene.camera = camera;
+        frame.scene.depth_range = range;
+        let mut draw = frame.draw(Matrix4::identity(), None, 1.);
+        let item = object(&mut draw, &mesh(), &texture());
+        draw.object(item.clone());
+        draw.object(item);
+        frame.scene.depth_clear_before.push(1);
+        frame.scene.camera_changes.push(crate::CameraChange {
+            before: 1,
+            camera: crate::Camera::default(),
+            depth_range: None,
+        });
+        frame.finish().unwrap();
+
+        frame.begin();
+        assert!(frame.scene.camera_changes.is_empty());
+        assert!(frame.scene.depth_clear_before.is_empty());
+        assert_eq!(frame.scene.camera, camera);
+        assert_eq!(frame.scene.depth_range, range);
+    }
 
     fn mesh() -> MeshSource {
         MeshSource::new(MeshDescriptor::triangles(3, 0), |_| {

@@ -2,7 +2,6 @@ override depth_test: bool = false;
 const INITIAL_IMAGE: u32 = 1u << 2u;
 struct Params {
     transform: mat4x4<f32>,
-    viewport: vec2<f32>,
     opacity: f32,
     flags: u32,
     source_uv: vec4<f32>,
@@ -17,10 +16,8 @@ struct VertexOut {
     @location(0) uv: vec2<f32>,
 };
 @vertex fn vertex(@location(0) position: vec3<f32>, @location(1) uv: vec2<f32>) -> VertexOut {
-    let p = params.transform * vec4<f32>(position, 1.0);
     var out: VertexOut;
-    let z = select(0.0, p.z, depth_test);
-    out.position = vec4<f32>(2.0*p.x/params.viewport.x-p.w, p.w-2.0*p.y/params.viewport.y, z, p.w);
+    out.position = params.transform * vec4<f32>(position, 1.0);
     out.uv = uv;
     return out;
 }

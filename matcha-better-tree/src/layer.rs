@@ -1,8 +1,9 @@
 //! Declarative window-global layers (`Background` < `Default` < `Overlay`).
 
+mod camera;
+pub(crate) use camera::{CameraSettings, Cameras};
+pub use render_interface::{Camera, DepthRange, Projection};
 use std::marker::PhantomData;
-
-use render_interface::DepthRange;
 
 use crate::context::Context;
 use crate::metrics::{Bounds, Constraints, Measured};
@@ -95,6 +96,15 @@ pub enum Layer {
 pub(crate) enum DetachedLayer {
     Background,
     Overlay,
+}
+
+impl From<DetachedLayer> for Layer {
+    fn from(layer: DetachedLayer) -> Self {
+        match layer {
+            DetachedLayer::Background => Self::Background,
+            DetachedLayer::Overlay => Self::Overlay,
+        }
+    }
 }
 
 /// Promotes `view` into the window-global [`Layer::Overlay`] layer while keeping it

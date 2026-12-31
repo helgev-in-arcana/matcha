@@ -7,16 +7,19 @@ pub struct PlainRendererConfig {
     /// Samples per pixel for mesh and clip edges. WebGPU supports 1 and 4.
     /// Native counts of 2, 8 or 16 also require the device feature
     /// `TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES` and support in all working formats.
-    /// Output targets, source textures and phase snapshots stay single-sampled.
+    /// Phase snapshots expose the original color and optional depth samples.
+    /// Output targets and generated source textures stay single-sampled.
     pub sample_count: u32,
     /// Test and write object depth across all phases of one render. Off by default.
     ///
-    /// After the object transform, WebGPU clips to `0 <= z <= w`. Smaller
-    /// `z / w` is closer, and equal depths retain paint order. The depth
-    /// buffer starts at 1. Masks use clip Z = 0 and skip depth testing.
+    /// An explicit Scene depth range clips objects even without a depth test.
+    /// Otherwise only depth-tested objects are clipped to `0 <= z <= w`.
+    /// Smaller projected `z / w` is closer. Equal depths follow draw order
+    /// after any RenderMode sorting. The depth buffer starts at 1.
+    /// Masks use clip Z = 0 and skip depth testing.
     /// The initial image blends over the clear color at depth 1.
-    /// Zero-alpha object fragments are discarded. Translucent fragments write depth,
-    /// so draw translucent surfaces back to front after opaque geometry.
+    /// Zero-alpha fragments are discarded. Ordered and Opaque write depth.
+    /// Transparent tests without writes and sorts back to front within a run.
     pub depth_test: bool,
 }
 

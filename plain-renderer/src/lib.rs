@@ -13,6 +13,8 @@
 //! [`PlainRendererConfig`] optionally enables MSAA and a Depth32Float object
 //! depth buffer with the same sample count as the working colour. The default
 //! single-sample mode and WebGPU's 4× mode need no optional device features.
+//! A phase's sources read the original work color and optional depth samples
+//! before any draws or depth clears in that phase. Only final output needs a resolve.
 //! Final destinations are rectangular regions of
 //! single-layer/mip/sample 2D views. Composition and snapshots use region-local
 //! coordinates; only the final output is offset into the destination texture.

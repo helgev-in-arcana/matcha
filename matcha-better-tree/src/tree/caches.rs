@@ -58,6 +58,7 @@ pub struct CompactPaint {
     pub texture: TextureSource,
     pub transform: Matrix4<f32>,
     pub opacity: f32,
+    pub render_mode: render_interface::RenderMode,
     pub mask: Option<Box<Mask>>,
     pub reads_backdrop: bool,
 }
@@ -72,6 +73,7 @@ impl From<Draw> for CompactDraw {
                 texture: paint.texture,
                 transform: paint.transform,
                 opacity: paint.opacity,
+                render_mode: paint.render_mode,
                 mask: paint.mask.map(Box::new),
                 reads_backdrop: paint.reads_backdrop,
             });

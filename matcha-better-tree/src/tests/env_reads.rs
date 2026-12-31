@@ -540,6 +540,7 @@ fn failed_resource_preparation_does_not_publish_cache_or_dependencies() {
         transform: Matrix4::identity(),
         opacity: 1.0,
         mask: None,
+        render_mode: Default::default(),
         reads_backdrop: false,
     });
     let env = FrameEnv::default();
@@ -595,6 +596,7 @@ fn clearing_draws_releases_resources_after_the_last_scene_is_dropped() {
         transform: Matrix4::identity(),
         opacity: 1.0,
         mask: None,
+        render_mode: Default::default(),
         reads_backdrop: false,
     });
     let mut ui = StandaloneUi::new();
