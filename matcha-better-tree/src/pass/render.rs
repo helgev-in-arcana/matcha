@@ -98,7 +98,9 @@ pub(crate) fn render_subtree(
     let mut current = (scene.camera, env.depth.range);
     let mut order = PaintOrder {
         depth_test: env.depth.test,
-        retain_next: false,
+        // The first color selects the initial snapshot camera, even if it
+        // belongs to a fully offscreen layer.
+        retain_next: env.cameras.as_ref().is_some_and(|c| c.has_overrides()),
     };
     let default_camera = if env.cameras.is_none() {
         render_interface::CameraTransform::new(

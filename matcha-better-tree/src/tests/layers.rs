@@ -858,6 +858,34 @@ fn nested_overlays_resolve_anchors_with_zero_frame_lag_and_stack_in_declaration_
 }
 
 #[test]
+fn a_culled_first_layer_still_selects_the_initial_snapshot_camera() {
+    use crate::layer::{Camera, DepthRange};
+    let mut first = LayeredHostView::new(2)
+        .with_offset(0., 300.)
+        .with_draw(tagged_draw(0.4, false, false));
+    first.bounded = true;
+    let root = LayeredHostView::new(0)
+        .with_draw(tagged_draw(0.8, true, false))
+        .with_background(LayeredHostView::new(1).with_child(first));
+    let background = Camera::perspective_ui([100.; 2], 100.);
+    let mut ui = StandaloneUi::new().with_layer_camera(
+        Layer::Background,
+        background,
+        DepthRange::new(1., 200.),
+    );
+    let env = FrameEnv::default();
+    ui.update(&root, env);
+    let _ = ui.poll(env);
+    ui.layout(Bounds::xy(100., 100.), env);
+    let scene = ui.render(env).unwrap();
+    assert_eq!(scene.camera, background);
+    assert_eq!(scene.camera_changes.len(), 1);
+    assert_eq!(scene.camera_changes[0].before, 1);
+    assert_eq!(scene.phases.len(), 2);
+    assert_eq!(scene_opacities(&scene), [0., 0.8]);
+}
+
+#[test]
 fn offscreen_overlay_prefix_clears_depth_before_the_next_backdrop_snapshot() {
     let mut prefix = LayeredHostView::new(2)
         .with_offset(0., 200.)
