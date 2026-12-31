@@ -66,7 +66,8 @@ impl MouseRay {
         let direction = self.direction.cast::<f64>();
         let start = self.origin.cast::<f64>();
         let t = (origin.cast::<f64>() - start).dot(&normal) / direction.dot(&normal);
-        if !t.is_finite() || !(self.min_t as f64..=self.max_t as f64).contains(&t) {
+        // Compare at the ray's parameter precision, as in intersect_xy_t.
+        if !self.contains_t(t as f32) {
             return None;
         }
         let point = (start + t * direction).cast::<f32>();
@@ -154,6 +155,21 @@ mod tests {
         }
         assert_eq!(ray.intersect_plane(ray.origin, Vector3::y()), None);
         assert_eq!(ray.intersect_plane(ray.origin, Vector3::zeros()), None);
+    }
+
+    #[test]
+    fn plane_and_xy_agree_at_rounded_ray_endpoint() {
+        let ray = MouseRay {
+            origin: Point3::new(0., 0., -1.),
+            direction: Vector3::new(0., 0., 25.),
+            min_t: 0.,
+            max_t: 0.04,
+        };
+        assert_eq!(ray.intersect_xy_t(), Some(ray.max_t));
+        assert_eq!(
+            ray.intersect_plane(Point3::origin(), Vector3::z()),
+            Some(ray.point_at(ray.max_t))
+        );
     }
 
     #[test]
