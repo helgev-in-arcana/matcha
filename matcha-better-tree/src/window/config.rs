@@ -54,6 +54,7 @@ pub enum Apply<T> {
     Init(T),
     /// Apply at creation and when the declaration changes. An unchanged
     /// declaration preserves changes made by the user or window manager.
+    /// The OS may clamp or defer the request. It is not retried every frame.
     OnChange(T),
 }
 
@@ -125,59 +126,64 @@ impl WindowConfig {
 
     pub(crate) fn apply_updates(&self, previous: &Self, window: &OsWindow) {
         window.set_title(&self.title);
-        apply(self.inner_size, previous.inner_size, |size| {
+        // Leaving fullscreen can restore the old window placement. Restore
+        // first so it cannot overwrite a one-shot position or size request.
+        let fullscreen = update(self.fullscreen, previous.fullscreen);
+        let maximized = update(self.maximized, previous.maximized);
+        if fullscreen == Some(None) {
+            window.set_fullscreen(None);
+        }
+        if maximized == Some(false) {
+            window.set_maximized(false);
+        }
+        if let Some(value) = update(self.decorations, previous.decorations) {
+            window.set_decorations(value);
+        }
+        if let Some(value) = update(self.resizable, previous.resizable) {
+            window.set_resizable(value);
+        }
+        if let Some(value) = update(self.min_inner_size, previous.min_inner_size) {
+            window.set_min_inner_size(value);
+        }
+        if let Some(value) = update(self.max_inner_size, previous.max_inner_size) {
+            window.set_max_inner_size(value);
+        }
+        if let Some(value) = update(self.resize_increments, previous.resize_increments) {
+            window.set_resize_increments(value);
+        }
+        if let Some(size) = update(self.inner_size, previous.inner_size) {
             let [width, height] = physical_size(size, window.dpi());
             window.request_inner_size(width, height);
-        });
-        apply(self.min_inner_size, previous.min_inner_size, |value| {
-            window.set_min_inner_size(value)
-        });
-        apply(self.max_inner_size, previous.max_inner_size, |value| {
-            window.set_max_inner_size(value)
-        });
-        apply(
-            self.resize_increments,
-            previous.resize_increments,
-            |value| window.set_resize_increments(value),
-        );
-        apply(self.position, previous.position, |value| {
-            window.set_outer_position(value)
-        });
-        apply(self.resizable, previous.resizable, |value| {
-            window.set_resizable(value)
-        });
-        apply(self.maximized, previous.maximized, |value| {
-            window.set_maximized(value)
-        });
-        apply(self.fullscreen, previous.fullscreen, |value| {
-            window.set_fullscreen(value)
-        });
-        apply(self.visible, previous.visible, |value| {
-            window.set_visible(value)
-        });
-        apply(self.decorations, previous.decorations, |value| {
-            window.set_decorations(value)
-        });
-        apply(self.preferred_theme, previous.preferred_theme, |value| {
-            window.set_theme(value)
-        });
-        apply(self.enabled_buttons, previous.enabled_buttons, |value| {
-            window.set_enabled_buttons(value)
-        });
+        }
+        if let Some(position) = update(self.position, previous.position) {
+            window.set_outer_position(position);
+        }
+        if maximized == Some(true) {
+            window.set_maximized(true);
+        }
+        if let Some(Some(mode)) = fullscreen {
+            window.set_fullscreen(Some(mode));
+        }
+        if let Some(value) = update(self.visible, previous.visible) {
+            window.set_visible(value);
+        }
+        if let Some(value) = update(self.preferred_theme, previous.preferred_theme) {
+            window.set_theme(value);
+        }
+        if let Some(value) = update(self.enabled_buttons, previous.enabled_buttons) {
+            window.set_enabled_buttons(value);
+        }
     }
 }
 
-fn apply<T: Copy + PartialEq>(
+fn update<T: Copy + PartialEq>(
     setting: impl Into<Option<Apply<T>>>,
     previous: impl Into<Option<Apply<T>>>,
-    set: impl FnOnce(T),
-) {
-    match setting.into() {
-        Some(Apply::Always(value)) => set(value),
-        Some(Apply::OnChange(value)) if previous.into() != Some(Apply::OnChange(value)) => {
-            set(value)
-        }
-        _ => {}
+) -> Option<T> {
+    match setting.into()? {
+        Apply::Always(value) => Some(value),
+        Apply::OnChange(value) if previous.into() != Some(Apply::OnChange(value)) => Some(value),
+        _ => None,
     }
 }
 
@@ -202,11 +208,10 @@ mod tests {
     fn optional_updates_distinguish_clear_from_omission() {
         let initial = Some(Apply::OnChange(Some(Fullscreen::Borderless)));
         let clear = Some(Apply::OnChange(None));
-        let mut writes = Vec::new();
-        apply(None, initial, |value| writes.push(value));
-        apply(clear, initial, |value| writes.push(value));
-        apply(clear, clear, |value| writes.push(value));
-        assert_eq!(writes, [None]);
+        assert_eq!(update(None, initial), None);
+        assert_eq!(update(clear, initial), Some(None));
+        assert_eq!(update(clear, clear), None);
+        assert_eq!(update(initial, clear), Some(Some(Fullscreen::Borderless)));
     }
 
     #[test]
