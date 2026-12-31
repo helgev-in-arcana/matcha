@@ -37,7 +37,7 @@ pub use drag::{DragArea, DragEvent, DragState};
 pub use event_ext::EventSenderExt;
 pub use focus_region::FocusRegion;
 pub use focus_target::FocusTarget;
-pub use hover::{HoverArea, HoverState};
+pub use hover::{HoverArea, HoverEvent, HoverState};
 pub use key::{KeyArea, KeyState};
 pub(crate) use scroll::extract_scroll_delta;
 pub use scroll::{ScrollAxis, ScrollMetrics, ScrollOffset, ScrollState, ScrollView};
