@@ -327,9 +327,14 @@ mod tests {
         assert_eq!(object_xy(&s, 0), (80., 15., 1));
         assert_eq!(s.phases[0].objects[0].transform[(2, 3)], 4.);
         assert_eq!(s.phases[0].objects[1].transform[(2, 3)], 20.);
-        let overlay = Flex::axes([]).gap(20.).align_z(ItemAlign::End).child(a).child(b);
+        let overlay = Flex::axes([])
+            .gap(20.)
+            .align_z(ItemAlign::End)
+            .child(a)
+            .child_with(b, FlexItem::default().align(ItemAlign::End));
         let (m, s) = measure_and_render(overlay, Constraints::from_max_bounds(bounds), bounds);
         assert_eq!(m, Measured::exact(size));
+        assert_eq!(object_xy(&s, 1), (0., 30., 2));
         for obj in &s.phases[0].objects {
             assert_eq!(obj.transform[(2, 3)], 24.);
         }
@@ -625,6 +630,26 @@ mod tests {
         let wb = log_b.lock().expect("lock").layouts[0].x;
         assert!((wa - 50.0).abs() < 1e-3, "wa={wa}");
         assert!((wb - 30.0).abs() < 1e-3, "wb={wb}");
+    }
+
+    #[test]
+    fn main_alignment_keeps_shrinkable_children_inside_their_slots() {
+        for align in [ItemAlign::Start, ItemAlign::Center, ItemAlign::End] {
+            let (a, log) = BoxLeaf::ranged(
+                1,
+                Bounds::xy(10., 10.),
+                Bounds::xy(60., 10.),
+                Bounds::xy(100., 10.),
+            );
+            let view = row()
+                .align_x(align)
+                .child_with(a, FlexItem::default().shrink(1.))
+                .child(BoxLeaf::fixed(2, 50., 10.).0);
+            let scene = run_layout_and_render(&view, Bounds::xy(80., 20.));
+            assert_eq!(log.lock().unwrap().layouts[0].x, 30.);
+            assert_eq!(object_xy(&scene, 0).0, 0.);
+            assert_eq!(object_xy(&scene, 1).0, 30.);
+        }
     }
 
     #[test]

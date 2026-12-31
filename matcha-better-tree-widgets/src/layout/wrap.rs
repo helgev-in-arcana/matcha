@@ -195,6 +195,21 @@ mod tests {
     }
 
     #[test]
+    fn run_axis_can_shrink_and_grow_across_planes() {
+        use Axis3::*;
+        let size = Bounds::new(40., 40., 10.);
+        for height in [40., 82.] {
+            let view = Wrap::axes([X, Y, Z])
+                .gap_y(2.)
+                .child(BoxLeaf::ranged(1, size, size, size).0)
+                .child(BoxLeaf::ranged(2, size, size, size).0);
+            let bounds = Bounds::new(40., height, 20.);
+            let (m, _) = measure_and_render(view, Constraints::from_max_bounds(bounds), bounds);
+            assert_eq!((m.min.y, m.preferred.y, m.max.y), (40., height, 82.));
+        }
+    }
+
+    #[test]
     fn empty_wrap_measures_zero_and_sanitizes_negative_gaps() {
         let wrap = Wrap::new()
             .spacing(-4.0)

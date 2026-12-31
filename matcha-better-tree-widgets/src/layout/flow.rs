@@ -332,11 +332,12 @@ impl Flow {
             let mut extent = [zero; 3];
             for p in &mut passes {
                 let mut dims = [p.main, p.cross, p.depth];
+                let align = [self.align[0], p.align, self.align[2]];
                 for i in 0..3 {
                     extent[i] = overlay(extent[i], dims[i]);
                     if layout {
                         (p.origin[i], dims[i].preferred) =
-                            place(self.align[i], limits[i], dims[i].preferred);
+                            place(align[i], limits[i], dims[i].preferred);
                     }
                 }
                 [p.main, p.cross, p.depth] = dims;
@@ -378,7 +379,9 @@ impl Flow {
                     ]);
                     let [main, cross, depth] = self.project(child.measure(offer, ctx));
                     if self.align[0] != ItemAlign::Stretch {
-                        p.main.preferred = main.preferred;
+                        // A child can report its intrinsic size even under a
+                        // smaller offer. Alignment must respect the allocated slot.
+                        p.main.preferred = main.preferred.min(assigned);
                     }
                     p.cross = cross;
                     p.depth = depth;
@@ -464,6 +467,12 @@ impl Flow {
                 sum([total_depth, d].into_iter(), plane_gap)
             };
             plane_count += 1;
+        }
+        if self.count == 3 {
+            // Changing the run-axis allocation can move whole runs between
+            // planes. Only the preferred size depends on the current breaks.
+            cross.min = runs.iter().map(|r| r.height.min).fold(0., f32::max);
+            cross.max = sum(runs.iter().map(|r| r.height), line_gap).max;
         }
         if layout {
             let dist = self.distribution[2].distribute(
