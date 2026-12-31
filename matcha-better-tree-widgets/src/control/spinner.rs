@@ -699,7 +699,7 @@ mod tests {
             .axis(ScrollAxis::Vertical)
             .state(scroll.clone());
 
-        let env = FrameEnv::default().with_viewport_size([100.; 2]);
+        let env = FrameEnv::default();
         let mut ui = StandaloneUi::new();
         ui.update(&view, env);
         let mut sample = |ms, delta| {

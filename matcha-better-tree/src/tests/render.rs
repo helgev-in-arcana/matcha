@@ -558,7 +558,13 @@ fn viewport_skips_render_callbacks_and_reopens_on_extent_change() {
             .caches()
             .has_layout()
     );
-    ui.layout(bounds(), env);
+    ui.render(env).unwrap();
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    assert_eq!(group_calls.load(Ordering::Relaxed), 1);
+
+    view.children[0].0.children[0].0.extent = Extent::xy(bounds());
+    ui.update(&view, env);
+    let _ = ui.poll(env);
     ui.render(env).unwrap();
     assert_eq!(calls.load(Ordering::Relaxed), 1);
     assert_eq!(group_calls.load(Ordering::Relaxed), 1);

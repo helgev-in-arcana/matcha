@@ -267,7 +267,7 @@ fn layout_node(
 
 // Each visual root owns its own coordinate system. Moving a whole subtree
 // only changes its contribution to its parent's box.
-fn refresh_spatial(tree: &mut Tree, id: NodeId) {
+pub(super) fn refresh_spatial(tree: &mut Tree, id: NodeId) {
     use crate::spatial::{Extent, Spatial};
     let node = tree.node_ref(id).expect("live layout root");
     if node.starts_layout_scope() || !node.is_participating() || node.caches().spatial.is_some() {

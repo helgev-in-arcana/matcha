@@ -103,13 +103,17 @@ impl StandaloneUi {
         &mut cameras.settings
     }
 
+    fn viewport(&self, frame: FrameEnv) -> [f32; 2] {
+        if frame.viewport_size == [0.; 2] {
+            self.layout_size
+        } else {
+            frame.viewport_size
+        }
+    }
+
     fn window_env(&mut self, frame: FrameEnv) -> crate::pass::WindowEnv {
+        let viewport = self.viewport(frame);
         let cameras = self.cameras.as_mut().and_then(|state| {
-            let viewport = if frame.viewport_size == [0.; 2] {
-                self.layout_size
-            } else {
-                frame.viewport_size
-            };
             if state
                 .prepared
                 .as_ref()
@@ -275,9 +279,10 @@ impl StandaloneUi {
                 },
             });
         };
+        let viewport = self.viewport(env);
         let env = self.window_env(env);
         let (platform, shared) = self.services.parts();
-        render::render_subtree(&mut self.tree, root, &env, platform, shared)
+        render::render_subtree(&mut self.tree, root, &env, viewport, platform, shared)
     }
 
     fn input_pass(&mut self, env: FrameEnv) -> input::InputPass<'_> {

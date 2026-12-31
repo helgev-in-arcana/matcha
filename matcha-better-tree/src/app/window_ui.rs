@@ -489,6 +489,7 @@ impl WindowedUi {
             &mut self.tree,
             content,
             env,
+            env.frame.viewport_size,
             entry.platform(),
             &mut self.shared,
         )

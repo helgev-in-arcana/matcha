@@ -46,6 +46,7 @@ pub(crate) fn render_subtree(
     tree: &mut Tree,
     root: NodeId,
     env: &WindowEnv,
+    viewport: [f32; 2],
     platform: &PlatformState,
     services: &mut SharedServices,
 ) -> Result<RenderedFrame, RenderError> {
@@ -90,7 +91,7 @@ pub(crate) fn render_subtree(
     let default_camera = if env.cameras.is_none() {
         render_interface::CameraTransform::new(
             scene.camera,
-            env.frame.viewport_size,
+            viewport,
             Some(env.depth.range),
             env.depth.test,
         )
@@ -108,6 +109,8 @@ pub(crate) fn render_subtree(
         pending_clear |= env.depth.test && env.depth.load(layer) == DepthLoad::Clear;
         let before = (pending_clear || env.cameras.is_some()).then(|| object_count(&scene));
         for entry in roots {
+            // Standalone hosts can render after a bounds-only update without layout.
+            super::layout::refresh_spatial(tree, entry.node);
             let mut ctx = env
                 .context(platform, services)
                 .with_inherited(entry.inherited.clone())
