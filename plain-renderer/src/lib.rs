@@ -124,9 +124,9 @@ pub struct RenderStats {
     pub scratch_reuses: usize,
     /// A frame's required resident working set may exceed the soft budget.
     pub over_budget_bytes: u64,
-    /// Colour, mask and optional depth attachment capacity for the current target size.
+    /// Total colour, mask and depth attachment capacity, including the spare set.
     pub working_bytes: u64,
-    /// Retained uniform arena capacity, which may exceed the current draw count.
+    /// Total retained uniform arena capacity across all configuration variants.
     pub parameter_bytes: u64,
 }
 

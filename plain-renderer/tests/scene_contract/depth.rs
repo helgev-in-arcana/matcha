@@ -57,6 +57,10 @@ fn switching_settings_preserves_residency_and_rejects_invalid_changes_atomically
         render(&mut renderer, &scene, &target, [64.; 2]);
         let image = pixels(&device, &queue, &target);
         assert_eq!(pixel(&image, 32, 32), if depth_test { RED } else { BLUE });
+        // Resolved RGBA16F, optional MSAA colour, six R8 masks and optional
+        // Depth32Float. After the first frame the previous set is retained.
+        let bytes_per_pixel = [14, 80 + 14, 14 + 80, 80 + 14, 64 + 80, 18 + 64];
+        assert_eq!(renderer.stats().working_bytes, 64 * 64 * bytes_per_pixel[i]);
         if i > 0 {
             assert_eq!(renderer.stats().prepared, 0);
             assert!(renderer.stats().cache_hits >= 3);
