@@ -139,6 +139,40 @@ fn app_validates_the_supplied_renderer_config() {
     assert!(App::with_renderer_config(view, noop_gpu(), config).is_err());
 }
 
+#[test]
+fn unsupported_window_msaa_is_resolved_once_per_change_before_frame_start() {
+    use crate::tests::headless_factory;
+    use std::cell::Cell;
+
+    let events = HeadlessEventLoop::new();
+    let presentation = super::Presentation::new(noop_gpu(), Default::default()).unwrap();
+    let mut ui = super::WindowedUi::new();
+    let calls = Cell::new(0);
+    let now = web_time::Instant::now();
+    for (samples, expected_calls) in [(3, 1), (3, 1), (1, 2), (3, 3)] {
+        let (content, _events) = Counter::view_and_events();
+        let view = Window::new(content).with_renderer_config(super::PlainRendererConfig {
+            sample_count: samples,
+            depth_test: true,
+        });
+        ui.declare(&view, now);
+        let (ready, error) = ui.flush_windows_with_renderer(
+            now,
+            |config| {
+                calls.set(calls.get() + 1);
+                presentation.resolve_renderer(config)
+            },
+            &mut headless_factory(&events),
+        );
+        assert!(error.is_none());
+        let id = ready.into_iter().next().unwrap();
+        let env = ui.begin_frame(id, now).unwrap();
+        assert_eq!(env.sample_count, 1);
+        assert!(env.depth.test);
+        assert_eq!(calls.get(), expected_calls);
+    }
+}
+
 impl Component for Counter {
     type Props = CounterProps;
     type Message = Action;
@@ -172,7 +206,7 @@ impl Component for Counter {
             observed: self.observed.clone(),
         })
         .with_config(WindowConfig {
-            inner_size: Some(Apply::Init([64, 64].into())),
+            inner_size: Apply::Init([64, 64].into()),
             ..WindowConfig::default()
         });
         let observed = self.observed.clone();

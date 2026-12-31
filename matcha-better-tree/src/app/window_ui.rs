@@ -6,6 +6,7 @@ use std::collections::HashSet;
 use matcha_window::event::device_event::DeviceEvent;
 use matcha_window::event::window_event::WindowEvent;
 use matcha_window::window::{Window as OsWindow, WindowError, WindowId};
+use plain_renderer::PlainRendererConfig;
 use render_interface::Scene;
 use web_time::Instant;
 
@@ -29,7 +30,7 @@ use crate::window::config::{WindowConfig, WindowSpec};
 
 #[derive(Default)]
 pub struct WindowedUi {
-    depth_test: bool,
+    default_renderer: PlainRendererConfig,
     tree: Tree,
     windows: WindowManager,
     shared: SharedServices,
@@ -136,9 +137,9 @@ impl WindowedUi {
         Self::default()
     }
 
-    pub fn with_depth_test(depth_test: bool) -> Self {
+    pub fn with_renderer_config(default_renderer: PlainRendererConfig) -> Self {
         Self {
-            depth_test,
+            default_renderer,
             ..Self::default()
         }
     }
@@ -218,9 +219,19 @@ impl WindowedUi {
             .map_or(NextPoll::Wait, NextPoll::WaitUntil)
     }
 
+    #[cfg(test)]
     pub fn flush_windows(
         &mut self,
         now: Instant,
+        open: &mut dyn FnMut(&WindowConfig) -> Result<OsWindow, WindowError>,
+    ) -> (HashSet<WindowId>, Option<WindowError>) {
+        self.flush_windows_with_renderer(now, std::convert::identity, open)
+    }
+
+    pub fn flush_windows_with_renderer(
+        &mut self,
+        now: Instant,
+        validate: impl Fn(PlainRendererConfig) -> PlainRendererConfig,
         open: &mut dyn FnMut(&WindowConfig) -> Result<OsWindow, WindowError>,
     ) -> (HashSet<WindowId>, Option<WindowError>) {
         let mut error = None;
@@ -233,9 +244,11 @@ impl WindowedUi {
                 self.changes.pending.push(pending);
                 continue;
             }
-            pending.spec.depth.test = self.depth_test;
+            let resolve = |requested: Option<PlainRendererConfig>| {
+                requested.map_or(self.default_renderer, &validate)
+            };
             let entry = if let Some(entry) = self.windows.entry_for_node_mut(node) {
-                entry.update(pending.spec);
+                entry.update(pending.spec, resolve);
                 entry
             } else {
                 let window = match open(&pending.spec.config) {
@@ -247,7 +260,8 @@ impl WindowedUi {
                         continue;
                     }
                 };
-                let entry = self.windows.register(node, window, pending.spec);
+                let renderer = resolve(pending.spec.renderer);
+                let entry = self.windows.register(node, window, pending.spec, renderer);
                 self.tree
                     .bind_window_content(node, Some(entry.window().id()));
                 entry

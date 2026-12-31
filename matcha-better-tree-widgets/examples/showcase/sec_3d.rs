@@ -2,6 +2,7 @@
 use std::f32::consts::{FRAC_PI_2, PI};
 
 use super::{Section, theme};
+use matcha_better_tree::app::PlainRendererConfig;
 use matcha_better_tree::component::EventSender;
 use matcha_better_tree::widget::{CursorIcon, Presence, View};
 use matcha_better_tree::window::Window;
@@ -27,6 +28,8 @@ pub enum Msg {
     Rotate([f32; 2]),
     ResetCube,
     Preview(bool),
+    PreviewDepth(bool),
+    PreviewMsaa(bool),
     Layout(Layout),
     Yaw(f32),
 }
@@ -38,6 +41,7 @@ pub struct DepthSection {
     clicked: Option<&'static str>,
     angles: [f32; 2],
     preview: bool,
+    preview_renderer: PlainRendererConfig,
     layout: Layout,
     yaw: f32,
 }
@@ -55,6 +59,10 @@ impl Default for DepthSection {
             clicked: None,
             angles: START,
             preview: false,
+            preview_renderer: PlainRendererConfig {
+                sample_count: 1,
+                depth_test: true,
+            },
             layout: Layout::Wrap,
             yaw: 54.,
         }
@@ -280,17 +288,41 @@ impl DepthSection {
             )
             .child(buttons.main_align(MainAlign::Center));
         if self.preview {
+            let config = self.preview_renderer;
+            let controls = row()
+                .gap(24.)
+                .main_align(MainAlign::Center)
+                .child(
+                    Switch::new(config.depth_test)
+                        .text("Depth test")
+                        .on_change(events.map(Msg::PreviewDepth)),
+                )
+                .child(
+                    Switch::new(config.sample_count == 4)
+                        .text("4× MSAA")
+                        .on_change(events.map(Msg::PreviewMsaa)),
+                )
+                .padding_all(16.)
+                .surface(ShapeStyle::rect().fill(theme::BG_HEADER));
             body = body.child(
                 Window::new(
-                    self.cube(events)
+                    column()
+                        .cross_align(CrossAlign::Stretch)
+                        .expand(self.cube(events).clip_rect(), 1.)
+                        .child(controls)
                         .surface(ShapeStyle::rect().fill(theme::BG_WELL)),
                 )
+                .with_renderer_config(config)
                 .with_config(WindowConfig {
-                    title: "Matcha · Orthographic · Drag to rotate".into(),
-                    inner_size: Some(Apply::Init(Size::Logical {
+                    title: format!(
+                        "Matcha · Orthographic · {}× · Depth {}",
+                        config.sample_count,
+                        if config.depth_test { "on" } else { "off" }
+                    ),
+                    inner_size: Apply::OnChange(Size::Logical {
                         width: 520.,
                         height: 440.,
-                    })),
+                    }),
                     ..Default::default()
                 })
                 .on_close_requested(events.emit(Msg::Preview(false))),
@@ -412,6 +444,10 @@ impl Section for DepthSection {
             }
             Msg::ResetCube => self.angles = START,
             Msg::Preview(open) => self.preview = open,
+            Msg::PreviewDepth(enabled) => self.preview_renderer.depth_test = enabled,
+            Msg::PreviewMsaa(enabled) => {
+                self.preview_renderer.sample_count = if enabled { 4 } else { 1 };
+            }
             Msg::Layout(mode) => self.layout = mode,
             Msg::Yaw(value) => self.yaw = value,
         }

@@ -706,7 +706,7 @@ fn context_node_id_and_focused_id_track_live_focus_across_passes_and_windows() {
             .with_on_update(move |ctx| ctx.request_focus_for(w2_handle)),
     )
     .with_config(WindowConfig {
-        inner_size: Some(Apply::Init([100, 100].into())),
+        inner_size: Apply::Init([100, 100].into()),
         ..WindowConfig::default()
     });
     let w2_view = Window::new(
@@ -717,7 +717,7 @@ fn context_node_id_and_focused_id_track_live_focus_across_passes_and_windows() {
             .with_record_ids(),
     )
     .with_config(WindowConfig {
-        inner_size: Some(Apply::Init([100, 100].into())),
+        inner_size: Apply::Init([100, 100].into()),
         ..WindowConfig::default()
     });
     let list = WindowList(vec![w1_view, w2_view]);
@@ -1745,7 +1745,7 @@ fn window_event_focus_preserves_restore_stack_in_windowed_ui() {
             content = content.with_overlay(200, dialog);
         }
         Window::new(content).with_config(WindowConfig {
-            inner_size: Some(Apply::Init([200, 200].into())),
+            inner_size: Apply::Init([200, 200].into()),
             ..WindowConfig::default()
         })
     };

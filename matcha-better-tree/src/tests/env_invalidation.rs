@@ -101,7 +101,7 @@ fn resize_refreshes_layout_using_an_earlier_measurement_including_a_cache_hit() 
             child_position: position(Matrix4::identity()),
         })
         .with_config(WindowConfig {
-            inner_size: Some(Apply::Init([100, 80].into())),
+            inner_size: Apply::Init([100, 80].into()),
             ..WindowConfig::default()
         });
         let mut ui = WindowedUi::new();

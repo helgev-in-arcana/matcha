@@ -10,6 +10,66 @@ fn plane(z: f32) -> Matrix4<f32> {
 }
 
 #[test]
+fn switching_settings_preserves_residency_and_rejects_invalid_changes_atomically() {
+    let _serial = gpu_test_lock();
+    let gpu = futures::executor::block_on(Gpu::new(gpu_descriptor())).expect("real GPU required");
+    let (device, queue) = gpu.context().unwrap();
+    let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let target = output(&device);
+    let mut scene = Scene::default();
+    let mesh = scene.resources.insert_mesh(sources::unit_quad()).unwrap();
+    let red = color(&mut scene, RED);
+    let blue = color(&mut scene, BLUE);
+    scene.phases.push(Phase {
+        objects: vec![
+            Object::new(mesh, red, plane(0.25)),
+            Object::new(mesh, blue, plane(0.75)),
+        ],
+    });
+    let mut renderer = PlainRenderer::new(&device, &queue);
+    for (i, (sample_count, depth_test)) in [
+        (1, false),
+        (4, true),
+        (1, false),
+        (4, true),
+        (4, false),
+        (1, true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let config = PlainRendererConfig {
+            sample_count,
+            depth_test,
+        };
+        renderer.set_config(gpu.adapter(), config).unwrap();
+        assert!(
+            renderer
+                .set_config(
+                    gpu.adapter(),
+                    PlainRendererConfig {
+                        sample_count: 3,
+                        depth_test: !depth_test,
+                    }
+                )
+                .is_err()
+        );
+        render(&mut renderer, &scene, &target, [64.; 2]);
+        let image = pixels(&device, &queue, &target);
+        assert_eq!(pixel(&image, 32, 32), if depth_test { RED } else { BLUE });
+        // Resolved RGBA16F, optional MSAA colour, six R8 masks and optional
+        // Depth32Float. After the first frame the previous set is retained.
+        let bytes_per_pixel = [14, 80 + 14, 14 + 80, 80 + 14, 64 + 80, 18 + 64];
+        assert_eq!(renderer.stats().working_bytes, 64 * 64 * bytes_per_pixel[i]);
+        if i > 0 {
+            assert_eq!(renderer.stats().prepared, 0);
+            assert!(renderer.stats().cache_hits >= 3);
+        }
+    }
+    assert!(futures::executor::block_on(validation.pop()).is_none());
+}
+
+#[test]
 fn explicit_world_range_clips_without_requiring_a_depth_test() {
     let _serial = gpu_test_lock();
     let gpu = futures::executor::block_on(Gpu::new(gpu_descriptor())).expect("real GPU required");

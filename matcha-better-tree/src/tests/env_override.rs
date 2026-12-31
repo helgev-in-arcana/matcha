@@ -60,7 +60,7 @@ fn local_viewport_keys_child_geometry_inside_a_resized_window() {
     let observed = Arc::new(Mutex::new(Observations::default()));
     let view = Window::new(LocalViewportParent(ViewportWidthView(observed.clone()))).with_config(
         WindowConfig {
-            inner_size: Some(Apply::Init([100, 80].into())),
+            inner_size: Apply::Init([100, 80].into()),
             ..WindowConfig::default()
         },
     );

@@ -1540,7 +1540,7 @@ fn windowed_ui_supports_three_layers_anchors_and_resize() {
             .with_child(anchor),
     )
     .with_config(WindowConfig {
-        inner_size: Some(Apply::Init([200, 150].into())),
+        inner_size: Apply::Init([200, 150].into()),
         ..WindowConfig::default()
     });
 

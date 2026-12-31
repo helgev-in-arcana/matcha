@@ -1302,7 +1302,7 @@ fn provide_selectively_invalidates_across_window_boundaries_and_respects_shadowi
                 .with_key(1)
                 .with_config(WindowConfig {
                     title: "A".into(),
-                    inner_size: Some(Apply::Init([200, 100].into())),
+                    inner_size: Apply::Init([200, 100].into()),
                     ..WindowConfig::default()
                 }),
                 Window::new(
@@ -1313,7 +1313,7 @@ fn provide_selectively_invalidates_across_window_boundaries_and_respects_shadowi
                 .with_key(2)
                 .with_config(WindowConfig {
                     title: "B".into(),
-                    inner_size: Some(Apply::Init([200, 100].into())),
+                    inner_size: Apply::Init([200, 100].into()),
                     ..WindowConfig::default()
                 }),
                 Window::new(
@@ -1328,7 +1328,7 @@ fn provide_selectively_invalidates_across_window_boundaries_and_respects_shadowi
                 .with_key(3)
                 .with_config(WindowConfig {
                     title: "C".into(),
-                    inner_size: Some(Apply::Init([200, 100].into())),
+                    inner_size: Apply::Init([200, 100].into()),
                     ..WindowConfig::default()
                 }),
             ),
@@ -1765,7 +1765,7 @@ fn app_root_provide_updates_window_descendants_end_to_end() {
                 )
                 .with_config(WindowConfig {
                     title: "app-provide".into(),
-                    inner_size: Some(Apply::Init([120, 80].into())),
+                    inner_size: Apply::Init([120, 80].into()),
                     ..WindowConfig::default()
                 }),
             )

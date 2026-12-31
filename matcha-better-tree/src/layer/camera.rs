@@ -2,10 +2,17 @@ use super::{DepthLoad, DepthSettings, Layer, MouseRay};
 use render_interface::{Camera, CameraTransform, DepthRange, Projection};
 use std::sync::Arc;
 
-#[derive(Clone, Copy)]
+use crate::shared::Shared;
+
+#[cfg(not(web))]
+type CameraFn = dyn Fn([f32; 2]) -> Camera + Send + Sync;
+#[cfg(web)]
+type CameraFn = dyn Fn([f32; 2]) -> Camera;
+
+#[derive(Clone)]
 pub(crate) enum WindowCamera {
     Fixed(Camera),
-    ForViewport(fn([f32; 2]) -> Camera),
+    ForViewport(Shared<CameraFn>),
 }
 
 impl Default for WindowCamera {
@@ -15,9 +22,9 @@ impl Default for WindowCamera {
 }
 
 impl WindowCamera {
-    pub fn resolve(self, viewport: [f32; 2]) -> Camera {
+    pub fn resolve(&self, viewport: [f32; 2]) -> Camera {
         match self {
-            Self::Fixed(camera) => camera,
+            Self::Fixed(camera) => *camera,
             Self::ForViewport(make) => make(viewport),
         }
     }

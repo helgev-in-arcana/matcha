@@ -27,7 +27,7 @@ fn probe() -> ProbeView {
     ProbeView(Arc::new(Mutex::new(Observations::default())))
 }
 
-fn config(title: &str, size: Option<Apply<Size>>) -> WindowConfig {
+fn config(title: &str, size: Apply<Size>) -> WindowConfig {
     WindowConfig {
         title: title.into(),
         inner_size: size,
@@ -84,11 +84,15 @@ fn changing_only_layout_depth_resizes_window_content() {
 #[test]
 fn perspective_camera_tracks_the_logical_viewport_on_resize() {
     let events = HeadlessEventLoop::new();
+    let distance = 800.;
     let view = Window::new(probe())
-        .with_config(config("perspective", Some(Apply::Init([640, 480].into()))))
-        .with_camera_for_viewport(|size| render_interface::Camera::perspective_ui(size, 800.))
+        .with_config(config("perspective", Apply::Init([640, 480].into())))
+        .with_camera_for_viewport(move |size| render_interface::Camera::perspective_ui(size, distance))
         .with_depth_range(1., 2000.);
-    let mut ui = WindowedUi::with_depth_test(true);
+    let mut ui = WindowedUi::with_renderer_config(plain_renderer::PlainRendererConfig {
+        depth_test: true,
+        ..Default::default()
+    });
     update(&mut ui, &events, &view);
     let id = ui.window_ids()[0];
     let now = Instant::now();
@@ -124,7 +128,7 @@ fn resizing_during_a_frame_affects_only_the_next_frame() {
     let events = HeadlessEventLoop::new();
     let log = Arc::new(Mutex::new(Observations::default()));
     let view = Window::new(ProbeView(log.clone()))
-        .with_config(config("viewport", Some(Apply::Init([100, 80].into()))));
+        .with_config(config("viewport", Apply::Init([100, 80].into())));
     let mut ui = WindowedUi::new();
     let now = Instant::now();
     ui.declare(&view, now);
@@ -198,7 +202,7 @@ fn a_window_is_opened_during_build_and_uses_init_values_once() {
     let now = Instant::now();
     let observed = Arc::new(Mutex::new(Observations::default()));
     let view = |title, size| {
-        Window::new(ProbeView(observed.clone())).with_config(config(title, Some(Apply::Init(size))))
+        Window::new(ProbeView(observed.clone())).with_config(config(title, Apply::Init(size)))
     };
     ui.try_update(&view("first", [200, 100].into()), now, &mut open)
         .unwrap();
@@ -227,8 +231,8 @@ fn retrying_a_failed_mount_uses_the_current_declaration_and_retains_live_windows
     let mut ui = WindowedUi::new();
     let now = Instant::now();
     let view = |inner_title| {
-        Window::new(Window::new(probe()).with_config(config(inner_title, None)))
-            .with_config(config("outer", None))
+        Window::new(Window::new(probe()).with_config(config(inner_title, Apply::Unspecified)))
+            .with_config(config("outer", Apply::Unspecified))
     };
 
     let mut fail = |declaration: &WindowConfig| {
@@ -267,28 +271,36 @@ fn init_preserves_native_changes_and_always_reapplies_unchanged_values() {
     update(
         &mut ui,
         &event_loop,
-        &view("initial", Some(Apply::Init([200, 100].into()))),
+        &view("initial", Apply::Init([200, 100].into())),
     );
     let id = ui.window_ids()[0];
     ui.window(id).unwrap().request_inner_size(900, 800);
     update(
         &mut ui,
         &event_loop,
-        &view("updated", Some(Apply::Init([400, 300].into()))),
+        &view("updated", Apply::Init([400, 300].into())),
     );
     assert_eq!(ui.window(id).unwrap().inner_size(), [900, 800]);
     assert_eq!(ui.window(id).unwrap().title(), "updated");
-    let controlled = Some(Apply::Always(Size::Logical {
+    let changed = Apply::OnChange([400, 300].into());
+    update(&mut ui, &event_loop, &view("on change", changed));
+    assert_eq!(ui.window(id).unwrap().inner_size(), [400, 300]);
+    ui.window(id).unwrap().request_inner_size(900, 800);
+    update(&mut ui, &event_loop, &view("same size", changed));
+    assert_eq!(ui.window(id).unwrap().inner_size(), [900, 800]);
+    update(&mut ui, &event_loop, &view("new size", Apply::OnChange([500, 400].into())));
+    assert_eq!(ui.window(id).unwrap().inner_size(), [500, 400]);
+    let controlled = Apply::Always(Size::Logical {
         width: 320.0,
         height: 240.0,
-    }));
+    });
     update(&mut ui, &event_loop, &view("updated", controlled));
     assert_eq!(ui.window(id).unwrap().inner_size(), [320, 240]);
     ui.window(id).unwrap().request_inner_size(900, 800);
     update(&mut ui, &event_loop, &view("updated", controlled));
     assert_eq!(ui.window(id).unwrap().inner_size(), [320, 240]);
     ui.window(id).unwrap().request_inner_size(600, 500);
-    update(&mut ui, &event_loop, &view("unspecified", None));
+    update(&mut ui, &event_loop, &view("unspecified", Apply::Unspecified));
     assert_eq!(ui.window(id).unwrap().inner_size(), [600, 500]);
 }
 
@@ -390,7 +402,7 @@ fn keyed_windows_reorder_without_recreation_and_removal_invalidates_old_ids() {
                 .map(|&key| {
                     Window::new(probe())
                         .with_key(key)
-                        .with_config(config(&key.to_string(), None))
+                        .with_config(config(&key.to_string(), Apply::Unspecified))
                 })
                 .collect(),
         )
@@ -714,11 +726,58 @@ fn frame_time_read_in_render_reuses_the_draw_until_poll_requests_render() {
 }
 
 #[test]
+fn renderer_overrides_update_independently_and_can_return_to_app_defaults() {
+    use plain_renderer::PlainRendererConfig;
+    let events = HeadlessEventLoop::new();
+    let defaults = PlainRendererConfig {
+        sample_count: 4,
+        depth_test: true,
+    };
+    let mut ui = WindowedUi::with_renderer_config(defaults);
+    let view = |config| {
+        let mut b = Window::new(probe()).with_key(2);
+        if let Some(config) = config {
+            b = b.with_renderer_config(config);
+        }
+        WindowList(vec![Window::new(probe()).with_key(1), b])
+    };
+    let flat = PlainRendererConfig::default();
+    update(&mut ui, &events, &view(Some(flat)));
+    let root = ui.tree().root().unwrap();
+    let a = native_id(&ui, child_at(ui.tree(), root, 0));
+    let b = native_id(&ui, child_at(ui.tree(), root, 1));
+    let now = Instant::now();
+    let frame = |ui: &mut WindowedUi, id, expected: PlainRendererConfig| {
+        let env = ui.begin_frame(id, now).unwrap();
+        assert_eq!(env.sample_count, expected.sample_count);
+        assert_eq!(env.depth.test, expected.depth_test);
+        let _ = ui.poll_frame(id, &env).unwrap();
+        assert!(ui.layout_frame(id, &env));
+        ui.render_frame(id, &env).unwrap().unwrap();
+        ui.end_frame(id, env);
+    };
+    for config in [
+        Some(flat),
+        Some(PlainRendererConfig { depth_test: true, ..flat }),
+        Some(PlainRendererConfig { sample_count: 4, ..flat }),
+        None,
+    ] {
+        update(&mut ui, &events, &view(config));
+        frame(&mut ui, a, defaults);
+        frame(&mut ui, b, config.unwrap_or(defaults));
+    }
+    assert_eq!(events.created_window_ids().len(), 2);
+}
+
+#[test]
 fn input_uses_the_presented_depth_range_until_the_next_successful_frame() {
     let events = HeadlessEventLoop::new();
     let log = Arc::new(Mutex::new(Observations::default()));
     let view = || Window::new(ProbeView(log.clone())).with_depth_range(-12., 8.);
-    let mut ui = WindowedUi::with_depth_test(true);
+    let mut ui = WindowedUi::with_renderer_config(plain_renderer::PlainRendererConfig {
+        depth_test: true,
+        ..Default::default()
+    });
     update(&mut ui, &events, &view());
     let id = ui.window_ids()[0];
     let now = Instant::now();
@@ -749,7 +808,7 @@ fn input_keeps_the_presented_viewport_until_the_next_successful_frame() {
     let events = HeadlessEventLoop::new();
     let log = Arc::new(Mutex::new(Observations::default()));
     let view = Window::new(ProbeView(log.clone()))
-        .with_config(config("viewport", Some(Apply::Init([100, 80].into()))));
+        .with_config(config("viewport", Apply::Init([100, 80].into())));
     let mut ui = WindowedUi::new();
     let now = Instant::now();
     ui.try_update(&view, now, &mut headless_factory(&events))
@@ -777,10 +836,10 @@ fn native_events_refresh_only_the_target_window_and_selected_caches() {
     let view = WindowList(vec![
         Window::new(ProbeView(a.clone()))
             .with_key(1)
-            .with_config(config("a", Some(Apply::Init([100, 80].into())))),
+            .with_config(config("a", Apply::Init([100, 80].into()))),
         Window::new(ProbeView(b.clone()))
             .with_key(2)
-            .with_config(config("b", Some(Apply::Init([200, 160].into())))),
+            .with_config(config("b", Apply::Init([200, 160].into()))),
     ]);
     let event_loop = HeadlessEventLoop::new();
     let mut open = headless_factory(&event_loop);
@@ -905,7 +964,7 @@ fn environment_changes_reach_descendants_behind_unchanged_bounds() {
         },
         child_position: position(Matrix4::identity()),
     })
-    .with_config(config("outer", Some(Apply::Init([100, 80].into()))));
+    .with_config(config("outer", Apply::Init([100, 80].into())));
     let event_loop = HeadlessEventLoop::new();
     let mut open = headless_factory(&event_loop);
     let now = Instant::now();
@@ -1172,12 +1231,12 @@ fn declarative_cursor_resolution_is_isolated_per_window() {
             icon: Some(CursorIcon::Pointer),
         })
         .with_key(1)
-        .with_config(config("a", Some(Apply::Init([100, 80].into())))),
+        .with_config(config("a", Apply::Init([100, 80].into()))),
         Window::new(CursorView {
             icon: Some(CursorIcon::Text),
         })
         .with_key(2)
-        .with_config(config("b", Some(Apply::Init([100, 80].into())))),
+        .with_config(config("b", Apply::Init([100, 80].into()))),
     ]);
     update(&mut ui, &event_loop, &view);
     let root = ui.tree().root().unwrap();
@@ -1297,7 +1356,7 @@ fn window_focus_loss_releases_capture_and_resets_cursor_for_that_window_only() {
         icon: CursorIcon::Grabbing,
         events: Arc::clone(&events),
     })
-    .with_config(config("focus-test", Some(Apply::Init([100, 80].into()))));
+    .with_config(config("focus-test", Apply::Init([100, 80].into())));
     update(&mut ui, &event_loop, &view);
     let win = ui.window_ids()[0];
     let _ = ui.poll_window(win, now).unwrap();
@@ -1389,7 +1448,7 @@ fn window_focus_events_retain_and_restore_widget_focus() {
     let view = Window::new(FocusView {
         events: Arc::clone(&events),
     })
-    .with_config(config("focus-restore", Some(Apply::Init([100, 80].into()))));
+    .with_config(config("focus-restore", Apply::Init([100, 80].into())));
     update(&mut ui, &event_loop, &view);
     let win = ui.window_ids()[0];
     let _ = ui.poll_window(win, now).unwrap();

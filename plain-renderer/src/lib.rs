@@ -124,9 +124,9 @@ pub struct RenderStats {
     pub scratch_reuses: usize,
     /// A frame's required resident working set may exceed the soft budget.
     pub over_budget_bytes: u64,
-    /// Colour, mask and optional depth attachment capacity for the current target size.
+    /// Total colour, mask and depth attachment capacity, including the spare set.
     pub working_bytes: u64,
-    /// Retained uniform arena capacity, which may exceed the current draw count.
+    /// Total retained uniform arena capacity across all configuration variants.
     pub parameter_bytes: u64,
 }
 
@@ -135,6 +135,10 @@ pub struct PlainRenderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
     compositor: Compositor,
+    // At most ten supported sample-count/depth combinations. No alternate
+    // pipelines or attachments are allocated until a setting actually changes.
+    inactive: Vec<Compositor>,
+    spare: Option<(PlainRendererConfig, Surfaces)>,
     resources: ResourceStore,
     preparation: plan::FramePlan,
     surfaces: Option<Surfaces>,
@@ -156,12 +160,48 @@ impl PlainRenderer {
             device: device.clone(),
             queue: queue.clone(),
             compositor: Compositor::new(device, queue, config),
+            inactive: Vec::new(),
+            spare: None,
             resources: ResourceStore::new(device),
             preparation: plan::FramePlan::default(),
             surfaces: None,
             stats: RenderStats::default(),
         }
     }
+    /// Select settings for subsequent frames on this device. Supply the device's
+    /// adapter. Invalid settings leave the active configuration untouched.
+    /// Variants share content caches and the preparation plan. Retain one
+    /// additional set of attachments for alternating window configurations.
+    pub fn set_config(
+        &mut self,
+        adapter: &wgpu::Adapter,
+        config: PlainRendererConfig,
+    ) -> Result<(), UnsupportedSampleCount> {
+        let old = self.compositor.config;
+        if old == config {
+            return Ok(());
+        }
+        let next = if let Some(i) = self.inactive.iter().position(|c| c.config == config) {
+            self.inactive.swap_remove(i)
+        } else {
+            config.validate(adapter, &self.device)?;
+            Compositor::new(&self.device, &self.queue, config)
+        };
+        // Release bindings to old resource pages before parking the pipelines.
+        self.compositor.clear_bind_groups();
+        self.inactive
+            .push(std::mem::replace(&mut self.compositor, next));
+        let previous = self.surfaces.take();
+        if self.spare.as_ref().is_some_and(|(key, _)| *key == config) {
+            self.surfaces = self.spare.take().map(|(_, surfaces)| surfaces);
+        }
+        if let Some(surfaces) = previous {
+            self.spare = Some((old, surfaces));
+        }
+        self.refresh_resource_stats();
+        Ok(())
+    }
+
     pub fn stats(&self) -> RenderStats {
         self.stats
     }
@@ -299,12 +339,13 @@ impl PlainRenderer {
         self.stats.over_budget_bytes = self.resources.over_budget_bytes();
         self.stats.cache_bytes = self.resources.cache_bytes();
         self.stats.placement = self.resources.placement_stats();
-        self.stats.working_bytes = self.surfaces.as_ref().map_or(0, |s| s.working_bytes);
-        self.stats.parameter_bytes = self
-            .compositor
-            .parameter_buffer
-            .as_ref()
-            .map_or(0, wgpu::Buffer::size);
+        self.stats.working_bytes = self.surfaces.as_ref().map_or(0, |s| s.working_bytes)
+            + self.spare.as_ref().map_or(0, |(_, s)| s.working_bytes);
+        self.stats.parameter_bytes = std::iter::once(&self.compositor)
+            .chain(&self.inactive)
+            .filter_map(|c| c.parameter_buffer.as_ref())
+            .map(wgpu::Buffer::size)
+            .sum();
     }
 }
 impl Renderer for PlainRenderer {
