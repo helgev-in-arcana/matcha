@@ -640,7 +640,6 @@ pub(crate) fn intersection(a: [u32; 4], b: [u32; 4]) -> [u32; 4] {
 pub(crate) fn pixel_bounds(
     bounds: Option<[[f32; 3]; 2]>,
     transform: &Matrix4<f32>,
-    viewport: [f32; 2],
     size: [u32; 2],
 ) -> [u32; 4] {
     let full = [0, 0, size[0], size[1]];
@@ -656,8 +655,11 @@ pub(crate) fn pixel_bounds(
                 if p.w <= 0. || p.iter().any(|v| !v.is_finite()) {
                     return full;
                 }
-                for (i, v) in [p.x / p.w, p.y / p.w].into_iter().enumerate() {
-                    let v = v * size[i] as f32 / viewport[i];
+                for (i, v) in [(p.x / p.w + 1.) * 0.5, (1. - p.y / p.w) * 0.5]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let v = v * size[i] as f32;
                     low[i] = low[i].min(v);
                     high[i] = high[i].max(v);
                 }

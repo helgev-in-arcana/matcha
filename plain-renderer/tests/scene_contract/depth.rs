@@ -391,3 +391,71 @@ fn transparent_fragments_and_mask_holes_leave_depth_untouched() {
     }
     assert!(futures::executor::block_on(validation.pop()).is_none());
 }
+
+#[test]
+fn camera_switch_reprojects_masks_and_sources_even_without_depth_testing() {
+    let _serial = gpu_test_lock();
+    let gpu = futures::executor::block_on(Gpu::new(gpu_descriptor())).expect("real GPU required");
+    let (device, queue) = gpu.context().unwrap();
+    let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let target = output(&device);
+    let mut scene = Scene {
+        camera: Camera::perspective_ui([64.; 2], 32.),
+        depth_range: Some(DepthRange::new(1., 100.)),
+        camera_changes: vec![CameraChange {
+            before: 1,
+            camera: Camera::default(),
+            depth_range: Some(DepthRange::new(-50., 50.)),
+        }],
+        ..Default::default()
+    };
+    let quad = scene.resources.insert_mesh(sources::unit_quad()).unwrap();
+    let mask = coverage(&mut scene, 255);
+    let red = color(&mut scene, RED);
+    let blue = scene
+        .resources
+        .insert_texture(TextureSource::per_object(
+            TextureDescriptor::fixed([1, 1], wgpu::TextureFormat::Rgba8Unorm),
+            |mut c| {
+                assert_eq!(c.object_to_clip[(3, 3)], 1.);
+                assert_eq!(
+                    c.gpu.snapshot.camera().unwrap().world_to_clip()[(3, 3)],
+                    32.
+                );
+                upload_texture(&mut c.gpu, &c.target, &BLUE)
+            },
+        ))
+        .unwrap();
+    let mut left = plane(32.);
+    left[(0, 0)] = 32.;
+    scene.pixel_masks.push(PixelMask {
+        mesh: quad,
+        texture: mask,
+        transform: left,
+        parent: None,
+    });
+    let mut first = Object::new(quad, red, plane(32.));
+    first.mask = Some(PixelMaskIndex(0));
+    let mut second = Object::new(quad, blue, plane(32.));
+    second.mask = first.mask;
+    second.transform[(0, 0)] = 12.;
+    scene.phases.push(Phase {
+        objects: vec![first, second],
+    });
+    for depth_test in [false, true] {
+        let mut renderer = PlainRendererConfig {
+            sample_count: 4,
+            depth_test,
+        }
+        .bind(gpu.adapter(), &device, &queue)
+        .unwrap()
+        .create_renderer();
+        render(&mut renderer, &scene, &target, [64.; 2]);
+        let image = pixels(&device, &queue, &target);
+        assert_eq!(pixel(&image, 6, 32), BLUE);
+        assert_eq!(pixel(&image, 14, 32), [0, 0, 0, 255]);
+        assert_eq!(pixel(&image, 20, 32), RED);
+        assert_eq!(pixel(&image, 36, 32), [0, 0, 0, 255]);
+    }
+    assert!(futures::executor::block_on(validation.pop()).is_none());
+}

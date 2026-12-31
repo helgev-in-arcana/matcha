@@ -12,7 +12,7 @@
 //! two-slot ping-pong storage. Planning state survives phase boundaries, but never
 //! frame boundaries. Vector capacity survives rebuilds, including phase shrinkage.
 
-use render_interface::{MeshDescriptor, MeshId, Scene};
+use render_interface::{CameraTransform, MeshDescriptor, MeshId, Scene};
 
 use super::{intersection, mask_slot, pixel_bounds};
 use crate::PlainError;
@@ -20,6 +20,7 @@ use crate::PlainError;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DrawOp {
     ClearDepth,
+    Camera(usize),
     ClearMask {
         slot: usize,
         scissor: [u32; 4],
@@ -47,6 +48,7 @@ pub(crate) enum DrawOp {
 pub(crate) struct DrawPlan {
     pub(crate) phases: Vec<Vec<DrawOp>>,
     pub(crate) uniform_count: usize,
+    pub cameras: Vec<CameraTransform>,
     spare_phases: Vec<Vec<DrawOp>>,
     chain: Vec<usize>,
     prefix: Vec<usize>,
@@ -59,6 +61,34 @@ fn descriptor(scene: &Scene, id: MeshId) -> Result<&MeshDescriptor, PlainError> 
         .mesh(id)
         .map(|source| source.descriptor())
         .ok_or_else(|| PlainError::Invalid("draw plan references a missing mesh definition".into()))
+}
+
+fn project_masks(
+    scene: &Scene,
+    camera: &CameraTransform,
+    size: [u32; 2],
+    mask_bounds: &mut Vec<[u32; 4]>,
+) -> Result<(), PlainError> {
+    mask_bounds.clear();
+    for (index, mask) in scene.pixel_masks.iter().enumerate() {
+        let own = pixel_bounds(
+            descriptor(scene, mask.mesh)?.bounds,
+            &camera.object_to_clip(mask.transform),
+            size,
+        );
+        let bounds = if let Some(parent) = mask.parent {
+            let parent = parent.0 as usize;
+            if parent >= index {
+                return Err(PlainError::Invalid("mask parent must precede child".into()));
+            }
+            intersection(mask_bounds[parent], own)
+        } else {
+            own
+        };
+        mask_bounds.push(bounds);
+    }
+
+    Ok(())
 }
 
 impl DrawPlan {
@@ -118,25 +148,21 @@ impl DrawPlan {
                 "invalid draw-plan viewport or target extent".into(),
             ));
         }
-        for (index, mask) in scene.pixel_masks.iter().enumerate() {
-            let own = pixel_bounds(
-                descriptor(scene, mask.mesh)?.bounds,
-                &mask.transform,
-                viewport,
-                size,
+        self.cameras.clear();
+        for (camera, range) in std::iter::once((scene.camera, scene.depth_range)).chain(
+            scene
+                .camera_changes
+                .iter()
+                .map(|c| (c.camera, c.depth_range)),
+        ) {
+            self.cameras.push(
+                CameraTransform::new(camera, viewport, range, depth_test)
+                    .map_err(|err| PlainError::Invalid(err.into()))?,
             );
-            let bounds = if let Some(parent) = mask.parent {
-                let parent = parent.0 as usize;
-                if parent >= index {
-                    return Err(PlainError::Invalid("mask parent must precede child".into()));
-                }
-                intersection(self.mask_bounds[parent], own)
-            } else {
-                own
-            };
-            self.mask_bounds.push(bounds);
         }
-
+        let mut camera_index = 0;
+        let mut camera = &self.cameras[0];
+        project_masks(scene, camera, size, &mut self.mask_bounds)?;
         let mut last_mask = None;
         let mut active_slot = 0;
         let mut clears = if depth_test {
@@ -146,12 +172,29 @@ impl DrawPlan {
         };
         let mut offset = 0;
         for (phase, operations) in scene.phases.iter().zip(&mut self.phases) {
-            let before = clears.len();
+            let mut non_draws = 0;
             for (index, object) in phase.objects.iter().enumerate() {
                 // A layer boundary survives culling, even at the end of a phase.
-                if clears.first() == Some(&(offset + index)) {
-                    operations.push(DrawOp::ClearDepth);
+                let change = scene
+                    .camera_changes
+                    .get(camera_index)
+                    .is_some_and(|c| c.before == offset + index);
+                if change {
+                    camera_index += 1;
+                    camera = &self.cameras[camera_index];
+                    operations.push(DrawOp::Camera(camera_index));
+                    non_draws += 1;
+                    project_masks(scene, camera, size, &mut self.mask_bounds)?;
+                    last_mask = None;
+                    self.prefix.clear();
+                }
+                let clear = clears.first() == Some(&(offset + index));
+                if clear {
                     clears = &clears[1..];
+                }
+                if clear || (change && depth_test) {
+                    operations.push(DrawOp::ClearDepth);
+                    non_draws += 1;
                 }
                 let mesh = descriptor(scene, object.mesh)?;
                 let object_mask = object.mask.map(|mask| mask.0 as usize);
@@ -171,7 +214,8 @@ impl DrawPlan {
                         .parent
                         .map(|parent| parent.0 as usize)
                 });
-                let mut scissor = pixel_bounds(mesh.bounds, &object.transform, viewport, size);
+                let mut scissor =
+                    pixel_bounds(mesh.bounds, &camera.object_to_clip(object.transform), size);
                 if let Some(mask_index) = screen_mask {
                     scissor = intersection(scissor, self.mask_bounds[mask_index]);
                 }
@@ -229,11 +273,15 @@ impl DrawPlan {
                 });
             }
             offset += phase.objects.len();
-            let clear_count = before - clears.len();
             self.uniform_count = self
                 .uniform_count
-                .checked_add(operations.len() - clear_count)
+                .checked_add(operations.len() - non_draws)
                 .ok_or_else(|| PlainError::Invalid("draw operation count overflow".into()))?;
+        }
+        if camera_index != scene.camera_changes.len() {
+            return Err(PlainError::Invalid(
+                "camera changes must be strictly increasing and in bounds".into(),
+            ));
         }
         if !clears.is_empty() {
             return Err(PlainError::Invalid(
@@ -588,7 +636,7 @@ mod tests {
         for (phase, operations) in scene.phases.iter().zip(&plan.phases) {
             for operation in operations {
                 match *operation {
-                    DrawOp::ClearDepth => unreachable!(),
+                    DrawOp::ClearDepth | DrawOp::Camera(_) => unreachable!(),
                     DrawOp::ClearMask { slot, .. } => slots[slot] = None,
                     DrawOp::Mask {
                         index,

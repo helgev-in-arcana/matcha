@@ -81,6 +81,8 @@
 //! callers may construct `Scene` directly and choose their own scheduling and
 //! definition-retention policy.
 
+mod camera;
+pub use camera::*;
 mod interface;
 #[cfg(feature = "scene-builder")]
 mod scene_builder;

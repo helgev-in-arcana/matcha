@@ -239,7 +239,7 @@ fn record_operations(
 ) -> Result<(), PlainError> {
     let color_region = TextureRegion::whole(&s.resolved_color, COLOR)
         .expect("the resolved accumulation image is single-sampled");
-    let snapshot = s
+    let surfaces = s
         .snapshot(target.logical_size)
         .map_err(|e| PlainError::Invalid(e.to_string()))?;
 
@@ -258,7 +258,7 @@ fn record_operations(
                     .map(|op| (phase, op))
             })
     });
-    let color_target = PassTarget::whole(snapshot.color().view(), s.size, s.depth.as_ref());
+    let color_target = PassTarget::whole(surfaces.color().view(), s.size, s.depth.as_ref());
     let mask_targets = s
         .masks
         .each_ref()
@@ -273,16 +273,11 @@ fn record_operations(
         },
         target.clear,
     );
-    let object_to_clip = |transform| {
-        to_clip(
-            transform,
-            target.logical_size,
-            scene.depth_range,
-            compositor.config.depth_test,
-        )
-    };
-    // The full-screen quad and coverage masks are independent of scene depth.
-    let full = to_clip(Matrix4::identity(), [1., 1.], None, false);
+    let mut camera_index = 0;
+    let mut offset = 0;
+    let full = Matrix4::new(
+        2., 0., 0., -1., 0., -2., 0., 1., 0., 0., 0., 0., 0., 0., 0., 1.,
+    );
     if let Some(initial) = target.initial {
         // Draw at the depth clear value so even far-plane objects can cover it.
         let mut background = full;
@@ -311,6 +306,7 @@ fn record_operations(
         .zip(&draw_plan.phases)
         .enumerate()
     {
+        let snapshot = surfaces.with_camera(&draw_plan.cameras[camera_index]);
         // Every generator records its reads before any draw in this phase.
         // Therefore queue/encoder order freezes the accumulated image for
         // those reads; no full-image snapshot copy is necessary. Source
@@ -334,10 +330,13 @@ fn record_operations(
         };
         for &object_index in &preparation.object_textures {
             let object = &phase.objects[object_index];
+            let object_camera = scene
+                .camera_changes
+                .partition_point(|change| change.before <= offset + object_index);
             let image = resources.prepare_object_texture(
                 scene,
                 object.texture,
-                object_to_clip(object.transform),
+                draw_plan.cameras[object_camera].object_to_clip(object.transform),
                 &mut frame.encoder,
                 snapshot,
             )?;
@@ -345,6 +344,7 @@ fn record_operations(
         }
         for (op_index, operation) in operations.iter().enumerate() {
             match *operation {
+                DrawOp::Camera(index) => camera_index = index,
                 DrawOp::ClearDepth => {
                     flush(frame);
                     clear_depth(&mut frame.encoder, &color_target);
@@ -381,7 +381,12 @@ fn record_operations(
                         (&resources.masks[&node.texture].value).into(),
                         parent.map(|slot| &s.masks[slot]),
                         Params {
-                            transform: to_clip(node.transform, target.logical_size, None, false),
+                            transform: {
+                                let mut m =
+                                    draw_plan.cameras[camera_index].object_to_clip(node.transform);
+                                m.row_mut(2).fill(0.);
+                                m
+                            },
                             opacity: 1.,
                             flags: u32::from(parent.is_some()),
                         },
@@ -418,7 +423,8 @@ fn record_operations(
                         image_ref,
                         screen_mask.map(|slot| &s.masks[slot]),
                         Params {
-                            transform: object_to_clip(object.transform),
+                            transform: draw_plan.cameras[camera_index]
+                                .object_to_clip(object.transform),
                             opacity: object.opacity,
                             flags: u32::from(screen_mask.is_some())
                                 | if local_mask.is_some() { 2 } else { 0 },
@@ -434,6 +440,7 @@ fn record_operations(
             }
         }
         flush(frame);
+        offset += phase.objects.len();
         for image in object_textures.into_iter().flatten() {
             resources.return_transient_texture(image);
         }
@@ -476,26 +483,4 @@ fn record_operations(
     stats.draw_batches = frame.batches;
     stats.bind_groups = frame.storage.bind_groups_created;
     Ok(())
-}
-
-/// Compose the orthographic projection once per transform. Both the vertex
-/// shader and per-object sources consume this same local-to-clip matrix.
-fn to_clip(
-    mut transform: Matrix4<f32>,
-    [width, height]: [f32; 2],
-    range: Option<DepthRange>,
-    depth_test: bool,
-) -> Matrix4<f32> {
-    for mut p in transform.column_iter_mut() {
-        p.x = 2. * p.x / width - p.w;
-        p.y = p.w - 2. * p.y / height;
-        // Subtract before dividing to keep translations onto the near and
-        // far planes exactly at the inclusive clip boundaries.
-        p.z = match range {
-            Some(r) => (p.z - r.near() * p.w) / (r.far() - r.near()),
-            None if depth_test => p.z,
-            None => 0.,
-        };
-    }
-    transform
 }

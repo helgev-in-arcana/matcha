@@ -87,10 +87,13 @@ impl DepthRange {
 /// cached. An empty scene is valid. Unreferenced definitions request no work.
 #[derive(Default)]
 pub struct Scene {
+    pub camera: crate::Camera,
+    /// Strictly increasing flat indices. Changes apply even without depth testing.
+    pub camera_changes: Vec<crate::CameraChange>,
     pub resources: ResourcePool,
     pub phases: Vec<Phase>,
     pub pixel_masks: Vec<PixelMask>,
-    /// Requested world-space projection interval. None keeps the renderer's
+    /// Requested camera-space projection interval. None keeps the renderer's
     /// native depth convention. Object transforms remain in scene coordinates.
     /// PlainRenderer clips to this interval even when depth testing is off.
     pub depth_range: Option<DepthRange>,
@@ -997,6 +1000,7 @@ impl<'a> SnapshotTexture<'a> {
 /// both views. The generator chooses how to resolve the samples.
 #[derive(Clone, Copy)]
 pub struct RenderSnapshot<'a> {
+    camera: Option<&'a crate::CameraTransform>,
     color: SnapshotTexture<'a>,
     depth: Option<SnapshotTexture<'a>>,
     logical_size: [f32; 2],
@@ -1038,10 +1042,21 @@ impl<'a> RenderSnapshot<'a> {
             }
         }
         Ok(Self {
+            camera: None,
             color,
             depth,
             logical_size,
         })
+    }
+
+    pub fn with_camera(mut self, camera: &'a crate::CameraTransform) -> Self {
+        self.camera = Some(camera);
+        self
+    }
+
+    /// Camera of the phase-start depth samples, before any camera change.
+    pub fn camera(&self) -> Option<&'a crate::CameraTransform> {
+        self.camera
     }
 
     pub fn color(&self) -> SnapshotTexture<'a> {
