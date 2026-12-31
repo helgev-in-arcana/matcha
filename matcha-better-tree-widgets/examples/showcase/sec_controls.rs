@@ -1740,9 +1740,9 @@ impl ControlsSection {
                     )
                     .child(Self::palette_mono(
                         if self.spinner_running {
-                            "running (NextPoll::Poll)"
+                            "running (60 Hz)"
                         } else {
-                            "paused (NextPoll::Wait)"
+                            "paused"
                         },
                         palette,
                     )),

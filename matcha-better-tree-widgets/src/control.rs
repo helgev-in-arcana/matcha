@@ -20,8 +20,18 @@
 //! [`ScrollState`](crate::function::ScrollState) or
 //! [`TextState`](crate::function::TextState).
 
-use matcha_better_tree::widget::Dirty;
+use matcha_better_tree::widget::{Dirty, NextPoll};
 use matcha_window::event::device_event::KeyInput;
+
+const DEFAULT_FRAME_INTERVAL: std::time::Duration = std::time::Duration::from_nanos(16_666_667);
+
+fn animation_deadline(now: web_time::Instant, interval: std::time::Duration) -> NextPoll {
+    if interval.is_zero() {
+        return NextPoll::Poll;
+    }
+    now.checked_add(interval)
+        .map_or(NextPoll::Wait, NextPoll::WaitUntil)
+}
 
 mod accordion;
 mod alert;

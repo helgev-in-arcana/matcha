@@ -542,11 +542,18 @@ mod tests {
                 .with_camera(main_camera(size))
                 .with_depth_range(NEAR, FAR);
             ui.update(&view, env);
-            let _ = ui.poll(env);
+            let poll = ui.poll(env);
             ui.layout(viewport, env);
             let _ = ui.sync_input_state(env);
 
-            let scene = ui.render(env).expect("showcase render pass succeeds");
+            let frame = ui.render_frame(env).expect("showcase render pass succeeds");
+            // At the top, even All and Controls have no visible animation.
+            assert_eq!(
+                poll.next_poll.merge(frame.next_animation),
+                matcha_better_tree::widget::NextPoll::Wait,
+                "unexpected idle wake for {tab:?}"
+            );
+            let scene = frame.scene;
 
             if matches!(tab, ShowcaseTab::ThreeD) {
                 let objects = scene.phases.iter().flat_map(|phase| &phase.objects);
