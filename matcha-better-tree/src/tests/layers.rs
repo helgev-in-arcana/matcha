@@ -865,6 +865,38 @@ fn layer_loads_control_depth_without_splitting_backdrop_phases() {
 }
 
 #[test]
+fn infinite_far_camera_installed_after_layout_keeps_visible_hits() {
+    use crate::layer::{Camera, Projection};
+    let log = Arc::default();
+    let mut child = LayeredHostView::new(1)
+        .with_hit_policy(HitPolicy::OPAQUE)
+        .with_log(&log);
+    child.pos.affine = translation(0., 0., 2.);
+    let view = Overlay::new(LayeredHostView::new(0).with_child(child));
+    let mut ui = StandaloneUi::new();
+    let env = FrameEnv::default();
+    ui.update(&view, env);
+    let _ = ui.poll(env);
+    ui.layout(Bounds::xy(100., 100.), env);
+    // (x, -y, z - 1, z) maps the far endpoint at NDC Z=1 to infinity.
+    let mut projection = Matrix4::identity();
+    projection[(1, 1)] = -1.;
+    projection[(2, 3)] = -1.;
+    projection[(3, 2)] = 1.;
+    projection[(3, 3)] = 0.;
+    let camera = Camera {
+        projection: Projection::Custom(projection),
+        ..Camera::default()
+    };
+    ui = ui.with_camera(camera);
+    assert_eq!(ui.render(env).unwrap().camera, camera);
+    // World (1, 1, 2) projects to NDC (0.5, -0.5), or pixel (75, 75).
+    let _ = ui.input(&mouse_event(75., 75.), env);
+    let [x, y] = log.lock().unwrap()[0].2.unwrap();
+    assert!((x - 1.).abs() < 0.001 && (y - 1.).abs() < 0.001);
+}
+
+#[test]
 fn custom_camera_keeps_projected_parent_clips_on_the_near_plane() {
     use crate::layer::{Camera, Projection};
     let log = Arc::default();

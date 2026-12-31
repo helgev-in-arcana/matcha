@@ -39,19 +39,41 @@ impl Rect3 {
         camera: &render_interface::CameraTransform,
         map: impl Fn([f32; 2]) -> Option<[f32; 2]>,
     ) -> Option<ScreenRect> {
-        let m = camera.object_to_clip(*world);
+        let [w, h] = camera.viewport();
+        self.project_edges(&camera.object_to_clip(*world), [0., 1.], |[x, y]| {
+            map([(1. + x) * w * 0.5, (1. - y) * h * 0.5])
+        })
+    }
+
+    /// Keep exact logical XY coordinates on the default orthographic path.
+    pub(crate) fn project_in_range(
+        self,
+        world: &Matrix4<f32>,
+        range: render_interface::DepthRange,
+    ) -> Option<ScreenRect> {
+        self.project_edges(world, [range.near(), range.far()], Some)
+    }
+
+    fn project_edges(
+        self,
+        m: &Matrix4<f32>,
+        [near, far]: [f32; 2],
+        map: impl Fn([f32; 2]) -> Option<[f32; 2]>,
+    ) -> Option<ScreenRect> {
         let origin = m * Point3::from(self.origin).to_homogeneous();
         let u = m * Vector3::from(self.u).to_homogeneous();
         let v = m * Vector3::from(self.v).to_homogeneous();
         let points = [origin, origin + u, origin + u + v, origin + v];
-        let [w, h] = camera.viewport();
         let mut min = [f32::INFINITY; 2];
         let mut max = [f32::NEG_INFINITY; 2];
         for i in 0..4 {
             let a = points[i];
             let b = points[(i + 1) % 4];
             let (mut start, mut end) = (0_f32, 1_f32);
-            for (p, q) in [(a.z, b.z), (a.w - a.z, b.w - b.z)] {
+            for (p, q) in [
+                (a.z - near * a.w, b.z - near * b.w),
+                (far * a.w - a.z, far * b.w - b.z),
+            ] {
                 if p < 0. && q < 0. {
                     end = -1.;
                     break;
@@ -71,7 +93,7 @@ impl Rect3 {
                 if p.w <= 0. {
                     return None;
                 }
-                let xy = map([(1. + p.x / p.w) * w * 0.5, (1. - p.y / p.w) * h * 0.5])?;
+                let xy = map([p.x / p.w, p.y / p.w])?;
                 for j in 0..2 {
                     if !xy[j].is_finite() {
                         return None;

@@ -1259,6 +1259,33 @@ mod tests {
     }
 
     #[test]
+    fn popup_projection_uses_render_depth_and_tracks_range_changes() {
+        use matcha_better_tree::layer::Camera;
+        let env = FrameEnv::default().with_viewport_size([200.; 2]);
+        let viewport = Bounds::xy(200., 200.);
+        let popup = Anchored::new(PopupBox::new(20., 10., Arc::default()))
+            .placement(AnchorPlacement::BottomStart);
+        let view = SceneWithOverlay::new(anchor_at(53., 20., 40., 40.), popup);
+        let mut ui = StandaloneUi::new();
+        ui.update(&view, env);
+        let _ = ui.poll(env);
+        // An invisible anchor uses the normal centered fallback.
+        for (near, expected_x) in [(-1., 53.), (1., 90.)] {
+            ui = ui.with_depth_range(near, 10.);
+            ui.layout(viewport, env);
+            let t = ui.render(env).unwrap().phases[0].objects[0].transform;
+            assert_eq!(t[(0, 3)], expected_x);
+        }
+        ui = ui
+            .with_camera(Camera::perspective_ui([200.; 2], 100.))
+            .with_depth_range(1., 200.)
+            .with_hit_test_depth_range(5000., 5000.01);
+        ui.layout(viewport, env);
+        let t = ui.render(env).unwrap().phases[0].objects[0].transform;
+        assert!((t[(0, 3)] - 53.).abs() < 0.001, "{t}");
+    }
+
+    #[test]
     fn popup_tracks_perspective_camera_changes_in_an_orthographic_overlay() {
         use matcha_better_tree::layer::{Camera, DepthRange, Layer};
         let env = FrameEnv::default().with_viewport_size([200.; 2]);

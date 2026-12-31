@@ -46,18 +46,17 @@ use crate::widget::{AppLifecycle, DeviceEvent, Dirty, InputEffect, View};
 /// the UI if the host catches such a panic.
 pub struct StandaloneUi {
     cameras: Option<Box<StandaloneCameras>>,
+    // FrameEnv can omit the viewport. Even a portal root has layout bounds.
+    layout_size: [f32; 2],
     depth: crate::layer::DepthSettings,
     pub(crate) tree: Tree,
     pub(crate) services: Services,
     redraw: Shared<RedrawQueue>,
 }
 
-/// The host may omit FrameEnv's logical viewport. Keep the last layout
-/// extent as a fallback, including across camera changes between frames.
 #[derive(Default)]
 struct StandaloneCameras {
     settings: crate::layer::CameraSettings,
-    bounds: [f32; 2],
     prepared: Option<std::sync::Arc<crate::layer::Cameras>>,
 }
 
@@ -77,6 +76,7 @@ impl StandaloneUi {
         Self {
             tree: Tree::new(),
             cameras: None,
+            layout_size: [0.; 2],
             depth: Default::default(),
             services,
             redraw,
@@ -105,7 +105,7 @@ impl StandaloneUi {
     fn window_env(&mut self, frame: FrameEnv) -> crate::pass::WindowEnv {
         let cameras = self.cameras.as_mut().and_then(|state| {
             let viewport = if frame.viewport_size == [0.; 2] {
-                state.bounds
+                self.layout_size
             } else {
                 frame.viewport_size
             };
@@ -202,6 +202,7 @@ impl StandaloneUi {
     /// Call [sync_to_window](Self::sync_to_window) to apply the cursor and IME reset.
     pub fn clear(&mut self) {
         self.tree.clear();
+        self.layout_size = [0.; 2];
         self.services.input.clear();
         self.redraw = RedrawQueue::detached();
         self.services
@@ -240,9 +241,7 @@ impl StandaloneUi {
         let Some(root) = self.tree.root() else {
             return;
         };
-        if let Some(cameras) = &mut self.cameras {
-            cameras.bounds = [bounds.x, bounds.y];
-        }
+        self.layout_size = [bounds.x, bounds.y];
         let env = self.window_env(env);
         let (platform, shared) = self.services.parts();
         layout::layout_subtree(&mut self.tree, root, bounds, &env, platform, shared);

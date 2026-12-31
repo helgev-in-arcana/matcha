@@ -427,7 +427,7 @@ impl LogicalFocus {
             let layer = super::routing::path_layer(tree, path);
             rect.project_camera(&world, &cameras.get(layer).transform, Some)
         } else {
-            rect.project(&world)
+            rect.project_in_range(&world, ctx.depth_range)
         }
     }
 }

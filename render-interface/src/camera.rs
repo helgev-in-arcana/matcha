@@ -185,25 +185,43 @@ impl CameraTransform {
         out.iter().all(|v| v.is_finite()).then_some(out)
     }
 
-    /// World point at a given camera-space Z. For a custom matrix, use
-    /// unproject with its own normalized depth convention instead.
-    pub fn at_depth(&self, [x, y]: [f32; 2], z: f32) -> Option<nalgebra::Point3<f32>> {
+    /// World point at camera-space Z and direction per unit of camera depth.
+    /// Transform the direction directly to avoid cancellation for narrow ranges.
+    /// Custom matrices define their own depth convention via unproject_homogeneous.
+    pub fn ray_at_depth(
+        &self,
+        [x, y]: [f32; 2],
+        z: f32,
+    ) -> Option<(nalgebra::Point3<f32>, Vector3<f32>)> {
         let [w, h] = self.viewport;
-        let point = match self.camera.projection {
-            Projection::Orthographic => nalgebra::Point3::new(x, y, z),
+        let (point, direction) = match self.camera.projection {
+            Projection::Orthographic => (nalgebra::Point3::new(x, y, z), Vector3::z()),
             Projection::Perspective { fov_y } => {
-                let scale = z * (fov_y * 0.5).tan() * 2. / h;
-                nalgebra::Point3::new((x - w * 0.5) * scale, (y - h * 0.5) * scale, z)
+                let scale = (fov_y * 0.5).tan() * 2. / h;
+                let direction = Vector3::new((x - w * 0.5) * scale, (y - h * 0.5) * scale, 1.);
+                (nalgebra::Point3::from(direction * z), direction)
             }
             Projection::Custom(_) => return None,
         };
         let point = self.inverse_view.transform_point(&point);
-        point.iter().all(|v| v.is_finite()).then_some(point)
+        let direction = self.inverse_view.transform_vector(&direction);
+        point
+            .iter()
+            .chain(direction.iter())
+            .all(|v| v.is_finite())
+            .then_some((point, direction))
     }
 
-    pub fn unproject(&self, [x, y, z]: [f32; 3]) -> Option<[f32; 3]> {
+    /// Inverse projection before the homogeneous divide. A point at infinity
+    /// (e.g. the far endpoint of an infinite perspective) has W = 0.
+    pub fn unproject_homogeneous(&self, [x, y, z]: [f32; 3]) -> Option<Vector4<f32>> {
         let [w, h] = self.viewport;
         let p = self.inverse.as_ref()? * Vector4::new(2. * x / w - 1., 1. - 2. * y / h, z, 1.);
+        p.iter().all(|v| v.is_finite()).then_some(p)
+    }
+
+    pub fn unproject(&self, screen: [f32; 3]) -> Option<[f32; 3]> {
+        let p = self.unproject_homogeneous(screen)?;
         let out = [p.x / p.w, p.y / p.w, p.z / p.w];
         (p.w > 0. && out.iter().all(|v| v.is_finite())).then_some(out)
     }

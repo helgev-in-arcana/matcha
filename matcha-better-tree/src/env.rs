@@ -106,6 +106,7 @@ impl ReadRecorder {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PositionBits {
     pub cameras: Option<std::sync::Arc<[u32; 34]>>,
+    pub depth_range: [u32; 2],
     bounds: [u32; 3],
     affine: [u32; 16],
 }
@@ -118,6 +119,7 @@ impl PositionBits {
         }
         Self {
             cameras: None,
+            depth_range: [0; 2],
             bounds: [
                 position.bounds.x.to_bits(),
                 position.bounds.y.to_bits(),

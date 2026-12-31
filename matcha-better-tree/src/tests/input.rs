@@ -3255,6 +3255,34 @@ fn ime_routes_directly_without_bubbling_and_composition_suppresses_keydown_and_t
 }
 
 #[test]
+fn default_projection_clips_ime_to_render_depth_independently_of_hit_range() {
+    let log = Arc::default();
+    let field = InputView::node(2, &log, vec![])
+        .with_focus_policy(FocusPolicy::TabStop)
+        .with_ime(Rect3 {
+            origin: [0., 0., 2.],
+            u: [10., 0., 2.],
+            v: [0., 4., 0.],
+        });
+    let mut ui = ready(&InputView::node(1, &log, vec![field]))
+        .with_hit_test_depth_range(-10., 10.)
+        .with_depth_range(-1., 1.);
+    let env = FrameEnv::default();
+    let _ = ui.input(
+        &key_event(
+            Key::Named(NamedKey::Tab),
+            ElementState::Pressed(0),
+            Modifiers::empty(),
+        ),
+        env,
+    );
+    assert_eq!(ui.ime_cursor_area(), None);
+    ui = ui.with_depth_range(-1., 3.);
+    let _ = ui.sync_input_state(env);
+    assert_eq!(ui.ime_cursor_area().unwrap().size, [5., 4.]);
+}
+
+#[test]
 fn ime_projects_a_caret_on_a_local_yz_face() {
     let log = Arc::default();
     let mut field = InputView::node(2, &log, vec![])

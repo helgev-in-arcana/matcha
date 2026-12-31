@@ -43,6 +43,7 @@ pub(crate) enum PendingFocusRequest {
 pub struct Context<'a> {
     env: FrameEnv,
     pub(crate) cameras: Option<&'a crate::layer::Cameras>,
+    pub(crate) depth_range: render_interface::DepthRange,
     pub(crate) layer: crate::layer::Layer,
     source: crate::layer::Layer,
     camera_key: Option<std::sync::Arc<[u32; 34]>>,
@@ -66,6 +67,7 @@ impl<'a> Context<'a> {
         Self {
             env,
             cameras: None,
+            depth_range: crate::layer::DepthSettings::default().range,
             layer: Default::default(),
             source: Default::default(),
             camera_key: None,
@@ -168,6 +170,7 @@ impl<'a> Context<'a> {
         Context {
             env: self.env,
             cameras: self.cameras,
+            depth_range: self.depth_range,
             layer: self.layer,
             source: self.source,
             camera_key: self.camera_key.clone(),
@@ -224,8 +227,13 @@ impl<'a> Context<'a> {
         GeometryEnvironment::from_env(self.env, self.overrides)
     }
 
-    pub(crate) fn with_cameras(mut self, cameras: Option<&'a crate::layer::Cameras>) -> Self {
+    pub(crate) fn with_cameras(
+        mut self,
+        cameras: Option<&'a crate::layer::Cameras>,
+        range: render_interface::DepthRange,
+    ) -> Self {
         self.cameras = cameras;
+        self.depth_range = range;
         self
     }
     pub(crate) fn with_anchor(
@@ -259,6 +267,10 @@ impl<'a> Context<'a> {
         self.anchor.map(|pos| {
             let mut bits = PositionBits::from_position(pos);
             bits.cameras = self.camera_key.clone();
+            bits.depth_range = [
+                self.depth_range.near().to_bits(),
+                self.depth_range.far().to_bits(),
+            ];
             bits
         })
     }
@@ -309,16 +321,11 @@ impl Context<'_> {
     pub fn project_anchor(&mut self, area: crate::metrics::Rect3) -> Option<ScreenRect> {
         let anchor = self.anchor()?;
         let Some(cameras) = self.cameras else {
-            return area.project(&anchor.affine);
+            return area.project_in_range(&anchor.affine, self.depth_range);
         };
         let source = &cameras.get(self.source).transform;
         let target = cameras.get(self.layer);
-        area.project_camera(&anchor.affine, source, |xy| {
-            let mut ray = target.ray(crate::widget::MouseRay::from_screen(xy))?;
-            ray.min_t = f32::NEG_INFINITY;
-            ray.max_t = f32::INFINITY;
-            ray.intersect_xy()
-        })
+        area.project_camera(&anchor.affine, source, |xy| target.layout_xy(xy))
     }
 
     // --- Inherited Values ---

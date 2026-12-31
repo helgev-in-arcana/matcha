@@ -18,21 +18,39 @@ pub(crate) struct LayerCamera {
 
 impl LayerCamera {
     pub fn ray(&self, screen: MouseRay) -> Option<MouseRay> {
-        let [x, y] = [screen.origin.x, screen.origin.y];
-        let (near, delta, span) = if matches!(self.camera.projection, Projection::Custom(_)) {
+        self.ray_in_range([screen.origin.x, screen.origin.y], self.hit)
+    }
+
+    pub fn layout_xy(&self, xy: [f32; 2]) -> Option<[f32; 2]> {
+        let mut ray = self.ray_in_range(xy, self.range)?;
+        ray.min_t = f32::NEG_INFINITY;
+        ray.max_t = f32::INFINITY;
+        ray.intersect_xy()
+    }
+
+    fn ray_in_range(&self, [x, y]: [f32; 2], range: DepthRange) -> Option<MouseRay> {
+        if matches!(self.camera.projection, Projection::Custom(_)) {
             let near = nalgebra::Point3::from(self.transform.unproject([x, y, 0.])?);
-            let far = nalgebra::Point3::from(self.transform.unproject([x, y, 1.])?);
-            (near, far - near, (far - near).norm())
-        } else {
-            let near = self.transform.at_depth([x, y], self.hit.near())?;
-            let far = self.transform.at_depth([x, y], self.hit.far())?;
-            (near, far - near, self.hit.far() - self.hit.near())
-        };
-        (span > 0. && span.is_finite()).then(|| MouseRay {
-            origin: near,
-            direction: delta / span,
+            let far = self.transform.unproject_homogeneous([x, y, 1.])?;
+            // Subtract in homogeneous space so a far endpoint on or beyond
+            // W = 0 still gives the direction of the visible half-line.
+            let delta = far.xyz() - near.coords * far.w;
+            let length = delta.norm();
+            if !length.is_finite() || length == 0. {
+                return None;
+            }
+            let mut ray = MouseRay::new(near, delta / length);
+            if far.w > 0. {
+                ray.max_t = length / far.w;
+            }
+            return Some(ray);
+        }
+        let (origin, direction) = self.transform.ray_at_depth([x, y], range.near())?;
+        Some(MouseRay {
+            origin,
+            direction,
             min_t: 0.,
-            max_t: span,
+            max_t: range.far() - range.near(),
         })
     }
 

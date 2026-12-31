@@ -37,7 +37,7 @@ impl WindowEnv {
         services: &'a mut SharedServices,
     ) -> Context<'a> {
         Context::new(self.frame, Some(platform), services)
-            .with_cameras(self.cameras.as_deref())
+            .with_cameras(self.cameras.as_deref(), self.depth.range)
             .with_inherited(self.inherited.clone())
     }
 }
