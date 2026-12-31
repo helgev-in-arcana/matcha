@@ -87,7 +87,7 @@ pub(super) fn layout(
             let affine = Matrix4::new_translation(&Vector3::new(
                 padding.left(),
                 header_h + padding.top(),
-                0.0,
+                padding.front(),
             ));
             child.layout(
                 Position {

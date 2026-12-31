@@ -92,7 +92,7 @@ pub enum InteractMsg {
 
     // 2. HoverArea
     HoverChanged(Presence),
-    HoverPointerMoved([f32; 2]),
+    HoverPointerMoved(HoverEvent),
 
     // 3. DragArea
     ClipClicked,
@@ -1540,8 +1540,8 @@ impl Section for InteractSection {
                 }
                 self.hover_presence = presence;
             }
-            InteractMsg::HoverPointerMoved(pos) => {
-                self.hover_pointer = Some(pos);
+            InteractMsg::HoverPointerMoved(event) => {
+                self.hover_pointer = event.position;
             }
             InteractMsg::ClipClicked => {
                 self.clip_selected = !self.clip_selected;

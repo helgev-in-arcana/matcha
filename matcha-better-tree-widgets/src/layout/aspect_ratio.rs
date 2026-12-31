@@ -1,10 +1,4 @@
-//! Single-child aspect-ratio layout container (`AspectRatio`) preserving `width / height == ratio`.
-//!
-//! During `measure`, `AspectRatio` derives a box
-//! satisfying `width / height == ratio` from incoming constraints (or projects the child's
-//! natural preferred size when both axes are unbounded), without inflating height under
-//! `Flex::layout`'s finite re-measurement. During `layout`, it fits the largest matching box
-//! inside `bounds` and centers the child.
+//! Fit a centered box to a ratio on two or three axes.
 
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
@@ -28,50 +22,59 @@ fn sanitize_ratio(ratio: f32) -> f32 {
     }
 }
 
-/// Computes the largest `(width, height)` fitting inside finite `max_w x max_h` with `width / height == ratio`.
-#[must_use]
-fn fit_box(max_w: f32, max_h: f32, ratio: f32) -> (f32, f32) {
-    let max_w = sanitize_non_negative(max_w);
-    let max_h = sanitize_non_negative(max_h);
-    if max_w == 0.0 || max_h == 0.0 {
-        return (0.0, 0.0);
-    }
+// A zero component leaves that axis unconstrained. Only the constructors
+// below create ratios, and at least two components are always positive.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Ratio([f32; 3]);
 
-    let h_from_w = max_w / ratio;
-    if h_from_w.is_finite() && h_from_w <= max_h {
-        return (max_w, sanitize_non_negative(h_from_w));
-    }
-
-    let w_from_h = max_h * ratio;
-    if w_from_h.is_finite() {
-        return (sanitize_non_negative(w_from_h).min(max_w), max_h);
-    }
-
-    (0.0, 0.0)
-}
-
-/// Projects natural `(base_w, base_h)` onto the smallest enclosing box with `width / height == ratio`.
-#[must_use]
-fn project_enclosing(base_w: f32, base_h: f32, ratio: f32) -> (f32, f32) {
-    let base_w = sanitize_non_negative(base_w);
-    let base_h = sanitize_non_negative(base_h);
-    let w_from_h = base_h * ratio;
-    if w_from_h.is_finite() && w_from_h >= base_w {
-        (sanitize_non_negative(w_from_h), base_h)
-    } else {
-        let h_from_w = base_w / ratio;
-        if h_from_w.is_finite() {
-            (base_w, sanitize_non_negative(h_from_w))
+impl Ratio {
+    // Finite offers use the largest fitting box. With no finite offer,
+    // enclose the child's natural size instead. Use f64 for extreme ratios.
+    fn fit(self, c: Constraints, natural: Option<Bounds>) -> Constraints {
+        let ranges = [c.x, c.y, c.z];
+        let mut scale = if natural.is_some() {
+            0.0
         } else {
-            (0.0, 0.0)
+            f64::INFINITY
+        };
+        for (i, weight) in self.0.into_iter().enumerate() {
+            if weight == 0. {
+                continue;
+            }
+            let [min, max] = sanitize_range(ranges[i]);
+            scale = if let Some(size) = natural {
+                let extent = [size.x, size.y, size.z][i].max(min);
+                scale.max(f64::from(extent) / f64::from(weight))
+            } else {
+                scale.min(f64::from(max) / f64::from(weight))
+            };
         }
+        let [x, y, z] = std::array::from_fn(|i| {
+            if self.0[i] == 0. {
+                ranges[i]
+            } else {
+                [sanitize_non_negative((scale * f64::from(self.0[i])) as f32); 2]
+            }
+        });
+        Constraints::new(x, y, z)
+    }
+
+    fn size(self, fitted: Constraints, natural: Bounds) -> Bounds {
+        let mut size = [natural.x, natural.y, natural.z];
+        for (i, range) in [fitted.x, fitted.y, fitted.z].into_iter().enumerate() {
+            if self.0[i] > 0. {
+                size[i] = range[0];
+            }
+        }
+        Bounds::new(size[0], size[1], size[2])
     }
 }
 
-/// Single-child layout wrapper constraining its child to a target `width / height` aspect ratio.
+/// Centers a child at a fixed ratio on the selected axes. The remaining
+/// axis keeps its natural size and starts at zero.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AspectRatio<V: View> {
-    ratio: f32,
+    ratio: Ratio,
     key: Option<u64>,
     label: Option<String>,
     child: V,
@@ -84,17 +87,45 @@ impl<V: View> AspectRatio<V> {
     #[must_use]
     pub fn new(ratio: f32, child: V) -> Self {
         Self {
-            ratio: sanitize_ratio(ratio),
+            ratio: Ratio([sanitize_ratio(ratio), 1., 0.]),
             key: None,
             label: None,
             child,
         }
     }
 
-    /// Sets the target `width / height` ratio (non-finite or `<= 0.0` falls back to `1.0`).
+    /// Fit width and depth, preserving the child's height.
+    #[must_use]
+    pub fn xz(x: f32, z: f32, child: V) -> Self {
+        Self {
+            ratio: Ratio([sanitize_ratio(x), 0., sanitize_ratio(z)]),
+            ..Self::new(1., child)
+        }
+    }
+
+    /// Fit height and depth, preserving the child's width.
+    #[must_use]
+    pub fn yz(y: f32, z: f32, child: V) -> Self {
+        Self {
+            ratio: Ratio([0., sanitize_ratio(y), sanitize_ratio(z)]),
+            ..Self::new(1., child)
+        }
+    }
+
+    /// Fit all three axes. Zero available depth collapses the entire box.
+    /// Non-positive or non-finite weights are replaced with one.
+    #[must_use]
+    pub fn xyz(x: f32, y: f32, z: f32, child: V) -> Self {
+        Self {
+            ratio: Ratio([x, y, z].map(sanitize_ratio)),
+            ..Self::new(1., child)
+        }
+    }
+
+    /// Switches to XY and sets the target `width / height` ratio (non-finite or `<= 0.0` falls back to `1.0`).
     #[must_use]
     pub fn ratio(mut self, ratio: f32) -> Self {
-        self.ratio = sanitize_ratio(ratio);
+        self.ratio = Ratio([sanitize_ratio(ratio), 1., 0.]);
         self
     }
 
@@ -119,7 +150,7 @@ impl<V: View> View for AspectRatio<V> {
 }
 
 pub struct AspectRatioWidget<V: View> {
-    ratio: f32,
+    ratio: Ratio,
     _marker: std::marker::PhantomData<fn() -> V>,
 }
 
@@ -144,47 +175,33 @@ impl<V: View> Widget for AspectRatioWidget<V> {
         mut children: MeasureChildren<'_, ()>,
         ctx: &mut Context<'_>,
     ) -> Measured {
-        let [min_x, max_x] = sanitize_range(constraints.x);
-        let [min_y, max_y] = sanitize_range(constraints.y);
-
-        let ((w, h), probe) = match (max_x.is_finite(), max_y.is_finite()) {
-            (true, true) => (fit_box(max_x, max_y, self.ratio), None),
-            (true, false) => ((max_x, sanitize_non_negative(max_x / self.ratio)), None),
-            (false, true) => ((sanitize_non_negative(max_y * self.ratio), max_y), None),
-            (false, false) => {
-                let natural = measure_content(
-                    &mut children,
-                    Constraints::new([min_x, max_x], [min_y, max_y], constraints.z),
-                    ctx,
-                );
-                let size = project_enclosing(
-                    natural.preferred.x.max(min_x),
-                    natural.preferred.y.max(min_y),
-                    self.ratio,
-                );
-                (size, Some(natural))
+        let weights = self.ratio.0;
+        let unbounded = [constraints.x, constraints.y, constraints.z]
+            .iter()
+            .enumerate()
+            .all(|(i, c)| weights[i] == 0. || sanitize_range(*c)[1].is_infinite());
+        let probe = unbounded.then(|| measure_content(&mut children, constraints, ctx));
+        let fitted = self.ratio.fit(constraints, probe.map(|m| m.preferred));
+        let mut m = probe
+            .filter(|m| {
+                let s = self.ratio.size(fitted, m.preferred);
+                (s.x - m.preferred.x).abs() <= EPSILON
+                    && (s.y - m.preferred.y).abs() <= EPSILON
+                    && (s.z - m.preferred.z).abs() <= EPSILON
+            })
+            .unwrap_or_else(|| measure_content(&mut children, fitted, ctx));
+        m.preferred = self.ratio.size(fitted, m.preferred);
+        for (weight, min, pref, max) in [
+            (weights[0], &mut m.min.x, m.preferred.x, &mut m.max.x),
+            (weights[1], &mut m.min.y, m.preferred.y, &mut m.max.y),
+            (weights[2], &mut m.min.z, m.preferred.z, &mut m.max.z),
+        ] {
+            if weight > 0. {
+                *min = min.min(pref);
+                *max = Constraints::UNBOUNDED;
             }
-        };
-
-        // Reuse the natural measurement only when the ratio left its size unchanged.
-        let child_m = match probe {
-            Some(m)
-                if (w - m.preferred.x).abs() <= EPSILON && (h - m.preferred.y).abs() <= EPSILON =>
-            {
-                m
-            }
-            _ => measure_content(
-                &mut children,
-                Constraints::new([w, w], [h, h], constraints.z),
-                ctx,
-            ),
-        };
-
-        sanitize_measured(
-            Bounds::new(child_m.min.x.min(w), child_m.min.y.min(h), child_m.min.z),
-            Bounds::new(w, h, child_m.preferred.z),
-            Bounds::new(Constraints::UNBOUNDED, Constraints::UNBOUNDED, child_m.max.z),
-        )
+        }
+        m
     }
 
     fn layout(
@@ -194,23 +211,24 @@ impl<V: View> Widget for AspectRatioWidget<V> {
         ctx: &mut Context<'_>,
     ) -> LayoutEffect {
         let safe = sanitize_bounds(bounds);
-        let (w, h) = fit_box(safe.x, safe.y, self.ratio);
-        let ox = (safe.x - w) * 0.5;
-        let oy = (safe.y - h) * 0.5;
-        let child_constraints = Constraints::new([w, w], [h, h], [0.0, safe.z]);
-
+        let fitted = self.ratio.fit(Constraints::from_max_bounds(safe), None);
+        let centered = self.ratio.size(fitted, safe);
+        let offset = Vector3::new(
+            safe.x - centered.x,
+            safe.y - centered.y,
+            safe.z - centered.z,
+        ) * 0.5;
         children.for_each(|_, mut child| {
-            let raw = child.measure(child_constraints, ctx);
-            let child_m = sanitize_measured(raw.min, raw.preferred, raw.max);
+            let raw = child.measure(fitted, ctx);
+            let natural = sanitize_measured(raw.min, raw.preferred, raw.max).preferred;
             child.layout(
                 Position {
-                    bounds: Bounds::new(w, h, child_m.preferred.z),
-                    affine: Matrix4::new_translation(&Vector3::new(ox, oy, 0.0)),
+                    bounds: self.ratio.size(fitted, natural),
+                    affine: Matrix4::new_translation(&offset),
                 },
                 ctx,
             );
         });
-
         LayoutEffect::Unchanged
     }
 }
@@ -231,6 +249,28 @@ mod tests {
     use crate::function::ScrollView;
     use crate::layout::{Empty, column};
     use crate::metrics::CrossAlign;
+
+    #[test]
+    fn spatial_ratios_fit_center_and_preserve_the_ignored_axis() {
+        let s = Bounds::new(8., 6., 5.);
+        let bounds = Bounds::new(40., 30., 10.);
+        let (leaf, log) = BoxLeaf::ranged(1, s, s, s);
+        for (view, size, offset) in [
+            (AspectRatio::xz(2., 1., leaf.clone()), Bounds::new(20., 6., 10.), [10., 0., 0.]),
+            (AspectRatio::yz(1., 1., leaf.clone()), Bounds::new(8., 10., 10.), [0., 10., 0.]),
+            (AspectRatio::xyz(4., 2., 0.5, leaf.clone()), Bounds::new(40., 20., 5.), [0., 5., 2.5]),
+        ] {
+            let (m, scene) = measure_and_render(view, Constraints::from_max_bounds(bounds), bounds);
+            assert_eq!(m.preferred, size);
+            assert_eq!(log.lock().unwrap().layouts.last(), Some(&size));
+            assert_eq!(scene.phases[0].objects[0].transform, Matrix4::new_translation(&Vector3::from(offset)));
+        }
+        let view = AspectRatio::xyz(1., 1., 1., leaf);
+        let (m, _) = measure_and_render(view.clone(), Constraints::unbounded(), bounds);
+        assert_eq!(m.preferred, Bounds::new(8., 8., 8.));
+        let (m, _) = measure_and_render(view, Constraints::from_max_size([20., 30.]), bounds);
+        assert_eq!(m.preferred, Bounds::default());
+    }
 
     #[test]
     fn sanitizes_invalid_ratios_and_preserves_key_label() {

@@ -1,5 +1,5 @@
-//! 2D track-based multi-child container (`Grid`) with explicit column/row tracks,
-//! spanning auto-placement, and proposal-based measurement.
+//! Grid with shared column, row and optional depth tracks. Auto-placement
+//! advances X, then Y, then Z. Paint order remains independent of depth.
 
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
@@ -11,12 +11,12 @@ use nalgebra::{Matrix4, Vector3};
 
 use super::{LayoutChild, declare_children};
 use crate::metrics::{
-    AxisMeasured, CrossAlign, sanitize_limit, sanitize_measured, sanitize_non_negative,
+    AxisMeasured, ItemAlign, sanitize_limit, sanitize_measured, sanitize_non_negative,
 };
 
 const EPSILON: f32 = 1e-4;
 
-/// Sizing specification for a single column or row track in [`Grid`].
+/// Sizing specification for a track on any axis in [`Grid`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum TrackSize {
     /// Fixed logical-pixel track size (sanitized to finite non-negative).
@@ -57,10 +57,14 @@ pub struct GridItem {
     pub col_span: usize,
     /// Number of rows spanned by this child (clamped to `>= 1`).
     pub row_span: usize,
+    /// Number of depth tracks occupied by this child.
+    pub depth_span: usize,
+    /// Overrides the container's depth alignment.
+    pub align_z: Option<ItemAlign>,
     /// Horizontal alignment override inside the spanned cell area (`None` inherits `Grid::align_x`).
-    pub align_x: Option<CrossAlign>,
+    pub align_x: Option<ItemAlign>,
     /// Vertical alignment override inside the spanned cell area (`None` inherits `Grid::align_y`).
-    pub align_y: Option<CrossAlign>,
+    pub align_y: Option<ItemAlign>,
 }
 
 impl Default for GridItem {
@@ -68,6 +72,8 @@ impl Default for GridItem {
         Self {
             col_span: 1,
             row_span: 1,
+            depth_span: 1,
+            align_z: None,
             align_x: None,
             align_y: None,
         }
@@ -89,33 +95,40 @@ impl GridItem {
         self
     }
 
+    /// Occupies consecutive depth tracks, adding implicit tracks if necessary.
+    #[must_use]
+    pub fn depth_span(mut self, span: usize) -> Self {
+        self.depth_span = span.max(1);
+        self
+    }
+
+    /// Overrides depth alignment within the spanned tracks.
+    #[must_use]
+    pub fn align_z(mut self, align: ItemAlign) -> Self {
+        self.align_z = Some(align);
+        self
+    }
+
     /// Overrides the container's default horizontal cell alignment for this child.
     #[must_use]
-    pub fn align_x(mut self, align: CrossAlign) -> Self {
+    pub fn align_x(mut self, align: ItemAlign) -> Self {
         self.align_x = Some(align);
         self
     }
 
     /// Overrides the container's default vertical cell alignment for this child.
     #[must_use]
-    pub fn align_y(mut self, align: CrossAlign) -> Self {
+    pub fn align_y(mut self, align: ItemAlign) -> Self {
         self.align_y = Some(align);
         self
     }
 }
 
-/// Declarative 2D grid container placing children into column and row tracks.
-///
-/// Children are auto-placed left-to-right, top-to-bottom while skipping cells occupied by
-/// earlier spanning items. Any overflow beyond explicitly declared [`Self::rows`]
-/// automatically appends [`TrackSize::Auto`] rows.
+/// Auto-places children across columns, skipping occupied cells. The default
+/// grid adds Auto rows indefinitely and gives each cell the full available depth.
+/// Use [`Self::depths`] to wrap rows onto additional planes.
 pub struct Grid {
-    columns: Vec<TrackSize>,
-    rows: Vec<TrackSize>,
-    col_gap: f32,
-    row_gap: f32,
-    align_x: CrossAlign,
-    align_y: CrossAlign,
+    settings: GridWidget,
     children: Vec<LayoutChild<GridItem>>,
     key: Option<u64>,
     label: Option<String>,
@@ -128,16 +141,21 @@ impl Default for Grid {
 }
 
 impl Grid {
-    /// Creates an empty [`Grid`] defaulting to [`CrossAlign::Stretch`] on both axes.
+    /// Creates an empty [`Grid`] stretching X and Y and aligning Z to the front.
     #[must_use]
     pub fn new() -> Self {
         Self {
-            columns: Vec::new(),
-            rows: Vec::new(),
-            col_gap: 0.0,
-            row_gap: 0.0,
-            align_x: CrossAlign::Stretch,
-            align_y: CrossAlign::Stretch,
+            settings: GridWidget {
+                columns: Vec::new(),
+                rows: Vec::new(),
+                depths: None,
+                depth_gap: 0.,
+                align_z: ItemAlign::Start,
+                col_gap: 0.0,
+                row_gap: 0.0,
+                align_x: ItemAlign::Stretch,
+                align_y: ItemAlign::Stretch,
+            },
             children: Vec::new(),
             key: None,
             label: None,
@@ -159,55 +177,87 @@ impl Grid {
     /// Sets the column track template (each [`TrackSize`] is sanitized).
     #[must_use]
     pub fn columns(mut self, cols: impl Into<Vec<TrackSize>>) -> Self {
-        self.columns = cols.into().into_iter().map(TrackSize::sanitized).collect();
+        self.settings.columns = cols.into().into_iter().map(TrackSize::sanitized).collect();
         self
     }
 
     /// Sets the explicit row track template; overflow children append [`TrackSize::Auto`] rows.
     #[must_use]
     pub fn rows(mut self, rows: impl Into<Vec<TrackSize>>) -> Self {
-        self.rows = rows.into().into_iter().map(TrackSize::sanitized).collect();
+        self.settings.rows = rows.into().into_iter().map(TrackSize::sanitized).collect();
+        self
+    }
+
+    /// Enables depth wrapping. An empty template uses Auto tracks.
+    /// Explicit rows are retained. Additional rows wrap when their natural
+    /// heights exceed the available height. Unbounded height never wraps.
+    /// At finite layout height, positive fractional rows consume the remaining
+    /// height, so extra rows can move to another plane after unbounded measurement.
+    #[must_use]
+    pub fn depths(mut self, tracks: impl Into<Vec<TrackSize>>) -> Self {
+        self.settings.depths = Some(
+            tracks
+                .into()
+                .into_iter()
+                .map(TrackSize::sanitized)
+                .collect(),
+        );
+        self
+    }
+
+    /// Sets the gap between consecutive depth tracks.
+    #[must_use]
+    pub fn depth_gap(mut self, gap: f32) -> Self {
+        self.settings.depth_gap = sanitize_non_negative(gap);
+        self
+    }
+
+    /// Aligns children inside the depth of their cell. Defaults to Start.
+    #[must_use]
+    pub fn align_z(mut self, align: ItemAlign) -> Self {
+        self.settings.align_z = align;
         self
     }
 
     /// Sets the horizontal gap between adjacent columns (sanitized non-negative).
     #[must_use]
     pub fn col_gap(mut self, gap: f32) -> Self {
-        self.col_gap = sanitize_non_negative(gap);
+        self.settings.col_gap = sanitize_non_negative(gap);
         self
     }
 
     /// Sets the vertical gap between adjacent rows (sanitized non-negative).
     #[must_use]
     pub fn row_gap(mut self, gap: f32) -> Self {
-        self.row_gap = sanitize_non_negative(gap);
+        self.settings.row_gap = sanitize_non_negative(gap);
         self
     }
 
-    /// Sets both column and row gaps uniformly (sanitized non-negative).
+    /// Sets column, row and depth gaps uniformly (sanitized non-negative).
     #[must_use]
     pub fn gap(mut self, gap: f32) -> Self {
         let g = sanitize_non_negative(gap);
-        self.col_gap = g;
-        self.row_gap = g;
+        self.settings.col_gap = g;
+        self.settings.row_gap = g;
+        self.settings.depth_gap = g;
         self
     }
 
-    /// Sets default horizontal cell alignment (default [`CrossAlign::Stretch`]).
+    /// Sets default horizontal cell alignment (default [`ItemAlign::Stretch`]).
     #[must_use]
-    pub fn align_x(mut self, align: CrossAlign) -> Self {
-        self.align_x = align;
+    pub fn align_x(mut self, align: ItemAlign) -> Self {
+        self.settings.align_x = align;
         self
     }
 
-    /// Sets default vertical cell alignment (default [`CrossAlign::Stretch`]).
+    /// Sets default vertical cell alignment (default [`ItemAlign::Stretch`]).
     #[must_use]
-    pub fn align_y(mut self, align: CrossAlign) -> Self {
-        self.align_y = align;
+    pub fn align_y(mut self, align: ItemAlign) -> Self {
+        self.settings.align_y = align;
         self
     }
 
-    /// Appends a child with default [`GridItem`] (`1x1`, inheriting container alignment).
+    /// Appends a child with default [`GridItem`] (`1x1x1`, inheriting container alignment).
     #[must_use]
     pub fn child(self, view: impl View) -> Self {
         self.child_with(view, GridItem::default())
@@ -240,50 +290,30 @@ impl View for Grid {
         widget: Option<Box<Self::W>>,
         ctx: TreeContext<'_, GridItem>,
     ) -> (Box<Self::W>, Dirty) {
-        let (widget, dirty) = if let Some(mut widget) = widget {
-            let changed = widget.columns != self.columns
-                || widget.rows != self.rows
-                || widget.col_gap != self.col_gap
-                || widget.row_gap != self.row_gap
-                || widget.align_x != self.align_x
-                || widget.align_y != self.align_y;
-            widget.columns.clone_from(&self.columns);
-            widget.rows.clone_from(&self.rows);
-            widget.col_gap = self.col_gap;
-            widget.row_gap = self.row_gap;
-            widget.align_x = self.align_x;
-            widget.align_y = self.align_y;
-            let dirty = if changed {
-                Dirty::LAYOUT
-            } else {
-                Dirty::empty()
-            };
-            (widget, dirty)
-        } else {
-            (
-                Box::new(GridWidget {
-                    columns: self.columns.clone(),
-                    rows: self.rows.clone(),
-                    col_gap: self.col_gap,
-                    row_gap: self.row_gap,
-                    align_x: self.align_x,
-                    align_y: self.align_y,
-                }),
-                Dirty::empty(),
-            )
+        let (widget, dirty) = match widget {
+            None => (Box::new(self.settings.clone()), Dirty::empty()),
+            Some(w) if *w == self.settings => (w, Dirty::empty()),
+            Some(mut w) => {
+                w.as_mut().clone_from(&self.settings);
+                (w, Dirty::LAYOUT)
+            }
         };
         declare_children(ctx, &self.children);
         (widget, dirty)
     }
 }
 
+#[derive(Clone, PartialEq)]
 pub struct GridWidget {
     columns: Vec<TrackSize>,
     rows: Vec<TrackSize>,
+    depths: Option<Vec<TrackSize>>,
+    depth_gap: f32,
+    align_z: ItemAlign,
     col_gap: f32,
     row_gap: f32,
-    align_x: CrossAlign,
-    align_y: CrossAlign,
+    align_x: ItemAlign,
+    align_y: ItemAlign,
 }
 
 #[derive(Clone, Copy)]
@@ -292,8 +322,11 @@ struct Placement {
     row: usize,
     col_span: usize,
     row_span: usize,
-    eff_align_x: CrossAlign,
-    eff_align_y: CrossAlign,
+    eff_align_x: ItemAlign,
+    eff_align_y: ItemAlign,
+    depth: usize,
+    depth_span: usize,
+    eff_align_z: ItemAlign,
 }
 
 #[derive(Clone, Copy)]
@@ -328,6 +361,8 @@ struct ResolvedGrid {
     row_tracks: Vec<TrackSize>,
     col_widths: Vec<f32>,
     row_heights: Vec<f32>,
+    depth_tracks: Vec<TrackSize>,
+    thicknesses: Vec<f32>,
 }
 
 fn column_requests(cells: &[GridCell], size: impl Fn(Measured) -> f32) -> Vec<SpanReq> {
@@ -352,6 +387,17 @@ fn row_requests(cells: &[GridCell], size: impl Fn(Measured) -> f32) -> Vec<SpanR
         .collect()
 }
 
+fn depth_requests(cells: &[GridCell], size: impl Fn(Measured) -> f32) -> Vec<SpanReq> {
+    cells
+        .iter()
+        .map(|cell| SpanReq {
+            start: cell.placement.depth,
+            span: cell.placement.depth_span,
+            size: size(cell.size()),
+        })
+        .collect()
+}
+
 fn effective_col_tracks(columns: &[TrackSize]) -> Vec<TrackSize> {
     if columns.is_empty() {
         vec![TrackSize::Auto]
@@ -360,92 +406,78 @@ fn effective_col_tracks(columns: &[TrackSize]) -> Vec<TrackSize> {
     }
 }
 
-fn effective_row_tracks(rows: &[TrackSize], row_count: usize) -> Vec<TrackSize> {
-    let mut out = Vec::with_capacity(row_count);
-    for r in 0..row_count {
-        out.push(rows.get(r).copied().map_or(TrackSize::Auto, TrackSize::sanitized));
-    }
-    out
+fn effective_tracks(template: &[TrackSize], count: usize) -> Vec<TrackSize> {
+    let mut tracks = template.to_vec();
+    tracks.resize(count, TrackSize::Auto);
+    tracks
 }
 
-/// Auto-places children left-to-right, top-to-bottom skipping occupied cells.
-///
-/// Returns `(placements, total_row_count)`.
+// A single forward cursor skips occupied volumes without backfilling holes.
+// Allocate rows only as visited, even for an unbounded plane.
 fn place_items(
     items: &[GridItem],
-    col_count: usize,
-    explicit_rows: usize,
-    default_align_x: CrossAlign,
-    default_align_y: CrossAlign,
-) -> (Vec<Placement>, usize) {
-    let mut occupied: Vec<Vec<bool>> = Vec::new();
+    cols: usize,
+    grid: &GridWidget,
+    row_limit: usize,
+) -> (Vec<Placement>, usize, usize) {
+    let mut occupied: Vec<Vec<Vec<bool>>> = Vec::new();
     let mut placements = Vec::with_capacity(items.len());
-    let mut cursor_row = 0usize;
-    let mut cursor_col = 0usize;
-    let mut max_end_row = explicit_rows;
-
-    for &item in items {
-        let col_span = item.col_span.max(1).min(col_count);
-        let row_span = item.row_span.max(1);
-
-        let mut r = cursor_row;
-        let mut c = cursor_col;
-
-        let (placed_row, placed_col) = loop {
-            if c + col_span > col_count {
-                r += 1;
-                c = 0;
-                continue;
+    let (mut x, mut y, mut z) = (0, 0, 0);
+    let mut row_count = grid.rows.len();
+    for item in items {
+        let w = item.col_span.clamp(1, cols);
+        let h = item.row_span.max(1);
+        let d = item.depth_span.max(1);
+        debug_assert!(h <= row_limit);
+        loop {
+            if x + w > cols {
+                x = 0;
+                y += 1;
             }
-            while occupied.len() < r + row_span {
-                occupied.push(vec![false; col_count]);
+            if y + h > row_limit {
+                x = 0;
+                y = 0;
+                z += 1;
             }
-            let mut fits = true;
-            'check: for row_slice in &occupied[r..r + row_span] {
-                for &cell in &row_slice[c..c + col_span] {
-                    if cell {
-                        fits = false;
-                        break 'check;
+            while occupied.len() < z + d {
+                occupied.push(Vec::new());
+            }
+            let planes = &mut occupied[z..z + d];
+            let free = planes.iter().all(|plane| {
+                plane
+                    .iter()
+                    .skip(y)
+                    .take(h)
+                    .all(|row| !row[x..x + w].contains(&true))
+            });
+            if free {
+                for plane in planes {
+                    while plane.len() < y + h {
+                        plane.push(vec![false; cols]);
+                    }
+                    for row in &mut plane[y..y + h] {
+                        row[x..x + w].fill(true);
                     }
                 }
+                break;
             }
-            if fits {
-                break (r, c);
-            }
-            c += 1;
-            if c >= col_count {
-                r += 1;
-                c = 0;
-            }
-        };
-
-        for row_slice in &mut occupied[placed_row..placed_row + row_span] {
-            for cell in &mut row_slice[placed_col..placed_col + col_span] {
-                *cell = true;
-            }
+            x += 1;
         }
-
-        max_end_row = max_end_row.max(placed_row + row_span);
+        row_count = row_count.max(y + h);
         placements.push(Placement {
-            col: placed_col,
-            row: placed_row,
-            col_span,
-            row_span,
-            eff_align_x: item.align_x.unwrap_or(default_align_x),
-            eff_align_y: item.align_y.unwrap_or(default_align_y),
+            col: x,
+            row: y,
+            depth: z,
+            col_span: w,
+            row_span: h,
+            depth_span: d,
+            eff_align_x: item.align_x.unwrap_or(grid.align_x),
+            eff_align_y: item.align_y.unwrap_or(grid.align_y),
+            eff_align_z: item.align_z.unwrap_or(grid.align_z),
         });
-
-        let next_col = placed_col + col_span;
-        if next_col >= col_count {
-            cursor_row = placed_row + 1;
-            cursor_col = 0;
-        } else {
-            cursor_row = placed_row;
-            cursor_col = next_col;
-        }
+        x += w;
     }
-
-    (placements, max_end_row)
+    (placements, row_count, occupied.len())
 }
 
 fn span_size(sizes: &[f32], start: usize, span: usize, gap: f32) -> f32 {
@@ -620,8 +652,8 @@ fn resolve_axis_max(tracks: &[TrackSize], gap: f32, max_reqs: &[SpanReq]) -> f32
     sizes.iter().sum::<f32>() + gap * n.saturating_sub(1) as f32
 }
 
-fn cell_axis_constraint(size: f32, align: CrossAlign) -> [f32; 2] {
-    if align == CrossAlign::Stretch {
+fn cell_axis_constraint(size: f32, align: ItemAlign) -> [f32; 2] {
+    if align == ItemAlign::Stretch {
         [size, size]
     } else {
         [0.0, size]
@@ -658,17 +690,17 @@ fn ranges_approx_eq(a: [f32; 2], b: [f32; 2]) -> bool {
     eq(a[0], b[0]) && eq(a[1], b[1])
 }
 
-fn align_offset(align: CrossAlign, cell: f32, child: f32) -> f32 {
+fn align_offset(align: ItemAlign, cell: f32, child: f32) -> f32 {
     match align {
-        CrossAlign::Start | CrossAlign::Stretch => 0.0,
-        CrossAlign::Center => (cell - child) * 0.5,
-        CrossAlign::End => cell - child,
+        ItemAlign::Start | ItemAlign::Stretch => 0.0,
+        ItemAlign::Center => (cell - child) * 0.5,
+        ItemAlign::End => cell - child,
     }
 }
 
 impl GridWidget {
-    // Both phases visit participating children in placement order. Only the final
-    // fractional-row adjustment depends on having actual layout bounds.
+    // A probe with unrestricted rows gives the natural row heights after
+    // resolving width. Freeze the break once; later planes share all XY tracks.
     fn resolve(
         &self,
         children: &mut MeasureChildren<'_, GridItem>,
@@ -683,15 +715,67 @@ impl GridWidget {
         }
         let mut items = Vec::with_capacity(count);
         children.for_each(|&item, _| items.push(item));
+        let c = Constraints::new([0., x_limit], [0., y_limit], z);
+        let mut grid = self.resolve_xy(children, &items, c, usize::MAX, ctx);
+        if !grid.depth_tracks.is_empty() && y_limit.is_finite() {
+            let capacity = self.rows_per_plane(&items, &grid.row_heights, y_limit);
+            if capacity < grid.row_heights.len() {
+                grid = self.resolve_xy(children, &items, c, capacity, ctx);
+            }
+        }
+        // Even an undivided depth can depend on the resolved fractional row
+        // height (for example, a child with a YZ aspect ratio).
+        if !grid.depth_tracks.is_empty()
+            || (z[1] > 0. && span_has_positive_fraction(&self.rows, 0, self.rows.len()))
+        {
+            self.resolve_depth(&mut grid, children, sanitize_limit(c.max_z()), ctx);
+        }
+        Some(grid)
+    }
+
+    fn rows_per_plane(&self, items: &[GridItem], heights: &[f32], y_limit: f32) -> usize {
+        // Declared rows must fit as a set, even if they overflow. Positive
+        // fractions already claim all remaining room in a finite plane.
+        let mut capacity = self.rows.len().max(1);
+        if !self
+            .rows
+            .iter()
+            .any(|t| matches!(t, TrackSize::Fraction(w) if *w > 0.))
+        {
+            let mut used = 0.;
+            for (i, &h) in heights.iter().enumerate() {
+                used += h + if i == 0 { 0. } else { self.row_gap };
+                if used > y_limit + EPSILON {
+                    break;
+                }
+                capacity = capacity.max(i + 1);
+            }
+        }
+        // Never split a spanning cell over a plane boundary.
+        capacity.max(items.iter().map(|item| item.row_span).max().unwrap_or(1))
+    }
+
+    fn resolve_xy(
+        &self,
+        children: &mut MeasureChildren<'_, GridItem>,
+        items: &[GridItem],
+        c: Constraints,
+        row_limit: usize,
+        ctx: &mut Context,
+    ) -> ResolvedGrid {
+        let x_limit = c.max_x();
+        let y_limit = c.max_y();
         let col_tracks = effective_col_tracks(&self.columns);
-        let (placements, row_count) = place_items(
-            &items,
-            col_tracks.len(),
-            self.rows.len(),
-            self.align_x,
-            self.align_y,
-        );
-        let row_tracks = effective_row_tracks(&self.rows, row_count);
+        let (placements, row_count, planes) = place_items(items, col_tracks.len(), self, row_limit);
+        let row_tracks = effective_tracks(&self.rows, row_count);
+        let depth_tracks = match &self.depths {
+            None if planes == 1 => Vec::new(),
+            tracks => {
+                let template = tracks.as_deref().unwrap_or_default();
+                effective_tracks(template, planes.max(template.len()))
+            }
+        };
+        let depth_limit = sanitize_limit(c.max_z());
         let total_col_gap = self.col_gap * col_tracks.len().saturating_sub(1) as f32;
         let total_row_gap = self.row_gap * row_count.saturating_sub(1) as f32;
 
@@ -715,6 +799,17 @@ impl GridWidget {
                 });
                 let y =
                     initial_row_constraint(&row_tracks, p, self.row_gap, y_limit, total_row_gap);
+                let z = if depth_tracks.is_empty() {
+                    c.z
+                } else if let Some(d) =
+                    span_fixed_size(&depth_tracks, p.depth, p.depth_span, self.depth_gap)
+                {
+                    cell_axis_constraint(d, p.eff_align_z)
+                } else if span_has_positive_fraction(&depth_tracks, p.depth, p.depth_span) {
+                    [0., depth_limit]
+                } else {
+                    [0., Constraints::UNBOUNDED]
+                };
                 GridCell {
                     placement: p,
                     constraints: Constraints::new(x, y, z),
@@ -756,13 +851,46 @@ impl GridWidget {
             y_limit,
             &row_requests(&cells, |m| m.preferred.y),
         );
-        Some(ResolvedGrid {
+        ResolvedGrid {
             cells,
+            depth_tracks,
+            thicknesses: Vec::new(),
             col_tracks,
             row_tracks,
             col_widths,
             row_heights,
-        })
+        }
+    }
+
+    // Refine changed row constraints only after the final placement. Depth
+    // never triggers another placement pass, even for coupled aspect ratios.
+    fn resolve_depth(
+        &self,
+        grid: &mut ResolvedGrid,
+        children: &mut MeasureChildren<'_, GridItem>,
+        limit: f32,
+        ctx: &mut Context,
+    ) {
+        let mut cells = grid.cells.iter_mut();
+        children.for_each(|_, mut child| {
+            let cell = cells.next().expect("one cell per child");
+            let p = cell.placement;
+            let h = span_size(&grid.row_heights, p.row, p.row_span, self.row_gap);
+            let y = cell_axis_constraint(h, p.eff_align_y);
+            if !ranges_approx_eq(y, cell.constraints.y) {
+                cell.constraints.y = y;
+                let raw = child.measure(cell.constraints, ctx);
+                cell.measured = Some(sanitize_measured(raw.min, raw.preferred, raw.max));
+            }
+        });
+        if !grid.depth_tracks.is_empty() {
+            grid.thicknesses = resolve_tracks(
+                &grid.depth_tracks,
+                self.depth_gap,
+                limit,
+                &depth_requests(&grid.cells, |m| m.preferred.z),
+            );
+        }
     }
 }
 
@@ -783,6 +911,8 @@ impl Widget for GridWidget {
             row_tracks,
             col_widths,
             row_heights,
+            depth_tracks,
+            thicknesses,
         }) = self.resolve(&mut children, x_limit, y_limit, constraints.z, ctx)
         else {
             return Measured::exact(Bounds::default());
@@ -813,19 +943,31 @@ impl Widget for GridWidget {
             &row_requests(&cells, |m| m.max.y),
         );
 
-        let mut z_min = 0.0_f32;
-        let mut z_pref = 0.0_f32;
-        let mut z_max = 0.0_f32;
-        for cell in &cells {
-            let size = cell.size();
-            z_min = z_min.max(size.min.z);
-            z_pref = z_pref.max(size.preferred.z);
-            z_max = z_max.max(size.max.z);
-        }
-
         let x = AxisMeasured::sanitized(x_min, x_pref, x_max);
         let y = AxisMeasured::sanitized(y_min, y_pref, y_max);
-        let z = AxisMeasured::sanitized(z_min, z_pref, z_max);
+        let z = if depth_tracks.is_empty() {
+            // An implicit, undivided depth reports natural thickness, even
+            // though the assigned depth is entirely available to each child.
+            let mut m = Measured::default();
+            for cell in &cells {
+                m = m.overlay(cell.size());
+            }
+            AxisMeasured::sanitized(m.min.z, m.preferred.z, m.max.z)
+        } else {
+            AxisMeasured::sanitized(
+                resolve_axis_min(
+                    &depth_tracks,
+                    self.depth_gap,
+                    &depth_requests(&cells, |m| m.min.z),
+                ),
+                thicknesses.iter().sum::<f32>() + self.depth_gap * (thicknesses.len() - 1) as f32,
+                resolve_axis_max(
+                    &depth_tracks,
+                    self.depth_gap,
+                    &depth_requests(&cells, |m| m.max.z),
+                ),
+            )
+        };
         sanitize_measured(
             Bounds::new(x.min, y.min, z.min),
             Bounds::new(x.preferred, y.preferred, z.preferred),
@@ -849,6 +991,7 @@ impl Widget for GridWidget {
             row_tracks,
             col_widths,
             row_heights,
+            thicknesses,
             ..
         }) = self.resolve(children.as_measure(), bound_w, bound_h, z_range, ctx)
         else {
@@ -857,6 +1000,7 @@ impl Widget for GridWidget {
 
         let col_offsets = track_offsets(&col_widths, self.col_gap);
         let row_offsets = track_offsets(&row_heights, self.row_gap);
+        let depth_offsets = track_offsets(&thicknesses, self.depth_gap);
 
         let mut idx = 0usize;
         children.for_each(|_, mut child| {
@@ -866,31 +1010,45 @@ impl Widget for GridWidget {
             let cell_w = span_size(&col_widths, p.col, p.col_span, self.col_gap);
             let cell_h = span_size(&row_heights, p.row, p.row_span, self.row_gap);
 
-            // If a non-stretched child sits inside a fractional row whose resolved height
-            // differs from its measurement pass, refine once so it can fit within the cell.
-            let next_y = [0.0, cell_h];
-            let final_m = if p.eff_align_y != CrossAlign::Stretch
+            let cell_d = if thicknesses.is_empty() {
+                bound_z
+            } else {
+                span_size(&thicknesses, p.depth, p.depth_span, self.depth_gap)
+            };
+            let next_z = cell_axis_constraint(cell_d, p.eff_align_z);
+            let mut offer = cell.constraints;
+            if p.eff_align_y != ItemAlign::Stretch
                 && span_has_positive_fraction(&row_tracks, p.row, p.row_span)
-                && !ranges_approx_eq(next_y, cell.constraints.y)
             {
-                let next_x = cell_axis_constraint(cell_w, p.eff_align_x);
-                let raw = child.measure(Constraints::new(next_x, next_y, z_range), ctx);
+                offer.y = [0., cell_h];
+            }
+            offer.z = next_z;
+            let final_m = if !ranges_approx_eq(offer.y, cell.constraints.y)
+                || !ranges_approx_eq(offer.z, cell.constraints.z)
+            {
+                let raw = child.measure(offer, ctx);
                 sanitize_measured(raw.min, raw.preferred, raw.max)
             } else {
                 cell.size()
             };
 
-            let child_w = if p.eff_align_x == CrossAlign::Stretch {
+            let child_w = if p.eff_align_x == ItemAlign::Stretch {
                 cell_w
             } else {
                 final_m.preferred.x
             };
-            let child_h = if p.eff_align_y == CrossAlign::Stretch {
+            let child_h = if p.eff_align_y == ItemAlign::Stretch {
                 cell_h
             } else {
                 final_m.preferred.y
             };
-            let child_z = final_m.preferred.z;
+            let child_z = if p.eff_align_z == ItemAlign::Stretch {
+                cell_d
+            } else {
+                final_m.preferred.z
+            };
+            let oz = depth_offsets.get(p.depth).copied().unwrap_or_default()
+                + align_offset(p.eff_align_z, cell_d, child_z);
 
             let ox = col_offsets[p.col] + align_offset(p.eff_align_x, cell_w, child_w);
             let oy = row_offsets[p.row] + align_offset(p.eff_align_y, cell_h, child_h);
@@ -898,7 +1056,7 @@ impl Widget for GridWidget {
             child.layout(
                 Position {
                     bounds: Bounds::new(child_w, child_h, child_z),
-                    affine: Matrix4::new_translation(&Vector3::new(ox, oy, 0.0)),
+                    affine: Matrix4::new_translation(&Vector3::new(ox, oy, oz)),
                 },
                 ctx,
             );
@@ -922,6 +1080,76 @@ mod tests {
     use super::*;
     use crate::function::ScrollView;
     use crate::layout::column;
+    use crate::metrics::CrossAlign;
+
+    fn solid(id: u64, w: f32, h: f32, d: f32) -> BoxLeaf {
+        let s = Bounds::new(w, h, d);
+        BoxLeaf::ranged(id, s, s, s).0
+    }
+
+    #[test]
+    fn auto_rows_wrap_at_finite_height_and_share_tracks_between_planes() {
+        let make = || Grid::with_columns([TrackSize::Auto; 2])
+            .depths([]).depth_gap(3.).row_gap(2.)
+            .child(solid(1, 10., 10., 2.)).child(solid(2, 10., 10., 4.))
+            .child(solid(3, 10., 10., 2.)).child(solid(4, 10., 10., 2.))
+            .child(solid(5, 20., 10., 7.)).child(solid(6, 10., 10., 3.));
+        let bounds = Bounds::new(30., 22., 14.);
+        let (m, s) = measure_and_render(make(), Constraints::from_max_bounds(bounds), bounds);
+        assert_eq!(m.preferred, bounds);
+        assert_eq!(object_xy(&s, 1), (20., 0., 2));
+        assert_eq!(object_xy(&s, 3), (20., 12., 4));
+        assert_eq!(object_xy(&s, 5), (20., 0., 6));
+        assert_eq!(s.phases[0].objects[5].transform[(2, 3)], 7.);
+        let (m, s) = measure_and_render(make(), Constraints::unbounded(), Bounds::new(30., 34., 30.));
+        assert_eq!(m.preferred, Bounds::new(30., 34., 7.));
+        assert_eq!(object_xy(&s, 5), (20., 24., 6));
+        assert_eq!(s.phases[0].objects[5].transform[(2, 3)], 0.);
+    }
+
+    #[test]
+    fn depth_span_reserves_cells_and_includes_gaps_in_stretch() {
+        let (a, log) = BoxLeaf::fixed(1, 10., 10.);
+        let view = Grid::fixed_columns(2)
+            .rows([TrackSize::fr(1.)])
+            .depths([TrackSize::px(8.), TrackSize::fr(1.)])
+            .depth_gap(2.)
+            .align_z(CrossAlign::Center)
+            .child_with(a, GridItem::default().depth_span(2).align_z(CrossAlign::Stretch))
+            .child(solid(2, 10., 10., 4.))
+            .child_with(solid(3, 10., 10., 6.), GridItem::default().align_z(CrossAlign::End));
+        let bounds = Bounds::new(80., 30., 24.);
+        let (m, s) = measure_and_render(view, Constraints::from_max_bounds(bounds), bounds);
+        assert_eq!(m.preferred, bounds);
+        assert_eq!(log.lock().unwrap().layouts[0].z, 24.);
+        assert_eq!(s.phases[0].objects[1].transform[(2, 3)], 2.);
+        assert_eq!(object_xy(&s, 2), (40., 0., 3));
+        assert_eq!(s.phases[0].objects[2].transform[(2, 3)], 18.);
+    }
+
+    #[test]
+    fn undivided_depth_uses_resolved_fractional_row_heights() {
+        let view = Grid::fixed_columns(1)
+            .rows([TrackSize::fr(1.); 2])
+            .child(crate::layout::AspectRatio::yz(1., 1., solid(1, 10., 10., 10.)));
+        let bounds = Bounds::new(10., 100., 100.);
+        let (m, scene) = measure_and_render(view, Constraints::from_max_bounds(bounds), bounds);
+        assert_eq!(m.preferred.z, 50.);
+        assert_eq!(scene.phases[0].objects[0].transform[(2, 3)], 0.);
+    }
+
+    #[test]
+    fn undivided_depth_preserves_intrinsic_size_and_does_not_wrap() {
+        let size = Bounds::new(10., 10., 5.);
+        let (a, log) = BoxLeaf::ranged(1, size, size, size);
+        let view = Grid::fixed_columns(1).child(a).child(solid(2, 10., 10., 2.));
+        let bounds = Bounds::new(10., 10., 40.);
+        let (m, s) = measure_and_render(view, Constraints::from_max_bounds(bounds), bounds);
+        assert_eq!(m.preferred, Bounds::new(10., 20., 5.));
+        assert_eq!(log.lock().unwrap().layouts[0], size);
+        assert_eq!(object_xy(&s, 1), (0., 10., 2));
+        assert_eq!(s.phases[0].objects[1].transform[(2, 3)], 0.);
+    }
 
     #[test]
     fn empty_grid_measures_zero_and_sanitizes_builders() {

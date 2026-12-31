@@ -1,4 +1,4 @@
-//! Passive pointer hover and movement observer ([`HoverArea`] and [`HoverState`]).
+//! Passive pointer hover and movement observer ([`HoverArea`], [`HoverState`], and [`HoverEvent`]).
 //!
 //! `HoverArea` is a single-child wrapper (headless by default, or optionally decorated with
 //! a state-driven [`HoverArea::visual`] and [`HoverArea::clip`]) that reports hover
@@ -30,6 +30,18 @@ pub struct HoverState {
     pub hovered: bool,
 }
 
+/// Pointer movement in the local coordinates of the observing [`HoverArea`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HoverEvent {
+    /// Local pointer ray, including when only a descendant was hit.
+    pub ray: MouseRay,
+    /// Intersection with the local XY plane, if any.
+    pub position: Option<[f32; 2]>,
+    /// Intersection with this area's own hit shape. A descendant may be
+    /// hovered even when the ray misses this shape.
+    pub position_3d: Option<[f32; 3]>,
+}
+
 /// Single-child wrapper that observes pointer hover presence, local pointer movement,
 /// optional declarative cursor icon, and optional state-driven visuals without consuming events.
 #[derive(Clone)]
@@ -40,7 +52,7 @@ pub struct HoverArea<V: View, M: Visual = ShapeStyle, R: Visual = EmptyVisual> {
     clip: bool,
     cursor: Option<CursorIcon>,
     on_hover_change: Option<SharedCallback<Presence>>,
-    on_pointer_move: Option<SharedCallback<[f32; 2]>>,
+    on_pointer_move: Option<SharedCallback<HoverEvent>>,
     key: Option<u64>,
     label: Option<String>,
 }
@@ -133,12 +145,13 @@ impl<V: View, M: Visual, R: Visual> HoverArea<V, M, R> {
         self
     }
 
-    /// Registers a handler invoked with widget-local `[x, y]` coordinates on pointer moves
-    /// while this widget or a descendant is hovered.
+    /// Reports pointer moves while this widget or a descendant is hovered,
+    /// even when the ray misses the local XY plane. Use [`HoverEvent::position`]
+    /// for planar coordinates or [`HoverEvent::position_3d`] for the shape hit.
     #[must_use]
     pub fn on_pointer_move(
         mut self,
-        handler: impl Fn([f32; 2]) + utils::MaybeSendSync + 'static,
+        handler: impl Fn(HoverEvent) + utils::MaybeSendSync + 'static,
     ) -> Self {
         self.on_pointer_move = Some(Arc::new(handler));
         self
@@ -214,7 +227,7 @@ pub struct HoverAreaWidget<V: View, M: Visual, R: Visual> {
     clip: bool,
     cursor: Option<CursorIcon>,
     on_hover_change: Option<SharedCallback<Presence>>,
-    on_pointer_move: Option<SharedCallback<[f32; 2]>>,
+    on_pointer_move: Option<SharedCallback<HoverEvent>>,
     hovered: bool,
     _marker: PhantomData<fn() -> V>,
 }
@@ -224,12 +237,7 @@ impl<V: View, M: Visual, R: Visual> Widget for HoverAreaWidget<V, M, R> {
 }
 
 impl<V: View, M: Visual, R: Visual> WidgetInput for HoverAreaWidget<V, M, R> {
-    fn input(
-        &mut self,
-        _bounds: Bounds,
-        event: &DeviceEvent,
-        _ctx: &mut Context<'_>,
-    ) -> InputEffect {
+    fn input(&mut self, bounds: Bounds, event: &DeviceEvent, ctx: &mut Context<'_>) -> InputEffect {
         if self.hovered
             && matches!(
                 event.event(),
@@ -238,10 +246,16 @@ impl<V: View, M: Visual, R: Visual> WidgetInput for HoverAreaWidget<V, M, R> {
                     ..
                 }
             )
-            && let Some(pos) = event.mouse_position()
             && let Some(cb) = &self.on_pointer_move
+            && let Some(ray) = event.mouse_ray()
         {
-            cb(pos);
+            cb(HoverEvent {
+                ray,
+                position: ray.intersect_xy(),
+                position_3d: self
+                    .hit_test(bounds, ray, ctx)
+                    .map(|t| ray.point_at(t).into()),
+            });
         }
         InputEffect::default()
     }
@@ -504,7 +518,7 @@ mod tests {
         })
         .cursor(CursorIcon::Crosshair)
         .on_hover_change(move |p| hovers_c.lock().expect("hovers").push(p))
-        .on_pointer_move(move |pos| moves_c.lock().expect("moves").push(pos))
+        .on_pointer_move(move |event| moves_c.lock().expect("moves").push(event))
         .key(11)
         .label("hover-zone");
 
@@ -534,13 +548,13 @@ mod tests {
         move_mouse(&mut device, &mut ui, [35.0, 45.0], env);
         assert_eq!(ui.cursor_icon(), CursorIcon::Crosshair);
         assert_eq!(*hovers.lock().expect("hovers"), vec![Presence::Direct]);
-        assert_eq!(*moves.lock().expect("moves"), vec![[15.0, 15.0]]);
+        let first = moves.lock().expect("moves")[0];
+        assert_eq!(first.position, Some([15.0, 15.0]));
+        assert_eq!(first.position_3d, Some([15.0, 15.0, 0.0]));
+        assert_eq!(first.ray.intersect_xy(), first.position);
 
         move_mouse(&mut device, &mut ui, [40.0, 55.0], env);
-        assert_eq!(
-            *moves.lock().expect("moves"),
-            vec![[15.0, 15.0], [20.0, 25.0]]
-        );
+        assert_eq!(moves.lock().expect("moves")[1].position, Some([20.0, 25.0]));
 
         // Clearing cursor via cursor_opt + callback update returns Dirty::empty() (no relayout).
         *observed.lock().expect("observed") = None;
@@ -583,14 +597,14 @@ mod tests {
                 .on_click(move |_| *clicks_c.lock().expect("clicks") += 1),
         )
         .on_hover_change(move |p| hovers_c.lock().expect("hovers").push(p))
-        .on_pointer_move(move |pos| moves_c.lock().expect("moves").push(pos));
+        .on_pointer_move(move |event| moves_c.lock().expect("moves").push(event.position));
 
         let (mut ui, env) = setup_ui(&view, Bounds::xy(80.0, 80.0));
         let mut device = DeviceEventState::default();
 
         move_mouse(&mut device, &mut ui, [20.0, 25.0], env);
         assert_eq!(*hovers.lock().expect("hovers"), vec![Presence::Descendant]);
-        assert_eq!(*moves.lock().expect("moves"), vec![[20.0, 25.0]]);
+        assert_eq!(*moves.lock().expect("moves"), vec![Some([20.0, 25.0])]);
 
         let press = device
             .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
@@ -630,7 +644,7 @@ mod tests {
 
         let view = HoverArea::with_hit_shape(Leaf::fixed(100.0, 100.0), ShapeStyle::circle())
             .on_hover_change(move |p| hovers_c.lock().expect("hovers").push(p))
-            .on_pointer_move(move |pos| moves_c.lock().expect("moves").push(pos));
+            .on_pointer_move(move |event| moves_c.lock().expect("moves").push(event.position_3d));
 
         let (mut ui, env) = setup_ui(&view, Bounds::xy(100.0, 100.0));
         let mut device = DeviceEventState::default();
@@ -643,7 +657,59 @@ mod tests {
         // Inside circle hovers and fires move.
         move_mouse(&mut device, &mut ui, [50.0, 50.0], env);
         assert_eq!(*hovers.lock().expect("hovers"), vec![Presence::Direct]);
-        assert_eq!(*moves.lock().expect("moves"), vec![[50.0, 50.0]]);
+        assert_eq!(*moves.lock().expect("moves"), vec![Some([50.0, 50.0, 0.0])]);
+    }
+
+    #[test]
+    fn descendant_hover_does_not_substitute_the_child_hit_for_the_area_hit() {
+        let (send, moves) = std::sync::mpsc::channel();
+        let view = HoverArea::with_hit_shape(
+            ClickArea::new(Leaf::fixed(100., 100.)),
+            ShapeStyle::circle(),
+        )
+        .on_pointer_move(move |event| send.send(event).unwrap());
+        let (mut ui, env) = setup_ui(&view, Bounds::xy(100., 100.));
+        move_mouse(&mut DeviceEventState::default(), &mut ui, [2., 2.], env);
+        let event = moves.try_recv().unwrap();
+        assert_eq!(event.position, Some([2., 2.]));
+        assert_eq!(event.position_3d, None);
+    }
+
+    #[test]
+    fn side_face_hover_reports_the_hit_even_without_an_xy_intersection() {
+        #[derive(Clone, PartialEq)]
+        struct Side;
+        impl Visual for Side {
+            fn paint(&self, _: Bounds, _: &mut Context, _: &mut crate::model::PaintSink) {}
+
+            fn hit_test(&self, _: Bounds, ray: MouseRay, _: &mut Context) -> Option<f32> {
+                Some(-ray.origin.x / ray.direction.x)
+            }
+        }
+
+        let (send, moves) = std::sync::mpsc::channel();
+        let view = HoverArea::with_hit_shape(Leaf::fixed(100., 100.), Side)
+            .on_pointer_move(move |event| send.send(event).unwrap());
+        let (mut ui, env) = setup_ui(&view, Bounds::new(100., 100., 40.));
+        let event = DeviceEventState::default()
+            .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
+                dragging_from_primary: None,
+                dragging_from_secondary: None,
+                dragging_from_middle: None,
+                event: Some(MouseInput::Moved {
+                    position: [12., 8.],
+                }),
+            }))
+            .unwrap();
+        // Screen depth maps to local X, screen X to local Z.
+        let transform = Matrix4::new(
+            0., 0., 1., -4., 0., 1., 0., 0., 1., 0., 0., 0., 0., 0., 0., 1.,
+        );
+        let _ = ui.input(&event.to_local(Some(&transform)), env);
+        let event = moves.try_recv().unwrap();
+        assert_eq!(event.ray.direction, Vector3::x());
+        assert_eq!(event.position, None);
+        assert_eq!(event.position_3d, Some([0., 8., 12.]));
     }
 
     #[derive(Clone)]

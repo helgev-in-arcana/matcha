@@ -849,7 +849,7 @@ impl Widget for AccordionWidget {
         let avail_h = bounds.y.max(0.0);
         let title_avail_w = (avail_w - title_x - hpad.right()).max(0.0);
         let content_avail_w = (avail_w - cpad.horizontal()).max(0.0);
-        let z_range = [0.0, bounds.z.max(0.0)];
+        let z_range = [0.0, (bounds.z - cpad.depth()).max(0.0)];
         let divider_h = Self::divider_height(&style);
 
         let engine = if self.titles.iter().any(|t| !t.is_empty()) {
@@ -931,7 +931,7 @@ impl Widget for AccordionWidget {
                     affine: Matrix4::new_translation(&Vector3::new(
                         cpad.left(),
                         cursor_y + cpad.top(),
-                        0.0,
+                        cpad.front(),
                     )),
                 },
                 ctx,

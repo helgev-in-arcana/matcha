@@ -1,9 +1,5 @@
-//! Single-child 2D affine transform wrapper (`Transform`).
-//!
-//! Measurement passes through to the child. During `layout`, the transform
-//! places the child at the same `bounds` with a pivot-centered affine matrix:
-//! `T(pivot + translate) * R_z(rotate) * S(sx, sy, 1.0) * T(-pivot)`.
-//! No raw tuples appear in the public API.
+//! Layout-neutral affine transform. Scale about the pivot, rotate around
+//! X, Y, then Z, and finally translate, regardless of builder call order.
 
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
@@ -13,18 +9,25 @@ use matcha_better_tree::widget::{
 };
 use nalgebra::{Matrix4, Vector3};
 
-use crate::metrics::{Alignment, sanitize_bounds, sanitize_finite, sanitize_measured};
+use crate::metrics::{Alignment, AxisAlign, sanitize_bounds, sanitize_finite, sanitize_measured};
 
-/// Applies a layout-neutral 2D translation, scale, and rotation around an [`Alignment`] pivot.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct TransformSettings {
+    translate: Vector3<f32>,
+    scale: Vector3<f32>,
+    rotate: Vector3<f32>,
+    origin: Alignment,
+    origin_z: AxisAlign,
+}
+
+/// Applies a layout-neutral XYZ translation, scale, and rotation around a bounds-relative pivot.
+/// Rotations apply in X, Y, Z order, after scaling and before translation.
 ///
 /// Non-finite inputs are sanitized (`translate` and `rotate` fall back to `0.0`; `scale` falls
 /// back to `1.0`). Defaults to identity transform with `Alignment::CENTER` origin.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Transform<V: View> {
-    translate: [f32; 2],
-    scale: [f32; 2],
-    rotate: f32,
-    origin: Alignment,
+    settings: TransformSettings,
     key: Option<u64>,
     label: Option<String>,
     child: V,
@@ -35,10 +38,13 @@ impl<V: View> Transform<V> {
     #[must_use]
     pub fn new(child: V) -> Self {
         Self {
-            translate: [0.0, 0.0],
-            scale: [1.0, 1.0],
-            rotate: 0.0,
-            origin: Alignment::CENTER,
+            settings: TransformSettings {
+                translate: Vector3::zeros(),
+                scale: Vector3::repeat(1.0),
+                rotate: Vector3::zeros(),
+                origin: Alignment::CENTER,
+                origin_z: AxisAlign::START,
+            },
             key: None,
             label: None,
             child,
@@ -48,28 +54,72 @@ impl<V: View> Transform<V> {
     /// Sets the post-rotation/scale XY translation in logical pixels.
     #[must_use]
     pub fn translate(mut self, x: f32, y: f32) -> Self {
-        self.translate = [sanitize_finite(x, 0.0), sanitize_finite(y, 0.0)];
+        self.settings.translate.x = sanitize_finite(x, 0.0);
+        self.settings.translate.y = sanitize_finite(y, 0.0);
+        self
+    }
+
+    /// Sets the XYZ translation in logical pixels. Positive Z moves away from the viewer
+    /// in the default camera.
+    #[must_use]
+    pub fn translate_xyz(self, x: f32, y: f32, z: f32) -> Self {
+        self.translate(x, y).translate_z(z)
+    }
+
+    /// Sets the Z translation without changing X or Y.
+    #[must_use]
+    pub fn translate_z(mut self, z: f32) -> Self {
+        self.settings.translate.z = sanitize_finite(z, 0.0);
         self
     }
 
     /// Sets the XY scale factors around the pivot (non-finite inputs fall back to `1.0`).
     #[must_use]
     pub fn scale(mut self, sx: f32, sy: f32) -> Self {
-        self.scale = [sanitize_finite(sx, 1.0), sanitize_finite(sy, 1.0)];
+        self.settings.scale.x = sanitize_finite(sx, 1.0);
+        self.settings.scale.y = sanitize_finite(sy, 1.0);
+        self
+    }
+
+    /// Sets all three scale factors around the pivot.
+    #[must_use]
+    pub fn scale_xyz(mut self, sx: f32, sy: f32, sz: f32) -> Self {
+        self.settings.scale.z = sanitize_finite(sz, 1.0);
+        self.scale(sx, sy)
+    }
+
+    /// Sets the X rotation in radians (positive Y rotates toward positive Z).
+    #[must_use]
+    pub fn rotate_x(mut self, radians: f32) -> Self {
+        self.settings.rotate.x = sanitize_finite(radians, 0.0);
+        self
+    }
+
+    /// Sets the Y rotation in radians (positive Z rotates toward positive X).
+    #[must_use]
+    pub fn rotate_y(mut self, radians: f32) -> Self {
+        self.settings.rotate.y = sanitize_finite(radians, 0.0);
         self
     }
 
     /// Sets the clockwise rotation around the Z axis in radians (Y-down screen coordinates).
     #[must_use]
     pub fn rotate(mut self, radians: f32) -> Self {
-        self.rotate = sanitize_finite(radians, 0.0);
+        self.settings.rotate.z = sanitize_finite(radians, 0.0);
         self
     }
 
     /// Sets the pivot origin as an [`Alignment`] relative to the widget's bounds.
     #[must_use]
     pub fn origin(mut self, origin: Alignment) -> Self {
-        self.origin = origin;
+        self.settings.origin = origin;
+        self
+    }
+
+    /// Sets the pivot along Z, from the front (default) to the back of the box.
+    #[must_use]
+    pub fn origin_z(mut self, origin: AxisAlign) -> Self {
+        self.settings.origin_z = origin;
         self
     }
 
@@ -84,24 +134,17 @@ impl<V: View> View for Transform<V> {
 
     fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
         let next = TransformWidget::<V> {
-            translate: self.translate,
-            scale: self.scale,
-            rotate: self.rotate,
-            origin: self.origin,
+            settings: self.settings,
             _marker: std::marker::PhantomData,
         };
-        let result =
-            super::apply_settings(widget, next, |w| (w.translate, w.scale, w.rotate, w.origin));
+        let result = super::apply_settings(widget, next, |w| w.settings);
         ctx.children(|children| children.child(&self.child));
         result
     }
 }
 
 pub struct TransformWidget<V: View> {
-    translate: [f32; 2],
-    scale: [f32; 2],
-    rotate: f32,
-    origin: Alignment,
+    settings: TransformSettings,
     _marker: std::marker::PhantomData<fn() -> V>,
 }
 
@@ -125,15 +168,15 @@ impl<V: View> Widget for TransformWidget<V> {
         ctx: &mut Context<'_>,
     ) -> LayoutEffect {
         let safe_bounds = sanitize_bounds(bounds);
-        let px = self.origin.x.value() * safe_bounds.x;
-        let py = self.origin.y.value() * safe_bounds.y;
-        let affine = Matrix4::new_translation(&Vector3::new(
-            px + self.translate[0],
-            py + self.translate[1],
-            0.0,
-        )) * Matrix4::from_axis_angle(&Vector3::z_axis(), self.rotate)
-            * Matrix4::new_nonuniform_scaling(&Vector3::new(self.scale[0], self.scale[1], 1.0))
-            * Matrix4::new_translation(&Vector3::new(-px, -py, 0.0));
+        let s = self.settings;
+        let pivot = Vector3::from(
+            s.origin
+                .offset_xyz(safe_bounds, Bounds::default(), s.origin_z),
+        );
+        let affine = Matrix4::new_translation(&(pivot + s.translate))
+            * Matrix4::from_euler_angles(s.rotate.x, s.rotate.y, s.rotate.z)
+            * Matrix4::new_nonuniform_scaling(&s.scale)
+            * Matrix4::new_translation(&-pivot);
 
         children.for_each(|_, mut child| {
             child.layout(
@@ -169,6 +212,34 @@ mod tests {
                 && (actual.z - expected.z).abs() < 1e-4,
             "expected {expected:?}, got {actual:?}"
         );
+    }
+
+    #[test]
+    fn xyz_pivot_scale_and_rotation_order_survive_depth_only_updates() {
+        let bounds = Bounds::new(20., 30., 40.);
+        let view = Transform::new(FixedLeaf {
+            reported: Measured::exact(bounds),
+            state: Arc::default(),
+        })
+        .origin_z(AxisAlign::CENTER)
+        .translate_xyz(1., 2., 3.)
+        .scale_xyz(2., 3., 4.)
+        .rotate_y(FRAC_PI_2)
+        .rotate_x(FRAC_PI_2);
+        let env = FrameEnv::default();
+        let mut ui = StandaloneUi::new();
+        for z in [3., -9.] {
+            ui.update(&view.clone().translate_z(z), env);
+            let _ = ui.poll(env);
+            ui.layout(bounds, env);
+            let scene = ui.render(env).unwrap();
+            let world = scene.phases[0].objects[0].transform;
+            // Relative (1,2,3) scales to (2,6,12), then X and Y yield (6,-12,-2).
+            assert_point_close(
+                world.transform_point(&Point3::new(11., 17., 23.)),
+                Point3::new(17., 5., 18. + z),
+            );
+        }
     }
 
     #[test]

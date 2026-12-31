@@ -9,6 +9,7 @@ mod anchored;
 mod aspect_ratio;
 mod empty;
 mod flex;
+mod flow;
 mod grid;
 mod padding;
 mod sized;
@@ -120,6 +121,12 @@ pub trait LayoutExt: View + Sized {
     #[must_use]
     fn height(self, height: Length) -> SizedBox<Self> {
         SizedBox::new(self).height(height)
+    }
+
+    /// Sizes the depth while preserving the child's width and height.
+    #[must_use]
+    fn depth(self, depth: Length) -> SizedBox<Self> {
+        SizedBox::new(self).depth(depth)
     }
 
     /// Wraps `self` in an [`Align`] with the given [`Alignment`].

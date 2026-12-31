@@ -1,13 +1,18 @@
-//! Axis projections, edge insets, and 1D/2D alignment distributions.
-//!
-//! Having `Axis` project between `(main, cross)` and `(x, y)` lets row and column
-//! layouts share one implementation without duplicating branch logic.
+//! Physical layout axes, planar axis projections, insets and alignment.
 
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
 
 use super::geometry::{
     AxisMeasured, sanitize_limit, sanitize_measured, sanitize_non_negative,
 };
+
+/// A physical layout axis. The order passed to Flex or Wrap determines its role.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Axis3 {
+    X,
+    Y,
+    Z,
+}
 
 /// Primary layout axis for 1D containers (`Row` / `Column`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -111,13 +116,15 @@ impl Axis {
     }
 }
 
-/// Non-negative finite XY padding insets around a child box.
+/// Non-negative finite padding around a child box. XY constructors leave both Z insets at zero.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct EdgeInsets {
     top: f32,
     right: f32,
     bottom: f32,
     left: f32,
+    front: f32,
+    back: f32,
 }
 
 impl EdgeInsets {
@@ -127,6 +134,8 @@ impl EdgeInsets {
         right: 0.0,
         bottom: 0.0,
         left: 0.0,
+        front: 0.0,
+        back: 0.0,
     };
 
     /// Uniform inset on all four sides.
@@ -138,6 +147,7 @@ impl EdgeInsets {
             right: v,
             bottom: v,
             left: v,
+            ..Self::ZERO
         }
     }
 
@@ -151,6 +161,7 @@ impl EdgeInsets {
             right: h,
             bottom: v,
             left: h,
+            ..Self::ZERO
         }
     }
 
@@ -162,7 +173,31 @@ impl EdgeInsets {
             right: sanitize_non_negative(right),
             bottom: sanitize_non_negative(bottom),
             left: sanitize_non_negative(left),
+            ..Self::ZERO
         }
+    }
+
+    /// Sets padding on the front (low Z) and back (high Z) faces.
+    #[must_use]
+    pub fn with_depth(mut self, front: f32, back: f32) -> Self {
+        self.front = sanitize_non_negative(front);
+        self.back = sanitize_non_negative(back);
+        self
+    }
+
+    #[must_use]
+    pub const fn front(self) -> f32 {
+        self.front
+    }
+
+    #[must_use]
+    pub const fn back(self) -> f32 {
+        self.back
+    }
+
+    #[must_use]
+    pub fn depth(self) -> f32 {
+        self.front + self.back
     }
 
     #[must_use]
@@ -195,21 +230,22 @@ impl EdgeInsets {
         self.top + self.bottom
     }
 
-    /// Reduces XY constraints by the total horizontal/vertical insets, preserving Z and `UNBOUNDED`.
+    /// Reduces each axis by its opposing insets, preserving unbounded maxima.
     #[must_use]
     pub fn deflate_constraints(self, c: Constraints) -> Constraints {
         Constraints::new(
             deflate_range(c.x, self.horizontal()),
             deflate_range(c.y, self.vertical()),
-            c.z,
+            deflate_range(c.z, self.depth()),
         )
     }
 
-    /// Adds XY insets to a child's `Measured`, preserving Z and `UNBOUNDED` on `max`.
+    /// Adds XYZ insets to a child's `Measured`, preserving `UNBOUNDED` on `max`.
     #[must_use]
     pub fn inflate_measured(self, m: Measured) -> Measured {
         let h = self.horizontal();
         let v = self.vertical();
+        let d = self.depth();
         let inflate_max = |val: f32, add: f32| -> f32 {
             let val = sanitize_limit(val);
             if val.is_finite() {
@@ -222,28 +258,28 @@ impl EdgeInsets {
             Bounds::new(
                 sanitize_non_negative(m.min.x) + h,
                 sanitize_non_negative(m.min.y) + v,
-                m.min.z,
+                sanitize_non_negative(m.min.z) + d,
             ),
             Bounds::new(
                 sanitize_non_negative(m.preferred.x) + h,
                 sanitize_non_negative(m.preferred.y) + v,
-                m.preferred.z,
+                sanitize_non_negative(m.preferred.z) + d,
             ),
             Bounds::new(
                 inflate_max(m.max.x, h),
                 inflate_max(m.max.y, v),
-                m.max.z,
+                inflate_max(m.max.z, d),
             ),
         )
     }
 
-    /// Subtracts XY insets from `bounds`, clamping X/Y at `0.0` and sanitizing Z.
+    /// Subtracts insets from each axis, clamping the result at zero.
     #[must_use]
     pub fn deflate_bounds(self, bounds: Bounds) -> Bounds {
         Bounds::new(
             (sanitize_non_negative(bounds.x) - self.horizontal()).max(0.0),
             (sanitize_non_negative(bounds.y) - self.vertical()).max(0.0),
-            sanitize_non_negative(bounds.z),
+            (sanitize_non_negative(bounds.z) - self.depth()).max(0.0),
         )
     }
 }
@@ -310,6 +346,13 @@ impl Alignment {
         Self { x, y }
     }
 
+    /// Computes the offset on all three axes with a separate depth alignment.
+    #[must_use]
+    pub fn offset_xyz(self, container: Bounds, child: Bounds, z: AxisAlign) -> [f32; 3] {
+        let [x, y] = self.offset(container, child);
+        [x, y, z.offset(container.z, child.z)]
+    }
+
     /// Computes `[x, y]` placement offset for `child` inside `container`.
     #[must_use]
     pub fn offset(self, container: Bounds, child: Bounds) -> [f32; 2] {
@@ -327,9 +370,9 @@ pub struct MainDistribution {
     pub gap: f32,
 }
 
-/// Main-axis spacing and alignment mode for linear containers (`Flex` / `Row` / `Column`).
+/// Distribute items, runs or planes along one axis.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
-pub enum MainAlign {
+pub enum Distribution {
     #[default]
     Start,
     Center,
@@ -339,7 +382,7 @@ pub enum MainAlign {
     SpaceEvenly,
 }
 
-impl MainAlign {
+impl Distribution {
     /// Distributes free main-axis space into an initial offset and inter-child gap.
     #[must_use]
     pub fn distribute(
@@ -420,9 +463,9 @@ impl MainAlign {
     }
 }
 
-/// Cross-axis alignment mode for linear and stacked containers.
+/// Align a child within the extent allocated on one axis.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
-pub enum CrossAlign {
+pub enum ItemAlign {
     #[default]
     Start,
     Center,

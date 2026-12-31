@@ -1,8 +1,5 @@
-//! Single-child XY inset wrapper (`Padding`).
-//!
-//! Measurement deflates incoming XY constraints and inflates the child's `Measured` (preserving
-//! `Constraints::UNBOUNDED` and Z bounds), while layout places the child inside the deflated
-//! bounds translated by `(left, top, 0.0)`. No raw tuples appear in the public API.
+//! Single-child inset wrapper. Opposite insets reduce the available size
+//! on each axis. The child's origin shifts by (left, top, front).
 
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
@@ -14,7 +11,7 @@ use nalgebra::{Matrix4, Vector3};
 
 use crate::metrics::EdgeInsets;
 
-/// Wraps a single child with XY [`EdgeInsets`], preserving Z constraints and child Z bounds.
+/// Wraps a single child with [`EdgeInsets`]. Set front and back via [`EdgeInsets::with_depth`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct Padding<V: View> {
     insets: EdgeInsets,
@@ -118,7 +115,11 @@ pub(crate) fn layout_padded(
 ) -> LayoutEffect {
     let position = Position {
         bounds: insets.deflate_bounds(bounds),
-        affine: Matrix4::new_translation(&Vector3::new(insets.left(), insets.top(), 0.0)),
+        affine: Matrix4::new_translation(&Vector3::new(
+            insets.left(),
+            insets.top(),
+            insets.front(),
+        )),
     };
     children.for_each(|_, mut child| child.layout(position, ctx));
     LayoutEffect::Unchanged
@@ -135,6 +136,41 @@ mod tests {
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn front_and_back_affect_measurement_but_only_front_moves_the_child() {
+        let state = Arc::new(Mutex::new(ProbeState::default()));
+        let insets = EdgeInsets::all(2.).with_depth(3., 7.);
+        let driver = MeasureProbe {
+            constraints: Constraints::new([0., 24.], [0., 14.], [12., Constraints::UNBOUNDED]),
+            observed: state.clone(),
+            child: Padding::new(
+                insets,
+                FixedLeaf {
+                    reported: Measured::exact(Bounds::new(20., 10., 4.)),
+                    state: state.clone(),
+                },
+            ),
+        };
+        let env = FrameEnv::default();
+        let mut ui = StandaloneUi::new();
+        ui.update(&driver, env);
+        let _ = ui.poll(env);
+        ui.layout(Bounds::new(24., 14., 8.), env);
+        let scene = ui.render(env).unwrap();
+        let log = state.lock().unwrap();
+        assert_eq!(log.measured_constraints[0].z, [2., Constraints::UNBOUNDED]);
+        assert_eq!(
+            log.parent_measured[0],
+            Measured::exact(Bounds::new(24., 14., 14.))
+        );
+        assert_eq!(log.layout_bounds[0], Bounds::xy(20., 10.));
+        assert_eq!(
+            scene.phases[0].objects[0].transform,
+            Matrix4::new_translation(&Vector3::new(2., 2., 3.))
+        );
+        assert_eq!(insets.with_depth(-1., f32::NAN), EdgeInsets::all(2.));
+    }
 
     #[test]
     fn padding_deflates_constraints_inflates_measured_and_translates_child() {

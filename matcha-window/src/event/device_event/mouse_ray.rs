@@ -55,6 +55,52 @@ impl MouseRay {
         self.origin + self.direction * t
     }
 
+    /// Intersection with a plane within the ray limits. The normal need not be
+    /// normalized. Parallel and coplanar rays have no unique intersection.
+    pub fn intersect_plane(
+        &self,
+        origin: Point3<f32>,
+        normal: Vector3<f32>,
+    ) -> Option<Point3<f32>> {
+        let normal = normal.cast::<f64>();
+        let direction = self.direction.cast::<f64>();
+        let start = self.origin.cast::<f64>();
+        let t = (origin.cast::<f64>() - start).dot(&normal) / direction.dot(&normal);
+        // Compare at the ray's parameter precision, as in intersect_xy_t.
+        if !self.contains_t(t as f32) {
+            return None;
+        }
+        let point = (start + t * direction).cast::<f32>();
+        point.coords.iter().all(|v| v.is_finite()).then_some(point)
+    }
+
+    /// Point on the infinite axis closest to the bounded ray, including its
+    /// endpoints. Returns None for parallel or degenerate directions.
+    pub fn closest_point_on_axis(
+        &self,
+        origin: Point3<f32>,
+        axis: Vector3<f32>,
+    ) -> Option<Point3<f32>> {
+        if self.min_t.is_nan() || self.max_t.is_nan() || self.min_t > self.max_t {
+            return None;
+        }
+        // Solve perpendicular to the axis first. Use f64 for products of
+        // cross products so non-unit directions can span the f32 scale range.
+        let axis = axis.cast::<f64>();
+        let origin = origin.cast::<f64>();
+        let direction = self.direction.cast::<f64>();
+        let offset = self.origin.cast::<f64>() - origin;
+        let cross = direction.cross(&axis);
+        let t = -offset.cross(&axis).dot(&cross) / cross.norm_squared();
+        if !t.is_finite() {
+            return None;
+        }
+        let t = t.clamp(self.min_t as f64, self.max_t as f64);
+        let s = (offset + t * direction).dot(&axis) / axis.norm_squared();
+        let point = (origin + s * axis).cast::<f32>();
+        point.coords.iter().all(|v| v.is_finite()).then_some(point)
+    }
+
     /// Parameter of the intersection with the local XY plane within the ray limits.
     /// Parallel rays (including coplanar rays) have no unique intersection.
     pub fn intersect_xy_t(&self) -> Option<f32> {
@@ -87,6 +133,72 @@ impl MouseRay {
 mod tests {
     use super::*;
     use crate::event::device_event::{DeviceEvent, DeviceEventData, MouseLogicalButton};
+
+    #[test]
+    fn plane_intersection_respects_non_unit_directions_and_inclusive_limits() {
+        let ray = MouseRay {
+            origin: Point3::new(1., 2., 3.),
+            direction: Vector3::new(2., 0., 4.),
+            min_t: -1.,
+            max_t: 2.,
+        };
+        let normal = Vector3::new(2., 0., 2.);
+        for t in [-1., 0., 2.] {
+            let point = ray.point_at(t);
+            assert_eq!(
+                ray.intersect_plane(point + Vector3::y(), normal),
+                Some(point)
+            );
+        }
+        for t in [-2., 3.] {
+            assert_eq!(ray.intersect_plane(ray.point_at(t), normal), None);
+        }
+        assert_eq!(ray.intersect_plane(ray.origin, Vector3::y()), None);
+        assert_eq!(ray.intersect_plane(ray.origin, Vector3::zeros()), None);
+    }
+
+    #[test]
+    fn plane_and_xy_agree_at_rounded_ray_endpoint() {
+        let ray = MouseRay {
+            origin: Point3::new(0., 0., -1.),
+            direction: Vector3::new(0., 0., 25.),
+            min_t: 0.,
+            max_t: 0.04,
+        };
+        assert_eq!(ray.intersect_xy_t(), Some(ray.max_t));
+        assert_eq!(
+            ray.intersect_plane(Point3::origin(), Vector3::z()),
+            Some(ray.point_at(ray.max_t))
+        );
+    }
+
+    #[test]
+    fn closest_point_projects_the_nearest_part_of_the_ray_onto_the_axis() {
+        let ray = MouseRay {
+            origin: Point3::new(1., 5., -4.),
+            direction: Vector3::new(3., 0., 2.),
+            min_t: 0.,
+            max_t: 3.,
+        };
+        let axis = Vector3::new(-2., 0., 0.);
+        // Skew lines: the closest points are separated by five units on Y.
+        assert_eq!(
+            ray.closest_point_on_axis(Point3::origin(), axis),
+            Some(Point3::new(7., 0., 0.))
+        );
+        for (z, x) in [(-8., 1.), (8., 10.)] {
+            let origin = Point3::new(4., 0., z);
+            assert_eq!(
+                ray.closest_point_on_axis(origin, axis),
+                Some(Point3::new(x, 0., z))
+            );
+        }
+        assert_eq!(ray.closest_point_on_axis(ray.origin, ray.direction), None);
+        assert_eq!(
+            ray.closest_point_on_axis(ray.origin, Vector3::zeros()),
+            None
+        );
+    }
 
     #[test]
     fn planar_hits_preserve_t_under_nonuniform_scale() {

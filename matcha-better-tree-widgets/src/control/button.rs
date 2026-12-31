@@ -633,6 +633,21 @@ mod tests {
     }
 
     #[test]
+    fn custom_content_uses_front_and_back_padding() {
+        use crate::test_support::{BoxLeaf, measure_and_render};
+        let size = Bounds::new(20., 10., 4.);
+        let (child, _) = BoxLeaf::ranged(1, size, size, size);
+        let view = Button::with_child(child).style(ButtonStyle {
+            padding: EdgeInsets::ZERO.with_depth(3., 7.),
+            ..Default::default()
+        });
+        let bounds = Bounds::new(20., 10., 14.);
+        let (m, scene) = measure_and_render(view, Constraints::from_max_bounds(bounds), bounds);
+        assert_eq!(m.preferred, bounds);
+        assert_eq!(scene.phases[0].objects.last().unwrap().transform[(2, 3)], 3.);
+    }
+
+    #[test]
     fn with_child_builds_custom_content_button() {
         let count = Arc::new(AtomicUsize::new(0));
         let count_c = Arc::clone(&count);

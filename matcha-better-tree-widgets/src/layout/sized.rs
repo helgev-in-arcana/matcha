@@ -2,8 +2,7 @@
 //!
 //! Following the non-clamping `Measured` contract, `Length::Px` and explicit `min_*`/`max_*` overrides
 //! express the node's own sizing proposal without clamping to incoming parent `Constraints`,
-//! while preserving incoming `constraints.z` and child Z bounds. No raw tuples appear in the
-//! public API.
+//! with the same rules for width, height and depth.
 
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
@@ -25,7 +24,7 @@ fn sanitize_length(length: Length) -> Length {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 struct AxisSpec {
     length: Length,
     min: Option<f32>,
@@ -75,28 +74,22 @@ impl AxisSpec {
 /// are specified with `min > max`, `min` wins.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SizedBox<V: View> {
-    width: Length,
-    height: Length,
-    min_width: Option<f32>,
-    max_width: Option<f32>,
-    min_height: Option<f32>,
-    max_height: Option<f32>,
+    x: AxisSpec,
+    y: AxisSpec,
+    z: AxisSpec,
     key: Option<u64>,
     label: Option<String>,
     child: V,
 }
 
 impl<V: View> SizedBox<V> {
-    /// Creates a `SizedBox` wrapper with `Length::Fit` on both axes and no min/max overrides.
+    /// Creates a `SizedBox` wrapper with `Length::Fit` on all axes and no min/max overrides.
     #[must_use]
     pub fn new(child: V) -> Self {
         Self {
-            width: Length::Fit,
-            height: Length::Fit,
-            min_width: None,
-            max_width: None,
-            min_height: None,
-            max_height: None,
+            x: AxisSpec::default(),
+            y: AxisSpec::default(),
+            z: AxisSpec::default(),
             key: None,
             label: None,
             child,
@@ -111,7 +104,7 @@ impl<V: View> SizedBox<V> {
             .height(Length::px(height))
     }
 
-    /// Creates a `SizedBox` wrapper expanding to `Length::FULL` on both axes.
+    /// Creates a `SizedBox` wrapper expanding to `Length::FULL` on X and Y, leaving depth at `Length::Fit`.
     #[must_use]
     pub fn full(child: V) -> Self {
         Self::new(child).width(Length::FULL).height(Length::FULL)
@@ -120,21 +113,21 @@ impl<V: View> SizedBox<V> {
     /// Sets the width sizing directive.
     #[must_use]
     pub fn width(mut self, width: Length) -> Self {
-        self.width = sanitize_length(width);
+        self.x.length = sanitize_length(width);
         self
     }
 
     /// Sets the height sizing directive.
     #[must_use]
     pub fn height(mut self, height: Length) -> Self {
-        self.height = sanitize_length(height);
+        self.y.length = sanitize_length(height);
         self
     }
 
     /// Sets a finite non-negative minimum width override (sanitized via `sanitize_non_negative`).
     #[must_use]
     pub fn min_width(mut self, min_width: f32) -> Self {
-        self.min_width = Some(sanitize_non_negative(min_width));
+        self.x.min = Some(sanitize_non_negative(min_width));
         self
     }
 
@@ -144,14 +137,14 @@ impl<V: View> SizedBox<V> {
     #[must_use]
     pub fn max_width(mut self, max_width: f32) -> Self {
         let v = sanitize_limit(max_width);
-        self.max_width = v.is_finite().then_some(v);
+        self.x.max = v.is_finite().then_some(v);
         self
     }
 
     /// Sets a finite non-negative minimum height override (sanitized via `sanitize_non_negative`).
     #[must_use]
     pub fn min_height(mut self, min_height: f32) -> Self {
-        self.min_height = Some(sanitize_non_negative(min_height));
+        self.y.min = Some(sanitize_non_negative(min_height));
         self
     }
 
@@ -161,27 +154,33 @@ impl<V: View> SizedBox<V> {
     #[must_use]
     pub fn max_height(mut self, max_height: f32) -> Self {
         let v = sanitize_limit(max_height);
-        self.max_height = v.is_finite().then_some(v);
+        self.y.max = v.is_finite().then_some(v);
+        self
+    }
+
+    /// Sets the depth directive. By default the child determines its thickness.
+    #[must_use]
+    pub fn depth(mut self, depth: Length) -> Self {
+        self.z.length = sanitize_length(depth);
+        self
+    }
+
+    /// Sets the minimum thickness in logical pixels.
+    #[must_use]
+    pub fn min_depth(mut self, min_depth: f32) -> Self {
+        self.z.min = Some(sanitize_non_negative(min_depth));
+        self
+    }
+
+    /// Caps thickness in logical pixels. Positive infinity removes the cap.
+    #[must_use]
+    pub fn max_depth(mut self, max_depth: f32) -> Self {
+        let v = sanitize_limit(max_depth);
+        self.z.max = v.is_finite().then_some(v);
         self
     }
 
     view_builders!(key, label);
-
-    fn x_spec(&self) -> AxisSpec {
-        AxisSpec {
-            length: self.width,
-            min: self.min_width,
-            max: self.max_width,
-        }
-    }
-
-    fn y_spec(&self) -> AxisSpec {
-        AxisSpec {
-            length: self.height,
-            min: self.min_height,
-            max: self.max_height,
-        }
-    }
 }
 
 impl SizedBox<Empty> {
@@ -200,19 +199,21 @@ impl<V: View> View for SizedBox<V> {
 
     fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
         let next = SizedBoxWidget::<V> {
-            x_spec: self.x_spec(),
-            y_spec: self.y_spec(),
+            x: self.x,
+            y: self.y,
+            z: self.z,
             _marker: std::marker::PhantomData,
         };
-        let result = super::apply_settings(widget, next, |w| (w.x_spec, w.y_spec));
+        let result = super::apply_settings(widget, next, |w| (w.x, w.y, w.z));
         ctx.children(|children| children.child(&self.child));
         result
     }
 }
 
 pub struct SizedBoxWidget<V: View> {
-    x_spec: AxisSpec,
-    y_spec: AxisSpec,
+    x: AxisSpec,
+    y: AxisSpec,
+    z: AxisSpec,
     _marker: std::marker::PhantomData<fn() -> V>,
 }
 
@@ -226,25 +227,29 @@ impl<V: View> Widget for SizedBoxWidget<V> {
         ctx: &mut Context<'_>,
     ) -> Measured {
         let child_constraints = Constraints::new(
-            self.x_spec.child_constraint(constraints.x),
-            self.y_spec.child_constraint(constraints.y),
-            constraints.z,
+            self.x.child_constraint(constraints.x),
+            self.y.child_constraint(constraints.y),
+            self.z.child_constraint(constraints.z),
         );
         let child_m = children.measure_passthrough(child_constraints, ctx);
 
-        let x = self.x_spec.resolve(
+        let x = self.x.resolve(
             constraints.x,
             AxisMeasured::sanitized(child_m.min.x, child_m.preferred.x, child_m.max.x),
         );
-        let y = self.y_spec.resolve(
+        let y = self.y.resolve(
             constraints.y,
             AxisMeasured::sanitized(child_m.min.y, child_m.preferred.y, child_m.max.y),
         );
+        let z = self.z.resolve(
+            constraints.z,
+            AxisMeasured::sanitized(child_m.min.z, child_m.preferred.z, child_m.max.z),
+        );
 
         sanitize_measured(
-            Bounds::new(x.min, y.min, child_m.min.z),
-            Bounds::new(x.preferred, y.preferred, child_m.preferred.z),
-            Bounds::new(x.max, y.max, child_m.max.z),
+            Bounds::new(x.min, y.min, z.min),
+            Bounds::new(x.preferred, y.preferred, z.preferred),
+            Bounds::new(x.max, y.max, z.max),
         )
     }
 
@@ -294,6 +299,35 @@ mod tests {
             guard.layout_bounds.clone(),
             scene,
         )
+    }
+
+    #[test]
+    fn depth_uses_the_same_fraction_limits_and_fixed_spacer_rules_as_xy() {
+        use crate::layout::LayoutExt;
+        let state = Arc::new(Mutex::new(ProbeState::default()));
+        let incoming = Constraints::new([0., 30.], [0., 40.], [1., 80.]);
+        let driver = MeasureProbe {
+            constraints: incoming,
+            observed: state.clone(),
+            child: ResizableLeaf {
+                reported: Measured::exact(Bounds::new(5., 6., 2.)),
+                state,
+            }
+            .depth(Length::fraction(0.5))
+            .min_depth(4.)
+            .max_depth(25.),
+        };
+        let (m, cs, _, _) = run_driver(&driver, Bounds::new(5., 6., 25.));
+        assert_eq!(cs[0].z, [4., 25.]);
+        assert_eq!([m.min.z, m.preferred.z, m.max.z], [4., 25., 25.]);
+
+        let spacer = MeasureProbe {
+            constraints: incoming,
+            observed: Arc::default(),
+            child: SizedBox::spacer(2., 3.).depth(Length::px(90.)),
+        };
+        let (m, _, _, _) = run_driver(&spacer, Bounds::new(2., 3., 90.));
+        assert_eq!(m, Measured::exact(Bounds::new(2., 3., 90.)));
     }
 
     #[test]

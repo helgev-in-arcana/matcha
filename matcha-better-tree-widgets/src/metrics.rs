@@ -17,7 +17,11 @@ pub(crate) use geometry::{
 };
 pub use length::Length;
 pub(crate) use space::deflate_range;
-pub use space::{Alignment, Axis, AxisAlign, CrossAlign, EdgeInsets, MainAlign, MainDistribution};
+pub use space::{
+    Alignment, Axis, Axis3, AxisAlign, Distribution, EdgeInsets, ItemAlign, MainDistribution,
+};
+// Keep existing builders and variant imports source compatible.
+pub use space::{Distribution as MainAlign, ItemAlign as CrossAlign};
 
 #[cfg(test)]
 mod tests {

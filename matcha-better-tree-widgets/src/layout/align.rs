@@ -1,10 +1,6 @@
-//! Single-child 2D XY alignment wrapper (`Align`).
-//!
-//! During `measure`, `Align` loosens XY minimum constraints to let
-//! the child report its natural size, prefers finite incoming XY maximums (or the child's
-//! preferred size when unbounded), and reports `UNBOUNDED` max on XY while preserving Z.
-//! During `layout`, it measures the child against `[0, bounds]` (including Z) and positions
-//! the child's preferred bounds via [`Alignment::offset`]. No raw tuples appear in the public API.
+//! Single-child alignment. On aligned axes the child measures with a zero
+//! minimum and the wrapper prefers the available space if finite, or the
+//! child's preferred extent otherwise. Z is opt-in.
 
 use matcha_better_tree::context::Context;
 use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
@@ -14,12 +10,15 @@ use matcha_better_tree::widget::{
 };
 use nalgebra::{Matrix4, Vector3};
 
-use crate::metrics::{Alignment, loosen_xy, sanitize_bounds, sanitize_limit, sanitize_measured};
+use crate::metrics::{
+    Alignment, AxisAlign, loosen_xy, sanitize_bounds, sanitize_limit, sanitize_measured,
+};
 
-/// Positions a single child within its own bounds according to an XY [`Alignment`].
+/// Positions a single child with XY [`Alignment`] and optional [`Self::align_z`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct Align<V: View> {
     alignment: Alignment,
+    z: Option<AxisAlign>,
     key: Option<u64>,
     label: Option<String>,
     child: V,
@@ -31,6 +30,7 @@ impl<V: View> Align<V> {
     pub fn new(alignment: Alignment, child: V) -> Self {
         Self {
             alignment,
+            z: None,
             key: None,
             label: None,
             child,
@@ -41,6 +41,14 @@ impl<V: View> Align<V> {
     #[must_use]
     pub fn center(child: V) -> Self {
         Self::new(Alignment::CENTER, child)
+    }
+
+    /// Aligns the child in depth using the same sizing rules as X and Y.
+    /// Omit this to preserve the child's depth proposal and place it at Z = 0.
+    #[must_use]
+    pub fn align_z(mut self, alignment: AxisAlign) -> Self {
+        self.z = Some(alignment);
+        self
     }
 
     view_builders!(key, label);
@@ -55,9 +63,10 @@ impl<V: View> View for Align<V> {
     fn apply(&self, widget: Option<Box<Self::W>>, ctx: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
         let next = AlignWidget::<V> {
             alignment: self.alignment,
+            z: self.z,
             _marker: std::marker::PhantomData,
         };
-        let result = super::apply_settings(widget, next, |w| w.alignment);
+        let result = super::apply_settings(widget, next, |w| (w.alignment, w.z));
         ctx.children(|children| children.child(&self.child));
         result
     }
@@ -65,6 +74,7 @@ impl<V: View> View for Align<V> {
 
 pub struct AlignWidget<V: View> {
     alignment: Alignment,
+    z: Option<AxisAlign>,
     _marker: std::marker::PhantomData<fn() -> V>,
 }
 
@@ -77,28 +87,33 @@ impl<V: View> Widget for AlignWidget<V> {
         children: MeasureChildren<'_, ()>,
         ctx: &mut Context<'_>,
     ) -> Measured {
-        let child_constraints = loosen_xy(constraints);
+        let mut child_constraints = loosen_xy(constraints);
+        if self.z.is_some() {
+            child_constraints.z = [0., sanitize_limit(constraints.max_z())];
+        }
         let raw = children.measure_passthrough(child_constraints, ctx);
         let child_m = sanitize_measured(raw.min, raw.preferred, raw.max);
 
-        let max_x = sanitize_limit(constraints.max_x());
-        let max_y = sanitize_limit(constraints.max_y());
-        let pref_x = if max_x.is_finite() {
-            max_x.max(child_m.min.x)
-        } else {
-            child_m.preferred.x
+        let preferred = |max: f32, min: f32, natural: f32| {
+            if max.is_finite() {
+                max.max(min)
+            } else {
+                natural
+            }
         };
-        let pref_y = if max_y.is_finite() {
-            max_y.max(child_m.min.y)
-        } else {
-            child_m.preferred.y
-        };
-
-        sanitize_measured(
-            child_m.min,
-            Bounds::new(pref_x, pref_y, child_m.preferred.z),
-            Bounds::new(Constraints::UNBOUNDED, Constraints::UNBOUNDED, child_m.max.z),
-        )
+        let mut pref = child_m.preferred;
+        pref.x = preferred(child_constraints.max_x(), child_m.min.x, pref.x);
+        pref.y = preferred(child_constraints.max_y(), child_m.min.y, pref.y);
+        let mut max = Bounds::new(
+            Constraints::UNBOUNDED,
+            Constraints::UNBOUNDED,
+            child_m.max.z,
+        );
+        if self.z.is_some() {
+            pref.z = preferred(child_constraints.max_z(), child_m.min.z, pref.z);
+            max.z = Constraints::UNBOUNDED;
+        }
+        sanitize_measured(child_m.min, pref, max)
     }
 
     fn layout(
@@ -112,11 +127,15 @@ impl<V: View> Widget for AlignWidget<V> {
         children.for_each(|_, mut child| {
             let raw = child.measure(child_constraints, ctx);
             let child_m = sanitize_measured(raw.min, raw.preferred, raw.max);
-            let [ox, oy] = self.alignment.offset(safe_bounds, child_m.preferred);
+            let offset = self.alignment.offset_xyz(
+                safe_bounds,
+                child_m.preferred,
+                self.z.unwrap_or_default(),
+            );
             child.layout(
                 Position {
                     bounds: child_m.preferred,
-                    affine: Matrix4::new_translation(&Vector3::new(ox, oy, 0.0)),
+                    affine: Matrix4::new_translation(&Vector3::from(offset)),
                 },
                 ctx,
             );
@@ -136,6 +155,43 @@ mod tests {
     use matcha_better_tree::StandaloneUi;
     use matcha_better_tree::env::FrameEnv;
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn explicit_depth_alignment_expands_only_with_a_finite_depth_offer() {
+        let env = FrameEnv::default();
+        let mut ui = StandaloneUi::new();
+        let bounds = Bounds::new(40., 30., 20.);
+        let leaf = FixedLeaf {
+            reported: Measured::exact(Bounds::new(10., 10., 4.)),
+            state: Arc::default(),
+        };
+        for (z, limit, preferred, offset) in [
+            (AxisAlign::CENTER, 20., 20., 8.),
+            (AxisAlign::END, Constraints::UNBOUNDED, 4., 16.),
+        ] {
+            let driver = MeasureProbe::new(
+                Align::center(leaf.clone()).align_z(z),
+                Constraints::new([0., 40.], [0., 30.], [6., limit]),
+            );
+            ui.update(&driver, env);
+            let _ = ui.poll(env);
+            ui.layout(bounds, env);
+            let m = driver.measured();
+            assert_eq!(
+                [m.min.z, m.preferred.z, m.max.z],
+                [4., preferred, Constraints::UNBOUNDED]
+            );
+            let scene = ui.render(env).unwrap();
+            assert_eq!(
+                scene.phases[0].objects[0].transform,
+                Matrix4::new_translation(&Vector3::new(15., 10., offset))
+            );
+        }
+        assert_eq!(
+            leaf.state.lock().unwrap().measured_constraints[0].z,
+            [0., 20.]
+        );
+    }
 
     #[test]
     fn align_loosens_measure_prefers_finite_max_and_centers_child() {
