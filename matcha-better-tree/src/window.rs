@@ -5,7 +5,7 @@ use std::sync::Arc;
 use render_interface::DepthRange;
 
 use crate::context::Context;
-use crate::layer::{DepthLoad, Layer};
+use crate::layer::{DepthLoad, Layer, WindowCamera};
 use crate::metrics::{Bounds, Constraints, Measured};
 use crate::shared::Shared;
 use crate::widget::{
@@ -79,7 +79,21 @@ impl<V: View> Window<V> {
         self.spec
             .cameras
             .get_or_insert_with(Default::default)
-            .default = camera;
+            .default = WindowCamera::Fixed(camera);
+        self
+    }
+
+    /// Build the common camera from the frame's logical viewport size.
+    /// The same snapshot is used for rendering and picking, including after
+    /// resize and DPI changes. Perspective requires a positive depth range.
+    pub fn with_camera_for_viewport(
+        mut self,
+        make: fn([f32; 2]) -> render_interface::Camera,
+    ) -> Self {
+        self.spec
+            .cameras
+            .get_or_insert_with(Default::default)
+            .default = WindowCamera::ForViewport(make);
         self
     }
 
@@ -95,7 +109,7 @@ impl<V: View> Window<V> {
         let cameras = self.spec.cameras.get_or_insert_with(Default::default);
         match layer {
             Layer::Default => {
-                cameras.default = camera;
+                cameras.default = WindowCamera::Fixed(camera);
                 self.spec.depth.range = range;
             }
             Layer::Background => cameras.background = Some((camera, range)),

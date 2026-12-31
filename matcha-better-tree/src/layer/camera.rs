@@ -2,9 +2,30 @@ use super::{DepthLoad, DepthSettings, Layer, MouseRay};
 use render_interface::{Camera, CameraTransform, DepthRange, Projection};
 use std::sync::Arc;
 
+#[derive(Clone, Copy)]
+pub(crate) enum WindowCamera {
+    Fixed(Camera),
+    ForViewport(fn([f32; 2]) -> Camera),
+}
+
+impl Default for WindowCamera {
+    fn default() -> Self {
+        Self::Fixed(Camera::default())
+    }
+}
+
+impl WindowCamera {
+    pub fn resolve(self, viewport: [f32; 2]) -> Camera {
+        match self {
+            Self::Fixed(camera) => camera,
+            Self::ForViewport(make) => make(viewport),
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct CameraSettings {
-    pub default: Camera,
+    pub default: WindowCamera,
     pub background: Option<(Camera, DepthRange)>,
     pub overlay: Option<(Camera, DepthRange)>,
 }
@@ -90,7 +111,10 @@ impl Cameras {
         depth: DepthSettings,
     ) -> Option<Arc<Self>> {
         let settings = settings?;
-        let default = (settings.default, depth.range);
+        if viewport.iter().any(|&v| v <= 0.) {
+            return None;
+        }
+        let default = (settings.default.resolve(viewport), depth.range);
         let background = settings.background.filter(|pair| *pair != default);
         let overlay = settings.overlay.filter(|pair| *pair != default);
         assert!(
@@ -101,9 +125,6 @@ impl Cameras {
             overlay.is_none() || depth.load(Layer::Overlay) == DepthLoad::Clear,
             "cannot load depth into a different Overlay camera"
         );
-        if viewport.iter().any(|&v| v <= 0.) {
-            return None;
-        }
         let prepare = |(camera, range)| {
             let transform = CameraTransform::new(camera, viewport, Some(range), depth.test)
                 .unwrap_or_else(|msg| panic!("invalid layer camera: {msg}"));

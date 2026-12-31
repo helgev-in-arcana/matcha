@@ -82,6 +82,44 @@ fn changing_only_layout_depth_resizes_window_content() {
 }
 
 #[test]
+fn perspective_camera_tracks_the_logical_viewport_on_resize() {
+    let events = HeadlessEventLoop::new();
+    let view = Window::new(probe())
+        .with_config(config("perspective", Some(Apply::Init([640, 480].into()))))
+        .with_camera_for_viewport(|size| render_interface::Camera::perspective_ui(size, 800.))
+        .with_depth_range(1., 2000.);
+    let mut ui = WindowedUi::with_depth_test(true);
+    update(&mut ui, &events, &view);
+    let id = ui.window_ids()[0];
+    let now = Instant::now();
+    for size in [[640., 480.], [900., 560.]] {
+        ui.window(id)
+            .unwrap()
+            .request_inner_size(size[0] as u32, size[1] as u32);
+        let env = ui.begin_frame(id, now).unwrap();
+        let _ = ui.poll_frame(id, &env).unwrap();
+        ui.layout_frame(id, &env);
+        let scene = ui.render_frame(id, &env).unwrap().unwrap();
+        assert_eq!(
+            scene.camera,
+            render_interface::Camera::perspective_ui(size, 800.)
+        );
+        let camera = env
+            .cameras
+            .as_ref()
+            .unwrap()
+            .get(crate::layer::Layer::Default);
+        let p = camera
+            .ray(MouseRay::from_screen([45., 67.]))
+            .unwrap()
+            .intersect_xy()
+            .unwrap();
+        assert!((p[0] - 45.).abs() < 0.001 && (p[1] - 67.).abs() < 0.001);
+        ui.end_frame(id, env);
+    }
+}
+
+#[test]
 fn resizing_during_a_frame_affects_only_the_next_frame() {
     let events = HeadlessEventLoop::new();
     let log = Arc::new(Mutex::new(Observations::default()));

@@ -129,7 +129,7 @@ impl StandaloneUi {
     /// Common camera for the window and all layers without an override.
     /// Perspective requires a strictly positive depth range.
     pub fn with_camera(mut self, camera: render_interface::Camera) -> Self {
-        self.camera_settings().default = camera;
+        self.camera_settings().default = crate::layer::WindowCamera::Fixed(camera);
         self
     }
 
@@ -145,7 +145,7 @@ impl StandaloneUi {
         let cameras = self.camera_settings();
         match layer {
             Layer::Default => {
-                cameras.default = camera;
+                cameras.default = crate::layer::WindowCamera::Fixed(camera);
                 self.depth.range = range;
             }
             Layer::Background => cameras.background = Some((camera, range)),
@@ -259,7 +259,7 @@ impl StandaloneUi {
                 camera: self
                     .cameras
                     .as_ref()
-                    .map(|c| c.settings.default)
+                    .map(|c| c.settings.default.resolve(env.viewport_size))
                     .unwrap_or_default(),
                 depth_range: Some(self.depth.range),
                 ..Scene::default()
