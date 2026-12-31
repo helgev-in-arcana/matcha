@@ -256,7 +256,11 @@ impl<C: Component> WidgetInput for ComponentWidget<C> {
     }
 }
 
-impl<C: Component> WidgetRender for ComponentWidget<C> {}
+impl<C: Component> WidgetRender for ComponentWidget<C> {
+    fn paint_bounds(&self, _bounds: crate::metrics::Bounds) -> crate::metrics::Extent {
+        crate::metrics::Extent::Empty
+    }
+}
 
 impl<C: Component> Drop for ComponentWidget<C> {
     fn drop(&mut self) {

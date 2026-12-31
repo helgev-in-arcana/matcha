@@ -7,7 +7,7 @@
 use std::marker::PhantomData;
 
 use matcha_better_tree::context::Context;
-use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
+use matcha_better_tree::metrics::{Bounds, Constraints, Extent, Measured};
 use matcha_better_tree::widget::{
     Dirty, Draw, HitPolicy, InputPolicy, MeasureChildren, MouseRay, TreeContext, View, Widget,
     WidgetInput, WidgetRender,
@@ -85,7 +85,7 @@ impl<V: View, M: Visual> View for Surface<V, M> {
                 widget.visual = self.visual.clone();
                 widget.clip = self.clip;
                 widget.clip_hit_test = self.clip_hit_test;
-                Dirty::RENDER
+                Dirty::RENDER | Dirty::BOUNDS
             } else {
                 Dirty::empty()
             };
@@ -135,6 +135,10 @@ impl<V: View, M: Visual> WidgetInput for SurfaceWidget<V, M> {
 }
 
 impl<V: View, M: Visual> WidgetRender for SurfaceWidget<V, M> {
+    fn paint_bounds(&self, bounds: Bounds) -> Extent {
+        self.visual.paint_bounds(bounds)
+    }
+
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         let mut draw = Draw::default();
         self.visual
@@ -211,7 +215,7 @@ impl<V: View, M: Visual> View for Clip<V, M> {
             let dirty = if widget.mask != self.mask || widget.clip_hit_test != self.clip_hit_test {
                 widget.mask = self.mask.clone();
                 widget.clip_hit_test = self.clip_hit_test;
-                Dirty::RENDER
+                Dirty::RENDER | Dirty::BOUNDS
             } else {
                 Dirty::empty()
             };
@@ -259,14 +263,18 @@ impl<V: View, M: Visual> WidgetInput for ClipWidget<V, M> {
 }
 
 impl<V: View, M: Visual> WidgetRender for ClipWidget<V, M> {
+    fn paint_bounds(&self, _bounds: Bounds) -> Extent {
+        Extent::Empty
+    }
+
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         Draw {
-            color: Default::default(),
             mask: Some(
                 self.mask
                     .clip_mask(bounds, ctx)
                     .unwrap_or_else(empty_clip_mask),
             ),
+            ..Draw::default()
         }
     }
 }
@@ -306,7 +314,7 @@ impl<M: Visual> View for Graphic<M> {
         if let Some(mut widget) = widget {
             let dirty = if widget.visual != self.visual {
                 widget.visual = self.visual.clone();
-                Dirty::RENDER
+                Dirty::RENDER | Dirty::BOUNDS
             } else {
                 Dirty::empty()
             };
@@ -350,6 +358,10 @@ impl<M: Visual> WidgetInput for GraphicWidget<M> {
 }
 
 impl<M: Visual> WidgetRender for GraphicWidget<M> {
+    fn paint_bounds(&self, bounds: Bounds) -> Extent {
+        self.visual.paint_bounds(bounds)
+    }
+
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         let mut draw = Draw::default();
         self.visual

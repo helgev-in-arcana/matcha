@@ -10,9 +10,19 @@ const COLOR_SMALLVEC: usize = 2;
 #[derive(Clone, Default)]
 pub struct Draw {
     pub color: SmallVec<[Paint; COLOR_SMALLVEC]>,
+    /// Range of color paints passed to [super::WidgetRender::animate].
+    /// The default empty range has no callback or scheduling cost.
+    pub animated: std::ops::Range<usize>,
     /// Coverage applied to this widget's colors and its entire descendant subtree.
     /// Nested coverage multiplies. This is a visual mask, not a pointer hit-test shape.
     pub mask: Option<Mask>,
+}
+
+/// Per-frame values initialized from the original cached paint on each call.
+#[derive(Clone, Copy)]
+pub struct PaintParams {
+    pub transform: Matrix4<f32>,
+    pub opacity: f32,
 }
 
 #[derive(Clone)]

@@ -19,6 +19,20 @@
 //! layout, caches successfully prepared draws, and emits siblings in stable z-order.
 //! Returned scenes retain their resources after the tree clears its caches.
 //!
+//! [Paint bounds](widget::WidgetRender::paint_bounds) and [hit bounds](widget::WidgetInput::hit_bounds)
+//! describe only the widget's own coverage. The tree combines child envelopes in parent
+//! coordinates. Use [metrics::Extent::Unbounded] for unknown coverage. Report
+//! [widget::Dirty::BOUNDS] for changes independent of layout, combined with
+//! [widget::Dirty::RENDER] when the drawing definitions also change.
+//!
+//! To animate cached paints, set [widget::Draw::animated] to their range in the color
+//! list. Existing Draw literals can use `..Draw::default()` for an empty range.
+//! [widget::WidgetRender::animate] can change transforms and opacity for this frame.
+//! Include the whole motion in the paint bounds. When a branch is culled it contributes
+//! no animation deadline. Sample elapsed time on re-entry and keep lifecycle work in
+//! [widget::Widget::poll]. [StandaloneUi::render_frame] returns the visible animation
+//! deadline to merge with the poll result. [app::App] handles this automatically.
+//!
 //! [Pointer hit testing](StandaloneUi::input) maps a [mouse ray](widget::MouseRay) into each
 //! widget's local coordinates and visits siblings in reverse paint order. Both depth
 //! modes restrict targets to the configured input range. With depth testing enabled,
@@ -54,6 +68,7 @@ pub mod pass;
 pub mod provide;
 pub mod services;
 mod shared;
+mod spatial;
 mod standalone;
 pub mod tree;
 pub mod widget;

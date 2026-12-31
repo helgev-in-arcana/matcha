@@ -2,7 +2,7 @@
 //! X, Y, then Z, and finally translate, regardless of builder call order.
 
 use matcha_better_tree::context::Context;
-use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
+use matcha_better_tree::metrics::{Bounds, Constraints, Extent, Measured, Position};
 use matcha_better_tree::widget::{
     Children, Dirty, LayoutEffect, MeasureChildren, TreeContext, View, Widget, WidgetInput,
     WidgetRender,
@@ -193,7 +193,11 @@ impl<V: View> Widget for TransformWidget<V> {
 
 impl<V: View> WidgetInput for TransformWidget<V> {}
 
-impl<V: View> WidgetRender for TransformWidget<V> {}
+impl<V: View> WidgetRender for TransformWidget<V> {
+    fn paint_bounds(&self, _bounds: Bounds) -> Extent {
+        Extent::Empty
+    }
+}
 
 #[cfg(test)]
 mod tests {

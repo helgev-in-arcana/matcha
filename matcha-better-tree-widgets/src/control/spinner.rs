@@ -2,17 +2,15 @@
 //!
 //! `Spinner` renders a full circular track and a rotating ~270° arc tessellated as
 //! non-overlapping annular triangle strips (`MeshSource` + `solid_texture`). While
-//! running, [`Widget::poll`] advances the rotation angle from `ctx.frame_time()` and
-//! requests [`NextPoll::Poll`]; when paused via `.running(false)`, it freezes in place
-//! and returns [`NextPoll::Wait`] so idle frames consume zero CPU.
+//! visible the arc rotates using cached resources. Pausing freezes its angle.
 
 use std::f32::consts::{PI, TAU};
 
 use matcha_better_tree::context::Context;
-use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
+use matcha_better_tree::metrics::{Bounds, Constraints, Extent, Measured};
 use matcha_better_tree::widget::{
-    Children, Dirty, Draw, LayoutEffect, MeasureChildren, NextPoll, Paint, PollEffect, TreeContext,
-    View, Widget, WidgetInput, WidgetRender, WidgetState, apply_widget,
+    Children, Dirty, Draw, LayoutEffect, MeasureChildren, NextPoll, Paint, PaintParams,
+    TreeContext, View, Widget, WidgetInput, WidgetRender, apply_widget,
 };
 use nalgebra::Matrix4;
 use render_interface::{MeshSource, Vertex};
@@ -140,6 +138,7 @@ impl SpinnerAppearance {
 pub struct Spinner {
     appearance: SpinnerAppearance,
     running: bool,
+    frame_interval: std::time::Duration,
     key: Option<u64>,
     label: Option<String>,
 }
@@ -156,6 +155,7 @@ impl Spinner {
                 color: None,
             },
             running: true,
+            frame_interval: super::DEFAULT_FRAME_INTERVAL,
             key: None,
             label: None,
         }
@@ -197,8 +197,7 @@ impl Spinner {
 
     /// Controls whether the spinner animates (default `true`).
     ///
-    /// When set to `false`, the widget freezes at its current angle and returns
-    /// [`NextPoll::Wait`] from [`Widget::poll`].
+    /// When paused, the current angle is retained without requesting frames.
     #[must_use]
     pub const fn running(mut self, running: bool) -> Self {
         self.running = running;
@@ -218,6 +217,14 @@ impl Spinner {
         self.style(SpinnerStyle::from_palette(palette))
     }
 
+    /// Interval between requested animation frames (default approximately 60 Hz).
+    /// Zero requests continuous frames. Other redraws can sample the animation sooner.
+    #[must_use]
+    pub const fn frame_interval(mut self, interval: std::time::Duration) -> Self {
+        self.frame_interval = interval;
+        self
+    }
+
     view_builders!(key, label);
 }
 
@@ -233,17 +240,23 @@ impl View for Spinner {
 
     view_metadata!();
 
-    fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+    fn apply(
+        &self,
+        widget: Option<Box<Self::W>>,
+        mut ctx: TreeContext<'_>,
+    ) -> (Box<Self::W>, Dirty) {
+        let now = ctx.context().frame_time();
         apply_widget(
             widget,
             || SpinnerWidget {
                 appearance: self.appearance,
                 running: self.running,
                 angle: 0.0,
-                last_time: None,
+                anchor: now,
+                frame_interval: self.frame_interval,
                 cached_meshes: None,
             },
-            |widget| widget.update(self),
+            |widget| widget.update(self, now),
         )
     }
 }
@@ -258,7 +271,8 @@ pub struct SpinnerWidget {
     appearance: SpinnerAppearance,
     running: bool,
     angle: f32,
-    last_time: Option<Instant>,
+    anchor: Instant,
+    frame_interval: std::time::Duration,
     cached_meshes: Option<CachedRingMeshes>,
 }
 
@@ -305,22 +319,32 @@ impl SpinnerWidget {
 }
 
 impl SpinnerWidget {
-    fn update(&mut self, view: &Spinner) -> Dirty {
+    fn angle_at(&self, now: Instant) -> f32 {
+        if !self.running {
+            return self.angle;
+        }
+        let turns = now.saturating_duration_since(self.anchor).as_secs_f64()
+            / f64::from(self.period_secs());
+        (self.angle + TAU * turns.fract() as f32).rem_euclid(TAU)
+    }
+
+    fn update(&mut self, view: &Spinner, now: Instant) -> Dirty {
         let size_changed = sanitize_non_negative(self.appearance.size())
             != sanitize_non_negative(view.appearance.size());
         let stroke_changed = sanitize_non_negative(self.appearance.stroke_width())
             != sanitize_non_negative(view.appearance.stroke_width());
-        let render_changed = size_changed
-            || stroke_changed
-            || self.appearance != view.appearance
-            || self.running != view.running;
+        let render_changed = size_changed || stroke_changed || self.appearance != view.appearance;
 
         if stroke_changed || size_changed {
             self.cached_meshes = None;
         }
-        if self.running && !view.running {
-            self.last_time = None;
+        if self.running != view.running
+            || self.appearance.period_secs() != view.appearance.period_secs()
+        {
+            self.angle = self.angle_at(now);
+            self.anchor = now;
         }
+        self.frame_interval = view.frame_interval;
         self.appearance = view.appearance;
         self.running = view.running;
 
@@ -330,25 +354,6 @@ impl SpinnerWidget {
 
 impl Widget for SpinnerWidget {
     type V = Spinner;
-
-    fn poll(&mut self, state: WidgetState, mut pass: TreeContext<'_>) -> PollEffect {
-        let (dirty, next_poll) = if self.running {
-            let now = pass.context().frame_time();
-            let delta = self.last_time.replace(now).map_or(0.0, |prev| {
-                now.saturating_duration_since(prev).as_secs_f32()
-            });
-            if delta.is_finite() && delta > 0.0 {
-                let period = self.period_secs();
-                self.angle = (self.angle + TAU * (delta / period)).rem_euclid(TAU);
-            }
-            (Dirty::RENDER, NextPoll::Poll)
-        } else {
-            self.last_time = None;
-            (Dirty::empty(), NextPoll::Wait)
-        };
-
-        state.effect(dirty, next_poll)
-    }
 
     fn measure(
         &self,
@@ -374,6 +379,20 @@ impl Widget for SpinnerWidget {
 impl WidgetInput for SpinnerWidget {}
 
 impl WidgetRender for SpinnerWidget {
+    fn animate(&self, bounds: Bounds, now: Instant, paints: &mut [PaintParams]) -> NextPoll {
+        paints[0].transform =
+            translate_rotate_2d(bounds.x * 0.5, bounds.y * 0.5, self.angle_at(now));
+        if self.running {
+            super::animation_deadline(now, self.frame_interval)
+        } else {
+            NextPoll::Wait
+        }
+    }
+
+    fn paint_bounds(&self, bounds: Bounds) -> Extent {
+        Extent::xy(bounds)
+    }
+
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         let mut draw = Draw::default();
         let Some((r_outer, r_inner)) = self.ring_radii(bounds) else {
@@ -406,10 +425,11 @@ impl WidgetRender for SpinnerWidget {
         }
 
         if !arc_color.is_transparent() {
+            draw.animated = draw.color.len()..draw.color.len() + 1;
             draw.color.push(Paint {
                 mesh: arc_mesh,
                 texture: solid_texture(arc_color, ctx),
-                transform: translate_rotate_2d(cx, cy, self.angle),
+                transform: translation_2d(cx, cy),
                 opacity: 1.0,
                 mask: None,
                 render_mode: Default::default(),
@@ -425,10 +445,7 @@ impl WidgetRender for SpinnerWidget {
 #[must_use]
 fn translation_2d(tx: f32, ty: f32) -> Matrix4<f32> {
     Matrix4::new(
-        1.0, 0.0, 0.0, tx,
-        0.0, 1.0, 0.0, ty,
-        0.0, 0.0, 1.0, 0.0,
-        0.0, 0.0, 0.0, 1.0,
+        1.0, 0.0, 0.0, tx, 0.0, 1.0, 0.0, ty, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
     )
 }
 
@@ -437,20 +454,20 @@ fn translation_2d(tx: f32, ty: f32) -> Matrix4<f32> {
 fn translate_rotate_2d(tx: f32, ty: f32, angle: f32) -> Matrix4<f32> {
     let (sin, cos) = angle.sin_cos();
     Matrix4::new(
-        cos, -sin, 0.0, tx,
-        sin, cos, 0.0, ty,
-        0.0, 0.0, 1.0, 0.0,
-        0.0, 0.0, 0.0, 1.0,
+        cos, -sin, 0.0, tx, sin, cos, 0.0, ty, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
     )
 }
 
-fn build_ring_meshes(
-    r_outer: f32,
-    r_inner: f32,
-    radii_bits: [u32; 2],
-) -> Option<CachedRingMeshes> {
+fn build_ring_meshes(r_outer: f32, r_inner: f32, radii_bits: [u32; 2]) -> Option<CachedRingMeshes> {
     let track = build_annular_mesh(r_outer, r_inner, 0.0, TAU, TRACK_SEGMENTS, true)?;
-    let arc = build_annular_mesh(r_outer, r_inner, -PI * 0.5, ARC_SWEEP_RADIANS, ARC_SEGMENTS, false)?;
+    let arc = build_annular_mesh(
+        r_outer,
+        r_inner,
+        -PI * 0.5,
+        ARC_SWEEP_RADIANS,
+        ARC_SEGMENTS,
+        false,
+    )?;
     Some(CachedRingMeshes {
         radii_bits,
         track,
@@ -590,7 +607,7 @@ mod tests {
     }
 
     #[test]
-    fn spinner_poll_advances_angle_while_running_and_stops_when_paused() {
+    fn spinner_animates_cached_arc_and_preserves_angle_when_paused() {
         let base_env = FrameEnv::default();
         let t0 = base_env.frame_time;
         let mut ui = StandaloneUi::new();
@@ -598,18 +615,36 @@ mod tests {
         let running = Spinner::new();
         ui.update(&running, base_env);
         let s0 = ui.poll(base_env);
-        assert_eq!(s0.next_poll, NextPoll::Poll);
-        assert!(s0.dirty.contains(Dirty::RENDER));
+        assert_eq!(s0.next_poll, NextPoll::Wait);
+        assert!(!s0.dirty.contains(Dirty::RENDER));
         ui.layout(Bounds::xy(20.0, 20.0), base_env);
-        let scene0 = ui.render(base_env).expect("render t0");
+        let first = ui.render_frame(base_env).expect("render t0");
+        assert_eq!(
+            first.next_animation,
+            NextPoll::WaitUntil(t0 + super::super::DEFAULT_FRAME_INTERVAL)
+        );
+        let scene0 = first.scene;
         assert_eq!(scene0.phases[0].objects.len(), 2);
 
         // Advance by 225ms (1/4 of 0.9s period -> ~90° rotation).
         let env1 = base_env.with_frame_time(t0 + Duration::from_millis(225));
         let s1 = ui.poll(env1);
-        assert_eq!(s1.next_poll, NextPoll::Poll);
-        assert!(s1.dirty.contains(Dirty::RENDER));
-        let scene1 = ui.render(env1).expect("render t1");
+        assert_eq!(s1.next_poll, NextPoll::Wait);
+        assert!(!s1.dirty.contains(Dirty::RENDER));
+        let second = ui.render_frame(env1).expect("render t1");
+        assert_eq!(
+            second.next_animation,
+            NextPoll::WaitUntil(env1.frame_time + super::super::DEFAULT_FRAME_INTERVAL)
+        );
+        let scene1 = second.scene;
+        for (a, b) in scene0.phases[0]
+            .objects
+            .iter()
+            .zip(&scene1.phases[0].objects)
+        {
+            assert_eq!(a.mesh, b.mesh);
+            assert_eq!(a.texture, b.texture);
+        }
         assert_eq!(scene1.phases[0].objects.len(), 2);
         // Track stays fixed while the active arc rotates.
         assert_eq!(
@@ -623,8 +658,16 @@ mod tests {
 
         // cos(pi/2) ~= 0, sin(pi/2) ~= 1 on the rotated arc transform.
         let m1 = scene1.phases[0].objects[1].transform;
-        assert!(m1[(0, 0)].abs() < 1e-3, "expected ~90deg cos ~= 0, got {}", m1[(0, 0)]);
-        assert!((m1[(1, 0)] - 1.0).abs() < 1e-3, "expected ~90deg sin ~= 1, got {}", m1[(1, 0)]);
+        assert!(
+            m1[(0, 0)].abs() < 1e-3,
+            "expected ~90deg cos ~= 0, got {}",
+            m1[(0, 0)]
+        );
+        assert!(
+            (m1[(1, 0)] - 1.0).abs() < 1e-3,
+            "expected ~90deg sin ~= 1, got {}",
+            m1[(1, 0)]
+        );
 
         // Pause spinner -> returns NextPoll::Wait and preserves frozen angle across time.
         let paused = Spinner::new().running(false);
@@ -636,11 +679,72 @@ mod tests {
         let s3 = ui.poll(env2);
         assert_eq!(s3.next_poll, NextPoll::Wait);
         assert!(!s3.dirty.contains(Dirty::RENDER));
-        let scene2 = ui.render(env2).expect("render paused");
+        let paused = ui.render_frame(env2).expect("render paused");
+        assert_eq!(paused.next_animation, NextPoll::Wait);
+        let scene2 = paused.scene;
         assert_eq!(
             scene1.phases[0].objects[1].transform,
             scene2.phases[0].objects[1].transform
         );
+    }
+
+    #[test]
+    fn scrolling_away_cancels_the_deadline_and_returning_samples_elapsed_time() {
+        use crate::prelude::{Empty, FunctionExt, LayoutExt, ScrollAxis, ScrollState, column};
+        let scroll = ScrollState::new();
+        let view = column()
+            .child(Empty::new().sized_px(100., 250.))
+            .child(Spinner::new())
+            .scroll_view()
+            .axis(ScrollAxis::Vertical)
+            .state(scroll.clone());
+
+        let env = FrameEnv::default();
+        let mut ui = StandaloneUi::new();
+        ui.update(&view, env);
+        let mut sample = |ms, delta| {
+            scroll.scroll_by(0., delta);
+            let frame = env.with_frame_time(env.frame_time + Duration::from_millis(ms));
+            assert_eq!(ui.poll(frame).next_poll, NextPoll::Wait);
+            ui.layout(Bounds::xy(100., 100.), frame);
+            ui.render_frame(frame).unwrap()
+        };
+        assert_eq!(sample(0, 0.).next_animation, NextPoll::Wait);
+        let first = sample(10, 500.);
+        assert!(matches!(first.next_animation, NextPoll::WaitUntil(_)));
+        assert_eq!(sample(20, -500.).next_animation, NextPoll::Wait);
+        let last = sample(235, 500.);
+        let before = &first.scene.phases[0].objects[1];
+        let after = &last.scene.phases[0].objects[1];
+        assert_eq!(before.mesh, after.mesh);
+        assert_ne!(before.transform, after.transform);
+    }
+
+    #[test]
+    fn spinner_interval_and_restart_do_not_require_new_paints() {
+        let env = FrameEnv::default();
+        let mut ui = StandaloneUi::new();
+        let spinner = Spinner::new();
+        ui.update(&spinner.clone().running(false), env);
+        let _ = ui.poll(env);
+        ui.layout(Bounds::xy(20., 20.), env);
+        let first = ui.render_frame(env).unwrap();
+        for (interval, next) in [
+            (Duration::ZERO, NextPoll::Poll),
+            (
+                Duration::from_millis(40),
+                NextPoll::WaitUntil(env.frame_time + Duration::from_millis(40)),
+            ),
+        ] {
+            ui.update(&spinner.clone().frame_interval(interval), env);
+            let _ = ui.poll(env);
+            let frame = ui.render_frame(env).unwrap();
+            assert_eq!(frame.next_animation, next);
+            assert_eq!(
+                frame.scene.phases[0].objects[1].mesh,
+                first.scene.phases[0].objects[1].mesh
+            );
+        }
     }
 
     #[test]

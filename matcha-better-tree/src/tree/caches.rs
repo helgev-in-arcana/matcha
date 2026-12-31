@@ -49,6 +49,7 @@ impl<T: PartialEq> GeometryInputs<T> {
 /// Retain only the colors and masks a widget returned. An empty draw still
 /// has cache dependencies, but needs no heap storage for drawing data.
 pub struct CompactDraw {
+    pub animated: std::ops::Range<usize>,
     pub color: Box<[CompactPaint]>,
     pub mask: Option<Box<Mask>>,
 }
@@ -79,6 +80,7 @@ impl From<Draw> for CompactDraw {
             });
         }
         Self {
+            animated: draw.animated,
             color: color.into_boxed_slice(),
             mask: draw.mask.map(Box::new),
         }
@@ -92,6 +94,7 @@ struct CachedRender {
 
 #[derive(Default)]
 pub struct NodeCaches {
+    pub(crate) spatial: Option<crate::spatial::Spatial>,
     measure: Option<(GeometryInputs<Constraints>, Measured)>,
     layout: Option<GeometryInputs<Bounds>>,
     render: Option<CachedRender>,
@@ -149,6 +152,7 @@ impl NodeCaches {
         reads_child_state: bool,
     ) {
         self.reads_child_state |= reads_child_state;
+        self.spatial = None;
         self.layout = Some(GeometryInputs {
             input: bounds,
             env,
@@ -191,6 +195,9 @@ impl NodeCaches {
     }
 
     pub fn invalidate(&mut self, flags: Dirty) {
+        if flags.intersects(Dirty::LAYOUT | Dirty::BOUNDS) {
+            self.spatial = None;
+        }
         if flags.contains(Dirty::LAYOUT) {
             self.measure = None;
             self.layout = None;
@@ -204,6 +211,7 @@ impl NodeCaches {
     /// Reopen only the layout cache so the next layout pass visits descendants while
     /// preserving valid measurement and render caches.
     pub fn reopen_layout(&mut self) {
+        self.spatial = None;
         self.layout = None;
     }
 
@@ -239,6 +247,7 @@ impl NodeCaches {
             })
             .is_some()
         {
+            self.spatial = None;
             affected.insert(InvalidatedCaches::LAYOUT);
         }
         if self

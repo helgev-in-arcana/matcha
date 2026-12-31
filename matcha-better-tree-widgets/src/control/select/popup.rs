@@ -1,7 +1,7 @@
 //! Full-viewport light-dismiss overlay backdrop wrapping the anchored [`SelectMenu`].
 
 use matcha_better_tree::context::Context;
-use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
+use matcha_better_tree::metrics::{Bounds, Constraints, Extent, Measured};
 use matcha_better_tree::widget::{
     Children, DeviceEvent, Dirty, FocusPolicy, FocusScope, HitPolicy, InputEffect, InputPolicy,
     LayoutEffect, MeasureChildren, MouseRay, NextPoll, PointerCapture, PollEffect, TreeContext,
@@ -199,6 +199,10 @@ impl WidgetInput for SelectPopupBackdropWidget {
         }
     }
 
+    fn hit_bounds(&self, bounds: Bounds) -> Extent {
+        Extent::xy(bounds)
+    }
+
     fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> Option<f32> {
         if !self.last_open {
             return None;
@@ -207,4 +211,8 @@ impl WidgetInput for SelectPopupBackdropWidget {
     }
 }
 
-impl WidgetRender for SelectPopupBackdropWidget {}
+impl WidgetRender for SelectPopupBackdropWidget {
+    fn paint_bounds(&self, _bounds: Bounds) -> Extent {
+        Extent::Empty
+    }
+}

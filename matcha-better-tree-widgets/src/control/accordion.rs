@@ -10,7 +10,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use matcha_better_tree::context::Context;
-use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
+use matcha_better_tree::metrics::{Bounds, Constraints, Extent, Measured, Position};
 use matcha_better_tree::widget::{
     AnyView, Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy,
     InputEffect, InputPolicy, LayoutEffect, MeasureChildren, MouseRay, NextPoll, Paint, PollEffect,
@@ -445,7 +445,11 @@ impl Widget for AccordionPanelSlotWidget {
 
 impl WidgetInput for AccordionPanelSlotWidget {}
 
-impl WidgetRender for AccordionPanelSlotWidget {}
+impl WidgetRender for AccordionPanelSlotWidget {
+    fn paint_bounds(&self, _bounds: Bounds) -> Extent {
+        Extent::Empty
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct HeaderRect {

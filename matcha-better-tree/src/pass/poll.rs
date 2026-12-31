@@ -98,7 +98,7 @@ fn poll_node(
                     .expect("live child")
                     .is_detached_layer()
                 {
-                    update.subtree_dirty |= Dirty::RENDER;
+                    update.subtree_dirty |= Dirty::RENDER | Dirty::BOUNDS;
                 } else {
                     update.dirty |= Dirty::LAYOUT;
                 }

@@ -11,7 +11,7 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 
 use matcha_better_tree::context::Context;
-use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
+use matcha_better_tree::metrics::{Bounds, Constraints, Extent, Measured, Position};
 use matcha_better_tree::widget::{
     Children, Dirty, FocusPolicy, HitPolicy, InputPolicy, LayoutEffect, MeasureChildren, MouseRay,
     TreeContext, View, Widget, WidgetInput, WidgetRender,
@@ -467,7 +467,11 @@ impl<V: View> WidgetInput for FieldWidget<V> {
     }
 }
 
-impl<V: View> WidgetRender for FieldWidget<V> {}
+impl<V: View> WidgetRender for FieldWidget<V> {
+    fn paint_bounds(&self, _bounds: Bounds) -> Extent {
+        Extent::Empty
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum FieldTextKind {
@@ -606,7 +610,11 @@ impl<V: View> Widget for FieldControlSlotWidget<V> {
 
 impl<V: View> WidgetInput for FieldControlSlotWidget<V> {}
 
-impl<V: View> WidgetRender for FieldControlSlotWidget<V> {}
+impl<V: View> WidgetRender for FieldControlSlotWidget<V> {
+    fn paint_bounds(&self, _bounds: Bounds) -> Extent {
+        Extent::Empty
+    }
+}
 
 fn sub_limit(limit: f32, sub: f32) -> f32 {
     let limit = sanitize_limit(limit);

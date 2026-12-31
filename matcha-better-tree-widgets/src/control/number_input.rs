@@ -12,7 +12,7 @@ use std::ops::RangeInclusive;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use matcha_better_tree::context::Context;
-use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
+use matcha_better_tree::metrics::{Bounds, Constraints, Extent, Measured, Position};
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, HitPolicy, InputEffect, InputPolicy,
     LayoutEffect, MeasureChildren, MouseRay, PointerCapture, TreeContext, View, Widget,
@@ -1069,6 +1069,10 @@ impl WidgetInput for NumberInputWidget {
             }
         }
         Some(CursorIcon::Text)
+    }
+
+    fn hit_bounds(&self, bounds: Bounds) -> Extent {
+        Extent::xy(bounds)
     }
 
     fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context<'_>) -> Option<f32> {

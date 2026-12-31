@@ -11,7 +11,7 @@ use std::ops::RangeInclusive;
 use std::sync::Arc;
 
 use matcha_better_tree::context::Context;
-use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
+use matcha_better_tree::metrics::{Bounds, Constraints, Extent, Measured};
 use matcha_better_tree::widget::{
     CursorIcon, DeviceEvent, Dirty, Draw, InputEffect, InputPolicy, MeasureChildren, MouseRay,
     TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender, apply_widget,
@@ -354,6 +354,10 @@ impl WidgetInput for RangeSliderWidget {
         _ctx: &mut Context<'_>,
     ) -> Option<CursorIcon> {
         self.input.cursor()
+    }
+
+    fn hit_bounds(&self, bounds: Bounds) -> Extent {
+        Extent::xy(bounds)
     }
 
     fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> Option<f32> {

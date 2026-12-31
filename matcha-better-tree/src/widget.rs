@@ -6,7 +6,7 @@ pub(crate) mod layout;
 pub(crate) mod lifecycle;
 
 pub use crate::tree::mount::{AnyView, TreeContext};
-pub use draw::{Draw, Mask, Paint};
+pub use draw::{Draw, Mask, Paint, PaintParams};
 pub use render_interface::RenderMode;
 pub use input::{
     FocusHandle, FocusPolicy, FocusReason, FocusScope, HitPolicy, InputEffect, InputPolicy,
@@ -165,6 +165,13 @@ pub trait Widget: Any + utils::MaybeSendSync + WidgetInput + WidgetRender {
 
 /// Input routing, state notifications and device queries for a mounted widget.
 pub trait WidgetInput {
+    /// Local envelope of all eligible target points, independent of child clips.
+    /// Report Dirty::BOUNDS when this or hit eligibility changes without layout. Unknown shapes
+    /// stay on the exact hit-test path.
+    fn hit_bounds(&self, _bounds: Bounds) -> crate::metrics::Extent {
+        crate::metrics::Extent::Unbounded
+    }
+
     /// Current pointer and focus policies. Defaults to pass-through with no focus.
     /// Called during target lookup, so keep this query inexpensive.
     fn input_policy(&self) -> InputPolicy {
@@ -247,12 +254,33 @@ pub trait WidgetInput {
 
 /// Local drawing. Children are rendered independently.
 pub trait WidgetRender {
+    /// Local coverage of this widget's own colors, including paint transforms,
+    /// overflow and all animation states. Excludes children. Return Unbounded
+    /// when uncertain. Report Dirty::BOUNDS when this changes without layout.
+    fn paint_bounds(&self, _bounds: Bounds) -> crate::metrics::Extent {
+        crate::metrics::Extent::Unbounded
+    }
+
+    /// Sample visible animation after layout, even when the local Draw is cached.
+    /// The slice corresponds to [Draw::animated]. Its parameters start from the
+    /// cached values on every call and only affect the current scene. Keep all
+    /// animated colors within the declared paint envelope. Invisible branches
+    /// receive no calls or wakeups. Use [Widget::poll] for lifecycle work.
+    fn animate(
+        &self,
+        _bounds: Bounds,
+        _now: web_time::Instant,
+        _paints: &mut [PaintParams],
+    ) -> NextPoll {
+        NextPoll::Wait
+    }
+
     /// Produce widget-local drawing definitions. The framework assigns the submitted content
     /// IDs and retains them while the draw cache is valid. Generators must capture immutable
     /// parameters; mutable external resources require an explicit update result.
     /// Any color generator reading the phase-start snapshot must mark `Color::reads_backdrop`.
     /// Reading [Context::frame_time] here does not invalidate the cached draw on
-    /// later frames. See [Widget::poll] for time-based updates.
+    /// later frames. See [Self::animate] for time-based updates to cached paints.
     /// The default draws nothing locally. Children still render normally.
     fn render(&self, _bounds: Bounds, _ctx: &mut Context) -> Draw {
         Draw::default()

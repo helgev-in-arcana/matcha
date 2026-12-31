@@ -12,12 +12,22 @@ use crate::provide::InheritedScope;
 use crate::services::{PlatformState, SharedServices};
 use crate::tree::Tree;
 use crate::tree::caches::CompactDraw;
-use crate::widget::draw::Mask;
+use crate::widget::{Mask, NextPoll, PaintParams, RenderMode};
+
+/// Scene and the wake request contributed by its visible animations.
+pub struct RenderedFrame {
+    pub scene: Scene,
+    pub next_animation: NextPoll,
+}
 
 mod resources;
+mod visibility;
+use visibility::Visibility;
 
 #[derive(Debug, thiserror::Error)]
 pub enum RenderError {
+    #[error("animated paint range is outside Draw::color")]
+    InvalidAnimationRange,
     #[error("layout must be up to date before rendering")]
     LayoutRequired,
     #[error(transparent)]
@@ -32,13 +42,23 @@ struct RenderPortals {
     overlay: Vec<LayerRoot>,
 }
 
+// A hidden object can separate two depth-sorted runs or carry a layer
+// transition that must precede a later phase's backdrop snapshot. Keep
+// looking for the next paint in either case, even through culled ancestors.
+struct PaintOrder {
+    depth_test: bool,
+    retain_next: bool,
+}
+
 pub(crate) fn render_subtree(
     tree: &mut Tree,
     root: NodeId,
     env: &WindowEnv,
+    viewport: [f32; 2],
     platform: &PlatformState,
     services: &mut SharedServices,
-) -> Result<Scene, RenderError> {
+) -> Result<RenderedFrame, RenderError> {
+    let mut next_animation = NextPoll::Wait;
     let mut portals = RenderPortals::default();
     validate_layout_and_collect_portals(
         tree,
@@ -76,10 +96,42 @@ pub(crate) fn render_subtree(
     // snapshots and can fall in the middle of a phase. Carry it across empty layers.
     let mut pending_clear = false;
     let mut current = (scene.camera, env.depth.range);
+    let mut order = PaintOrder {
+        depth_test: env.depth.test,
+        // The first color selects the initial snapshot camera, even if it
+        // belongs to a fully offscreen layer.
+        retain_next: env.cameras.as_ref().is_some_and(|c| c.has_overrides()),
+    };
+    let default_camera = if env.cameras.is_none() {
+        render_interface::CameraTransform::new(
+            scene.camera,
+            viewport,
+            Some(env.depth.range),
+            env.depth.test,
+        )
+        .ok()
+    } else {
+        None
+    };
     for (layer, roots) in layers {
+        let camera = env
+            .cameras
+            .as_ref()
+            .map(|c| &c.get(layer).transform)
+            .or(default_camera.as_ref());
+        let visibility = Visibility::new(camera);
         pending_clear |= env.depth.test && env.depth.load(layer) == DepthLoad::Clear;
         let before = (pending_clear || env.cameras.is_some()).then(|| object_count(&scene));
+        if before.is_some_and(|index| index > 0) {
+            let camera_change = env.cameras.as_ref().is_some_and(|cameras| {
+                let selected = cameras.get(layer);
+                (selected.camera, selected.range) != current
+            });
+            order.retain_next |= pending_clear || camera_change;
+        }
         for entry in roots {
+            // Standalone hosts can render after a bounds-only update without layout.
+            super::layout::refresh_spatial(tree, entry.node);
             let mut ctx = env
                 .context(platform, services)
                 .with_inherited(entry.inherited.clone())
@@ -89,8 +141,11 @@ pub(crate) fn render_subtree(
                 entry.node,
                 Matrix4::identity(),
                 None,
+                Some(visibility),
+                &mut order,
                 &mut ctx,
                 &mut scene,
+                &mut next_animation,
             )?;
         }
         if let Some(index) = before
@@ -118,7 +173,10 @@ pub(crate) fn render_subtree(
             pending_clear = false;
         }
     }
-    Ok(scene)
+    Ok(RenderedFrame {
+        scene,
+        next_animation,
+    })
 }
 
 fn object_count(scene: &Scene) -> usize {
@@ -155,7 +213,8 @@ fn validate_layout_and_collect_portals(
         .current_placement()
         .ok_or(RenderError::LayoutRequired)?;
     let children = node.child_ids();
-    if children.len() == 0 {
+    // A valid cached branch with no portals was fully placed in layout.
+    if children.len() == 0 || node.caches().spatial.is_some_and(|s| !s.has_portals) {
         return Ok(());
     }
     let child_inherited = inherited.push_if_provided(node.provided_value());
@@ -177,33 +236,70 @@ fn validate_layout_and_collect_portals(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_node(
     tree: &mut Tree,
     id: NodeId,
     parent_transform: Matrix4<f32>,
     parent_mask: Option<PixelMaskIndex>,
+    visibility: Option<Visibility<'_>>,
+    order: &mut PaintOrder,
     ctx: &mut Context,
     scene: &mut Scene,
+    next_animation: &mut NextPoll,
 ) -> Result<(), RenderError> {
-    let (world, subtree_mask, child_count, provided) = {
+    let (world, subtree_mask, child_count, provided, visibility) = {
         let node = tree.node_ref_mut(id).expect("live render tree");
         if !node.is_participating() || node.starts_layout_scope() {
             return Ok(());
         }
         let placement = node.placement().expect("layout validated before rendering");
         let world = parent_transform * placement.affine();
+        let spatial = node.caches().spatial;
+        let visibility = visibility.filter(|v| spatial.is_none_or(|s| v.visible(s.paint, world)));
+        if visibility.is_none() && !order.retain_next {
+            return Ok(());
+        }
         let child_count = node.body().branch().child_count();
         let provided = node.provided_value();
         let anchor_bits = ctx.anchor_bits();
 
-        let draw =
+        let (widget, draw) =
             node.cached_or_render(placement.bounds(), anchor_bits.clone(), |widget, bounds| {
                 let (draw, reads) = ctx.observe_reads(|ctx| widget.render(bounds, ctx));
                 resources::manage(draw).map(|draw| (draw, reads.into_deps(anchor_bits)))
             })?;
 
-        let subtree_mask = append_draw(scene, draw, world, parent_mask)?;
-        (world, subtree_mask, child_count, provided)
+        let visibility = visibility.and_then(|v| v.clipped(draw.mask.as_deref(), world));
+        if visibility.is_none() && !order.retain_next {
+            return Ok(());
+        }
+        let subtree_mask = extend_mask(scene, world, draw.mask.as_deref(), parent_mask)?;
+        // A parent's mask still applies when only the children are visible.
+        let visible = visibility.is_some_and(|v| spatial.is_none_or(|s| v.visible(s.own, world)));
+        if let Some(last) = draw.color.last()
+            && (visible || order.retain_next)
+        {
+            order.retain_next = order.depth_test && last.render_mode != RenderMode::Ordered;
+            let mut params = smallvec::SmallVec::<[PaintParams; 1]>::new();
+            if visible && !draw.animated.is_empty() {
+                params.extend(
+                    draw.color[draw.animated.clone()]
+                        .iter()
+                        .map(|paint| PaintParams {
+                            transform: paint.transform,
+                            opacity: paint.opacity,
+                        }),
+                );
+                let next = widget.animate(placement.bounds(), ctx.frame_time(), &mut params);
+                *next_animation = next_animation.merge(next);
+            }
+            append_colors(scene, draw, world, subtree_mask, &params, visible)?;
+            if visibility.is_none() && !order.retain_next {
+                return Ok(());
+            }
+        }
+        (world, subtree_mask, child_count, provided, visibility)
     };
     // Render callbacks cannot change topology. Copy one ID after each short borrow
     // instead of allocating a snapshot of the children for every rendered node.
@@ -215,20 +311,32 @@ fn render_node(
                 .body()
                 .branch()
                 .child_id_at_z_order_index(index);
-            render_node(tree, child, world, subtree_mask, ctx, scene)?;
+            render_node(
+                tree,
+                child,
+                world,
+                subtree_mask,
+                visibility,
+                order,
+                ctx,
+                scene,
+                next_animation,
+            )?;
         }
         Ok(())
     })
 }
 
-fn append_draw(
+fn append_colors(
     scene: &mut Scene,
     draw: &CompactDraw,
     world: Matrix4<f32>,
-    parent_mask: Option<PixelMaskIndex>,
-) -> Result<Option<PixelMaskIndex>, RenderError> {
-    let subtree_mask = extend_mask(scene, world, draw.mask.as_deref(), parent_mask)?;
-    for color in &draw.color {
+    subtree_mask: Option<PixelMaskIndex>,
+    params: &[PaintParams],
+    visible: bool,
+) -> Result<(), RenderError> {
+    for (i, color) in draw.color.iter().enumerate() {
+        let animated = params.get(i.wrapping_sub(draw.animated.start));
         if color.reads_backdrop
             && scene
                 .phases
@@ -254,13 +362,19 @@ fn append_draw(
             .push(Object {
                 mesh,
                 texture,
-                transform: world * color.transform,
+                transform: world * animated.map_or(color.transform, |p| p.transform),
                 mask: color_mask,
-                opacity: color.opacity,
+                // A retained boundary must be inert even if the base transform
+                // differs from the (unsampled) animation's offscreen position.
+                opacity: if visible {
+                    animated.map_or(color.opacity, |p| p.opacity)
+                } else {
+                    0.
+                },
                 render_mode: color.render_mode,
             });
     }
-    Ok(subtree_mask)
+    Ok(())
 }
 
 fn extend_mask(

@@ -11,7 +11,7 @@ use std::fmt;
 use std::sync::{Arc, LazyLock};
 
 use matcha_better_tree::context::Context;
-use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
+use matcha_better_tree::metrics::{Bounds, Constraints, Extent, Measured};
 use matcha_better_tree::widget::{
     Dirty, Draw, MeasureChildren, MouseRay, Paint, TreeContext, View, Widget, WidgetInput,
     WidgetRender, apply_widget,
@@ -390,6 +390,14 @@ impl ImageVisual {
 }
 
 impl Visual for ImageVisual {
+    fn hit_bounds(&self, bounds: Bounds) -> Extent {
+        Extent::xy(bounds)
+    }
+
+    fn paint_bounds(&self, bounds: Bounds) -> Extent {
+        Extent::xy(bounds)
+    }
+
     fn paint(&self, bounds: Bounds, _ctx: &mut Context<'_>, sink: &mut PaintSink<'_>) {
         if !has_positive_xy(bounds) || self.opacity <= 0.0 {
             return;
@@ -539,6 +547,10 @@ impl WidgetInput for ImageWidget {
 }
 
 impl WidgetRender for ImageWidget {
+    fn paint_bounds(&self, bounds: Bounds) -> Extent {
+        Extent::xy(bounds)
+    }
+
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         let mut draw = Draw::default();
         self.visual

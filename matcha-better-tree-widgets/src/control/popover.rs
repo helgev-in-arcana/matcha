@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use matcha_better_tree::context::Context;
 use matcha_better_tree::layer::Overlay;
-use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
+use matcha_better_tree::metrics::{Bounds, Constraints, Extent, Measured, Position};
 use matcha_better_tree::widget::{
     Children, DeviceEvent, Dirty, Draw, FocusPolicy, FocusScope, HitPolicy, InputEffect,
     InputPolicy, LayoutEffect, MeasureChildren, MouseRay, PointerCapture, TreeContext, View,
@@ -268,7 +268,11 @@ impl<T: View, C: View> Widget for PopoverWidget<T, C> {
 
 impl<T: View, C: View> WidgetInput for PopoverWidget<T, C> {}
 
-impl<T: View, C: View> WidgetRender for PopoverWidget<T, C> {}
+impl<T: View, C: View> WidgetRender for PopoverWidget<T, C> {
+    fn paint_bounds(&self, _bounds: Bounds) -> Extent {
+        Extent::Empty
+    }
+}
 
 struct PopoverBackdrop<C: View> {
     dismiss_on_outside_click: bool,
@@ -288,11 +292,15 @@ impl<C: View> View for PopoverBackdrop<C> {
         mut ctx: TreeContext<'_>,
     ) -> (Box<Self::W>, Dirty) {
         let (widget, dirty) = if let Some(mut widget) = widget {
+            let mut dirty = Dirty::empty();
+            if widget.dismiss_on_outside_click != self.dismiss_on_outside_click {
+                dirty |= Dirty::BOUNDS;
+            }
             widget.dismiss_on_outside_click = self.dismiss_on_outside_click;
             widget.dismiss_on_escape = self.dismiss_on_escape;
             widget.trap_focus = self.trap_focus;
             widget.on_dismiss = self.on_dismiss.clone();
-            (widget, Dirty::empty())
+            (widget, dirty)
         } else {
             ctx.context().request_focus_within();
             (
@@ -366,6 +374,10 @@ impl<C: View> Widget for PopoverBackdropWidget<C> {
 }
 
 impl<C: View> WidgetInput for PopoverBackdropWidget<C> {
+    fn hit_bounds(&self, bounds: Bounds) -> Extent {
+        Extent::xy(bounds)
+    }
+
     fn input_policy(&self) -> InputPolicy {
         InputPolicy {
             hit: if self.dismiss_on_outside_click {
@@ -414,7 +426,11 @@ impl<C: View> WidgetInput for PopoverBackdropWidget<C> {
     }
 }
 
-impl<C: View> WidgetRender for PopoverBackdropWidget<C> {}
+impl<C: View> WidgetRender for PopoverBackdropWidget<C> {
+    fn paint_bounds(&self, _bounds: Bounds) -> Extent {
+        Extent::Empty
+    }
+}
 
 struct PopoverPanel<C: View> {
     content: C,
@@ -566,6 +582,10 @@ impl<C: View> WidgetInput for PopoverPanelWidget<C> {
             hit: HitPolicy::OPAQUE,
             ..Default::default()
         }
+    }
+
+    fn hit_bounds(&self, bounds: Bounds) -> Extent {
+        Extent::xy(bounds)
     }
 
     fn hit_test(&self, bounds: Bounds, ray: MouseRay, ctx: &mut Context<'_>) -> Option<f32> {

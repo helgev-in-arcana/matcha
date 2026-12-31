@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use matcha_better_tree::context::Context;
-use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
+use matcha_better_tree::metrics::{Bounds, Constraints, Extent, Measured};
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, HitPolicy, InputEffect,
     InputPolicy, LayoutEffect, MeasureChildren, MouseRay, NextPoll, PointerCapture, PollEffect,
@@ -396,6 +396,10 @@ impl WidgetInput for SelectWidget {
         _ctx: &mut Context<'_>,
     ) -> Option<CursorIcon> {
         (!self.disabled).then_some(CursorIcon::Pointer)
+    }
+
+    fn hit_bounds(&self, bounds: Bounds) -> Extent {
+        Extent::xy(bounds)
     }
 
     fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> Option<f32> {

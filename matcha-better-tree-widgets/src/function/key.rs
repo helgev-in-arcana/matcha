@@ -15,7 +15,7 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 
 use matcha_better_tree::context::Context;
-use matcha_better_tree::metrics::Bounds;
+use matcha_better_tree::metrics::{Bounds, Extent};
 use matcha_better_tree::widget::{
     DeviceEvent, Dirty, Draw, FocusPolicy, HitPolicy, InputEffect, InputPolicy, MouseRay,
     PointerCapture, Propagation, TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender,
@@ -246,6 +246,7 @@ impl<V: View, R: Visual> View for KeyArea<V, R> {
         let (widget, dirty) = if let Some(mut widget) = widget {
             let clip_changed = widget.clip != self.clip;
             widget.focus_policy = self.focus_policy;
+            let hit_changed = widget.hit_policy != self.hit_policy;
             widget.hit_policy = self.hit_policy;
             widget.disabled = self.disabled;
             widget.clip = self.clip;
@@ -257,6 +258,9 @@ impl<V: View, R: Visual> View for KeyArea<V, R> {
             let mut dirty = widget
                 .visual
                 .sync_resolver(self.visual.clone(), widget.current_state());
+            if hit_changed {
+                dirty |= Dirty::BOUNDS;
+            }
             if clip_changed {
                 dirty |= Dirty::RENDER;
             }
@@ -324,6 +328,10 @@ impl<V: View, R: Visual> Widget for KeyAreaWidget<V, R> {
 }
 
 impl<V: View, R: Visual> WidgetInput for KeyAreaWidget<V, R> {
+    fn hit_bounds(&self, bounds: Bounds) -> Extent {
+        self.visual.hit_bounds::<ShapeStyle>(None, bounds)
+    }
+
     fn input_policy(&self) -> InputPolicy {
         InputPolicy {
             hit: if self.clip {
@@ -422,6 +430,10 @@ impl<V: View, R: Visual> WidgetInput for KeyAreaWidget<V, R> {
 }
 
 impl<V: View, R: Visual> WidgetRender for KeyAreaWidget<V, R> {
+    fn paint_bounds(&self, bounds: Bounds) -> Extent {
+        self.visual.paint_bounds(bounds)
+    }
+
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         self.visual
             .render_with::<ShapeStyle>(None, self.clip, bounds, ctx)

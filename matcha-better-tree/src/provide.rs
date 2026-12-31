@@ -199,4 +199,8 @@ impl<T: PartialEq + utils::MaybeSendSync + 'static, V: View> Widget for ProvideW
 
 impl<T: PartialEq + utils::MaybeSendSync + 'static, V: View> WidgetInput for ProvideWidget<T, V> {}
 
-impl<T: PartialEq + utils::MaybeSendSync + 'static, V: View> WidgetRender for ProvideWidget<T, V> {}
+impl<T: PartialEq + utils::MaybeSendSync + 'static, V: View> WidgetRender for ProvideWidget<T, V> {
+    fn paint_bounds(&self, _bounds: crate::metrics::Bounds) -> crate::metrics::Extent {
+        crate::metrics::Extent::Empty
+    }
+}

@@ -7,6 +7,7 @@ use matcha_window::event::device_event::DeviceEvent;
 use matcha_window::event::window_event::WindowEvent;
 use matcha_window::window::{Window as OsWindow, WindowError, WindowId};
 use plain_renderer::PlainRendererConfig;
+#[cfg(test)]
 use render_interface::Scene;
 use web_time::Instant;
 
@@ -20,7 +21,7 @@ use crate::env::{EnvMask, FrameEnv};
 use crate::pass::WindowEnv;
 use crate::pass::layout::layout_subtree;
 use crate::pass::poll::{PollSummary, poll_subtree};
-use crate::pass::render::{RenderError, render_subtree};
+use crate::pass::render::{RenderError, RenderedFrame, render_subtree};
 use crate::services::SharedServices;
 use crate::shared::{Shared, Weak};
 use crate::tree::Tree;
@@ -476,7 +477,7 @@ impl WindowedUi {
         &mut self,
         id: WindowId,
         env: &WindowEnv,
-    ) -> Result<Option<Scene>, RenderError> {
+    ) -> Result<Option<RenderedFrame>, RenderError> {
         let Some(entry) = self.windows.entry(id) else {
             return Ok(None);
         };
@@ -488,6 +489,7 @@ impl WindowedUi {
             &mut self.tree,
             content,
             env,
+            env.frame.viewport_size,
             entry.platform(),
             &mut self.shared,
         )
@@ -592,6 +594,6 @@ impl WindowedUi {
         let Some(env) = self.prepare_content(id, now) else {
             return Ok(None);
         };
-        self.render_frame(id, &env)
+        self.render_frame(id, &env).map(|f| f.map(|f| f.scene))
     }
 }

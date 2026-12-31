@@ -16,7 +16,7 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 
 use matcha_better_tree::context::Context;
-use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
+use matcha_better_tree::metrics::{Bounds, Constraints, Extent, Measured, Position};
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, HitPolicy, InputEffect, InputPolicy,
     LayoutEffect, MeasureChildren, MouseRay, NextPoll, PointerCapture, PollEffect, TreeContext,
@@ -541,6 +541,10 @@ impl WidgetInput for ScrollbarWidget {
         }
     }
 
+    fn hit_bounds(&self, bounds: Bounds) -> Extent {
+        Extent::xy(bounds)
+    }
+
     fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> Option<f32> {
         if self.auto_hide && self.axis_max_offset(self.state.metrics()) <= 0.0 {
             return None;
@@ -940,7 +944,11 @@ impl<V: View> Widget for ScrollAreaWidget<V> {
 
 impl<V: View> WidgetInput for ScrollAreaWidget<V> {}
 
-impl<V: View> WidgetRender for ScrollAreaWidget<V> {}
+impl<V: View> WidgetRender for ScrollAreaWidget<V> {
+    fn paint_bounds(&self, _bounds: Bounds) -> Extent {
+        Extent::Empty
+    }
+}
 
 #[cfg(test)]
 mod tests {

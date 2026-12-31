@@ -17,7 +17,7 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 
 use matcha_better_tree::context::Context;
-use matcha_better_tree::metrics::Bounds;
+use matcha_better_tree::metrics::{Bounds, Extent};
 use matcha_better_tree::widget::{
     CursorIcon, DeviceEvent, Dirty, Draw, HitPolicy, InputEffect, InputPolicy, MouseRay,
     PointerCapture, TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender,
@@ -597,6 +597,7 @@ impl<V: View, M: Visual, R: Visual> DragAreaWidget<V, M, R> {
             self.cancel_active_drag();
         }
 
+        let hit_changed = self.hit_shape != view.hit_shape;
         self.hit_shape = view.hit_shape.clone();
         self.clip = view.clip;
         self.button = view.button;
@@ -609,9 +610,12 @@ impl<V: View, M: Visual, R: Visual> DragAreaWidget<V, M, R> {
         self.on_drag_end = view.on_drag_end.clone();
         self.on_drag_cancel = view.on_drag_cancel.clone();
 
-        let visual_dirty = self
+        let mut visual_dirty = self
             .visual
             .sync_resolver(view.visual.clone(), self.current_state());
+        if hit_changed {
+            visual_dirty |= Dirty::BOUNDS;
+        }
         if clip_changed {
             visual_dirty | Dirty::RENDER
         } else {
@@ -625,6 +629,10 @@ impl<V: View, M: Visual, R: Visual> Widget for DragAreaWidget<V, M, R> {
 }
 
 impl<V: View, M: Visual, R: Visual> WidgetInput for DragAreaWidget<V, M, R> {
+    fn hit_bounds(&self, bounds: Bounds) -> Extent {
+        self.visual.hit_bounds(self.hit_shape.as_ref(), bounds)
+    }
+
     fn input(&mut self, bounds: Bounds, event: &DeviceEvent, ctx: &mut Context<'_>) -> InputEffect {
         let DeviceEventData::MouseInput {
             event: mouse_event, ..
@@ -701,6 +709,10 @@ impl<V: View, M: Visual, R: Visual> WidgetInput for DragAreaWidget<V, M, R> {
 }
 
 impl<V: View, M: Visual, R: Visual> WidgetRender for DragAreaWidget<V, M, R> {
+    fn paint_bounds(&self, bounds: Bounds) -> Extent {
+        self.visual.paint_bounds(bounds)
+    }
+
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         self.visual
             .render_with(self.hit_shape.as_ref(), self.clip, bounds, ctx)

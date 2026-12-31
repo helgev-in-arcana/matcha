@@ -153,6 +153,10 @@ impl Cameras {
             overlay: overlay.map(prepare),
         }))
     }
+    pub fn has_overrides(&self) -> bool {
+        self.background.is_some() || self.overlay.is_some()
+    }
+
     pub fn get(&self, layer: Layer) -> &LayerCamera {
         match layer {
             Layer::Default => &self.default,

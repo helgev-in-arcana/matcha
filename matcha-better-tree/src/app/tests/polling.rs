@@ -10,6 +10,7 @@ use crate::widget::{NextPoll, PollEffect, WidgetState};
 type SharedState = Arc<Mutex<State>>;
 
 struct State {
+    animation: Option<(Instant, f32)>,
     next_poll: NextPoll,
     expire_timer_during_build: bool,
     deadline_update: Dirty,
@@ -27,6 +28,7 @@ impl State {
     fn new(next_poll: NextPoll) -> SharedState {
         Arc::new(Mutex::new(Self {
             next_poll,
+            animation: None,
             expire_timer_during_build: false,
             deadline_update: Dirty::RENDER,
             update: Dirty::empty(),
@@ -150,9 +152,51 @@ impl WidgetInput for Probe {
 }
 
 impl WidgetRender for Probe {
+    fn paint_bounds(&self, _: Bounds) -> crate::metrics::Extent {
+        use crate::metrics::Extent;
+        self.0
+            .lock()
+            .unwrap()
+            .animation
+            .map_or(Extent::Unbounded, |(_, x)| {
+                Extent::new([x, 0., 0.], [x + 1., 1., 0.])
+            })
+    }
+
+    fn animate(
+        &self,
+        _: Bounds,
+        _: Instant,
+        paints: &mut [crate::widget::PaintParams],
+    ) -> NextPoll {
+        let (deadline, x) = self.0.lock().unwrap().animation.unwrap();
+        paints[0].transform[(0, 3)] = x;
+        NextPoll::WaitUntil(deadline)
+    }
+
     fn render(&self, _: Bounds, ctx: &mut Context) -> Draw {
-        self.0.lock().unwrap().renders.push(ctx.frame_time());
-        Draw::default()
+        let mut state = self.0.lock().unwrap();
+        state.renders.push(ctx.frame_time());
+        let mut draw = Draw::default();
+        if state.animation.is_some() {
+            draw.color.push(crate::widget::Paint {
+                mesh: render_interface::unit_quad(),
+                texture: render_interface::TextureSource::new(
+                    render_interface::TextureDescriptor::fixed(
+                        [1, 1],
+                        wgpu::TextureFormat::Rgba8Unorm,
+                    ),
+                    |mut c| render_interface::upload_texture(&mut c.gpu, &c.target, &[255; 4]),
+                ),
+                transform: nalgebra::Matrix4::identity(),
+                opacity: 1.,
+                mask: None,
+                render_mode: Default::default(),
+                reads_backdrop: false,
+            });
+            draw.animated = 0..1;
+        }
+        draw
     }
 }
 
@@ -267,6 +311,28 @@ fn early_resize_and_redraw_keep_the_absolute_deadline() {
     assert_eq!(state.layouts.len(), 1);
     assert_eq!(state.renders.len(), 1);
     assert_eq!(event_loop.control_flow(), ControlFlow::WaitUntil(deadline));
+}
+
+#[test]
+fn offscreen_animation_releases_its_deadline_without_losing_logic_timers() {
+    let now = Instant::now();
+    let animation = now + Duration::from_secs(60);
+    let logic = now + Duration::from_secs(120);
+    let state = State::new(NextPoll::WaitUntil(logic));
+    state.lock().unwrap().animation = Some((animation, 0.));
+    let (mut app, event_loop, _) = setup([&state]);
+    let id = event_loop.created_window_ids()[0];
+    for (x, deadline) in [(0., animation), (200., logic), (0., animation)] {
+        {
+            let mut state = state.lock().unwrap();
+            state.animation = Some((animation, x));
+            state.update = Dirty::BOUNDS;
+        }
+        app.render_at(id, now);
+        app.about_to_wait(&event_loop);
+        assert_eq!(event_loop.control_flow(), ControlFlow::WaitUntil(deadline));
+    }
+    assert_eq!(state.lock().unwrap().renders.len(), 1);
 }
 
 #[test]

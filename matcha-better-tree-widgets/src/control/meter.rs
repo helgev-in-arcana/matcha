@@ -3,16 +3,15 @@
 //!
 //! `Meter` renders a rounded track framed by an optional hairline border with either a
 //! clamped determinate fill bar (`[min..=max]` or `0.0..=1.0`) or a smoothly sliding
-//! indeterminate segment driven by [`Widget::poll`] and `ctx.frame_time()`. When
-//! determinate, `poll` returns [`NextPoll::Wait`] so idle frames consume zero CPU.
+//! indeterminate segment. Only visible indeterminate fills request animation frames.
 
 use std::ops::RangeInclusive;
 
 use matcha_better_tree::context::Context;
-use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
+use matcha_better_tree::metrics::{Bounds, Constraints, Extent, Measured};
 use matcha_better_tree::widget::{
-    Dirty, Draw, MeasureChildren, NextPoll, PollEffect, TreeContext, View, Widget, WidgetInput,
-    WidgetRender, WidgetState,
+    Dirty, Draw, MeasureChildren, NextPoll, PaintParams, TreeContext, View, Widget, WidgetInput,
+    WidgetRender,
 };
 use web_time::Instant;
 
@@ -201,6 +200,7 @@ pub struct Meter {
     mode: MeterMode,
     appearance: MeterAppearance,
     height_override: Option<f32>,
+    frame_interval: std::time::Duration,
     key: Option<u64>,
     label: Option<String>,
 }
@@ -233,6 +233,7 @@ impl Meter {
             mode,
             appearance: MeterAppearance::Inherited(MeterVariant::Accent),
             height_override: None,
+            frame_interval: super::DEFAULT_FRAME_INTERVAL,
             key: None,
             label: None,
         }
@@ -283,6 +284,14 @@ impl Meter {
         self
     }
 
+    /// Interval between requested animation frames (default approximately 60 Hz).
+    /// Zero requests continuous frames. Other redraws can sample the animation sooner.
+    #[must_use]
+    pub const fn frame_interval(mut self, interval: std::time::Duration) -> Self {
+        self.frame_interval = interval;
+        self
+    }
+
     view_builders!(key, label);
 
     #[cfg(test)]
@@ -299,7 +308,11 @@ impl View for Meter {
 
     view_metadata!();
 
-    fn apply(&self, widget: Option<Box<Self::W>>, _: TreeContext<'_>) -> (Box<Self::W>, Dirty) {
+    fn apply(
+        &self,
+        widget: Option<Box<Self::W>>,
+        mut ctx: TreeContext<'_>,
+    ) -> (Box<Self::W>, Dirty) {
         if let Some(mut widget) = widget {
             let next_appearance = self.appearance.to_widget_appearance(self.height_override);
             let layout_changed =
@@ -307,10 +320,10 @@ impl View for Meter {
             let render_changed =
                 layout_changed || widget.mode != self.mode || widget.appearance != next_appearance;
 
-            if matches!(self.mode, MeterMode::Determinate(_)) {
-                widget.anim_anchor = None;
-                widget.phase = 0.0;
+            if widget.mode != self.mode && matches!(self.mode, MeterMode::Indeterminate) {
+                widget.anim_anchor = ctx.context().frame_time();
             }
+            widget.frame_interval = self.frame_interval;
             widget.mode = self.mode;
             widget.appearance = next_appearance;
 
@@ -320,8 +333,8 @@ impl View for Meter {
                 Box::new(MeterWidget {
                     mode: self.mode,
                     appearance: self.appearance.to_widget_appearance(self.height_override),
-                    anim_anchor: None,
-                    phase: 0.0,
+                    anim_anchor: ctx.context().frame_time(),
+                    frame_interval: self.frame_interval,
                 }),
                 Dirty::empty(),
             )
@@ -332,36 +345,12 @@ impl View for Meter {
 pub struct MeterWidget {
     mode: MeterMode,
     appearance: MeterWidgetAppearance,
-    anim_anchor: Option<Instant>,
-    phase: f32,
+    anim_anchor: Instant,
+    frame_interval: std::time::Duration,
 }
 
 impl Widget for MeterWidget {
     type V = Meter;
-
-    fn poll(&mut self, state: WidgetState, mut pass: TreeContext<'_>) -> PollEffect {
-        let (dirty, next_poll) = match self.mode {
-            MeterMode::Indeterminate => {
-                let now = pass.context().frame_time();
-                let anchor = *self.anim_anchor.get_or_insert(now);
-                let elapsed = now.saturating_duration_since(anchor).as_secs_f32();
-                let next_phase = if elapsed.is_finite() && elapsed >= 0.0 {
-                    (elapsed / INDETERMINATE_PERIOD_SECS).rem_euclid(1.0)
-                } else {
-                    0.0
-                };
-                self.phase = next_phase;
-                (Dirty::RENDER, NextPoll::Poll)
-            }
-            MeterMode::Determinate(_) => {
-                self.anim_anchor = None;
-                self.phase = 0.0;
-                (Dirty::empty(), NextPoll::Wait)
-            }
-        };
-
-        state.effect(dirty, next_poll)
-    }
 
     fn measure(
         &self,
@@ -380,7 +369,29 @@ impl Widget for MeterWidget {
 
 impl WidgetInput for MeterWidget {}
 
+fn segment_width(bounds: Bounds) -> f32 {
+    (bounds.x * INDETERMINATE_SEGMENT_RATIO).clamp(bounds.y.min(bounds.x), bounds.x)
+}
+
 impl WidgetRender for MeterWidget {
+    fn animate(&self, bounds: Bounds, now: Instant, paints: &mut [PaintParams]) -> NextPoll {
+        let elapsed = now
+            .saturating_duration_since(self.anim_anchor)
+            .as_secs_f64();
+        let phase = (elapsed / f64::from(INDETERMINATE_PERIOD_SECS)).fract() as f32;
+        let t = (phase + INDETERMINATE_INITIAL_OFFSET).rem_euclid(1.0);
+        let width = segment_width(bounds);
+        let x = -width + (bounds.x + width) * smoothstep(t);
+        for paint in paints {
+            paint.transform[(0, 3)] += x;
+        }
+        super::animation_deadline(now, self.frame_interval)
+    }
+
+    fn paint_bounds(&self, bounds: Bounds) -> Extent {
+        Extent::xy(bounds)
+    }
+
     fn render(&self, bounds: Bounds, ctx: &mut Context<'_>) -> Draw {
         let mut draw = Draw::default();
         if !has_positive_xy(bounds) {
@@ -390,10 +401,11 @@ impl WidgetRender for MeterWidget {
         let style = self.appearance.resolve_render(ctx);
         let track_shape = ShapeStyle::rounded_corners(style.radius);
         if !style.track_color.is_transparent() {
-            track_shape
-                .clone()
-                .fill(style.track_color)
-                .paint(bounds, ctx, &mut PaintSink::new(&mut draw));
+            track_shape.clone().fill(style.track_color).paint(
+                bounds,
+                ctx,
+                &mut PaintSink::new(&mut draw),
+            );
         }
 
         if !style.fill_color.is_transparent() {
@@ -415,20 +427,18 @@ impl WidgetRender for MeterWidget {
                     }
                 }
                 MeterMode::Indeterminate => {
-                    let seg_w = (bounds.x * INDETERMINATE_SEGMENT_RATIO)
-                        .clamp(bounds.y.min(bounds.x), bounds.x);
+                    let seg_w = segment_width(bounds);
                     if seg_w > 0.0 {
-                        let t = (self.phase + INDETERMINATE_INITIAL_OFFSET).rem_euclid(1.0);
-                        let eased = smoothstep(t);
-                        let seg_x = -seg_w + (bounds.x + seg_w) * eased;
+                        let start = draw.color.len();
                         paint_visual_at_masked(
                             &fill_shape,
                             Bounds::xy(seg_w, bounds.y),
-                            [seg_x, 0.0],
+                            [0.0, 0.0],
                             track_clip.as_ref(),
                             ctx,
                             &mut draw,
                         );
+                        draw.animated = start..draw.color.len();
                     }
                 }
             }
@@ -436,9 +446,11 @@ impl WidgetRender for MeterWidget {
 
         let bw = sanitize_non_negative(style.border_width);
         if bw > 0.0 && !style.border_color.is_transparent() {
-            track_shape
-                .stroke(bw, style.border_color)
-                .paint(bounds, ctx, &mut PaintSink::new(&mut draw));
+            track_shape.stroke(bw, style.border_color).paint(
+                bounds,
+                ctx,
+                &mut PaintSink::new(&mut draw),
+            );
         }
 
         draw
@@ -607,26 +619,44 @@ mod tests {
     }
 
     #[test]
-    fn indeterminate_meter_polls_with_frame_time_and_stops_when_determinate() {
+    fn indeterminate_meter_animates_cached_fill_and_stops_when_determinate() {
         let base_env = FrameEnv::default();
         let t0 = base_env.frame_time;
         let mut ui = StandaloneUi::new();
 
         ui.update(&Meter::indeterminate(), base_env);
         let s0 = ui.poll(base_env);
-        assert_eq!(s0.next_poll, NextPoll::Poll);
-        assert!(s0.dirty.contains(Dirty::RENDER));
+        assert_eq!(s0.next_poll, NextPoll::Wait);
+        assert!(!s0.dirty.contains(Dirty::RENDER));
         ui.layout(Bounds::xy(200.0, 8.0), base_env);
-        let scene0 = ui.render(base_env).expect("render t0");
+        let first = ui.render_frame(base_env).expect("render t0");
+        assert_eq!(
+            first.next_animation,
+            NextPoll::WaitUntil(t0 + super::super::DEFAULT_FRAME_INTERVAL)
+        );
+        let scene0 = first.scene;
         assert_eq!(scene0.phases[0].objects.len(), 3);
         assert!(scene0.phases[0].objects[1].mask.is_some());
 
         // Advance frame time by 350ms -> sliding bar transform moves horizontally.
         let env1 = base_env.with_frame_time(t0 + Duration::from_millis(350));
         let s1 = ui.poll(env1);
-        assert_eq!(s1.next_poll, NextPoll::Poll);
-        assert!(s1.dirty.contains(Dirty::RENDER));
-        let scene1 = ui.render(env1).expect("render t1");
+        assert_eq!(s1.next_poll, NextPoll::Wait);
+        assert!(!s1.dirty.contains(Dirty::RENDER));
+        let second = ui.render_frame(env1).expect("render t1");
+        assert_eq!(
+            second.next_animation,
+            NextPoll::WaitUntil(env1.frame_time + super::super::DEFAULT_FRAME_INTERVAL)
+        );
+        let scene1 = second.scene;
+        for (a, b) in scene0.phases[0]
+            .objects
+            .iter()
+            .zip(&scene1.phases[0].objects)
+        {
+            assert_eq!(a.mesh, b.mesh);
+            assert_eq!(a.texture, b.texture);
+        }
         assert_ne!(
             scene0.phases[0].objects[1].transform,
             scene1.phases[0].objects[1].transform
@@ -636,6 +666,10 @@ mod tests {
         ui.update(&Meter::fraction(1.0), env1);
         let s2 = ui.poll(env1);
         assert_eq!(s2.next_poll, NextPoll::Wait);
+        assert_eq!(
+            ui.render_frame(env1).unwrap().next_animation,
+            NextPoll::Wait
+        );
     }
 
     #[test]

@@ -10,7 +10,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use matcha_better_tree::context::Context;
-use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
+use matcha_better_tree::metrics::{Bounds, Constraints, Extent, Measured};
 use matcha_better_tree::widget::{
     CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, FocusReason, HitPolicy, InputEffect,
     InputPolicy, MeasureChildren, MouseRay, Paint, PointerCapture, PollEffect, TreeContext, View,
@@ -851,6 +851,10 @@ impl WidgetInput for TreeViewWidget {
         } else {
             Some(CursorIcon::Pointer)
         }
+    }
+
+    fn hit_bounds(&self, bounds: Bounds) -> Extent {
+        Extent::xy(bounds)
     }
 
     fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> Option<f32> {

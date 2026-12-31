@@ -273,7 +273,7 @@ impl UiNode {
         bounds: Bounds,
         anchor_bits: Option<PositionBits>,
         render: impl FnOnce(&dyn AnyWidget, Bounds) -> Result<(Draw, ReadDeps), E>,
-    ) -> Result<&CompactDraw, E> {
+    ) -> Result<(&dyn AnyWidget, &CompactDraw), E> {
         let widget = self
             .body
             .as_ref()
@@ -281,6 +281,7 @@ impl UiNode {
             .widget();
         self.caches
             .cached_or_render(anchor_bits, || render(widget, bounds))
+            .map(|draw| (widget, draw))
     }
 
     #[cfg(test)]

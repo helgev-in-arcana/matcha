@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use matcha_better_tree::context::Context;
 use matcha_better_tree::layer::Overlay;
-use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
+use matcha_better_tree::metrics::{Bounds, Constraints, Extent, Measured};
 use matcha_better_tree::widget::{
     Children, Dirty, Draw, HitPolicy, InputPolicy, LayoutEffect, MeasureChildren, NextPoll,
     PollEffect, TreeContext, View, Widget, WidgetEvent, WidgetInput, WidgetRender, WidgetState,
@@ -323,7 +323,11 @@ impl<T: View> WidgetInput for TooltipWidget<T> {
     }
 }
 
-impl<T: View> WidgetRender for TooltipWidget<T> {}
+impl<T: View> WidgetRender for TooltipWidget<T> {
+    fn paint_bounds(&self, _bounds: Bounds) -> Extent {
+        Extent::Empty
+    }
+}
 
 /// Private overlay bubble parameterized by `T` so `TooltipWidget<T>` and `TooltipBubbleWidget<T>`
 /// are always built and replaced in lockstep.

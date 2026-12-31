@@ -10,7 +10,7 @@
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 use matcha_better_tree::context::Context;
-use matcha_better_tree::metrics::Bounds;
+use matcha_better_tree::metrics::{Bounds, Extent};
 use matcha_better_tree::widget::{Mask, MouseRay, Paint};
 use nalgebra::{Matrix4, Vector3};
 use render_interface::{MeshSource, Vertex, unit_quad};
@@ -496,6 +496,14 @@ impl ShapeStyle {
 }
 
 impl Visual for ShapeStyle {
+    fn hit_bounds(&self, bounds: Bounds) -> Extent {
+        Extent::xy(bounds)
+    }
+
+    fn paint_bounds(&self, bounds: Bounds) -> Extent {
+        Extent::xy(bounds)
+    }
+
     fn paint(&self, bounds: Bounds, ctx: &mut Context<'_>, sink: &mut PaintSink<'_>) {
         if !has_positive_xy(bounds) || self.opacity <= 0.0 {
             return;

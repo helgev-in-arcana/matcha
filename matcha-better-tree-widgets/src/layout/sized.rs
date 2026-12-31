@@ -5,7 +5,7 @@
 //! with the same rules for width, height and depth.
 
 use matcha_better_tree::context::Context;
-use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
+use matcha_better_tree::metrics::{Bounds, Constraints, Extent, Measured};
 use matcha_better_tree::widget::{
     Children, Dirty, LayoutEffect, MeasureChildren, TreeContext, View, Widget, WidgetInput,
     WidgetRender,
@@ -265,7 +265,11 @@ impl<V: View> Widget for SizedBoxWidget<V> {
 
 impl<V: View> WidgetInput for SizedBoxWidget<V> {}
 
-impl<V: View> WidgetRender for SizedBoxWidget<V> {}
+impl<V: View> WidgetRender for SizedBoxWidget<V> {
+    fn paint_bounds(&self, _bounds: Bounds) -> Extent {
+        Extent::Empty
+    }
+}
 
 #[cfg(test)]
 mod tests {

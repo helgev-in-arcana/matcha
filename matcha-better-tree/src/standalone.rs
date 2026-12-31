@@ -8,7 +8,7 @@ use crate::env::{EnvMask, FrameEnv};
 use crate::layer::{DepthLoad, Layer};
 use crate::metrics::{Bounds, ScreenRect};
 use crate::pass::poll::PollSummary;
-use crate::pass::render::RenderError;
+use crate::pass::render::{RenderError, RenderedFrame};
 use crate::pass::{input, layout, poll, render};
 use crate::services::{Services, SharedServices};
 use crate::shared::Shared;
@@ -33,11 +33,12 @@ use crate::widget::{AppLifecycle, DeviceEvent, Dirty, InputEffect, View};
 ///     let work = ui.poll(env);
 ///     let [width, height] = env.viewport_size;
 ///     ui.layout(Bounds::xy(width, height), env);
-///     let scene = ui.render(env)?;
+///     let frame = ui.render_frame(env)?;
 ///     // Submit `scene`, then refresh hover/focus/cursor/IME for the presented frame.
 ///     let sync_dirty = ui.sync_input_state(env);
 ///     let needs_another_frame = !sync_dirty.is_empty() || ui.take_redraw_requested();
-///     let _ = (scene, work.next_poll, needs_another_frame);
+///     let next = work.next_poll.merge(frame.next_animation);
+///     let _ = (frame.scene, next, needs_another_frame);
 ///     Ok(())
 /// }
 /// ```
@@ -102,13 +103,17 @@ impl StandaloneUi {
         &mut cameras.settings
     }
 
+    fn viewport(&self, frame: FrameEnv) -> [f32; 2] {
+        if frame.viewport_size == [0.; 2] {
+            self.layout_size
+        } else {
+            frame.viewport_size
+        }
+    }
+
     fn window_env(&mut self, frame: FrameEnv) -> crate::pass::WindowEnv {
+        let viewport = self.viewport(frame);
         let cameras = self.cameras.as_mut().and_then(|state| {
-            let viewport = if frame.viewport_size == [0.; 2] {
-                self.layout_size
-            } else {
-                frame.viewport_size
-            };
             if state
                 .prepared
                 .as_ref()
@@ -254,20 +259,30 @@ impl StandaloneUi {
     /// in each scene. Rebuild after external background or target changes,
     /// since replaying a scene preserves its immutable resource IDs.
     pub fn render(&mut self, env: FrameEnv) -> Result<Scene, RenderError> {
+        Ok(self.render_frame(env)?.scene)
+    }
+
+    /// Render and collect deadlines from visible animations. Merge next_animation
+    /// with the latest PollSummary::next_poll when scheduling a caller-driven UI.
+    pub fn render_frame(&mut self, env: FrameEnv) -> Result<RenderedFrame, RenderError> {
         let Some(root) = self.tree.root() else {
-            return Ok(Scene {
-                camera: self
-                    .cameras
-                    .as_ref()
-                    .map(|c| c.settings.default.resolve(env.viewport_size))
-                    .unwrap_or_default(),
-                depth_range: Some(self.depth.range),
-                ..Scene::default()
+            return Ok(RenderedFrame {
+                next_animation: crate::widget::NextPoll::Wait,
+                scene: Scene {
+                    camera: self
+                        .cameras
+                        .as_ref()
+                        .map(|c| c.settings.default.resolve(env.viewport_size))
+                        .unwrap_or_default(),
+                    depth_range: Some(self.depth.range),
+                    ..Scene::default()
+                },
             });
         };
+        let viewport = self.viewport(env);
         let env = self.window_env(env);
         let (platform, shared) = self.services.parts();
-        render::render_subtree(&mut self.tree, root, &env, platform, shared)
+        render::render_subtree(&mut self.tree, root, &env, viewport, platform, shared)
     }
 
     fn input_pass(&mut self, env: FrameEnv) -> input::InputPass<'_> {

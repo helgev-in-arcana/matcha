@@ -10,7 +10,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use matcha_better_tree::context::Context;
-use matcha_better_tree::metrics::{Bounds, Constraints, Measured};
+use matcha_better_tree::metrics::{Bounds, Constraints, Extent, Measured};
 use matcha_better_tree::widget::{
     Dirty, Draw, MeasureChildren, MouseRay, TreeContext, View, Widget, WidgetInput, WidgetRender,
 };
@@ -88,6 +88,10 @@ impl fmt::Debug for CanvasVisual {
 }
 
 impl Visual for CanvasVisual {
+    fn hit_bounds(&self, bounds: Bounds) -> Extent {
+        Extent::xy(bounds)
+    }
+
     fn paint(&self, bounds: Bounds, ctx: &mut Context<'_>, sink: &mut PaintSink<'_>) {
         if !has_positive_xy(bounds) {
             return;

@@ -271,6 +271,9 @@ impl BodyUpdate {
 
     pub fn finish(self, node: &mut UiNode) -> ChildChanges {
         node.caches_mut().invalidate(self.dirty);
+        if self.subtree_dirty.intersects(Dirty::BOUNDS | Dirty::LAYOUT) {
+            node.caches_mut().spatial = None;
+        }
         if !node.is_participating() || node.is_window() {
             return ChildChanges::default();
         }

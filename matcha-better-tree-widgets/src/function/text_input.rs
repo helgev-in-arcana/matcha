@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use matcha_better_tree::context::Context;
-use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Rect3};
+use matcha_better_tree::metrics::{Bounds, Constraints, Extent, Measured, Rect3};
 use matcha_better_tree::widget::{
     Children, CursorIcon, DeviceEvent, Dirty, Draw, FocusPolicy, HitPolicy, InputEffect,
     InputPolicy, LayoutEffect, MeasureChildren, MouseRay, NextPoll, Paint, PointerCapture,
@@ -1607,6 +1607,10 @@ impl WidgetInput for TextInputWidget {
         }
     }
 
+    fn hit_bounds(&self, bounds: Bounds) -> Extent {
+        Extent::xy(bounds)
+    }
+
     fn hit_test(&self, bounds: Bounds, ray: MouseRay, _ctx: &mut Context<'_>) -> Option<f32> {
         rect_hit_test(bounds, ray)
     }
@@ -1730,12 +1734,12 @@ impl WidgetRender for TextInputWidget {
             return Draw::default();
         }
         let mut draw = Draw {
-            color: Default::default(),
             mask: Some(
                 ShapeStyle::rect()
                     .clip_mask(bounds, ctx)
                     .unwrap_or_else(empty_clip_mask),
             ),
+            ..Draw::default()
         };
 
         let colors = self.resolve_colors(ctx);

@@ -1,7 +1,7 @@
 //! Fit a centered box to a ratio on two or three axes.
 
 use matcha_better_tree::context::Context;
-use matcha_better_tree::metrics::{Bounds, Constraints, Measured, Position};
+use matcha_better_tree::metrics::{Bounds, Constraints, Extent, Measured, Position};
 use matcha_better_tree::widget::{
     Children, Dirty, LayoutEffect, MeasureChildren, TreeContext, View, Widget, WidgetInput,
     WidgetRender,
@@ -235,7 +235,11 @@ impl<V: View> Widget for AspectRatioWidget<V> {
 
 impl<V: View> WidgetInput for AspectRatioWidget<V> {}
 
-impl<V: View> WidgetRender for AspectRatioWidget<V> {}
+impl<V: View> WidgetRender for AspectRatioWidget<V> {
+    fn paint_bounds(&self, _bounds: Bounds) -> Extent {
+        Extent::Empty
+    }
+}
 
 #[cfg(test)]
 mod tests {

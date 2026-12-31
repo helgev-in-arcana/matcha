@@ -56,6 +56,7 @@ fn tagged_draw(tag: f32, reads_backdrop: bool, with_mask: bool) -> Draw {
             reads_backdrop,
         }]
         .into(),
+        ..Draw::default()
     }
 }
 
@@ -73,6 +74,7 @@ fn key_press(key: Key) -> DeviceEvent {
 
 /// Wrapper that owns its `Overlay` / `Background` children for `View::apply` to borrow.
 struct LayeredHostView {
+    bounded: bool,
     key: u64,
     pos: Position,
     draw: Draw,
@@ -103,6 +105,7 @@ struct LayeredHostView {
 impl LayeredHostView {
     fn new(key: u64) -> Self {
         Self {
+            bounded: false,
             key,
             pos: Position {
                 bounds: Bounds::xy(100.0, 100.0),
@@ -227,6 +230,7 @@ impl LayeredHostView {
 }
 
 struct LayeredHostWidget {
+    bounded: bool,
     key: u64,
     draw: Draw,
     hit_policy: HitPolicy,
@@ -284,6 +288,7 @@ impl View for LayeredHostView {
             widget
         } else {
             Box::new(LayeredHostWidget {
+                bounded: self.bounded,
                 key: self.key,
                 draw: self.draw.clone(),
                 hit_policy: self.hit_policy,
@@ -446,6 +451,14 @@ impl WidgetInput for LayeredHostWidget {
 }
 
 impl WidgetRender for LayeredHostWidget {
+    fn paint_bounds(&self, bounds: Bounds) -> crate::metrics::Extent {
+        if self.bounded {
+            crate::metrics::Extent::xy(bounds)
+        } else {
+            crate::metrics::Extent::Unbounded
+        }
+    }
+
     fn render(&self, _: Bounds, ctx: &mut Context) -> Draw {
         self.render_calls.fetch_add(1, Ordering::Relaxed);
         if self.read_anchor_in_render {
@@ -637,6 +650,29 @@ fn detached_portals_are_excluded_from_parent_layout_children_and_cache_invalidat
 }
 
 #[test]
+fn dropping_the_last_portal_clears_the_cached_flag_without_relayout() {
+    let env = FrameEnv::default();
+    let mut ui = StandaloneUi::new();
+    let view = LayeredHostView::new(0)
+        .with_child(LayeredHostView::new(1).with_overlay(LayeredHostView::new(2)));
+    ui.update(&view, env);
+    let _ = ui.poll(env);
+    ui.layout(bounds(), env);
+    let root = ui.tree.root().unwrap();
+    let has_portals = |ui: &StandaloneUi| {
+        ui.tree.node_ref(root).unwrap().caches().spatial.unwrap().has_portals
+    };
+    assert!(has_portals(&ui));
+
+    let without = LayeredHostView::new(0).with_child(LayeredHostView::new(1));
+    ui.update(&without, env);
+    let _ = ui.poll(env);
+    ui.layout(bounds(), env);
+    assert!(!has_portals(&ui));
+    assert_eq!(without.layout_calls.load(Ordering::Relaxed), 0);
+}
+
+#[test]
 fn zero_frame_lag_anchor_tracks_scroll_affine_while_caching_anchor_and_static_overlays() {
     let anchored_anchors = Arc::default();
     let anchored_layouts = Arc::new(AtomicUsize::new(0));
@@ -819,6 +855,58 @@ fn nested_overlays_resolve_anchors_with_zero_frame_lag_and_stack_in_declaration_
             (29, "input", Some([110.0, 85.0])),
         ]
     );
+}
+
+#[test]
+fn a_culled_first_layer_still_selects_the_initial_snapshot_camera() {
+    use crate::layer::{Camera, DepthRange};
+    let mut first = LayeredHostView::new(2)
+        .with_offset(0., 300.)
+        .with_draw(tagged_draw(0.4, false, false));
+    first.bounded = true;
+    let root = LayeredHostView::new(0)
+        .with_draw(tagged_draw(0.8, true, false))
+        .with_background(LayeredHostView::new(1).with_child(first));
+    let background = Camera::perspective_ui([100.; 2], 100.);
+    let mut ui = StandaloneUi::new().with_layer_camera(
+        Layer::Background,
+        background,
+        DepthRange::new(1., 200.),
+    );
+    let env = FrameEnv::default();
+    ui.update(&root, env);
+    let _ = ui.poll(env);
+    ui.layout(Bounds::xy(100., 100.), env);
+    let scene = ui.render(env).unwrap();
+    assert_eq!(scene.camera, background);
+    assert_eq!(scene.camera_changes.len(), 1);
+    assert_eq!(scene.camera_changes[0].before, 1);
+    assert_eq!(scene.phases.len(), 2);
+    assert_eq!(scene_opacities(&scene), [0., 0.8]);
+}
+
+#[test]
+fn offscreen_overlay_prefix_clears_depth_before_the_next_backdrop_snapshot() {
+    let mut prefix = LayeredHostView::new(2)
+        .with_offset(0., 200.)
+        .with_draw(tagged_draw(0.4, false, false));
+    prefix.bounded = true;
+    let overlay = LayeredHostView::new(1)
+        .with_child(prefix)
+        .with_child(LayeredHostView::new(3).with_draw(tagged_draw(0.8, true, false)));
+    let root = LayeredHostView::new(0)
+        .with_draw(tagged_draw(0.2, false, false))
+        .with_overlay(overlay);
+    let env = FrameEnv::default().with_viewport_size([100.; 2]);
+    let mut ui = StandaloneUi::new().with_depth_test(true);
+    ui.update(&root, env);
+    let _ = ui.poll(env);
+    ui.layout(Bounds::xy(100., 100.), env);
+    let scene = ui.render(env).unwrap();
+    assert_eq!(scene.depth_clear_before, [1]);
+    assert_eq!(scene.phases.len(), 2);
+    assert_eq!(scene.phases[0].objects.len(), 2);
+    assert_eq!(scene_opacities(&scene), [0.2, 0., 0.8]);
 }
 
 #[test]

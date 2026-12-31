@@ -9,6 +9,9 @@ use super::RenderError;
 use crate::widget::draw::{Draw, Mask};
 
 pub(super) fn manage(mut draw: Draw) -> Result<Draw, RenderError> {
+    if draw.color.get(draw.animated.clone()).is_none() {
+        return Err(RenderError::InvalidAnimationRange);
+    }
     // A lone paint or mask has at most one source of each kind, so no IDs can alias.
     match (draw.color.as_mut_slice(), &mut draw.mask) {
         ([], None) => return Ok(draw),
@@ -128,6 +131,7 @@ mod tests {
                 mask: mask.clone(),
                 transform: Matrix4::identity(),
             }),
+            ..Draw::default()
         };
         let first = manage(draw.clone()).unwrap();
         let second = manage(draw).unwrap();
@@ -177,6 +181,7 @@ mod tests {
             ]
             .into(),
             mask: None,
+            ..Draw::default()
         };
         assert!(matches!(manage(draw), Err(RenderError::Resource(_))));
     }
@@ -229,6 +234,7 @@ mod tests {
             ]
             .into(),
             mask: Some(mask_template),
+            ..Draw::default()
         };
         let managed = manage(draw).unwrap();
         let first_color_mask = managed.color[0].mask.as_ref().unwrap();
@@ -283,6 +289,7 @@ mod tests {
                 mask: mask_source,
                 transform: Matrix4::identity(),
             }),
+            ..Draw::default()
         };
         assert!(matches!(manage(draw), Err(RenderError::Resource(_))));
     }
@@ -308,6 +315,7 @@ mod tests {
             }]
             .into(),
             mask: None,
+            ..Draw::default()
         };
         let managed = manage(draw).unwrap();
         let remapped = &managed.color[0].texture;
