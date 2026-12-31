@@ -52,7 +52,8 @@ impl PlainRendererConfig {
         Ok(PlainRendererFactory::with_config(device, queue, self))
     }
 
-    pub(crate) fn validate(
+    /// Check support on this adapter and device without creating pipelines.
+    pub fn validate(
         self,
         adapter: &Adapter,
         device: &Device,

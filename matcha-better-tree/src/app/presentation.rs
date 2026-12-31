@@ -39,6 +39,16 @@ impl Presentation {
         })
     }
 
+    /// Resolve new window requests once. Keep the requested depth mode even
+    /// if this adapter cannot multisample the required attachments.
+    pub fn resolve_renderer(&self, mut config: PlainRendererConfig) -> PlainRendererConfig {
+        if let Err(error) = config.validate(&self.adapter, &self.device) {
+            log::warn!("{error}. Using single-sample rendering for this window.");
+            config.sample_count = 1;
+        }
+        config
+    }
+
     pub fn surface_config(&self) -> &wgpu::SurfaceConfiguration {
         &self.surface_config
     }
@@ -80,16 +90,7 @@ impl Presentation {
             sample_count: env.sample_count,
             depth_test: env.depth.test,
         };
-        if let Err(error) = self.renderer.set_config(&self.adapter, config) {
-            log::warn!("{error}. Using single-sample rendering for this window.");
-            self.renderer.set_config(
-                &self.adapter,
-                PlainRendererConfig {
-                    sample_count: 1,
-                    ..config
-                },
-            )?;
-        }
+        self.renderer.set_config(&self.adapter, config)?;
         let Frame::Surface(frame) = frame else {
             return Ok(());
         };

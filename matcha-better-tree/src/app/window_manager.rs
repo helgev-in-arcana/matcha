@@ -4,6 +4,7 @@ use std::any::TypeId;
 use std::collections::{HashMap, HashSet};
 
 use matcha_window::window::{Window as OsWindow, WindowId};
+use plain_renderer::PlainRendererConfig;
 use web_time::Instant;
 
 use crate::arena::Id as NodeId;
@@ -22,6 +23,7 @@ pub struct WindowEntry {
     node: NodeId,
     window: OsWindow,
     spec: WindowSpec,
+    renderer: PlainRendererConfig,
     platform: PlatformState,
     input: InputState,
     // Logical viewport that the tree last applied to this window's caches.
@@ -41,7 +43,14 @@ impl WindowEntry {
         &self.window
     }
 
-    pub fn update(&mut self, spec: WindowSpec) {
+    pub fn update(
+        &mut self,
+        spec: WindowSpec,
+        resolve: impl FnOnce(Option<PlainRendererConfig>) -> PlainRendererConfig,
+    ) {
+        if self.spec.renderer != spec.renderer {
+            self.renderer = resolve(spec.renderer);
+        }
         spec.config.apply_updates(&self.spec.config, &self.window);
         self.spec = spec;
     }
@@ -134,10 +143,7 @@ impl WindowEntry {
     pub fn snapshot(&self, tree: &Tree, frame_time: Instant) -> WindowEnv {
         let scale = window_scale_factor(&self.window);
         let viewport_size = self.logical_viewport(scale);
-        let renderer = self
-            .spec
-            .renderer
-            .expect("renderer resolved on window declaration");
+        let renderer = self.renderer;
         let mut depth = self.spec.depth;
         depth.test = renderer.depth_test;
         WindowEnv {
@@ -201,6 +207,7 @@ impl WindowManager {
         node: NodeId,
         window: OsWindow,
         spec: WindowSpec,
+        renderer: PlainRendererConfig,
     ) -> &mut WindowEntry {
         let id = window.id();
         debug_assert!(self.entry_for_node_mut(node).is_none());
@@ -212,6 +219,7 @@ impl WindowManager {
                 node,
                 window,
                 spec,
+                renderer,
                 platform: PlatformState::default(),
                 input: InputState::default(),
                 applied_viewport,
