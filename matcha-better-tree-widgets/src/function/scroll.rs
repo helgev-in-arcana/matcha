@@ -14,6 +14,8 @@
 //!   and layout metrics; `apply` and `poll` check its revision counter in O(1) to trigger
 //!   relayout when mutated externally.
 
+mod smooth;
+
 use std::fmt;
 use std::marker::PhantomData;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -25,8 +27,6 @@ use matcha_better_tree::widget::{
     MeasureChildren, MouseRay, NextPoll, PointerCapture, PollEffect, TreeContext, View, Widget,
     WidgetInput, WidgetRender, WidgetState, apply_widget,
 };
-use matcha_window::event::device_event::mouse_input::ScrollDelta;
-use matcha_window::event::device_event::{DeviceEventData, MouseInput};
 use nalgebra::{Matrix4, Vector3};
 
 use crate::metrics::{
@@ -38,8 +38,9 @@ use crate::model::{ShapeStyle, Visual};
 
 use super::SharedCallback;
 
-const PIXELS_PER_LINE_FALLBACK: f32 = 40.0;
-const SCROLL_EPSILON: f32 = 1e-4;
+pub(crate) use smooth::apply_smooth_scroll_toggle;
+use smooth::{apply_wheel_delta, clamp_offset, extract_scroll_input, offset_moved};
+pub use smooth::{SmoothScroll, SmoothScroller, WheelOutcome};
 
 type ScrollCallback = SharedCallback<ScrollMetrics>;
 
@@ -229,11 +230,19 @@ enum ScrollSource {
 }
 
 /// Headless scrollable viewport wrapper around a single child [`View`].
+///
+/// Discrete mouse-wheel input ([`ScrollUnit::Line`]) is smoothly interpolated with
+/// exponential decay by default in uncontrolled and shared-[`ScrollState`] modes.
+/// Continuous pixel/trackpad input ([`ScrollUnit::Pixel`]), controlled mode
+/// ([`ScrollView::offset`]), and external [`ScrollState`] mutations (such as scrollbar
+/// dragging, [`ScrollState::set_offset`], or [`ScrollState::scroll_by`]) apply
+/// immediately and cancel any active smooth animation.
 pub struct ScrollView<V: View> {
     child: V,
     axis: ScrollAxis,
     source: ScrollSource,
     wheel_swap_for_horizontal: bool,
+    smooth_scroll: Option<SmoothScroll>,
     on_scroll: Option<ScrollCallback>,
     key: Option<u64>,
     label: Option<String>,
@@ -246,6 +255,7 @@ impl<V: View + fmt::Debug> fmt::Debug for ScrollView<V> {
             .field("axis", &self.axis)
             .field("source", &self.source)
             .field("wheel_swap_for_horizontal", &self.wheel_swap_for_horizontal)
+            .field("smooth_scroll", &self.smooth_scroll)
             .field("has_on_scroll", &self.on_scroll.is_some())
             .field("key", &self.key)
             .field("label", &self.label)
@@ -255,7 +265,7 @@ impl<V: View + fmt::Debug> fmt::Debug for ScrollView<V> {
 
 impl<V: View> ScrollView<V> {
     /// Creates an uncontrolled vertical `ScrollView` starting at [`ScrollOffset::ZERO`]
-    /// with horizontal wheel-axis swapping enabled.
+    /// with horizontal wheel-axis swapping and inherited/default smooth wheel scrolling.
     #[must_use]
     pub fn new(child: V) -> Self {
         Self {
@@ -263,6 +273,7 @@ impl<V: View> ScrollView<V> {
             axis: ScrollAxis::Vertical,
             source: ScrollSource::Init(ScrollOffset::ZERO),
             wheel_swap_for_horizontal: true,
+            smooth_scroll: None,
             on_scroll: None,
             key: None,
             label: None,
@@ -308,8 +319,37 @@ impl<V: View> ScrollView<V> {
         self
     }
 
+    /// Enables or disables smooth scrolling for discrete mouse-wheel input
+    /// ([`ScrollUnit::Line`](matcha_window::event::device_event::ScrollUnit::Line)).
+    ///
+    /// When neither this nor [`Self::smooth_scroll_config`] is called, `ScrollView` inherits
+    /// [`SmoothScroll`] from an enclosing [`Provide`](matcha_better_tree::provide::Provide),
+    /// falling back to [`SmoothScroll::default`] (enabled).
+    /// Passing `true` preserves any enabled per-widget [`SmoothScroll`] config or defaults.
+    /// Passing `false` overrides inheritance and applies all wheel deltas immediately.
+    #[must_use]
+    pub fn smooth_scroll(mut self, enabled: bool) -> Self {
+        self.smooth_scroll = apply_smooth_scroll_toggle(self.smooth_scroll, enabled);
+        self
+    }
+
+    /// Configures smooth scrolling parameters for discrete mouse-wheel input
+    /// ([`ScrollUnit::Line`](matcha_window::event::device_event::ScrollUnit::Line)),
+    /// overriding any enclosing [`Provide<SmoothScroll, _>`](matcha_better_tree::provide::Provide).
+    ///
+    /// Setting `config.time_constant` to [`Duration::ZERO`](std::time::Duration::ZERO) disables smoothing.
+    #[must_use]
+    pub fn smooth_scroll_config(mut self, config: SmoothScroll) -> Self {
+        self.smooth_scroll = Some(config);
+        self
+    }
+
     /// Registers a callback invoked whenever wheel input changes (or in controlled mode,
     /// proposes changing) the scroll offset.
+    ///
+    /// When smooth scrolling is active, this fires from `poll` on each animation step as
+    /// the live offset advances, ensuring [`ScrollState::offset`] matches the reported
+    /// [`ScrollMetrics::offset`].
     #[must_use]
     pub fn on_scroll(
         mut self,
@@ -362,6 +402,7 @@ impl<V: View> View for ScrollView<V> {
                     axis: self.axis,
                     scroll,
                     wheel_swap_for_horizontal: self.wheel_swap_for_horizontal,
+                    scroller: SmoothScroller::with_override(self.smooth_scroll),
                     on_scroll: self.on_scroll.clone(),
                     _marker: PhantomData,
                 }
@@ -398,6 +439,7 @@ pub struct ScrollViewWidget<V: View> {
     axis: ScrollAxis,
     scroll: RetainedScroll,
     wheel_swap_for_horizontal: bool,
+    scroller: SmoothScroller,
     on_scroll: Option<ScrollCallback>,
     _marker: PhantomData<fn() -> V>,
 }
@@ -418,6 +460,58 @@ impl<V: View> ScrollViewWidget<V> {
         false
     }
 
+    fn read_scroll_range(&mut self) -> Option<(ScrollOffset, ScrollOffset)> {
+        match &mut self.scroll {
+            RetainedScroll::Uncontrolled(metrics) => {
+                let max = metrics.max_offset();
+                Some((clamp_offset(metrics.offset, max, self.axis), max))
+            }
+            RetainedScroll::Shared {
+                state,
+                seen_revision,
+            } => {
+                let inner = state.lock_inner();
+                if inner.revision != *seen_revision {
+                    *seen_revision = inner.revision;
+                    self.scroller.cancel();
+                }
+                let max = inner.metrics().max_offset();
+                Some((clamp_offset(inner.offset, max, self.axis), max))
+            }
+            RetainedScroll::Controlled { .. } => None,
+        }
+    }
+
+    fn commit_offset(&mut self, next: ScrollOffset) -> Option<ScrollMetrics> {
+        match &mut self.scroll {
+            RetainedScroll::Uncontrolled(metrics) => {
+                let max = metrics.max_offset();
+                let clamped = clamp_offset(next, max, self.axis);
+                metrics.offset = clamped;
+                Some(*metrics)
+            }
+            RetainedScroll::Shared {
+                state,
+                seen_revision,
+            } => {
+                // Keep lock scope minimal and release before invoking `on_scroll`.
+                let mut inner = state.lock_inner();
+                if inner.revision != *seen_revision {
+                    *seen_revision = inner.revision;
+                    self.scroller.cancel();
+                    return None;
+                }
+                let max = inner.metrics().max_offset();
+                let clamped = clamp_offset(next, max, self.axis);
+                inner.offset = clamped;
+                inner.revision = inner.revision.wrapping_add(1);
+                *seen_revision = inner.revision;
+                Some(inner.metrics())
+            }
+            RetainedScroll::Controlled { .. } => None,
+        }
+    }
+
     fn resolve_child_xy(&self, child_m: Measured, viewport: [f32; 2]) -> [f32; 2] {
         let child_w = if self.axis.allows_x() {
             let x = AxisMeasured::sanitized(child_m.min.x, child_m.preferred.x, child_m.max.x);
@@ -434,35 +528,46 @@ impl<V: View> ScrollViewWidget<V> {
         [child_w, child_h]
     }
 
-    fn sync_layout_metrics(&mut self, content_size: [f32; 2], viewport_size: [f32; 2]) -> ScrollOffset {
-        match &mut self.scroll {
+    fn sync_layout_metrics(
+        &mut self,
+        content_size: [f32; 2],
+        viewport_size: [f32; 2],
+    ) -> ScrollOffset {
+        let (offset, max) = match &mut self.scroll {
             RetainedScroll::Uncontrolled(metrics) => {
                 metrics.content_size = content_size;
                 metrics.viewport_size = viewport_size;
                 let max = metrics.max_offset();
                 metrics.offset = clamp_offset(metrics.offset, max, self.axis);
-                metrics.offset
+                (metrics.offset, max)
             }
             RetainedScroll::Controlled { requested, metrics } => {
                 metrics.content_size = content_size;
                 metrics.viewport_size = viewport_size;
                 let max = metrics.max_offset();
                 metrics.offset = clamp_offset(*requested, max, self.axis);
-                metrics.offset
+                (metrics.offset, max)
             }
             RetainedScroll::Shared {
                 state,
                 seen_revision,
             } => {
                 let mut inner = state.lock_inner();
+                if inner.revision != *seen_revision {
+                    *seen_revision = inner.revision;
+                    self.scroller.cancel();
+                }
                 inner.content_size = content_size;
                 inner.viewport_size = viewport_size;
                 let max = inner.metrics().max_offset();
                 inner.offset = clamp_offset(inner.offset, max, self.axis);
-                *seen_revision = inner.revision;
-                inner.offset
+                (inner.offset, max)
             }
-        }
+        };
+
+        self.scroller.clamp_target(offset, max, self.axis);
+
+        offset
     }
 }
 
@@ -470,10 +575,12 @@ impl<V: View> ScrollViewWidget<V> {
     fn update(&mut self, view: &ScrollView<V>) -> Dirty {
         self.on_scroll = view.on_scroll.clone();
         self.wheel_swap_for_horizontal = view.wheel_swap_for_horizontal;
+        self.scroller.set_override(view.smooth_scroll);
 
         let mut dirty = Dirty::empty();
         if self.axis != view.axis {
             self.axis = view.axis;
+            self.scroller.cancel();
             dirty |= Dirty::LAYOUT;
         }
 
@@ -483,6 +590,7 @@ impl<V: View> ScrollViewWidget<V> {
                 RetainedScroll::Controlled { requested, .. },
                 ScrollSource::Always(new_offset),
             ) => {
+                self.scroller.cancel();
                 let sanitized = sanitize_offset(*new_offset);
                 if *requested != sanitized {
                     *requested = sanitized;
@@ -500,15 +608,18 @@ impl<V: View> ScrollViewWidget<V> {
                     let rev = state.revision();
                     if rev != *seen_revision {
                         *seen_revision = rev;
+                        self.scroller.cancel();
                         dirty |= Dirty::LAYOUT;
                     }
                 } else {
                     *seen_revision = new_state.revision();
                     *state = new_state.clone();
+                    self.scroller.cancel();
                     dirty |= Dirty::LAYOUT;
                 }
             }
             (current, next_source) => {
+                self.scroller.cancel();
                 let snapshot = current.metrics_snapshot();
                 let (content_size, viewport_size) = (snapshot.content_size, snapshot.viewport_size);
                 *current = match next_source {
@@ -544,12 +655,40 @@ impl<V: View> ScrollViewWidget<V> {
 impl<V: View> Widget for ScrollViewWidget<V> {
     type V = ScrollView<V>;
 
-    fn poll(&mut self, state: WidgetState, _: TreeContext<'_>) -> PollEffect {
-        if self.check_shared_revision() {
-            state.effect(Dirty::LAYOUT, NextPoll::Wait)
-        } else {
-            state.default_effect()
+    fn poll(&mut self, state: WidgetState, mut pass: TreeContext<'_>) -> PollEffect {
+        if !state.declared {
+            self.scroller.cancel();
+            return state.default_effect();
         }
+        if self.check_shared_revision() {
+            self.scroller.cancel();
+            return state.effect(Dirty::LAYOUT, NextPoll::Wait);
+        }
+        if !self.scroller.is_animating() {
+            return state.default_effect();
+        }
+        let Some((current, max)) = self.read_scroll_range() else {
+            self.scroller.cancel();
+            return state.default_effect();
+        };
+
+        let (next_offset, mut next_poll) =
+            self.scroller
+                .poll_step(current, max, self.axis, &mut pass.context());
+        let mut dirty = Dirty::empty();
+        if let Some(next) = next_offset
+            && let Some(metrics) = self.commit_offset(next)
+        {
+            dirty |= Dirty::LAYOUT;
+            if let Some(cb) = &self.on_scroll {
+                cb(metrics);
+            }
+            if self.check_shared_revision() {
+                self.scroller.cancel();
+                next_poll = NextPoll::Wait;
+            }
+        }
+        state.effect(dirty, next_poll)
     }
 
     fn measure(
@@ -675,87 +814,64 @@ impl<V: View> WidgetInput for ScrollViewWidget<V> {
         &mut self,
         _bounds: Bounds,
         event: &DeviceEvent,
-        _ctx: &mut Context<'_>,
+        ctx: &mut Context<'_>,
     ) -> InputEffect {
-        let Some(raw_delta) = extract_scroll_delta(event) else {
+        if let RetainedScroll::Controlled { metrics, .. } = &self.scroll {
+            self.scroller.cancel();
+            let Some((raw_delta, _)) = extract_scroll_input(event) else {
+                return InputEffect::default();
+            };
+            let Some(cb) = &self.on_scroll else {
+                return InputEffect::default();
+            };
+            let mut dx = sanitize_finite(raw_delta[0], 0.0);
+            let mut dy = sanitize_finite(raw_delta[1], 0.0);
+            if self.wheel_swap_for_horizontal
+                && self.axis == ScrollAxis::Horizontal
+                && dx == 0.0
+                && dy != 0.0
+            {
+                dx = dy;
+                dy = 0.0;
+            }
+            let max = metrics.max_offset();
+            let current = clamp_offset(metrics.offset, max, self.axis);
+            let next = apply_wheel_delta(current, dx, dy, max, self.axis);
+            if offset_moved(current, next) {
+                cb(ScrollMetrics {
+                    offset: next,
+                    content_size: metrics.content_size,
+                    viewport_size: metrics.viewport_size,
+                });
+                return InputEffect::stop(Dirty::empty(), PointerCapture::None);
+            }
             return InputEffect::default();
-        };
-
-        let mut dx = sanitize_finite(raw_delta[0], 0.0);
-        let mut dy = sanitize_finite(raw_delta[1], 0.0);
-        if self.wheel_swap_for_horizontal
-            && self.axis == ScrollAxis::Horizontal
-            && dx == 0.0
-            && dy != 0.0
-        {
-            dx = dy;
-            dy = 0.0;
         }
 
-        let axis = self.axis;
-        let outcome = match &mut self.scroll {
-            RetainedScroll::Uncontrolled(metrics) => {
-                let max = metrics.max_offset();
-                let current = clamp_offset(metrics.offset, max, axis);
-                let next = apply_wheel_delta(current, dx, dy, max, axis);
-                if offset_moved(current, next) {
-                    metrics.offset = next;
-                    Some((*metrics, Dirty::LAYOUT))
-                } else {
-                    None
-                }
-            }
-            RetainedScroll::Controlled { metrics, .. } => {
-                if self.on_scroll.is_none() {
-                    None
-                } else {
-                    let max = metrics.max_offset();
-                    let current = clamp_offset(metrics.offset, max, axis);
-                    let next = apply_wheel_delta(current, dx, dy, max, axis);
-                    if offset_moved(current, next) {
-                        let proposed = ScrollMetrics {
-                            offset: next,
-                            content_size: metrics.content_size,
-                            viewport_size: metrics.viewport_size,
-                        };
-                        Some((proposed, Dirty::empty()))
-                    } else {
-                        None
-                    }
-                }
-            }
-            RetainedScroll::Shared {
-                state,
-                seen_revision,
-            } => {
-                // Keep lock scope minimal and release before invoking `on_scroll`.
-                let updated = {
-                    let mut inner = state.lock_inner();
-                    let max = inner.metrics().max_offset();
-                    let current = clamp_offset(inner.offset, max, axis);
-                    let next = apply_wheel_delta(current, dx, dy, max, axis);
-                    if offset_moved(current, next) {
-                        inner.offset = next;
-                        inner.revision = inner.revision.wrapping_add(1);
-                        Some((inner.metrics(), inner.revision))
-                    } else {
-                        None
-                    }
-                };
-                updated.map(|(metrics, rev)| {
-                    *seen_revision = rev;
-                    (metrics, Dirty::LAYOUT)
-                })
-            }
+        let Some((current, max)) = self.read_scroll_range() else {
+            return InputEffect::default();
         };
-
-        if let Some((metrics, dirty)) = outcome {
-            if let Some(cb) = &self.on_scroll {
-                cb(metrics);
+        match self.scroller.handle_wheel(
+            current,
+            max,
+            self.axis,
+            event,
+            self.wheel_swap_for_horizontal,
+            ctx,
+        ) {
+            WheelOutcome::Ignored | WheelOutcome::AtEdge => InputEffect::default(),
+            WheelOutcome::SmoothActive => InputEffect::stop(Dirty::LAYOUT, PointerCapture::None),
+            WheelOutcome::SmoothCancelled => InputEffect::stop(Dirty::empty(), PointerCapture::None),
+            WheelOutcome::Immediate(next) => {
+                if let Some(metrics) = self.commit_offset(next) {
+                    if let Some(cb) = &self.on_scroll {
+                        cb(metrics);
+                    }
+                    InputEffect::stop(Dirty::LAYOUT, PointerCapture::None)
+                } else {
+                    InputEffect::default()
+                }
             }
-            InputEffect::stop(dirty, PointerCapture::None)
-        } else {
-            InputEffect::default()
         }
     }
 }
@@ -795,73 +911,14 @@ fn clamp_scroll_preferred(child_preferred: f32, incoming_range: [f32; 2]) -> f32
     }
 }
 
-#[inline]
-#[must_use]
-fn clamp_offset(offset: ScrollOffset, max: ScrollOffset, axis: ScrollAxis) -> ScrollOffset {
-    ScrollOffset {
-        x: if axis.allows_x() {
-            sanitize_non_negative(offset.x).min(max.x)
-        } else {
-            0.0
-        },
-        y: if axis.allows_y() {
-            sanitize_non_negative(offset.y).min(max.y)
-        } else {
-            0.0
-        },
-    }
-}
-
-#[inline]
-#[must_use]
-fn apply_wheel_delta(
-    current: ScrollOffset,
-    dx: f32,
-    dy: f32,
-    max: ScrollOffset,
-    axis: ScrollAxis,
-) -> ScrollOffset {
-    ScrollOffset {
-        x: if axis.allows_x() {
-            sanitize_non_negative(current.x - dx).min(max.x)
-        } else {
-            0.0
-        },
-        y: if axis.allows_y() {
-            sanitize_non_negative(current.y - dy).min(max.y)
-        } else {
-            0.0
-        },
-    }
-}
-
-#[inline]
-#[must_use]
-fn offset_moved(a: ScrollOffset, b: ScrollOffset) -> bool {
-    (b.x - a.x).abs() > SCROLL_EPSILON || (b.y - a.y).abs() > SCROLL_EPSILON
-}
-
-pub(crate) fn extract_scroll_delta(event: &DeviceEvent) -> Option<[f32; 2]> {
-    match event.event() {
-        DeviceEventData::MouseInput {
-            event: Some(MouseInput::Scroll { delta }),
-            ..
-        } => Some(*delta),
-        DeviceEventData::MouseInput {
-            event: Some(MouseInput::ScrollRaw { delta }),
-            ..
-        } => Some(match *delta {
-            ScrollDelta::PixelDelta(d) => d,
-            ScrollDelta::LineDelta(lx, ly) => {
-                [lx * PIXELS_PER_LINE_FALLBACK, ly * PIXELS_PER_LINE_FALLBACK]
-            }
-        }),
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    use matcha_window::event::device_event::mouse_input::ScrollDelta;
+    use matcha_window::event::device_event::{DeviceEventData, MouseInput};
+    use web_time::Instant;
+
     use super::*;
     use crate::test_support::{MeasureLog, MeasureProbe};
     use matcha_better_tree::StandaloneUi;
@@ -1279,6 +1336,7 @@ mod tests {
             reported: Measured::exact(Bounds::xy(100.0, 400.0)),
             data: Arc::clone(&data),
         })
+        .smooth_scroll(false)
         .on_scroll(move |m| events_cb.lock().expect("events lock").push(m));
 
         let env = FrameEnv::default();
@@ -1732,5 +1790,451 @@ mod tests {
         assert_eq!(eff.propagation, Propagation::Continue);
         assert_eq!(*scrolls.lock().expect("scrolls"), 0);
         assert_eq!(data.lock().expect("probe lock").last_pointer, None);
+    }
+
+    #[test]
+    fn smooth_scroll_line_delta_interpolates_via_poll_and_snaps() {
+        let data = Arc::new(Mutex::new(ProbeData::default()));
+        let state = ScrollState::new();
+        let state_cb = state.clone();
+        let observed = Arc::new(Mutex::new(Vec::<ScrollOffset>::new()));
+        let observed_cb = Arc::clone(&observed);
+
+        let view = ScrollView::new(ProbeLeaf {
+            reported: Measured::exact(Bounds::xy(100.0, 800.0)),
+            data: Arc::clone(&data),
+        })
+        .state(state.clone())
+        .on_scroll(move |m| {
+            assert_eq!(state_cb.offset(), m.offset);
+            observed_cb.lock().expect("observed lock").push(m.offset);
+        });
+
+        let t0 = Instant::now();
+        let env0 = FrameEnv::default().with_frame_time(t0);
+        let mut ui = StandaloneUi::new();
+        ui.update(&view, env0);
+        let _ = ui.poll(env0);
+        ui.layout(Bounds::xy(100.0, 100.0), env0);
+
+        // Processed LineDelta(-3.0) -> 120px target, offset must stay 0 immediately on input.
+        let eff = dispatch_wheel(&mut ui, [10.0, 10.0], ScrollDelta::LineDelta(0.0, -3.0), env0);
+        assert_eq!(eff.propagation, Propagation::Stop);
+        assert!(eff.dirty.contains(Dirty::LAYOUT));
+        assert_eq!(state.offset(), ScrollOffset::ZERO);
+        assert!(observed.lock().expect("observed lock").is_empty());
+
+        // Same timestamp poll keeps animation alive without advancing offset.
+        let s_same = ui.poll(env0);
+        assert_eq!(s_same.next_poll, NextPoll::Poll);
+        assert_eq!(state.offset(), ScrollOffset::ZERO);
+
+        // After one time constant (60ms), offset should be ~120 * (1 - 1/e) ~= 75.85px.
+        let env1 = FrameEnv::default().with_frame_time(t0 + Duration::from_millis(60));
+        let s1 = ui.poll(env1);
+        assert_eq!(s1.next_poll, NextPoll::Poll);
+        assert!(s1.dirty.contains(Dirty::LAYOUT));
+        let expected_1tau = 120.0 * (1.0 - (-1.0_f32).exp());
+        assert!(
+            (state.offset().y - expected_1tau).abs() < 0.5,
+            "expected ~{expected_1tau}, got {}",
+            state.offset().y
+        );
+
+        // Advance in 16ms steps until settled; offset increases monotonically and snaps to 120.
+        let mut prev_y = state.offset().y;
+        let mut now = t0 + Duration::from_millis(60);
+        let mut settled = false;
+        for _ in 0..40 {
+            now += Duration::from_millis(16);
+            let s = ui.poll(FrameEnv::default().with_frame_time(now));
+            let y = state.offset().y;
+            assert!(y >= prev_y, "expected monotonic scroll, {prev_y} -> {y}");
+            prev_y = y;
+            if s.next_poll == NextPoll::Wait {
+                settled = true;
+                break;
+            }
+        }
+        assert!(settled, "smooth scroll should settle and return NextPoll::Wait");
+        assert_eq!(state.offset(), ScrollOffset::new(0.0, 120.0));
+        assert_eq!(
+            observed.lock().expect("observed lock").last().copied(),
+            Some(ScrollOffset::new(0.0, 120.0))
+        );
+
+        // Also confirm raw ScrollRaw::LineDelta smooths identically (40 px/line fallback).
+        let raw_line = DeviceEvent::stateless(DeviceEventData::MouseInput {
+            dragging_from_primary: None,
+            dragging_from_secondary: None,
+            dragging_from_middle: None,
+            event: Some(MouseInput::ScrollRaw {
+                delta: ScrollDelta::LineDelta(0.0, -2.0),
+            }),
+        });
+        let eff_raw = ui.input(&raw_line, FrameEnv::default().with_frame_time(now));
+        assert_eq!(eff_raw.propagation, Propagation::Stop);
+        assert_eq!(state.offset().y, 120.0);
+        let s_raw = ui.poll(FrameEnv::default().with_frame_time(now + Duration::from_millis(500)));
+        assert_eq!(s_raw.next_poll, NextPoll::Wait);
+        assert_eq!(state.offset().y, 200.0);
+    }
+
+    #[test]
+    fn smooth_scroll_accumulates_notches_without_starving_dt() {
+        let data = Arc::new(Mutex::new(ProbeData::default()));
+        let state = ScrollState::new();
+        let view = ScrollView::new(ProbeLeaf {
+            reported: Measured::exact(Bounds::xy(100.0, 1000.0)),
+            data,
+        })
+        .state(state.clone());
+
+        let t0 = Instant::now();
+        let env0 = FrameEnv::default().with_frame_time(t0);
+        let mut ui = StandaloneUi::new();
+        ui.update(&view, env0);
+        let _ = ui.poll(env0);
+        ui.layout(Bounds::xy(100.0, 100.0), env0);
+
+        // Three rapid notches without intervening polls (last_time must stay at t0).
+        let _ = dispatch_wheel(&mut ui, [10.0, 10.0], ScrollDelta::LineDelta(0.0, -1.0), env0);
+        let env_10 = FrameEnv::default().with_frame_time(t0 + Duration::from_millis(10));
+        let _ = dispatch_wheel(&mut ui, [10.0, 10.0], ScrollDelta::LineDelta(0.0, -1.0), env_10);
+        let env_20 = FrameEnv::default().with_frame_time(t0 + Duration::from_millis(20));
+        let _ = dispatch_wheel(&mut ui, [10.0, 10.0], ScrollDelta::LineDelta(0.0, -1.0), env_20);
+
+        // First poll at t0 + 60ms uses full 60ms dt toward 120px target.
+        let env_60 = FrameEnv::default().with_frame_time(t0 + Duration::from_millis(60));
+        let s = ui.poll(env_60);
+        assert_eq!(s.next_poll, NextPoll::Poll);
+        let expected_60 = 120.0 * (1.0 - (-1.0_f32).exp());
+        assert!(
+            (state.offset().y - expected_60).abs() < 0.5,
+            "dt should not be starved: expected ~{expected_60}, got {}",
+            state.offset().y
+        );
+
+        // Large jump settles directly at exact accumulated total 120px.
+        let s_done = ui.poll(FrameEnv::default().with_frame_time(t0 + Duration::from_secs(2)));
+        assert_eq!(s_done.next_poll, NextPoll::Wait);
+        assert_eq!(state.offset().y, 120.0);
+    }
+
+    #[test]
+    fn smooth_scroll_reverses_from_current_offset() {
+        let data = Arc::new(Mutex::new(ProbeData::default()));
+        let state = ScrollState::new();
+        let view = ScrollView::new(ProbeLeaf {
+            reported: Measured::exact(Bounds::xy(100.0, 1000.0)),
+            data,
+        })
+        .state(state.clone());
+
+        let t0 = Instant::now();
+        let env0 = FrameEnv::default().with_frame_time(t0);
+        let mut ui = StandaloneUi::new();
+        ui.update(&view, env0);
+        let _ = ui.poll(env0);
+        ui.layout(Bounds::xy(100.0, 100.0), env0);
+
+        // Scroll down 5 notches (target = 200px) and advance partway.
+        let _ = dispatch_wheel(&mut ui, [10.0, 10.0], ScrollDelta::LineDelta(0.0, -5.0), env0);
+        let env1 = FrameEnv::default().with_frame_time(t0 + Duration::from_millis(60));
+        let _ = ui.poll(env1);
+        let mid_y = state.offset().y;
+        assert!(mid_y > 100.0 && mid_y < 160.0);
+
+        // Reverse by 1 notch (+40px): pivots from `mid_y` -> target = mid_y - 40, NOT 200 - 40.
+        let eff = dispatch_wheel(&mut ui, [10.0, 10.0], ScrollDelta::LineDelta(0.0, 1.0), env1);
+        assert_eq!(eff.propagation, Propagation::Stop);
+        let s_done = ui.poll(FrameEnv::default().with_frame_time(t0 + Duration::from_secs(2)));
+        assert_eq!(s_done.next_poll, NextPoll::Wait);
+        assert!(
+            (state.offset().y - (mid_y - 40.0)).abs() < 0.01,
+            "expected reversal target {}, got {}",
+            mid_y - 40.0,
+            state.offset().y
+        );
+    }
+
+    #[test]
+    fn pixel_delta_and_external_scroll_state_cancel_smooth_animation() {
+        let data = Arc::new(Mutex::new(ProbeData::default()));
+        let state = ScrollState::new();
+        let view = ScrollView::new(ProbeLeaf {
+            reported: Measured::exact(Bounds::xy(100.0, 1000.0)),
+            data,
+        })
+        .state(state.clone());
+
+        let t0 = Instant::now();
+        let env0 = FrameEnv::default().with_frame_time(t0);
+        let mut ui = StandaloneUi::new();
+        ui.update(&view, env0);
+        let _ = ui.poll(env0);
+        ui.layout(Bounds::xy(100.0, 100.0), env0);
+
+        // Start smooth scroll toward 200px, then PixelDelta(-30) applies immediately and cancels it.
+        let _ = dispatch_wheel(&mut ui, [10.0, 10.0], ScrollDelta::LineDelta(0.0, -5.0), env0);
+        let eff_px =
+            dispatch_wheel(&mut ui, [10.0, 10.0], ScrollDelta::PixelDelta([0.0, -30.0]), env0);
+        assert_eq!(eff_px.propagation, Propagation::Stop);
+        assert_eq!(state.offset().y, 30.0);
+        let s_after_px = ui.poll(FrameEnv::default().with_frame_time(t0 + Duration::from_millis(60)));
+        assert_eq!(s_after_px.next_poll, NextPoll::Wait);
+        assert_eq!(state.offset().y, 30.0);
+
+        // Start another smooth scroll toward 230px, then external set_offset(500) cancels it.
+        let _ = dispatch_wheel(&mut ui, [10.0, 10.0], ScrollDelta::LineDelta(0.0, -5.0), env0);
+        state.set_offset(ScrollOffset::new(0.0, 500.0));
+        let s_ext = ui.poll(FrameEnv::default().with_frame_time(t0 + Duration::from_millis(60)));
+        assert_eq!(s_ext.next_poll, NextPoll::Wait);
+        assert!(s_ext.dirty.contains(Dirty::LAYOUT));
+        assert_eq!(state.offset().y, 500.0);
+
+        // External scroll_by also cancels an active smooth scroll.
+        let _ = dispatch_wheel(&mut ui, [10.0, 10.0], ScrollDelta::LineDelta(0.0, -5.0), env0);
+        state.scroll_by(0.0, -100.0);
+        let s_by = ui.poll(FrameEnv::default().with_frame_time(t0 + Duration::from_millis(120)));
+        assert_eq!(s_by.next_poll, NextPoll::Wait);
+        assert_eq!(state.offset().y, 400.0);
+    }
+
+    #[test]
+    fn nested_smooth_scroll_propagates_once_target_reaches_edge() {
+        let data = Arc::new(Mutex::new(ProbeData::default()));
+        let inner_state = ScrollState::new();
+        let outer_state = ScrollState::new();
+
+        let inner = FixedBox {
+            size: Bounds::xy(100.0, 200.0),
+            child: ScrollView::new(ProbeLeaf {
+                reported: Measured::exact(Bounds::xy(100.0, 260.0)),
+                data,
+            })
+            .state(inner_state.clone()),
+        };
+        let outer = ScrollView::new(inner).state(outer_state.clone());
+
+        let t0 = Instant::now();
+        let env0 = FrameEnv::default().with_frame_time(t0);
+        let mut ui = StandaloneUi::new();
+        ui.update(&outer, env0);
+        let _ = ui.poll(env0);
+        ui.layout(Bounds::xy(100.0, 100.0), env0);
+
+        // Inner max_offset = 60px. Two notches (-80px) clamp inner target to 60px; outer untouched.
+        let eff1 = dispatch_wheel(&mut ui, [20.0, 20.0], ScrollDelta::LineDelta(0.0, -2.0), env0);
+        assert_eq!(eff1.propagation, Propagation::Stop);
+        assert_eq!(outer_state.offset(), ScrollOffset::ZERO);
+
+        // Third notch while inner is still animating toward 60px: inner target is already at max,
+        // so wheel bubbles immediately to outer.
+        let eff2 = dispatch_wheel(&mut ui, [20.0, 20.0], ScrollDelta::LineDelta(0.0, -1.0), env0);
+        assert_eq!(eff2.propagation, Propagation::Stop);
+
+        let s_done = ui.poll(FrameEnv::default().with_frame_time(t0 + Duration::from_secs(2)));
+        assert_eq!(s_done.next_poll, NextPoll::Wait);
+        assert_eq!(inner_state.offset().y, 60.0);
+        assert_eq!(outer_state.offset().y, 40.0);
+    }
+
+    #[test]
+    fn smooth_scroll_survives_rebuild_and_respects_disable_and_controlled_mode() {
+        let data = Arc::new(Mutex::new(ProbeData::default()));
+        let state = ScrollState::new();
+        let make_shared = |enabled: bool| {
+            ScrollView::new(ProbeLeaf {
+                reported: Measured::exact(Bounds::xy(100.0, 1000.0)),
+                data: Arc::clone(&data),
+            })
+            .state(state.clone())
+            .smooth_scroll(enabled)
+        };
+
+        let t0 = Instant::now();
+        let env0 = FrameEnv::default().with_frame_time(t0);
+        let mut ui = StandaloneUi::new();
+        ui.update(&make_shared(true), env0);
+        let _ = ui.poll(env0);
+        ui.layout(Bounds::xy(100.0, 100.0), env0);
+
+        // Rebuild with same ScrollState must NOT cancel active smooth animation.
+        let _ = dispatch_wheel(&mut ui, [10.0, 10.0], ScrollDelta::LineDelta(0.0, -3.0), env0);
+        ui.update(&make_shared(true), env0);
+        let s1 = ui.poll(FrameEnv::default().with_frame_time(t0 + Duration::from_millis(60)));
+        assert_eq!(s1.next_poll, NextPoll::Poll);
+        assert!(state.offset().y > 50.0 && state.offset().y < 100.0);
+
+        // Disabling smooth_scroll cancels active animation and makes LineDelta immediate.
+        ui.update(&make_shared(false), env0);
+        let s_cancel = ui.poll(FrameEnv::default().with_frame_time(t0 + Duration::from_millis(120)));
+        assert_eq!(s_cancel.next_poll, NextPoll::Wait);
+        let before = state.offset().y;
+        let _ = dispatch_wheel(&mut ui, [10.0, 10.0], ScrollDelta::LineDelta(0.0, -1.0), env0);
+        assert!((state.offset().y - (before + 40.0)).abs() < 1e-3);
+
+        // SmoothScroll with Duration::ZERO also disables smoothing.
+        let zero_cfg = SmoothScroll {
+            time_constant: Duration::ZERO,
+            snap_epsilon: 0.5,
+        };
+        let view_zero = ScrollView::new(ProbeLeaf {
+            reported: Measured::exact(Bounds::xy(100.0, 1000.0)),
+            data: Arc::clone(&data),
+        })
+        .state(state.clone())
+        .smooth_scroll_config(zero_cfg);
+        ui.update(&view_zero, env0);
+        let before2 = state.offset().y;
+        let _ = dispatch_wheel(&mut ui, [10.0, 10.0], ScrollDelta::LineDelta(0.0, -1.0), env0);
+        assert!((state.offset().y - (before2 + 40.0)).abs() < 1e-3);
+
+        // Uncontrolled rebuild with Init does not cancel smooth animation.
+        let unctrl_events = Arc::new(Mutex::new(Vec::<ScrollOffset>::new()));
+        let unctrl_cb = Arc::clone(&unctrl_events);
+        let make_unctrl = |cb: Arc<Mutex<Vec<ScrollOffset>>>| {
+            ScrollView::new(ProbeLeaf {
+                reported: Measured::exact(Bounds::xy(100.0, 1000.0)),
+                data: Arc::clone(&data),
+            })
+            .initial_offset(ScrollOffset::ZERO)
+            .on_scroll(move |m| cb.lock().expect("unctrl lock").push(m.offset))
+        };
+        let mut ui_u = StandaloneUi::new();
+        ui_u.update(&make_unctrl(Arc::clone(&unctrl_cb)), env0);
+        let _ = ui_u.poll(env0);
+        ui_u.layout(Bounds::xy(100.0, 100.0), env0);
+        let _ = dispatch_wheel(&mut ui_u, [10.0, 10.0], ScrollDelta::LineDelta(0.0, -2.0), env0);
+        ui_u.update(&make_unctrl(Arc::clone(&unctrl_cb)), env0);
+        let su = ui_u.poll(FrameEnv::default().with_frame_time(t0 + Duration::from_secs(2)));
+        assert_eq!(su.next_poll, NextPoll::Wait);
+        assert_eq!(
+            unctrl_events.lock().expect("unctrl lock").last().copied(),
+            Some(ScrollOffset::new(0.0, 80.0))
+        );
+
+        // Controlled mode emits immediate proposal without mutating local offset or polling.
+        let proposed = Arc::new(Mutex::new(Vec::<ScrollOffset>::new()));
+        let proposed_cb = Arc::clone(&proposed);
+        let controlled = ScrollView::new(ProbeLeaf {
+            reported: Measured::exact(Bounds::xy(100.0, 1000.0)),
+            data,
+        })
+        .offset(ScrollOffset::new(0.0, 20.0))
+        .on_scroll(move |m| proposed_cb.lock().expect("prop lock").push(m.offset));
+        let mut ui_c = StandaloneUi::new();
+        ui_c.update(&controlled, env0);
+        let _ = ui_c.poll(env0);
+        ui_c.layout(Bounds::xy(100.0, 100.0), env0);
+        let eff_c =
+            dispatch_wheel(&mut ui_c, [10.0, 10.0], ScrollDelta::LineDelta(0.0, -2.0), env0);
+        assert_eq!(eff_c.propagation, Propagation::Stop);
+        assert_eq!(eff_c.dirty, Dirty::empty());
+        assert_eq!(
+            *proposed.lock().expect("prop lock"),
+            vec![ScrollOffset::new(0.0, 100.0)]
+        );
+        let sc = ui_c.poll(FrameEnv::default().with_frame_time(t0 + Duration::from_millis(60)));
+        assert_eq!(sc.next_poll, NextPoll::Wait);
+    }
+
+    #[test]
+    fn provide_smooth_scroll_controls_subtree_and_respects_overrides() {
+        use matcha_better_tree::provide::Provide;
+
+        let data = Arc::new(Mutex::new(ProbeData::default()));
+        let state = ScrollState::new();
+        let t0 = Instant::now();
+        let env0 = FrameEnv::default().with_frame_time(t0);
+
+        let make_scroll = |override_opt: Option<bool>| {
+            let v = ScrollView::new(ProbeLeaf {
+                reported: Measured::exact(Bounds::xy(100.0, 1000.0)),
+                data: Arc::clone(&data),
+            })
+            .state(state.clone());
+            match override_opt {
+                Some(enabled) => v.smooth_scroll(enabled),
+                None => v,
+            }
+        };
+
+        // 1. Provide<SmoothScroll::DISABLED> disables smoothing for unconfigured descendants.
+        let mut ui = StandaloneUi::new();
+        ui.update(&Provide::new(SmoothScroll::DISABLED, make_scroll(None)), env0);
+        let _ = ui.poll(env0);
+        ui.layout(Bounds::xy(100.0, 100.0), env0);
+        let _ = dispatch_wheel(&mut ui, [10.0, 10.0], ScrollDelta::LineDelta(0.0, -2.0), env0);
+        assert_eq!(state.offset().y, 80.0);
+
+        // 2. Explicit .smooth_scroll(true) overrides ancestor Provide<SmoothScroll::DISABLED>.
+        ui.update(&Provide::new(SmoothScroll::DISABLED, make_scroll(Some(true))), env0);
+        let _ = dispatch_wheel(&mut ui, [10.0, 10.0], ScrollDelta::LineDelta(0.0, -2.0), env0);
+        assert_eq!(state.offset().y, 80.0);
+        let s1 = ui.poll(FrameEnv::default().with_frame_time(t0 + Duration::from_millis(60)));
+        assert_eq!(s1.next_poll, NextPoll::Poll);
+        assert!(state.offset().y > 120.0 && state.offset().y < 160.0);
+
+        // 3. Switching Provide from enabled to DISABLED cancels an active smooth animation.
+        let state2 = ScrollState::new();
+        let make_inherited = |cfg: SmoothScroll| {
+            Provide::new(
+                cfg,
+                ScrollView::new(ProbeLeaf {
+                    reported: Measured::exact(Bounds::xy(100.0, 1000.0)),
+                    data: Arc::clone(&data),
+                })
+                .state(state2.clone()),
+            )
+        };
+        let custom_cfg = SmoothScroll {
+            time_constant: Duration::from_millis(120),
+            snap_epsilon: 0.5,
+        };
+        let mut ui2 = StandaloneUi::new();
+        ui2.update(&make_inherited(custom_cfg), env0);
+        let _ = ui2.poll(env0);
+        ui2.layout(Bounds::xy(100.0, 100.0), env0);
+        let _ = dispatch_wheel(&mut ui2, [10.0, 10.0], ScrollDelta::LineDelta(0.0, -3.0), env0);
+        // At 60ms with tau = 120ms: 120 * (1 - exp(-0.5)) ~= 47.2px (slower than default 60ms tau).
+        let s_custom = ui2.poll(FrameEnv::default().with_frame_time(t0 + Duration::from_millis(60)));
+        assert_eq!(s_custom.next_poll, NextPoll::Poll);
+        let expected_half_tau = 120.0 * (1.0 - (-0.5_f32).exp());
+        assert!(
+            (state2.offset().y - expected_half_tau).abs() < 0.5,
+            "expected ~{expected_half_tau}, got {}",
+            state2.offset().y
+        );
+        let before_disable = state2.offset().y;
+        ui2.update(&make_inherited(SmoothScroll::DISABLED), env0);
+        let s_disabled =
+            ui2.poll(FrameEnv::default().with_frame_time(t0 + Duration::from_millis(120)));
+        assert_eq!(s_disabled.next_poll, NextPoll::Wait);
+        assert_eq!(state2.offset().y, before_disable);
+
+        // 4. Inner Provide shadows outer Provide.
+        let state3 = ScrollState::new();
+        let nested = Provide::new(
+            SmoothScroll::DISABLED,
+            Provide::new(
+                SmoothScroll::default(),
+                ScrollView::new(ProbeLeaf {
+                    reported: Measured::exact(Bounds::xy(100.0, 1000.0)),
+                    data,
+                })
+                .state(state3.clone()),
+            ),
+        );
+        let mut ui3 = StandaloneUi::new();
+        ui3.update(&nested, env0);
+        let _ = ui3.poll(env0);
+        ui3.layout(Bounds::xy(100.0, 100.0), env0);
+        let _ = dispatch_wheel(&mut ui3, [10.0, 10.0], ScrollDelta::LineDelta(0.0, -2.0), env0);
+        assert_eq!(state3.offset().y, 0.0);
+        let s_inner = ui3.poll(FrameEnv::default().with_frame_time(t0 + Duration::from_millis(60)));
+        assert_eq!(s_inner.next_poll, NextPoll::Poll);
+        assert!(state3.offset().y > 40.0 && state3.offset().y < 80.0);
     }
 }

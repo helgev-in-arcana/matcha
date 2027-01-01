@@ -214,6 +214,16 @@ impl TextField {
         self
     }
 
+    /// Enables or disables smooth wheel scrolling in multiline mode.
+    ///
+    /// When unset, inherits [`SmoothScroll`](crate::function::SmoothScroll) from an enclosing
+    /// [`Provide`](matcha_better_tree::provide::Provide), falling back to the enabled default.
+    #[must_use]
+    pub fn smooth_scroll(mut self, enabled: bool) -> Self {
+        self.input = self.input.smooth_scroll(enabled);
+        self
+    }
+
     /// Disables focus participation, pointer/keyboard editing, and IME (default `false`).
     #[must_use]
     pub fn disabled(mut self, disabled: bool) -> Self {

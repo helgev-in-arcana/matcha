@@ -23,8 +23,8 @@ pub use crate::control::{
 pub use crate::function::{
     ClickArea, ClickEvent, ClickState, DragArea, DragEvent, DragState, EventSenderExt,
     FocusChange, FocusRegion, FocusTarget, FunctionExt, HoverArea, HoverEvent, HoverState, KeyArea,
-    KeyState, ScrollAxis, ScrollMetrics, ScrollOffset, ScrollState, ScrollView, TextInput,
-    TextSelection, TextState,
+    KeyState, ScrollAxis, ScrollMetrics, ScrollOffset, ScrollState, ScrollView, SmoothScroll,
+    SmoothScroller, TextInput, TextSelection, TextState, WheelOutcome,
 };
 pub use crate::layout::{
     Align, AnchorPlacement, Anchored, AspectRatio, Empty, Flex, FlexItem, FlexSizing, Grid,

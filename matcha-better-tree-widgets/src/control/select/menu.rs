@@ -15,10 +15,12 @@ use matcha_window::event::device_event::{
 };
 use nalgebra::{Matrix4, Vector3};
 
-use crate::function::{SharedCallback, extract_scroll_delta};
+use crate::function::{
+    ScrollAxis, ScrollOffset, SharedCallback, SmoothScroll, SmoothScroller, WheelOutcome,
+};
 use crate::metrics::{
-    has_positive_xy, rect_hit_test, sanitize_bounds, sanitize_finite, sanitize_measured,
-    sanitize_non_negative, sanitize_range,
+    has_positive_xy, rect_hit_test, sanitize_bounds, sanitize_measured, sanitize_non_negative,
+    sanitize_range,
 };
 use crate::model::{Color, PaintSink, ShapeStyle, TextEngine, Visual};
 
@@ -45,6 +47,7 @@ pub struct SelectMenu {
     selected: Option<usize>,
     style: SelectStyle,
     explicit_palette: bool,
+    smooth_scroll: Option<SmoothScroll>,
     on_change: Option<SharedCallback<usize>>,
 }
 
@@ -56,6 +59,7 @@ impl SelectMenu {
         selected: Option<usize>,
         style: SelectStyle,
         explicit_palette: bool,
+        smooth_scroll: Option<SmoothScroll>,
         on_change: Option<SharedCallback<usize>>,
     ) -> Self {
         Self {
@@ -64,6 +68,7 @@ impl SelectMenu {
             selected,
             style,
             explicit_palette,
+            smooth_scroll,
             on_change,
         }
     }
@@ -87,8 +92,10 @@ impl View for SelectMenu {
                 active_index: None,
                 hovered_index: None,
                 pressed_index: None,
+                last_mouse_pos: None,
                 scroll_offset: 0.0,
                 max_scroll: 0.0,
+                scroller: SmoothScroller::with_override(self.smooth_scroll),
                 menu_bounds: Bounds::default(),
                 pending_scroll_to_active: false,
                 font_version: None,
@@ -109,8 +116,10 @@ pub struct SelectMenuWidget {
     active_index: Option<usize>,
     hovered_index: Option<usize>,
     pressed_index: Option<usize>,
+    last_mouse_pos: Option<[f32; 2]>,
     scroll_offset: f32,
     max_scroll: f32,
+    scroller: SmoothScroller,
     menu_bounds: Bounds,
     pending_scroll_to_active: bool,
     font_version: Option<(u64, u64)>,
@@ -207,6 +216,7 @@ impl SelectMenuWidget {
         if item_h <= 0.0 || viewport_h <= 0.0 {
             return;
         }
+        self.scroller.cancel();
         let item_top = idx as f32 * item_h;
         let item_bottom = item_top + item_h;
         if item_top < self.scroll_offset {
@@ -215,6 +225,12 @@ impl SelectMenuWidget {
             self.scroll_offset = (item_bottom - viewport_h).max(0.0);
         }
         self.scroll_offset = self.scroll_offset.clamp(0.0, self.max_scroll);
+    }
+
+    fn refresh_hover_from_last_cursor(&mut self) {
+        self.hovered_index = self
+            .last_mouse_pos
+            .and_then(|pos| self.enabled_option_at_point(pos));
     }
 
     fn select_and_close(&mut self, idx: usize, ctx: &mut Context<'_>) {
@@ -228,19 +244,23 @@ impl SelectMenuWidget {
         }
     }
 
-    fn handle_wheel(&mut self, event: &DeviceEvent, raw_dy: f32) -> InputEffect {
-        let dy = sanitize_finite(raw_dy, 0.0);
-        let next = (self.scroll_offset - dy).clamp(0.0, self.max_scroll);
-        let dirty = if (next - self.scroll_offset).abs() > SCROLL_EPSILON {
-            self.scroll_offset = next;
-            self.hovered_index = event
-                .mouse_position()
-                .and_then(|pos| self.enabled_option_at_point(pos));
-            Dirty::RENDER
-        } else {
-            Dirty::empty()
-        };
-        InputEffect::stop(dirty, self.active_capture())
+    fn handle_wheel(&mut self, event: &DeviceEvent, ctx: &mut Context<'_>) -> InputEffect {
+        let current = ScrollOffset::new(0.0, self.scroll_offset);
+        let max = ScrollOffset::new(0.0, self.max_scroll);
+        match self
+            .scroller
+            .handle_wheel(current, max, ScrollAxis::Vertical, event, false, ctx)
+        {
+            WheelOutcome::Immediate(next) => {
+                self.scroll_offset = next.y;
+                self.refresh_hover_from_last_cursor();
+                InputEffect::stop(Dirty::RENDER, self.active_capture())
+            }
+            WheelOutcome::SmoothActive => InputEffect::stop(Dirty::RENDER, self.active_capture()),
+            WheelOutcome::Ignored | WheelOutcome::AtEdge | WheelOutcome::SmoothCancelled => {
+                InputEffect::stop(Dirty::empty(), self.active_capture())
+            }
+        }
     }
 
     fn handle_mouse(
@@ -252,8 +272,14 @@ impl SelectMenuWidget {
         if !self.last_open {
             return InputEffect::default();
         }
-        if let Some([_, raw_dy]) = extract_scroll_delta(event) {
-            return self.handle_wheel(event, raw_dy);
+        if let Some(pos) = event.mouse_position() {
+            self.last_mouse_pos = Some(pos);
+        }
+        if matches!(
+            mouse_event,
+            Some(MouseInput::Scroll { .. } | MouseInput::ScrollRaw { .. })
+        ) {
+            return self.handle_wheel(event, ctx);
         }
 
         match mouse_event {
@@ -483,6 +509,7 @@ impl SelectMenuWidget {
         self.selected = view.selected;
         self.style = view.style;
         self.explicit_palette = view.explicit_palette;
+        self.scroller.set_override(view.smooth_scroll);
         self.on_change = view.on_change.clone();
 
         if self.hovered_index.is_some_and(|i| !self.is_enabled(i)) {
@@ -519,6 +546,8 @@ impl Widget for SelectMenuWidget {
             } else {
                 self.scroll_offset = 0.0;
                 self.max_scroll = 0.0;
+                self.scroller.cancel();
+                self.last_mouse_pos = None;
                 self.pending_scroll_to_active = false;
             }
             extra_dirty |= Dirty::LAYOUT | Dirty::RENDER;
@@ -535,7 +564,28 @@ impl Widget for SelectMenuWidget {
             extra_dirty |= layout_font_changes(&mut self.font_version, ctx);
         }
 
-        state.effect(extra_dirty, NextPoll::Wait)
+        let next_poll = if !state.declared {
+            self.scroller.cancel();
+            self.last_mouse_pos = None;
+            NextPoll::Wait
+        } else if open && self.scroller.is_animating() {
+            let (next_offset, scroll_poll) = self.scroller.poll_step(
+                ScrollOffset::new(0.0, self.scroll_offset),
+                ScrollOffset::new(0.0, self.max_scroll),
+                ScrollAxis::Vertical,
+                ctx,
+            );
+            if let Some(next) = next_offset {
+                self.scroll_offset = next.y;
+                self.refresh_hover_from_last_cursor();
+                extra_dirty |= Dirty::RENDER;
+            }
+            scroll_poll
+        } else {
+            NextPoll::Wait
+        };
+
+        state.effect(extra_dirty, next_poll)
     }
 
     fn measure(
@@ -628,6 +678,11 @@ impl Widget for SelectMenuWidget {
             self.scroll_active_into_view(viewport_inner_h);
         }
         self.scroll_offset = self.scroll_offset.clamp(0.0, self.max_scroll);
+        self.scroller.clamp_target(
+            ScrollOffset::new(0.0, self.scroll_offset),
+            ScrollOffset::new(0.0, self.max_scroll),
+            ScrollAxis::Vertical,
+        );
 
         if (self.scroll_offset - prev_offset).abs() > SCROLL_EPSILON {
             LayoutEffect::RenderChanged
@@ -657,8 +712,11 @@ impl WidgetInput for SelectMenuWidget {
         match event {
             WidgetEvent::AppLifecycle(_) => Dirty::empty(),
             WidgetEvent::HoverChanged(presence) => {
-                if !presence.is_within() && self.hovered_index.take().is_some() {
-                    return Dirty::RENDER;
+                if !presence.is_within() {
+                    self.last_mouse_pos = None;
+                    if self.hovered_index.take().is_some() {
+                        return Dirty::RENDER;
+                    }
                 }
                 Dirty::empty()
             }

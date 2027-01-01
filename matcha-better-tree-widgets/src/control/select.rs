@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use matcha_better_tree::layer::Overlay;
 
-use crate::function::SharedCallback;
+use crate::function::{SharedCallback, SmoothScroll, apply_smooth_scroll_toggle};
 use crate::layout::{AnchorPlacement, Anchored};
 use crate::metrics::sanitize_non_negative;
 use crate::model::Color;
@@ -196,6 +196,7 @@ pub struct Select {
     placement: AnchorPlacement,
     style: SelectStyle,
     explicit_palette: bool,
+    smooth_scroll: Option<SmoothScroll>,
     on_change: Option<SharedCallback<usize>>,
     key: Option<u64>,
     label: Option<String>,
@@ -212,6 +213,7 @@ impl fmt::Debug for Select {
             .field("placement", &self.placement)
             .field("style", &self.style)
             .field("explicit_palette", &self.explicit_palette)
+            .field("smooth_scroll", &self.smooth_scroll)
             .field("has_on_change", &self.on_change.is_some())
             .field("key", &self.key)
             .field("label", &self.label)
@@ -241,6 +243,7 @@ impl Select {
             placement: AnchorPlacement::BottomStart,
             style: SelectStyle::default(),
             explicit_palette: false,
+            smooth_scroll: None,
             on_change: None,
             key: None,
             label: None,
@@ -306,6 +309,16 @@ impl Select {
         self
     }
 
+    /// Enables or disables smooth wheel scrolling in the dropdown menu.
+    ///
+    /// When unset, inherits [`SmoothScroll`] from an enclosing
+    /// [`Provide`](matcha_better_tree::provide::Provide), falling back to the enabled default.
+    #[must_use]
+    pub fn smooth_scroll(mut self, enabled: bool) -> Self {
+        self.smooth_scroll = apply_smooth_scroll_toggle(self.smooth_scroll, enabled);
+        self
+    }
+
     view_builders!(with_key, with_label);
 
     fn overlay(&self, popup: &PopupState) -> Overlay<SelectPopupBackdrop> {
@@ -315,6 +328,7 @@ impl Select {
             self.selected,
             self.style,
             self.explicit_palette,
+            self.smooth_scroll,
             self.on_change.clone(),
         );
         let anchored = Anchored::new(menu)

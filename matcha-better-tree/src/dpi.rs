@@ -54,8 +54,9 @@ pub fn scale_device_event_to_logical(event: &DeviceEvent, scale_factor: f64) -> 
                 MouseInput::Moved { position } => MouseInput::Moved {
                     position: scale_point(position),
                 },
-                MouseInput::Scroll { delta } => MouseInput::Scroll {
+                MouseInput::Scroll { delta, unit } => MouseInput::Scroll {
                     delta: scale_point(delta),
+                    unit,
                 },
                 MouseInput::ScrollRaw {
                     delta: ScrollDelta::PixelDelta(delta),
@@ -79,7 +80,8 @@ pub fn scale_device_event_to_logical(event: &DeviceEvent, scale_factor: f64) -> 
 mod tests {
     use super::*;
     use matcha_window::event::device_event::{
-        DeviceEventState, ElementState, MouseLogicalButton, mouse_input::PhysicalMouseButton,
+        DeviceEventState, ElementState, MouseLogicalButton, ScrollUnit,
+        mouse_input::PhysicalMouseButton,
     };
 
     #[test]
@@ -190,6 +192,7 @@ mod tests {
             dragging_from_middle: Some([8.0, 12.0]),
             event: Some(MouseInput::Scroll {
                 delta: [24.0, -48.0],
+                unit: ScrollUnit::Pixel,
             }),
         });
         let logical_scroll = scale_device_event_to_logical(&scrolled, 2.0);
@@ -200,7 +203,31 @@ mod tests {
                 dragging_from_secondary: Some([10.0, 5.0]),
                 dragging_from_middle: Some([4.0, 6.0]),
                 event: Some(MouseInput::Scroll {
-                    delta: [12.0, -24.0]
+                    delta: [12.0, -24.0],
+                    unit: ScrollUnit::Pixel,
+                }),
+            }
+        );
+
+        let scrolled_line = DeviceEvent::stateless(DeviceEventData::MouseInput {
+            dragging_from_primary: None,
+            dragging_from_secondary: None,
+            dragging_from_middle: None,
+            event: Some(MouseInput::Scroll {
+                delta: [24.0, -48.0],
+                unit: ScrollUnit::Line,
+            }),
+        });
+        let logical_scroll_line = scale_device_event_to_logical(&scrolled_line, 2.0);
+        assert_eq!(
+            logical_scroll_line.event(),
+            &DeviceEventData::MouseInput {
+                dragging_from_primary: None,
+                dragging_from_secondary: None,
+                dragging_from_middle: None,
+                event: Some(MouseInput::Scroll {
+                    delta: [12.0, -24.0],
+                    unit: ScrollUnit::Line,
                 }),
             }
         );

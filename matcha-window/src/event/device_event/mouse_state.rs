@@ -195,12 +195,16 @@ impl MouseState {
     ///
     /// `delta` is in physical pixels (LineDelta → pixel conversion done by caller using
     /// `pixel_per_line()`).
-    pub fn mouse_wheel(&self, delta: [f32; 2]) -> DeviceEventData {
+    pub fn mouse_wheel(
+        &self,
+        delta: [f32; 2],
+        unit: super::mouse_input::ScrollUnit,
+    ) -> DeviceEventData {
         Self::new_mouse_event(
             self.dragging_from_primary,
             self.dragging_from_secondary,
             self.dragging_from_middle,
-            Some(MouseInput::Scroll { delta }),
+            Some(MouseInput::Scroll { delta, unit }),
         )
     }
 
