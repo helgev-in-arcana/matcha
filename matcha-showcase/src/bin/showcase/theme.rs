@@ -3,8 +3,7 @@
 
 #![allow(dead_code)]
 
-use matcha_better_tree::widget::View;
-use matcha_better_tree_widgets::prelude::*;
+use matcha::prelude::*;
 
 // ---------------------------------------------------------------------------
 // Color Palette — Dark Studio Aesthetic

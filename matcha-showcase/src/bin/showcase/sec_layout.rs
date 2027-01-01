@@ -8,9 +8,7 @@
 //! live `z_index` swapping), `Transform` (`translate`/`rotate`/`scale`/`origin`), and `Empty`.
 
 use super::Section;
-use matcha_better_tree::component::EventSender;
-use matcha_better_tree::widget::View;
-use matcha_better_tree_widgets::prelude::*;
+use matcha::prelude::*;
 
 use crate::theme;
 

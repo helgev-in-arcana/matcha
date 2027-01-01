@@ -6,9 +6,8 @@ use std::marker::PhantomData;
 use std::time::Duration;
 
 use super::Section;
-use matcha_better_tree::component::EventSender;
-use matcha_better_tree::widget::{Dirty, TreeContext, View, Widget, WidgetInput, WidgetRender};
-use matcha_better_tree_widgets::prelude::*;
+use matcha::prelude::*;
+use matcha::widget::{Dirty, TreeContext, Widget, WidgetInput, WidgetRender};
 
 use crate::theme;
 

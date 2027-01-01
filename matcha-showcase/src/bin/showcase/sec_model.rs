@@ -11,15 +11,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::Section;
-use matcha_better_tree::component::EventSender;
-use matcha_better_tree::metrics::Bounds;
-use matcha_better_tree::widget::{Paint, View};
-use matcha_better_tree_widgets::model::PaintSink;
-use matcha_better_tree_widgets::prelude::*;
-use nalgebra::{Matrix4, Vector3};
-use render_interface::{
-    MeshDescriptor, MeshSource, PrepareOutputLayout, TextureDescriptor, TextureSource, Vertex,
+use matcha::metrics::Bounds;
+use matcha::prelude::*;
+use matcha::render::{
+    self, MeshDescriptor, MeshSource, PrepareOutputLayout, TextureDescriptor, TextureSource, Vertex,
 };
+use matcha::widget::Paint;
+use matcha::widgets::model::PaintSink;
+use nalgebra::{Matrix4, Vector3};
 
 use crate::theme::{
     ACCENT, BG_CARD, BG_SURFACE, BG_SURFACE_ALT, BG_WELL, BORDER_STRONG, BORDER_SUBTLE, CYAN,
@@ -1155,7 +1154,7 @@ fn make_solid_texture(color: Color) -> TextureSource {
     let bytes = color.to_premultiplied_linear_f16_bytes();
     TextureSource::new(
         TextureDescriptor::fixed([1, 1], wgpu::TextureFormat::Rgba16Float),
-        move |mut ctx| render_interface::upload_texture(&mut ctx.gpu, &ctx.target, &bytes),
+        move |mut ctx| render::upload_texture(&mut ctx.gpu, &ctx.target, &bytes),
     )
     .with_output_layout(PrepareOutputLayout::AnyRegion)
 }
@@ -1174,7 +1173,7 @@ fn push_rect(
     let transform = Matrix4::new_translation(&Vector3::new(x, y, 0.0))
         * Matrix4::new_nonuniform_scaling(&Vector3::new(w, h, 1.0));
     sink.push(Paint {
-        mesh: render_interface::unit_quad(),
+        mesh: render::unit_quad(),
         texture: texture.clone(),
         transform,
         opacity,
@@ -1206,7 +1205,7 @@ fn make_playhead_cap_mesh(cx: f32, top_y: f32, half_w: f32, height: f32) -> Mesh
     ]);
     desc.non_overlapping = true;
     MeshSource::new(desc, move |mut ctx| {
-        render_interface::upload_buffer(
+        render::upload_buffer(
             &mut ctx.gpu,
             ctx.target.vertices,
             bytemuck::cast_slice(&verts),
