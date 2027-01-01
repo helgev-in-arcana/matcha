@@ -2,6 +2,35 @@ use super::*;
 use plain_renderer::RenderHistory;
 
 #[test]
+fn moving_history_to_a_new_renderer_recreates_the_image() {
+    let mut history = RenderHistory::default();
+    for _ in 0..2 {
+        // Independent instances may assign their first devices identical IDs.
+        let gpu = futures::executor::block_on(Gpu::new(GpuDescriptor::noop())).expect("noop GPU");
+        let (device, queue) = gpu.context().expect("noop device");
+        let target = output(&device);
+        let view = target.create_view(&Default::default());
+        let region = TextureRegion::whole(&view, target.format()).expect("target region");
+        let mut renderer = PlainRenderer::new(&device, &queue);
+        for first in [true, false] {
+            renderer
+                .render_incremental(
+                    &Scene::default(),
+                    PlainTarget {
+                        region,
+                        logical_size: [64.; 2],
+                        clear: wgpu::Color::BLACK,
+                        initial: None,
+                    },
+                    &mut history,
+                )
+                .expect("empty scene");
+            assert_eq!(history.redrawn_regions().is_none(), first);
+        }
+    }
+}
+
+#[test]
 fn transient_sources_and_initial_images_are_never_reused() {
     let _serial = gpu_test_lock();
     let gpu = futures::executor::block_on(Gpu::new(gpu_descriptor())).unwrap();

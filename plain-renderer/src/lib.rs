@@ -140,7 +140,9 @@ pub struct RenderStats {
 
 /// Owns the renderer's device-local resources and submission order.
 pub struct PlainRenderer {
-    device: wgpu::Device,
+    // The allocation also identifies this renderer across moves. Native device
+    // IDs can repeat in different wgpu instances.
+    device: std::sync::Arc<wgpu::Device>,
     queue: wgpu::Queue,
     compositor: Compositor,
     // At most ten supported sample-count/depth combinations. No alternate
@@ -165,7 +167,7 @@ impl PlainRenderer {
         config: PlainRendererConfig,
     ) -> Self {
         Self {
-            device: device.clone(),
+            device: std::sync::Arc::new(device.clone()),
             queue: queue.clone(),
             compositor: Compositor::new(device, queue, config),
             inactive: Vec::new(),

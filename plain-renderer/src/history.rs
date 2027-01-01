@@ -8,18 +8,20 @@ use crate::{
     resources::{extent, make_image},
 };
 use render_interface::*;
+use std::sync::Arc;
 
 /// The most recently submitted incremental image for one output, initially empty.
 ///
-/// Keep one per window. Dropping or replacing the history releases its image
-/// (8 bytes per pixel) and forces a complete draw on the next use.
+/// Keep one per window. Replacing the history or switching renderers forces
+/// a complete draw. The image costs 8 bytes per pixel and may also be held
+/// by the last output binding and in-flight GPU work.
 #[derive(Default)]
 pub struct RenderHistory {
     last: Option<Snapshot>,
 }
 
 struct Snapshot {
-    device: wgpu::Device,
+    device: Arc<wgpu::Device>,
     image: wgpu::TextureView,
     settings: Settings,
     picture: Picture,
@@ -50,7 +52,7 @@ impl RenderHistory {
     /// Stage a replacement. The caller publishes it only after queue submission.
     pub(crate) fn stage(
         &self,
-        device: &wgpu::Device,
+        device: &Arc<wgpu::Device>,
         config: PlainRendererConfig,
         scene: &Scene,
         target: &PlainTarget<'_>,
@@ -79,10 +81,9 @@ impl RenderHistory {
                 .collect(),
         };
         let picture = Picture::capture(scene, draws);
-        let previous = self
-            .last
-            .as_ref()
-            .filter(|old| old.device == *device && old.image.texture().size() == extent(size));
+        let previous = self.last.as_ref().filter(|old| {
+            Arc::ptr_eq(&old.device, device) && old.image.texture().size() == extent(size)
+        });
         let mut damage = previous
             .filter(|old| old.settings == settings)
             .map_or(Damage::Full, |old| picture.damage(&old.picture, size));

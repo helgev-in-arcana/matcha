@@ -104,7 +104,7 @@ impl Surfaces {
 }
 #[allow(clippy::too_many_arguments)] // Explicitly borrowed, separately owned subsystems.
 pub(crate) fn encode(
-    device: &wgpu::Device,
+    device: &std::sync::Arc<wgpu::Device>,
     compositor: &mut Compositor,
     resources: &mut ResourceStore,
     scene: &Scene,
