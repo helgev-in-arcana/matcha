@@ -997,3 +997,145 @@ fn select_nested_inside_dialog_inherits_provided_palette_across_both_overlays() 
     let probe_tex = scene_textures(&ui.render(env).expect("probe nested"));
     assert!(probe_tex.len() + 6 <= dark_tex.len());
 }
+
+#[test]
+fn select_menu_smooth_scrolls_line_delta_updates_hover_and_respects_overrides() {
+    use crate::function::SmoothScroll;
+    use matcha_better_tree::provide::Provide;
+    use std::time::Duration;
+    use web_time::Instant;
+
+    let viewport = Bounds::xy(800.0, 600.0);
+    let style = SelectStyle {
+        menu_padding: 4.0,
+        menu_max_height: 108.0, // inner height = 100px
+        item_height: 30.0,      // 12 options = 360px -> max_scroll = 260px
+        ..SelectStyle::default()
+    };
+    let options: Vec<String> = (0..12).map(|i| format!("Option {i}")).collect();
+    let t0 = Instant::now();
+    let env0 = FrameEnv::default().with_frame_time(t0);
+
+    // 1. Default smooth scroll interpolates LineDelta across poll frames and selects scrolled row.
+    let chosen = Arc::new(Mutex::new(Vec::new()));
+    let chosen_c = Arc::clone(&chosen);
+    let view = SelectTestScene::new(
+        [100.0, 50.0],
+        Select::new(options.clone())
+            .style(style)
+            .on_change(move |idx| chosen_c.lock().expect("lock").push(idx)),
+    )
+    .with_trigger_size(180.0, 34.0);
+
+    let (mut ui, _) = setup_ui(&view, viewport);
+    let mut device = DeviceEventState::default();
+    click_at(&mut device, &mut ui, [150.0, 67.0], env0);
+    let _ = settle_frame(&mut ui, viewport, env0);
+
+    // Menu inner top = 92. Hover row at y = 107 (initially Option 0), then scroll -3 lines (120px).
+    move_mouse(&mut device, &mut ui, [150.0, 107.0], env0);
+    let before_textures = scene_textures(&ui.render(env0).expect("render before"));
+    let _ = mouse_event(
+        &mut device,
+        &mut ui,
+        MouseInput::ScrollRaw {
+            delta: ScrollDelta::LineDelta(0.0, -3.0),
+        },
+        env0,
+    );
+
+    let s1 = settle_frame(&mut ui, viewport, FrameEnv::default().with_frame_time(t0 + Duration::from_millis(60)));
+    assert_eq!(s1.next_poll, NextPoll::Poll);
+    let mid_textures = scene_textures(&ui.render(env0).expect("render mid"));
+    assert_ne!(mid_textures, before_textures);
+
+    let s_done = settle_frame(&mut ui, viewport, FrameEnv::default().with_frame_time(t0 + Duration::from_secs(2)));
+    assert_eq!(s_done.next_poll, NextPoll::Wait);
+
+    // At scroll_offset = 120px, clicking y = 107 hits content_y = 135 -> Option 4.
+    click_at(&mut device, &mut ui, [150.0, 107.0], env0);
+    let _ = settle_frame(&mut ui, viewport, env0);
+    assert_eq!(*chosen.lock().expect("lock"), vec![4]);
+
+    // 2. Closing menu / pressing ArrowDown cancels an active smooth animation.
+    click_at(&mut device, &mut ui, [150.0, 67.0], env0);
+    let _ = settle_frame(&mut ui, viewport, env0);
+    move_mouse(&mut device, &mut ui, [150.0, 107.0], env0);
+    let _ = mouse_event(
+        &mut device,
+        &mut ui,
+        MouseInput::ScrollRaw {
+            delta: ScrollDelta::LineDelta(0.0, -3.0),
+        },
+        env0,
+    );
+    let _ = press_key(&mut ui, Key::Named(NamedKey::ArrowDown), Modifiers::empty(), env0);
+    let s_kb = settle_frame(&mut ui, viewport, FrameEnv::default().with_frame_time(t0 + Duration::from_millis(60)));
+    assert_eq!(s_kb.next_poll, NextPoll::Wait);
+
+    // 3. Explicit .smooth_scroll(false) applies LineDelta immediately.
+    let chosen_off = Arc::new(Mutex::new(Vec::new()));
+    let chosen_off_c = Arc::clone(&chosen_off);
+    let view_off = SelectTestScene::new(
+        [100.0, 50.0],
+        Select::new(options.clone())
+            .style(style)
+            .smooth_scroll(false)
+            .on_change(move |idx| chosen_off_c.lock().expect("lock").push(idx)),
+    )
+    .with_trigger_size(180.0, 34.0);
+    let mut ui_off = StandaloneUi::new();
+    ui_off.update(&view_off, env0);
+    let _ = settle_frame(&mut ui_off, viewport, env0);
+    let mut dev_off = DeviceEventState::default();
+    click_at(&mut dev_off, &mut ui_off, [150.0, 67.0], env0);
+    let _ = settle_frame(&mut ui_off, viewport, env0);
+    move_mouse(&mut dev_off, &mut ui_off, [150.0, 107.0], env0);
+    let _ = mouse_event(
+        &mut dev_off,
+        &mut ui_off,
+        MouseInput::ScrollRaw {
+            delta: ScrollDelta::LineDelta(0.0, -3.0),
+        },
+        env0,
+    );
+    let s_off = settle_frame(&mut ui_off, viewport, env0);
+    assert_eq!(s_off.next_poll, NextPoll::Wait);
+    click_at(&mut dev_off, &mut ui_off, [150.0, 107.0], env0);
+    let _ = settle_frame(&mut ui_off, viewport, env0);
+    assert_eq!(*chosen_off.lock().expect("lock"), vec![4]);
+
+    // 4. Provide<SmoothScroll::DISABLED> propagates into the Select Overlay portal.
+    let chosen_prov = Arc::new(Mutex::new(Vec::new()));
+    let chosen_prov_c = Arc::clone(&chosen_prov);
+    let view_prov = Provide::new(
+        SmoothScroll::DISABLED,
+        SelectTestScene::new(
+            [100.0, 50.0],
+            Select::new(options)
+                .style(style)
+                .on_change(move |idx| chosen_prov_c.lock().expect("lock").push(idx)),
+        )
+        .with_trigger_size(180.0, 34.0),
+    );
+    let mut ui_prov = StandaloneUi::new();
+    ui_prov.update(&view_prov, env0);
+    let _ = settle_frame(&mut ui_prov, viewport, env0);
+    let mut dev_prov = DeviceEventState::default();
+    click_at(&mut dev_prov, &mut ui_prov, [150.0, 67.0], env0);
+    let _ = settle_frame(&mut ui_prov, viewport, env0);
+    move_mouse(&mut dev_prov, &mut ui_prov, [150.0, 107.0], env0);
+    let _ = mouse_event(
+        &mut dev_prov,
+        &mut ui_prov,
+        MouseInput::ScrollRaw {
+            delta: ScrollDelta::LineDelta(0.0, -3.0),
+        },
+        env0,
+    );
+    let s_prov = settle_frame(&mut ui_prov, viewport, env0);
+    assert_eq!(s_prov.next_poll, NextPoll::Wait);
+    click_at(&mut dev_prov, &mut ui_prov, [150.0, 107.0], env0);
+    let _ = settle_frame(&mut ui_prov, viewport, env0);
+    assert_eq!(*chosen_prov.lock().expect("lock"), vec![4]);
+}

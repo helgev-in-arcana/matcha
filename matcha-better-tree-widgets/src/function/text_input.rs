@@ -45,7 +45,10 @@ use crate::model::{
     TextEngine, TextLayout, TextRect, TextStyle, TextWrap, Visual,
 };
 
-use super::{FocusChange, SharedCallback, extract_scroll_delta};
+use super::{
+    FocusChange, ScrollAxis, ScrollOffset, SharedCallback, SmoothScroll, SmoothScroller,
+    WheelOutcome, apply_smooth_scroll_toggle,
+};
 use editor::TextEditBuffer;
 
 pub use state::{TextSelection, TextState};
@@ -106,6 +109,7 @@ pub struct TextInput {
     caret_width: f32,
     selection_color: Color,
     color_resolver: Option<TextInputColorResolver>,
+    smooth_scroll: Option<SmoothScroll>,
     auto_focus: bool,
     on_change: Option<SharedCallback<String>>,
     on_submit: Option<SharedCallback<String>>,
@@ -129,6 +133,7 @@ impl fmt::Debug for TextInput {
             .field("caret_width", &self.caret_width)
             .field("selection_color", &self.selection_color)
             .field("has_color_resolver", &self.color_resolver.is_some())
+            .field("smooth_scroll", &self.smooth_scroll)
             .field("auto_focus", &self.auto_focus)
             .field("has_on_change", &self.on_change.is_some())
             .field("has_on_submit", &self.on_submit.is_some())
@@ -170,6 +175,7 @@ impl TextInput {
             caret_width: DEFAULT_CARET_WIDTH,
             selection_color: default_selection_color(),
             color_resolver: None,
+            smooth_scroll: None,
             auto_focus: false,
             on_change: None,
             on_submit: None,
@@ -337,6 +343,25 @@ impl TextInput {
         self
     }
 
+    /// Enables or disables smooth scrolling for discrete mouse-wheel input in multiline mode.
+    ///
+    /// When neither this nor [`Self::smooth_scroll_config`] is called, `TextInput` inherits
+    /// [`SmoothScroll`] from an enclosing [`Provide`](matcha_better_tree::provide::Provide),
+    /// falling back to [`SmoothScroll::default`] (enabled).
+    #[must_use]
+    pub fn smooth_scroll(mut self, enabled: bool) -> Self {
+        self.smooth_scroll = apply_smooth_scroll_toggle(self.smooth_scroll, enabled);
+        self
+    }
+
+    /// Configures smooth scrolling parameters for discrete mouse-wheel input in multiline mode,
+    /// overriding any enclosing [`Provide<SmoothScroll, _>`](matcha_better_tree::provide::Provide).
+    #[must_use]
+    pub fn smooth_scroll_config(mut self, config: SmoothScroll) -> Self {
+        self.smooth_scroll = Some(config);
+        self
+    }
+
     /// Registers a callback invoked on non-composing `Enter` in single-line mode.
     #[must_use]
     pub fn on_submit(
@@ -430,6 +455,7 @@ impl View for TextInput {
                     dragging_selection: false,
                     last_modifiers: Modifiers::empty(),
                     scroll_offset: [0.0, 0.0],
+                    scroller: SmoothScroller::with_override(self.smooth_scroll),
                     needs_caret_scroll: false,
                     last_bounds: Bounds::xy(0.0, 0.0),
                     blink_anchor: None,
@@ -623,6 +649,7 @@ pub struct TextInputWidget {
     dragging_selection: bool,
     last_modifiers: Modifiers,
     scroll_offset: [f32; 2],
+    scroller: SmoothScroller,
     needs_caret_scroll: bool,
     last_bounds: Bounds,
     blink_anchor: Option<Instant>,
@@ -880,6 +907,7 @@ impl TextInputWidget {
         let prev = self.scroll_offset;
         let Some(layout) = layout else {
             self.scroll_offset = [0.0, 0.0];
+            self.scroller.cancel();
             return scroll_moved(prev, self.scroll_offset);
         };
 
@@ -906,10 +934,22 @@ impl TextInputWidget {
         self.scroll_offset[0] = offset(prev[0], max_x, width, (left, right));
         self.scroll_offset[1] = if self.multiline {
             let height = sanitize_non_negative(bounds.y);
+            let max_y = (ch - height).max(0.0);
             let top = sanitize_non_negative(caret.y);
             let bottom = sanitize_non_negative(caret.y + caret.height);
-            offset(prev[1], (ch - height).max(0.0), height, (top, bottom))
+            let next_y = offset(prev[1], max_y, height, (top, bottom));
+            if reveal_caret && (next_y - prev[1]).abs() > SCROLL_EPSILON {
+                self.scroller.cancel();
+            } else {
+                self.scroller.clamp_target(
+                    ScrollOffset::new(0.0, next_y),
+                    ScrollOffset::new(0.0, max_y),
+                    ScrollAxis::Vertical,
+                );
+            }
+            next_y
         } else {
+            self.scroller.cancel();
             0.0
         };
         scroll_moved(prev, self.scroll_offset)
@@ -1001,10 +1041,6 @@ impl TextInputWidget {
                 if !self.multiline {
                     return InputEffect::propagate(Dirty::empty(), self.current_capture());
                 }
-                let Some([_, raw_dy]) = extract_scroll_delta(event) else {
-                    return InputEffect::default();
-                };
-                let dy = sanitize_finite(raw_dy, 0.0);
                 let (layout, _) = self.ensure_text_layout(bounds, ctx);
                 let content_h = layout.as_deref().map_or(0.0, |l| l.size()[1]);
                 let bh = sanitize_non_negative(bounds.y);
@@ -1012,13 +1048,25 @@ impl TextInputWidget {
                 if max_y <= 0.0 {
                     return InputEffect::propagate(Dirty::empty(), self.current_capture());
                 }
-                let current = sanitize_non_negative(self.scroll_offset[1]).min(max_y);
-                let next = sanitize_non_negative(current - dy).min(max_y);
-                if (next - current).abs() > SCROLL_EPSILON {
-                    self.scroll_offset[1] = next;
-                    InputEffect::stop(Dirty::RENDER, self.current_capture())
-                } else {
-                    InputEffect::propagate(Dirty::empty(), self.current_capture())
+                let current = ScrollOffset::new(0.0, self.scroll_offset[1]);
+                let max = ScrollOffset::new(0.0, max_y);
+                match self
+                    .scroller
+                    .handle_wheel(current, max, ScrollAxis::Vertical, event, false, ctx)
+                {
+                    WheelOutcome::Ignored | WheelOutcome::AtEdge => {
+                        InputEffect::propagate(Dirty::empty(), self.current_capture())
+                    }
+                    WheelOutcome::Immediate(next) => {
+                        self.scroll_offset[1] = next.y;
+                        InputEffect::stop(Dirty::RENDER, self.current_capture())
+                    }
+                    WheelOutcome::SmoothActive => {
+                        InputEffect::stop(Dirty::RENDER, self.current_capture())
+                    }
+                    WheelOutcome::SmoothCancelled => {
+                        InputEffect::stop(Dirty::empty(), self.current_capture())
+                    }
                 }
             }
             None | Some(MouseInput::Moved { .. }) if self.dragging_selection => {
@@ -1330,6 +1378,11 @@ impl TextInputWidget {
             dirty |= Dirty::LAYOUT | Dirty::RENDER;
         }
 
+        self.scroller.set_override(view.smooth_scroll);
+        if !view.multiline || view.disabled {
+            self.scroller.cancel();
+        }
+
         if self.disabled != view.disabled {
             self.disabled = view.disabled;
             if self.disabled {
@@ -1461,7 +1514,7 @@ impl Widget for TextInputWidget {
             && self.buffer.selection().is_collapsed()
             && !self.buffer.is_composing();
 
-        let next_poll = if should_blink {
+        let blink_poll = if should_blink {
             let now = ctx.frame_time();
             let anchor = *self.blink_anchor.get_or_insert(now);
             let elapsed_ms = now.saturating_duration_since(anchor).as_millis();
@@ -1487,7 +1540,35 @@ impl Widget for TextInputWidget {
             NextPoll::Wait
         };
 
-        state.effect(dirty, next_poll)
+        let scroll_poll = if !state.declared {
+            self.scroller.cancel();
+            NextPoll::Wait
+        } else if self.scroller.is_animating() {
+            if !self.multiline || self.disabled {
+                self.scroller.cancel();
+                NextPoll::Wait
+            } else {
+                let (layout, _) = self.ensure_text_layout(self.last_bounds, ctx);
+                let content_h = layout.as_deref().map_or(0.0, |l| l.size()[1]);
+                let bh = sanitize_non_negative(self.last_bounds.y);
+                let max_y = (content_h - bh).max(0.0);
+                let (next_offset, next_poll) = self.scroller.poll_step(
+                    ScrollOffset::new(0.0, self.scroll_offset[1]),
+                    ScrollOffset::new(0.0, max_y),
+                    ScrollAxis::Vertical,
+                    ctx,
+                );
+                if let Some(next) = next_offset {
+                    self.scroll_offset[1] = next.y;
+                    dirty |= Dirty::RENDER;
+                }
+                next_poll
+            }
+        } else {
+            NextPoll::Wait
+        };
+
+        state.effect(dirty, blink_poll.merge(scroll_poll))
     }
 
     fn measure(
@@ -3216,5 +3297,135 @@ mod tests {
             light_scene.phases[0].objects[0].texture, dark_text_tex,
             "color_resolver must invalidate text shaping/paint when Provide<T> toggles"
         );
+    }
+
+    #[test]
+    fn multiline_smooth_scroll_interpolates_merges_blink_and_respects_overrides() {
+        use matcha_better_tree::provide::Provide;
+
+        let text = (0..25)
+            .map(|i| format!("line {i:02}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let t0 = Instant::now();
+        let env0 = FrameEnv::default().with_frame_time(t0);
+        let bounds = Bounds::xy(160.0, 60.0);
+
+        let mut device = DeviceEventState::default();
+        let make_move = |device: &mut DeviceEventState| {
+            device
+                .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
+                    dragging_from_primary: None,
+                    dragging_from_secondary: None,
+                    dragging_from_middle: None,
+                    event: Some(MouseInput::Moved {
+                        position: [20.0, 20.0],
+                    }),
+                }))
+                .expect("move")
+        };
+        let make_wheel = |device: &mut DeviceEventState, delta: ScrollDelta| {
+            device
+                .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
+                    dragging_from_primary: None,
+                    dragging_from_secondary: None,
+                    dragging_from_middle: None,
+                    event: Some(MouseInput::ScrollRaw { delta }),
+                }))
+                .expect("wheel")
+        };
+
+        // 1. Default smooth scroll interpolates on LineDelta and merges with caret blink.
+        let mut ui = test_ui();
+        let state = TextState::with_text(text.clone());
+        state.set_selection(TextSelection::collapsed(0));
+        let view = TextInput::with_state(state)
+            .multiline(true)
+            .font_size(16.0)
+            .auto_focus(true);
+        mount(&mut ui, &view, bounds, env0);
+        let initial_scene = ui.render(env0).expect("render initial");
+
+        let _ = ui.input(&make_move(&mut device), env0);
+        let eff = ui.input(&make_wheel(&mut device, ScrollDelta::LineDelta(0.0, -3.0)), env0);
+        assert_eq!(eff.propagation, Propagation::Stop);
+        // Offset has not jumped yet on input.
+        let pre_poll_scene = ui.render(env0).expect("render pre-poll");
+        assert_eq!(
+            pre_poll_scene.phases[0].objects[0].transform,
+            initial_scene.phases[0].objects[0].transform
+        );
+
+        // NextPoll::Poll wins when merged with caret blink WaitUntil.
+        let s1 = ui.poll(FrameEnv::default().with_frame_time(t0 + Duration::from_millis(60)));
+        assert_eq!(s1.next_poll, NextPoll::Poll);
+        assert!(s1.dirty.contains(Dirty::RENDER));
+        let mid_scene = ui.render(env0).expect("render mid");
+        assert_ne!(
+            mid_scene.phases[0].objects[0].transform,
+            initial_scene.phases[0].objects[0].transform
+        );
+
+        // After settling, returns WaitUntil (caret blink), not Poll.
+        let s_done = ui.poll(FrameEnv::default().with_frame_time(t0 + Duration::from_secs(2)));
+        assert!(matches!(s_done.next_poll, NextPoll::WaitUntil(_)));
+
+        // 2. PixelDelta is immediate and cancels active smooth animation.
+        let _ = ui.input(&make_wheel(&mut device, ScrollDelta::LineDelta(0.0, -3.0)), env0);
+        let settled_transform = ui.render(env0).expect("render settled").phases[0].objects[0]
+            .transform;
+        let _ = ui.input(
+            &make_wheel(&mut device, ScrollDelta::PixelDelta([0.0, -30.0])),
+            env0,
+        );
+        let after_px = ui.render(env0).expect("render after px").phases[0].objects[0].transform;
+        assert_ne!(after_px, settled_transform);
+        let s_after_px = ui.poll(FrameEnv::default().with_frame_time(t0 + Duration::from_millis(60)));
+        assert!(matches!(s_after_px.next_poll, NextPoll::WaitUntil(_)));
+
+        // 3. Caret movement (Home/End via ArrowUp/Down) cancels an active smooth animation.
+        let _ = ui.input(&make_wheel(&mut device, ScrollDelta::LineDelta(0.0, -3.0)), env0);
+        let _ = ui.input(
+            &crate::test_support::plain_key_event(
+                Key::Named(NamedKey::ArrowDown),
+                ElementState::Pressed(0),
+            ),
+            env0,
+        );
+        let s_after_caret = ui.poll(FrameEnv::default().with_frame_time(t0 + Duration::from_millis(60)));
+        assert!(matches!(s_after_caret.next_poll, NextPoll::WaitUntil(_)));
+
+        // 4. Explicit .smooth_scroll(false) makes LineDelta immediate.
+        let mut ui_off = test_ui();
+        let view_off = TextInput::new(text.clone())
+            .multiline(true)
+            .font_size(16.0)
+            .smooth_scroll(false);
+        mount(&mut ui_off, &view_off, bounds, env0);
+        let base_off = ui_off.render(env0).expect("render off").phases[0].objects[0].transform;
+        let _ = ui_off.input(&make_move(&mut device), env0);
+        let _ = ui_off.input(&make_wheel(&mut device, ScrollDelta::LineDelta(0.0, -2.0)), env0);
+        let moved_off = ui_off.render(env0).expect("render off moved").phases[0].objects[0]
+            .transform;
+        assert_ne!(moved_off, base_off);
+        let s_off = ui_off.poll(FrameEnv::default().with_frame_time(t0 + Duration::from_millis(60)));
+        assert_eq!(s_off.next_poll, NextPoll::Wait);
+
+        // 5. Provide<SmoothScroll::DISABLED> disables smoothing for unconfigured TextInput.
+        let mut ui_prov = test_ui();
+        let view_prov = Provide::new(
+            SmoothScroll::DISABLED,
+            TextInput::new(text).multiline(true).font_size(16.0),
+        );
+        mount(&mut ui_prov, &view_prov, bounds, env0);
+        let base_prov = ui_prov.render(env0).expect("render prov").phases[0].objects[0].transform;
+        let _ = ui_prov.input(&make_move(&mut device), env0);
+        let _ = ui_prov.input(&make_wheel(&mut device, ScrollDelta::LineDelta(0.0, -2.0)), env0);
+        let moved_prov = ui_prov.render(env0).expect("render prov moved").phases[0].objects[0]
+            .transform;
+        assert_ne!(moved_prov, base_prov);
+        let s_prov =
+            ui_prov.poll(FrameEnv::default().with_frame_time(t0 + Duration::from_millis(60)));
+        assert_eq!(s_prov.next_poll, NextPoll::Wait);
     }
 }
