@@ -142,6 +142,53 @@ fn project_masks(
 }
 
 impl DrawPlan {
+    /// Replay each operation in its original position, once per intersected
+    /// rectangle. Mask slots and their prefix cache were planned for this order.
+    /// Keep the original plan if splitting large overlapping draws would
+    /// inflate the uniform arena. Allow some extra draws for small scenes.
+    pub fn try_restrict(&mut self, regions: &[[u32; 4]]) -> bool {
+        let [ops] = self.phases.as_mut_slice() else {
+            return self.phases.is_empty();
+        };
+        if regions.is_empty() {
+            ops.clear();
+            self.uniform_count = 0;
+            return true;
+        }
+        let mut count = 0;
+        let mut clipped = self.spare_phases.pop().unwrap_or_default();
+        for &op in ops.iter() {
+            if matches!(op, DrawOp::Camera(_) | DrawOp::ClearDepth) {
+                clipped.push(op);
+                continue;
+            }
+            for &region in regions {
+                let mut draw = op;
+                let scissor = match &mut draw {
+                    DrawOp::ClearMask { scissor, .. }
+                    | DrawOp::Mask { scissor, .. }
+                    | DrawOp::Object { scissor, .. } => scissor,
+                    _ => unreachable!(),
+                };
+                *scissor = intersection(*scissor, region);
+                if scissor[2] != 0 && scissor[3] != 0 {
+                    count += 1;
+                    if count > self.uniform_count.max(64) {
+                        clipped.clear();
+                        self.spare_phases.push(clipped);
+                        return false;
+                    }
+                    clipped.push(draw);
+                }
+            }
+        }
+        std::mem::swap(ops, &mut clipped);
+        self.uniform_count = count;
+        clipped.clear();
+        self.spare_phases.push(clipped);
+        true
+    }
+
     pub(crate) fn rebuild(
         &mut self,
         scene: &Scene,
@@ -384,6 +431,24 @@ mod tests {
                 panic!("CPU planning must not invoke resource preparation")
             }))
             .expect("fresh mesh")
+    }
+
+    #[test]
+    fn excessive_scissor_splitting_preserves_the_full_plan() {
+        let mut plan = DrawPlan::default();
+        let ops: Vec<_> = (0..100)
+            .map(|index| DrawOp::Object {
+                index,
+                screen_mask: None,
+                local_mask: None,
+                scissor: [0, 0, 100, 100],
+            })
+            .collect();
+        plan.uniform_count = ops.len();
+        plan.phases.push(ops.clone());
+        assert!(!plan.try_restrict(&[[0, 0, 5, 5], [90, 90, 5, 5]]));
+        assert_eq!(plan.uniform_count, ops.len());
+        assert_eq!(plan.phases, [ops]);
     }
 
     fn base() -> (Scene, MeshId, TextureId, MaskId) {

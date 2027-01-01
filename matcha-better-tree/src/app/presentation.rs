@@ -82,6 +82,7 @@ impl Presentation {
     pub fn present(
         &mut self,
         window: &Window,
+        history: &mut plain_renderer::RenderHistory,
         frame: Frame,
         scene: &Scene,
         env: &crate::pass::WindowEnv,
@@ -96,7 +97,7 @@ impl Presentation {
         };
         let view = window.surface().create_render_view(&frame.texture);
         let region = TextureRegion::whole(&view, window.render_format())?;
-        self.renderer.render(
+        self.renderer.render_incremental(
             scene,
             PlainTarget {
                 region,
@@ -104,6 +105,7 @@ impl Presentation {
                 clear: wgpu::Color::TRANSPARENT,
                 initial: None,
             },
+            history,
         )?;
         frame.present();
         Ok(())

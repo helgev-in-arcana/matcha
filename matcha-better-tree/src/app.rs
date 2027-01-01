@@ -223,10 +223,13 @@ impl<V: View> App<V> {
                 return;
             }
         };
-        let Some(window) = self.ui.window(id) else {
+        let Some((window, history)) = self.ui.presentation_target(id) else {
             return;
         };
-        if let Err(err) = self.presentation.present(window, frame, &rendered.scene, &env) {
+        if let Err(err) = self
+            .presentation
+            .present(window, history, frame, &rendered.scene, &env)
+        {
             log::error!("Presenting frame: {err}");
             schedule.record(id, retry);
             return;

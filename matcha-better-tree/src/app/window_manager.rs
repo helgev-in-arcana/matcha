@@ -4,7 +4,7 @@ use std::any::TypeId;
 use std::collections::{HashMap, HashSet};
 
 use matcha_window::window::{Window as OsWindow, WindowId};
-use plain_renderer::PlainRendererConfig;
+use plain_renderer::{PlainRendererConfig, RenderHistory};
 use web_time::Instant;
 
 use crate::arena::Id as NodeId;
@@ -24,6 +24,7 @@ pub struct WindowEntry {
     window: OsWindow,
     spec: WindowSpec,
     renderer: PlainRendererConfig,
+    history: RenderHistory,
     platform: PlatformState,
     input: InputState,
     // Logical viewport that the tree last applied to this window's caches.
@@ -41,6 +42,10 @@ impl WindowEntry {
 
     pub fn window(&self) -> &OsWindow {
         &self.window
+    }
+
+    pub fn presentation_target(&mut self) -> (&OsWindow, &mut RenderHistory) {
+        (&self.window, &mut self.history)
     }
 
     pub fn update(
@@ -220,6 +225,7 @@ impl WindowManager {
                 window,
                 spec,
                 renderer,
+                history: RenderHistory::default(),
                 platform: PlatformState::default(),
                 input: InputState::default(),
                 applied_viewport,
@@ -270,6 +276,7 @@ impl WindowManager {
     pub fn destroy_surfaces(&mut self) {
         for entry in self.entries.values_mut() {
             entry.window.destroy_surface();
+            entry.history = RenderHistory::default();
             entry.clear_frame();
         }
     }

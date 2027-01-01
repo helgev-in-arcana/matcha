@@ -7,6 +7,11 @@
 //! CPU errors discard an unsubmitted recording. GPU errors remain on wgpu's error
 //! channel; successful submission is not a GPU validation or completion receipt.
 //!
+//! [PlainRenderer::render_incremental] keeps one resolved linear image per
+//! [RenderHistory]. It compares sorted, clipped objects and replays all objects
+//! intersecting changed regions. The final output still covers the whole target
+//! region. Histories are caller-owned and separate from renderer cache budgets.
+//!
 //! Source images support R8Unorm, Rgba8Unorm, Rgba8UnormSrgb and Rgba16Float.
 //! Destinations additionally support Bgra8Unorm/Bgra8UnormSrgb, but not R8Unorm.
 //! The working colour image uses Rgba16Float; coverage uses R8Unorm.
@@ -32,13 +37,16 @@
 //! providers capturing device-specific pipelines must also recreate those captures.
 mod compositor;
 mod config;
+mod damage;
 mod frame;
+mod history;
 mod plan;
 mod resources;
 mod validation;
 use compositor::Compositor;
 pub use config::{PlainRendererConfig, PlainRendererFactory, UnsupportedSampleCount};
 use frame::Surfaces;
+pub use history::RenderHistory;
 use render_interface::*;
 use resources::ResourceStore;
 pub use resources::{
@@ -132,7 +140,9 @@ pub struct RenderStats {
 
 /// Owns the renderer's device-local resources and submission order.
 pub struct PlainRenderer {
-    device: wgpu::Device,
+    // The allocation also identifies this renderer across moves. Native device
+    // IDs can repeat in different wgpu instances.
+    device: std::sync::Arc<wgpu::Device>,
     queue: wgpu::Queue,
     compositor: Compositor,
     // At most ten supported sample-count/depth combinations. No alternate
@@ -157,7 +167,7 @@ impl PlainRenderer {
         config: PlainRendererConfig,
     ) -> Self {
         Self {
-            device: device.clone(),
+            device: std::sync::Arc::new(device.clone()),
             queue: queue.clone(),
             compositor: Compositor::new(device, queue, config),
             inactive: Vec::new(),
@@ -277,6 +287,28 @@ impl PlainRenderer {
     /// clearing residents from submitted frames. Provider-owned side effects are
     /// not rolled back; panic=abort terminates the process and cannot run this cleanup.
     pub fn render(&mut self, scene: &Scene, target: PlainTarget<'_>) -> Result<(), PlainError> {
+        self.render_frame(scene, target, None)
+    }
+
+    /// Replace the entire destination region, reusing unchanged pixels from
+    /// a previous successful submission. The destination need not be preserved.
+    /// Multiple phases, per-object generators and initial images use the full
+    /// path. As with [Self::render], shared resource IDs must name immutable content.
+    pub fn render_incremental(
+        &mut self,
+        scene: &Scene,
+        target: PlainTarget<'_>,
+        history: &mut RenderHistory,
+    ) -> Result<(), PlainError> {
+        self.render_frame(scene, target, Some(history))
+    }
+
+    fn render_frame(
+        &mut self,
+        scene: &Scene,
+        target: PlainTarget<'_>,
+        history: Option<&mut RenderHistory>,
+    ) -> Result<(), PlainError> {
         self.stats = RenderStats::default();
         self.resources.begin()?;
         if let Err(error) = self.preparation.rebuild(scene).and_then(|()| {
@@ -299,14 +331,18 @@ impl PlainRenderer {
             target,
             self.surfaces.as_ref().expect("surfaces were initialized"),
             &mut self.stats,
+            history.as_deref(),
         );
         match result {
-            Ok(frame) => {
+            Ok((frame, staged)) => {
                 // Queue writes occur only after every fallible CPU callback. The queue
                 // orders this upload before the command buffer's uniform reads.
                 self.queue
                     .write_buffer(&frame.uniforms, 0, &frame.storage.bytes);
                 self.queue.submit([frame.encoder.finish()]);
+                if let Some(history) = history {
+                    *history = staged;
+                }
                 self.compositor.restore_workspace(frame.storage);
                 self.resources.finish(scene);
             }

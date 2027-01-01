@@ -1,5 +1,6 @@
 //! Records one frame without submitting it. The facade submits only after all
 //! CPU callbacks succeed; resource publication follows the same boundary.
+use crate::RenderHistory;
 use crate::compositor::plan::{DrawOp, DrawPlan};
 use crate::{
     PlainError, PlainRendererConfig, PlainTarget, RenderStats, compositor::*, plan::FramePlan,
@@ -28,11 +29,12 @@ pub(crate) struct Surfaces {
     masks: [wgpu::TextureView; 6],
 }
 impl Surfaces {
-    fn snapshot(&self, logical_size: [f32; 2]) -> Result<RenderSnapshot<'_>, PrepareError> {
-        let color = self
-            .multisampled_color
-            .as_ref()
-            .unwrap_or(&self.resolved_color);
+    fn snapshot<'a>(
+        &'a self,
+        logical_size: [f32; 2],
+        resolved: &'a wgpu::TextureView,
+    ) -> Result<RenderSnapshot<'a>, PrepareError> {
+        let color = self.multisampled_color.as_ref().unwrap_or(resolved);
         let depth = self
             .depth
             .as_ref()
@@ -102,7 +104,7 @@ impl Surfaces {
 }
 #[allow(clippy::too_many_arguments)] // Explicitly borrowed, separately owned subsystems.
 pub(crate) fn encode(
-    device: &wgpu::Device,
+    device: &std::sync::Arc<wgpu::Device>,
     compositor: &mut Compositor,
     resources: &mut ResourceStore,
     scene: &Scene,
@@ -110,7 +112,8 @@ pub(crate) fn encode(
     target: PlainTarget<'_>,
     s: &Surfaces,
     stats: &mut RenderStats,
-) -> Result<DrawFrame, FrameFailure> {
+    history: Option<&RenderHistory>,
+) -> Result<(DrawFrame, RenderHistory), FrameFailure> {
     // Taking only the reusable CPU plan avoids borrowing the compositor through
     // its own draw calls. Both success and every ordinary error restore it.
     let mut draw_plan = std::mem::take(&mut compositor.draw_plan);
@@ -120,9 +123,24 @@ pub(crate) fn encode(
         s.size,
         compositor.config.depth_test,
     ) {
-        Ok(()) => encode_planned(
-            device, compositor, resources, scene, plan, &draw_plan, target, s, stats,
-        ),
+        Ok(()) => {
+            let staged = history
+                .map(|h| {
+                    h.stage(
+                        device,
+                        compositor.config,
+                        scene,
+                        &target,
+                        plan,
+                        &mut draw_plan,
+                    )
+                })
+                .unwrap_or_default();
+            encode_planned(
+                device, compositor, resources, scene, plan, &draw_plan, target, s, stats, &staged,
+            )
+            .map(|frame| (frame, staged))
+        }
         Err(error) => Err(error.into()),
     };
     compositor.draw_plan = draw_plan;
@@ -143,6 +161,7 @@ fn encode_planned(
     target: PlainTarget<'_>,
     s: &Surfaces,
     stats: &mut RenderStats,
+    history: &RenderHistory,
 ) -> Result<DrawFrame, FrameFailure> {
     let alignment = u64::from(device.limits().min_uniform_buffer_offset_alignment);
     let stride = PARAMETER_BYTES
@@ -197,6 +216,7 @@ fn encode_planned(
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         record_operations(
             device, compositor, resources, scene, plan, draw_plan, target, s, stats, &mut frame,
+            history,
         )
     }));
     let result = match result {
@@ -236,16 +256,21 @@ fn record_operations(
     s: &Surfaces,
     stats: &mut RenderStats,
     frame: &mut DrawFrame,
+    history: &RenderHistory,
 ) -> Result<(), PlainError> {
-    let color_region = TextureRegion::whole(&s.resolved_color, COLOR)
-        .expect("the resolved accumulation image is single-sampled");
+    let resolved = history.resolved_target(&s.resolved_color);
     let surfaces = s
-        .snapshot(target.logical_size)
+        .snapshot(target.logical_size, resolved)
         .map_err(|e| PlainError::Invalid(e.to_string()))?;
 
     // Resolve exactly once on the last pass writing color. Trailing empty
     // phases, culled objects and depth-only clears do not write color.
-    let resolve = s.multisampled_color.as_ref().map(|_| &s.resolved_color);
+    let unchanged = history.redrawn_regions() == Some(&[]);
+    let resolve = s
+        .multisampled_color
+        .as_ref()
+        .filter(|_| !unchanged)
+        .map(|_| resolved);
     let last_object = resolve.and_then(|_| {
         draw_plan
             .phases
@@ -263,16 +288,28 @@ fn record_operations(
         .masks
         .each_ref()
         .map(|view| PassTarget::whole(view, s.size, None));
-    clear(
-        &mut frame.encoder,
-        &color_target,
-        if target.initial.is_none() && last_object.is_none() {
-            resolve
-        } else {
-            None
-        },
-        target.clear,
-    );
+    // Even with no damage a cold shared source may read the phase-zero
+    // snapshot. On a warm replay only the final output pass is needed.
+    if !unchanged
+        || plan.phases.iter().any(|p| {
+            p.meshes.iter().any(|id| !resources.meshes.contains_key(id))
+                || p.textures
+                    .iter()
+                    .any(|id| !resources.textures.contains_key(id))
+                || p.masks.iter().any(|id| !resources.masks.contains_key(id))
+        })
+    {
+        clear(
+            &mut frame.encoder,
+            &color_target,
+            if target.initial.is_none() && last_object.is_none() {
+                resolve
+            } else {
+                None
+            },
+            target.clear,
+        );
+    }
     let mut camera_index = 0;
     let mut offset = 0;
     let full = Matrix4::new(
@@ -450,6 +487,8 @@ fn record_operations(
             resources.return_transient_texture(image);
         }
     }
+    let color_region = TextureRegion::whole(history.output(&mut frame.encoder, resolved), COLOR)
+        .expect("the resolved accumulation image is single-sampled");
     let format = target.region.view_format();
     let output = compositor
         .outputs
