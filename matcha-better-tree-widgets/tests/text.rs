@@ -35,7 +35,7 @@ use render_interface::{
 
 fn load_noto_sans_jp_bytes() -> Option<Arc<[u8]>> {
     let font_path =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../matcha-web/src/assets/NotoSansJP-VF.ttf");
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets/fonts/NotoSansJP-VF.ttf");
     std::fs::read(&font_path).ok().map(Arc::from)
 }
 

@@ -11,26 +11,32 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=MATCHA_EMBEDDED_FONT");
 
-    if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("wasm32") {
+    if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("wasm32")
+        && std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("unknown")
+    {
         font::ensure_available();
     }
 }
 
-/// Obtaining the font that `matcha-web` embeds.
+/// Obtaining the font that `matcha-showcase` embeds.
 mod font {
     use super::*;
 
     const URL: &str = "https://raw.githubusercontent.com/notofonts/noto-cjk/\
                        Sans2.004/Sans/Variable/TTF/Subset/NotoSansJP-VF.ttf";
     const SHA256: &str = "f4b373b226668ee33a6e54b02823dcd2d1209f17159f777421ae8c2275160369";
-    const DEST: &str = "src/assets/NotoSansJP-VF.ttf";
+    const DEST: &str = "../assets/fonts/NotoSansJP-VF.ttf";
 
     pub fn ensure_available() {
         let dest =
             PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets this")).join(DEST);
 
+        println!("cargo:rerun-if-changed={DEST}");
+        println!("cargo:rustc-env=SHOWCASE_FONT={}", dest.display());
+
         if let Some(path) = std::env::var_os("MATCHA_EMBEDDED_FONT") {
             let path = PathBuf::from(path);
+            println!("cargo:rerun-if-changed={}", path.display());
             let bytes = std::fs::read(&path).unwrap_or_else(|e| {
                 panic!("MATCHA_EMBEDDED_FONT points at {}: {e}", path.display())
             });

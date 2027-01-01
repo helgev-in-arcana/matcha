@@ -42,7 +42,7 @@ use render_interface::TextureRegion;
 
 fn engine_with_noto_sans_jp() -> TextEngine {
     let font_path =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../matcha-web/src/assets/NotoSansJP-VF.ttf");
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets/fonts/NotoSansJP-VF.ttf");
     if let Ok(bytes) = std::fs::read(&font_path) {
         let engine = TextEngine::empty();
         let faces = engine.register_font_bytes(Arc::<[u8]>::from(bytes));

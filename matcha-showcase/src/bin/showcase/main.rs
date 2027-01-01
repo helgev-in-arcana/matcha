@@ -1,8 +1,10 @@
-//! Interactive desktop showcase for `matcha-better-tree-widgets`.
+//! Interactive showcase for `matcha-better-tree-widgets`.
 //!
 //! Run with:
-//! `cargo run -p matcha-better-tree-widgets --example showcase`
+//! `cargo run -p matcha-showcase`
 //! Append `-- --3d` to start on the 3D tab.
+//!
+//! WebGPU: run `trunk serve` in matcha-showcase/.
 //!
 //! Keyboard shortcuts:
 //! - `Alt+0`: show all sections
@@ -21,7 +23,9 @@ use matcha_better_tree::component::{Component, ComponentView, EventSender};
 use matcha_better_tree::context::Context;
 use matcha_better_tree::widget::{FocusPolicy, Propagation, View};
 use matcha_better_tree::window::Window;
-use matcha_better_tree::window::config::{Apply, WindowConfig};
+#[cfg(not(web))]
+use matcha_better_tree::window::config::Apply;
+use matcha_better_tree::window::config::WindowConfig;
 use matcha_better_tree_widgets::prelude::*;
 use matcha_window::event::device_event::{Code, Key, KeyInput, NamedKey};
 
@@ -100,12 +104,16 @@ fn showcase_window(tab: ShowcaseTab) -> impl View {
         .with_layout_depth(LAYOUT_DEPTH)
         .with_config(WindowConfig {
             title: "Matcha Widgets Showcase".into(),
+            #[cfg(web)]
+            canvas_id: Some("matcha-canvas".into()),
+            #[cfg(not(web))]
             inner_size: Apply::Init([1280, 860].into()),
+            #[cfg(not(web))]
             min_inner_size: Apply::Init(Some([720, 520].into())),
             ..Default::default()
         })
         .on_close_requested(|| {
-            #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+            #[cfg(not(web))]
             std::process::exit(0);
         })
 }
@@ -284,7 +292,11 @@ impl ShowcaseRoot {
             )
             .child(
                 Text::new(readout)
-                    .style(theme::mono_style().font_size(11.5).color(theme::TEXT_SECONDARY))
+                    .style(
+                        theme::mono_style()
+                            .font_size(11.5)
+                            .color(theme::TEXT_SECONDARY),
+                    )
                     .wrap(TextWrap::NoWrap),
             )
             .padding_xy(24.0, 8.0)
@@ -357,6 +369,16 @@ impl Component for ShowcaseRoot {
     }
 
     fn view(&mut self, _ctx: &mut Context, events: EventSender<Self::Message>) -> impl View {
+        #[cfg(web)]
+        _ctx.get_or_init_resource(|| {
+            use matcha_better_tree_widgets::model::TextEngine;
+            let engine = TextEngine::empty();
+            let font = include_bytes!(env!("SHOWCASE_FONT"));
+            assert!(engine.register_font_bytes(font.as_slice()) > 0);
+            assert!(engine.set_generic_family(GenericFamily::SansSerif, "Noto Sans JP"));
+            engine
+        });
+
         let live_metrics = {
             let shared = self.page_scroll.metrics();
             if shared.viewport_size[0] > 0.0 || shared.viewport_size[1] > 0.0 {
@@ -407,7 +429,7 @@ impl Component for ShowcaseRoot {
     }
 }
 
-#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+#[cfg(not(web))]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     use gpu_utils::gpu::{Gpu, GpuDescriptor};
     use matcha_better_tree::app::App;
@@ -424,18 +446,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 const RENDERER: plain_renderer::PlainRendererConfig = plain_renderer::PlainRendererConfig {
     sample_count: 4,
     depth_test: true,
 };
 
-#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+#[cfg(web)]
 fn main() {
-    eprintln!("Run this native winit showcase example on a desktop target.");
+    use gpu_utils::gpu::{Gpu, GpuDescriptor};
+    use matcha_better_tree::app::App;
+    use matcha_window::adapter::Adapter;
+
+    console_error_panic_hook::set_once();
+    let _ = console_log::init_with_level(log::Level::Info);
+    wasm_bindgen_futures::spawn_local(async {
+        let gpu = Gpu::new(GpuDescriptor::standard())
+            .await
+            .expect("WebGPU initialization failed");
+        let app = App::with_renderer_config(showcase_window(ShowcaseTab::All), gpu, RENDERER)
+            .expect("unsupported showcase renderer configuration");
+        Adapter::new(app).run();
+    });
 }
 
-#[cfg(all(test, not(all(target_arch = "wasm32", target_os = "unknown"))))]
+#[cfg(all(test, not(web)))]
 mod tests {
     use gpu_utils::gpu::{Gpu, GpuDescriptor};
     use matcha_better_tree::StandaloneUi;

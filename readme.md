@@ -9,7 +9,7 @@ It is intended as the frontend for an open-source video editor project.
 
 🚧 **v0.0.6 — alpha.** 🚧
 
-The framework runs — the `showcase` example exercises the implemented feature set in one window
+The framework runs — the `showcase` binary exercises the implemented feature set in one window
 — but it is early software.
 
 - **The framework architecture and the public API are expected to change, including breaking
@@ -21,7 +21,7 @@ The framework runs — the `showcase` example exercises the implemented feature 
 
 ![showcase](./docs/showcase.png)
 
-*The `showcase` example — `cargo run -p matcha-ecs --example showcase`.*
+*Earlier ECS showcase.*
 
 ## How it works
 
@@ -155,7 +155,14 @@ verified. The baseview backend is feature-gated and likewise unverified.
 ## Building
 
 ```bash
-cargo run -p matcha-ecs --example showcase
+cargo run -p matcha-showcase
+```
+
+For the WebGPU version, install Trunk and the `wasm32-unknown-unknown` Rust target, then run
+
+```bash
+cd matcha-showcase
+trunk serve
 ```
 
 ```bash
