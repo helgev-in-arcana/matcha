@@ -1,0 +1,36 @@
+[package]
+name = "matcha-showcase"
+version = { workspace = true }
+edition = "2024"
+publish = false
+default-run = "showcase"
+
+[dependencies]
+matcha-better-tree = { path = "../matcha-better-tree" }
+matcha-better-tree-widgets = { path = "../matcha-better-tree-widgets" }
+gpu-utils.workspace = true
+plain-renderer.workspace = true
+render-interface = { workspace = true, features = ["scene-builder"] }
+utils.workspace = true
+bytemuck.workspace = true
+nalgebra.workspace = true
+wgpu.workspace = true
+matcha-window.workspace = true
+
+[target.'cfg(not(all(target_arch = "wasm32", target_os = "unknown")))'.dependencies]
+futures.workspace = true
+
+[target.'cfg(not(all(target_arch = "wasm32", target_os = "unknown")))'.dev-dependencies]
+matcha-window = { workspace = true, features = ["headless"] }
+
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+log.workspace = true
+wasm-bindgen-futures.workspace = true
+console_log.workspace = true
+console_error_panic_hook.workspace = true
+
+[build-dependencies]
+cfg_aliases = { workspace = true }
+
+[lints]
+workspace = true

@@ -37,9 +37,9 @@
 //!
 //! # Which font, and the licence
 //!
-//! Not this crate's business any more: the app chooses. `matcha-web` embeds
+//! Not this crate's business any more: the app chooses. `matcha-showcase` embeds
 //! Noto Sans JP (SIL Open Font License 1.1), which covers Latin, kana and CJK
-//! from one file; see `matcha-web/build.rs` for how it is fetched and why the
+//! from one file; see `matcha-showcase/build.rs` for how it is fetched and why the
 //! bytes are not in git while the licence is.
 
 use std::sync::Arc;

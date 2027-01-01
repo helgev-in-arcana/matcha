@@ -2003,7 +2003,7 @@ impl ControlsSection {
                     ),
                     TreeNode::branch(
                         4,
-                        "examples/showcase",
+                        "src/bin/showcase",
                         vec![
                             TreeNode::leaf(41, "sec_layout.rs"),
                             TreeNode::leaf(42, "sec_controls.rs"),
@@ -2023,7 +2023,7 @@ impl ControlsSection {
             Some(31) => "table.rs",
             Some(32) => "tree_view.rs",
             Some(33) => "split_pane.rs",
-            Some(4) => "examples/showcase",
+            Some(4) => "src/bin/showcase",
             Some(41) => "sec_layout.rs",
             Some(42) => "sec_controls.rs",
             _ => "(none)",
