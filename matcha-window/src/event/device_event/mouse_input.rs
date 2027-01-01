@@ -26,6 +26,16 @@ pub enum ScrollDelta {
     PixelDelta([f32; 2]),
 }
 
+/// Whether a processed scroll delta originated from discrete wheel lines
+/// or continuous pixel/trackpad input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ScrollUnit {
+    /// Discrete mouse-wheel notches converted via `pixel_per_line`.
+    Line,
+    /// Continuous high-precision pixel deltas (e.g. trackpad / touch).
+    Pixel,
+}
+
 /// Represents a specific type of mouse event.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum MouseInput {
@@ -52,5 +62,6 @@ pub enum MouseInput {
     },
     Scroll {
         delta: [f32; 2],
+        unit: ScrollUnit,
     },
 }

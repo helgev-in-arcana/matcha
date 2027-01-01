@@ -40,7 +40,7 @@ pub use focus_target::FocusTarget;
 pub use hover::{HoverArea, HoverEvent, HoverState};
 pub use key::{KeyArea, KeyState};
 pub(crate) use scroll::extract_scroll_delta;
-pub use scroll::{ScrollAxis, ScrollMetrics, ScrollOffset, ScrollState, ScrollView};
+pub use scroll::{ScrollAxis, ScrollMetrics, ScrollOffset, ScrollState, ScrollView, SmoothScroll};
 pub use text_input::{TextInput, TextSelection, TextState};
 
 /// Shared reference-counted callback handle used internally by headless interaction views.

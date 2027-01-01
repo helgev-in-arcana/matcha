@@ -28,7 +28,7 @@ use matcha_window::event::device_event::{
 use nalgebra::{Matrix4, Vector3};
 
 use crate::function::{
-    ScrollAxis, ScrollMetrics, ScrollOffset, ScrollState, ScrollView, SharedCallback,
+    ScrollAxis, ScrollMetrics, ScrollOffset, ScrollState, ScrollView, SharedCallback, SmoothScroll,
 };
 use crate::metrics::{
     Axis, EdgeInsets, has_positive_xy, rect_hit_test, sanitize_finite, sanitize_measured,
@@ -770,6 +770,21 @@ impl<V: View> ScrollArea<V> {
         self
     }
 
+    /// Enables or disables smooth scrolling for discrete mouse-wheel input.
+    /// Enabled by default.
+    #[must_use]
+    pub fn smooth_scroll(mut self, enabled: bool) -> Self {
+        self.scroll_view = self.scroll_view.smooth_scroll(enabled);
+        self
+    }
+
+    /// Configures smooth scrolling parameters for discrete mouse-wheel input.
+    #[must_use]
+    pub fn smooth_scroll_config(mut self, config: SmoothScroll) -> Self {
+        self.scroll_view = self.scroll_view.smooth_scroll_config(config);
+        self
+    }
+
     /// Registers a callback invoked with updated [`ScrollMetrics`] when either wheel input
     /// or scrollbar interaction changes the scroll offset.
     #[must_use]
@@ -1287,5 +1302,71 @@ mod tests {
             exp_dark.phases[0].objects[0].texture,
             exp_light.phases[0].objects[0].texture
         );
+    }
+
+    #[test]
+    fn scroll_area_forwards_smooth_scroll_and_scrollbar_click_cancels_animation() {
+        use matcha_better_tree::widget::NextPoll;
+        use matcha_window::event::device_event::mouse_input::ScrollDelta;
+        use std::time::Duration;
+        use web_time::Instant;
+
+        let state = ScrollState::new();
+        let style = ScrollbarStyle {
+            thickness: 10.0,
+            padding: 0.0,
+            min_thumb_length: 20.0,
+            ..ScrollbarStyle::default()
+        };
+        let cfg = SmoothScroll {
+            time_constant: Duration::from_millis(80),
+            snap_epsilon: 0.25,
+        };
+        let area = ScrollArea::vertical(state.clone(), FixedLeaf::new(190.0, 800.0))
+            .scrollbar_style(style)
+            .smooth_scroll_config(cfg);
+
+        let t0 = Instant::now();
+        let env0 = FrameEnv::default().with_frame_time(t0);
+        let mut ui = StandaloneUi::new();
+        ui.update(&area, env0);
+        let _ = ui.poll(env0);
+        ui.layout(Bounds::xy(200.0, 200.0), env0);
+
+        let mut device = DeviceEventState::default();
+        // Start smooth wheel scroll inside the viewport.
+        move_mouse(&mut device, &mut ui, [50.0, 50.0], env0);
+        let scrolled = device
+            .process(DeviceEvent::stateless(DeviceEventData::MouseInput {
+                dragging_from_primary: None,
+                dragging_from_secondary: None,
+                dragging_from_middle: None,
+                event: Some(MouseInput::ScrollRaw {
+                    delta: ScrollDelta::LineDelta(0.0, -4.0),
+                }),
+            }))
+            .expect("scroll event");
+        let _ = ui.input(&scrolled, env0);
+        assert_eq!(state.offset(), ScrollOffset::ZERO);
+
+        // Clicking the scrollbar track jumps immediately and cancels the in-flight animation.
+        move_mouse(&mut device, &mut ui, [195.0, 100.0], env0);
+        press_mouse(&mut device, &mut ui, env0);
+        release_mouse(&mut device, &mut ui, env0);
+        assert!((state.offset().y - 300.0).abs() < 1e-3);
+
+        let summary = ui.poll(FrameEnv::default().with_frame_time(t0 + Duration::from_millis(80)));
+        assert_eq!(summary.next_poll, NextPoll::Wait);
+        assert!((state.offset().y - 300.0).abs() < 1e-3);
+
+        // Disabling smooth_scroll via ScrollArea applies LineDelta immediately.
+        let area_instant = ScrollArea::vertical(state.clone(), FixedLeaf::new(190.0, 800.0))
+            .scrollbar_style(style)
+            .smooth_scroll(false);
+        ui.update(&area_instant, env0);
+        ui.layout(Bounds::xy(200.0, 200.0), env0);
+        move_mouse(&mut device, &mut ui, [50.0, 50.0], env0);
+        let _ = ui.input(&scrolled, env0);
+        assert!((state.offset().y - 460.0).abs() < 1e-3);
     }
 }

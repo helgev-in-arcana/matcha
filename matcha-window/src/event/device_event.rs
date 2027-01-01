@@ -21,7 +21,7 @@ pub use element_state::ElementState;
 pub use ime::ImeEvent;
 pub use key_input::{Code, Key, KeyInput, Location, Modifiers, NamedKey};
 pub use key_state::KeyboardState;
-pub use mouse_input::{MouseInput, MouseLogicalButton};
+pub use mouse_input::{MouseInput, MouseLogicalButton, ScrollUnit};
 pub use mouse_ray::MouseRay;
 /// Configuration for the mouse state machine.
 /// Pass to [`DeviceEventState::new`] to customise combo / long-press timings.
@@ -85,16 +85,19 @@ impl DeviceEventState {
                 MouseInput::Entered => self.mouse.cursor_entered(),
                 MouseInput::Left => self.mouse.cursor_left(),
                 MouseInput::ScrollRaw { delta } => {
-                    let pixels = match delta {
-                        crate::event::device_event::mouse_input::ScrollDelta::LineDelta(x, y) => [
-                            x * self.mouse.pixel_per_line(),
-                            y * self.mouse.pixel_per_line(),
-                        ],
+                    let (pixels, unit) = match delta {
+                        crate::event::device_event::mouse_input::ScrollDelta::LineDelta(x, y) => (
+                            [
+                                x * self.mouse.pixel_per_line(),
+                                y * self.mouse.pixel_per_line(),
+                            ],
+                            ScrollUnit::Line,
+                        ),
                         crate::event::device_event::mouse_input::ScrollDelta::PixelDelta(pos) => {
-                            pos
+                            (pos, ScrollUnit::Pixel)
                         }
                     };
-                    self.mouse.mouse_wheel(pixels)
+                    self.mouse.mouse_wheel(pixels, unit)
                 }
                 MouseInput::ButtonInput { state, button } => {
                     let logical = self.mouse.map_logical_button(button)?;
@@ -459,7 +462,7 @@ impl DeviceEvent {
     {
         match &self.relative {
             DeviceEventData::MouseInput {
-                event: Some(MouseInput::Scroll { delta }),
+                event: Some(MouseInput::Scroll { delta, .. }),
                 ..
             } => Some(f(*delta)),
             _ => None,
