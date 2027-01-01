@@ -433,6 +433,24 @@ mod tests {
             .expect("fresh mesh")
     }
 
+    #[test]
+    fn excessive_scissor_splitting_preserves_the_full_plan() {
+        let mut plan = DrawPlan::default();
+        let ops: Vec<_> = (0..100)
+            .map(|index| DrawOp::Object {
+                index,
+                screen_mask: None,
+                local_mask: None,
+                scissor: [0, 0, 100, 100],
+            })
+            .collect();
+        plan.uniform_count = ops.len();
+        plan.phases.push(ops.clone());
+        assert!(!plan.try_restrict(&[[0, 0, 5, 5], [90, 90, 5, 5]]));
+        assert_eq!(plan.uniform_count, ops.len());
+        assert_eq!(plan.phases, [ops]);
+    }
+
     fn base() -> (Scene, MeshId, TextureId, MaskId) {
         let mut scene = Scene::default();
         let mesh = mesh(&mut scene, MeshDescriptor::triangles(6, 0));

@@ -74,13 +74,19 @@ pub(crate) struct Picture {
 impl Picture {
     /// Only single-phase, shared-source scenes reach this path.
     pub fn capture(scene: &Scene, plan: &DrawPlan) -> Self {
-        let mut entries = Vec::with_capacity(plan.uniform_count);
+        let objects = scene
+            .phases
+            .first()
+            .map_or(&[][..], |p| p.objects.as_slice());
+        // Each object contributes at most one entry, even when replaying a
+        // deep mask chain needs many more uniforms.
+        let mut entries = Vec::with_capacity(plan.uniform_count.min(objects.len()));
         let mut depth_group = 0;
         let mut camera = 0;
         for op in plan.phases.iter().flatten() {
             match *op {
                 DrawOp::Object { index, scissor, .. } => entries.push(Entry {
-                    object: scene.phases[0].objects[index].clone(),
+                    object: objects[index].clone(),
                     scissor,
                     depth_group,
                     camera,
