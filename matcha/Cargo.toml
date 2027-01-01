@@ -4,18 +4,19 @@ version = { workspace = true }
 edition = "2024"
 
 [dependencies]
-# self
-matcha-tree = { workspace = true }
-matcha-tree-widgets = { workspace = true }
+# Select the window backend through this crate's features, independently of workspace defaults.
+matcha-better-tree = { path = "../matcha-better-tree", default-features = false }
+matcha-window = { path = "../matcha-window", default-features = false }
+matcha-better-tree-widgets = { workspace = true, optional = true }
 gpu-utils = { workspace = true }
-shared-buffer = { workspace = true }
+render-interface = { workspace = true, features = ["scene-builder"] }
 
-# runtime
-tokio = { workspace = true }
-
-# log
-env_logger = "^0.11.8"
-log = { workspace = true }
+[features]
+default = ["winit", "widgets"]
+winit = ["matcha-better-tree/winit", "matcha-window/winit"]
+baseview = ["matcha-better-tree/baseview", "matcha-window/baseview"]
+headless = ["matcha-window/headless"]
+widgets = ["dep:matcha-better-tree-widgets"]
 
 [lints]
 workspace = true

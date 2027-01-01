@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
-use matcha_window::window::{Fullscreen, Position, Size, Theme, Window as OsWindow, WindowButtons};
+use matcha_window::window::Window as OsWindow;
+pub use matcha_window::window::{Fullscreen, Position, Size, Theme, WindowButtons};
 
 #[cfg(not(web))]
 pub(crate) type CloseHandler = dyn Fn() + Send + Sync;

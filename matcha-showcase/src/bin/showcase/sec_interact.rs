@@ -7,12 +7,9 @@
 use std::collections::VecDeque;
 
 use super::Section;
-use matcha_better_tree::component::EventSender;
-use matcha_better_tree::widget::{
-    CursorIcon, FocusPolicy, FocusReason, Presence, Propagation, View,
-};
-use matcha_better_tree_widgets::prelude::*;
-use matcha_window::event::device_event::{Key, KeyInput, Modifiers, NamedKey};
+use matcha::event::device_event::{Key, KeyInput, Modifiers, NamedKey};
+use matcha::prelude::*;
+use matcha::widget::{CursorIcon, FocusPolicy, FocusReason, Presence, Propagation};
 
 use crate::theme;
 

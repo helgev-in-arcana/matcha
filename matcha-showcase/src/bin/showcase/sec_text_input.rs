@@ -4,9 +4,8 @@
 use std::collections::VecDeque;
 
 use super::Section;
-use matcha_better_tree::component::EventSender;
-use matcha_better_tree::widget::{FocusReason, View};
-use matcha_better_tree_widgets::prelude::*;
+use matcha::prelude::*;
+use matcha::widget::FocusReason;
 
 use crate::theme;
 

@@ -11,4 +11,4 @@ open = false
 #   trunk build --release --public-url /<repo-name>/
 
 [watch]
-watch = [".", "../matcha-better-tree-widgets/src", "../matcha-better-tree/src"]
+watch = [".", "../matcha/src", "../matcha-better-tree-widgets/src", "../matcha-better-tree/src"]

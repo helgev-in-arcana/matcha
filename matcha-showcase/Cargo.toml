@@ -6,22 +6,18 @@ publish = false
 default-run = "showcase"
 
 [dependencies]
-matcha-better-tree = { path = "../matcha-better-tree" }
-matcha-better-tree-widgets = { path = "../matcha-better-tree-widgets" }
-gpu-utils.workspace = true
-plain-renderer.workspace = true
-render-interface = { workspace = true, features = ["scene-builder"] }
+matcha.workspace = true
 utils.workspace = true
 bytemuck.workspace = true
 nalgebra.workspace = true
 wgpu.workspace = true
-matcha-window.workspace = true
 
 [target.'cfg(not(all(target_arch = "wasm32", target_os = "unknown")))'.dependencies]
 futures.workspace = true
 
 [target.'cfg(not(all(target_arch = "wasm32", target_os = "unknown")))'.dev-dependencies]
-matcha-window = { workspace = true, features = ["headless"] }
+matcha = { workspace = true, features = ["headless"] }
+plain-renderer.workspace = true
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 log.workspace = true

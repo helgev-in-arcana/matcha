@@ -19,15 +19,12 @@ mod sec_model;
 mod sec_text_input;
 mod theme;
 
-use matcha_better_tree::component::{Component, ComponentView, EventSender};
-use matcha_better_tree::context::Context;
-use matcha_better_tree::widget::{FocusPolicy, Propagation, View};
-use matcha_better_tree::window::Window;
-#[cfg(not(web))]
-use matcha_better_tree::window::config::Apply;
-use matcha_better_tree::window::config::WindowConfig;
-use matcha_better_tree_widgets::prelude::*;
-use matcha_window::event::device_event::{Code, Key, KeyInput, NamedKey};
+use matcha::app::PlainRendererConfig;
+use matcha::event::device_event::{Code, Key, KeyInput, NamedKey};
+use matcha::gpu::{Gpu, GpuDescriptor};
+use matcha::prelude::*;
+use matcha::render::Camera;
+use matcha::widget::{FocusPolicy, Propagation};
 
 /// Active view filter in the showcase shell.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -90,11 +87,11 @@ const LAYOUT_DEPTH: f32 = 384.;
 const NEAR: f32 = 300.;
 const FAR: f32 = 12000.;
 
-fn main_camera(viewport: [f32; 2]) -> render_interface::Camera {
+fn main_camera(viewport: [f32; 2]) -> Camera {
     // Keep Z=0 in logical pixels. Leave room for the tilted panels on
     // small screens and limit parallax near the edges of tall windows.
     let distance = (viewport[1] * 2.4).clamp(2100., 7500.);
-    render_interface::Camera::perspective_ui(viewport, distance)
+    Camera::perspective_ui(viewport, distance)
 }
 
 fn showcase_window(tab: ShowcaseTab) -> impl View {
@@ -371,7 +368,7 @@ impl Component for ShowcaseRoot {
     fn view(&mut self, _ctx: &mut Context, events: EventSender<Self::Message>) -> impl View {
         #[cfg(web)]
         _ctx.get_or_init_resource(|| {
-            use matcha_better_tree_widgets::model::TextEngine;
+            use matcha::widgets::model::TextEngine;
             let engine = TextEngine::empty();
             let font = include_bytes!(env!("SHOWCASE_FONT"));
             assert!(engine.register_font_bytes(font.as_slice()) > 0);
@@ -431,10 +428,6 @@ impl Component for ShowcaseRoot {
 
 #[cfg(not(web))]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    use gpu_utils::gpu::{Gpu, GpuDescriptor};
-    use matcha_better_tree::app::App;
-    use matcha_window::adapter::Adapter;
-
     let gpu = futures::executor::block_on(Gpu::new(GpuDescriptor::standard()))?;
     let tab = if std::env::args_os().any(|arg| arg == "--3d") {
         ShowcaseTab::ThreeD
@@ -446,17 +439,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-const RENDERER: plain_renderer::PlainRendererConfig = plain_renderer::PlainRendererConfig {
+const RENDERER: PlainRendererConfig = PlainRendererConfig {
     sample_count: 4,
     depth_test: true,
 };
 
 #[cfg(web)]
 fn main() {
-    use gpu_utils::gpu::{Gpu, GpuDescriptor};
-    use matcha_better_tree::app::App;
-    use matcha_window::adapter::Adapter;
-
     console_error_panic_hook::set_once();
     let _ = console_log::init_with_level(log::Level::Info);
     wasm_bindgen_futures::spawn_local(async {
@@ -471,28 +460,27 @@ fn main() {
 
 #[cfg(all(test, not(web)))]
 mod tests {
-    use gpu_utils::gpu::{Gpu, GpuDescriptor};
-    use matcha_better_tree::StandaloneUi;
-    use matcha_better_tree::app::App;
-    use matcha_better_tree::component::ComponentView;
-    use matcha_better_tree::env::FrameEnv;
-    use matcha_better_tree::metrics::Bounds;
-    use matcha_better_tree::widget::DeviceEvent;
-    use matcha_window::adapter::Adapter;
-    use matcha_window::event::device_event::{
+    use matcha::StandaloneUi;
+    use matcha::app::PlainRendererConfig;
+    use matcha::env::FrameEnv;
+    use matcha::event::device_event::{
         Code, DeviceEventData, ElementState, Key, KeyInput, KeyboardState, Location, Modifiers,
         NamedKey,
     };
-    use matcha_window::headless_interface::{HeadlessEventLoop, HeadlessEventLoopProxy};
+    use matcha::gpu::{Gpu, GpuDescriptor};
+    use matcha::headless::{HeadlessEventLoop, HeadlessEventLoopProxy};
+    use matcha::metrics::Bounds;
+    use matcha::prelude::*;
+    use matcha::render::TextureRegion;
+    use matcha::widget::{DeviceEvent, NextPoll};
     use plain_renderer::PlainTarget;
-    use render_interface::TextureRegion;
 
     use super::{
         FAR, LAYOUT_DEPTH, NEAR, RENDERER, ShowcaseRoot, ShowcaseTab, main_camera, showcase_window,
     };
 
     // The noop adapter cannot allocate multisampled attachments.
-    const HEADLESS: plain_renderer::PlainRendererConfig = plain_renderer::PlainRendererConfig {
+    const HEADLESS: PlainRendererConfig = PlainRendererConfig {
         sample_count: 1,
         ..RENDERER
     };
@@ -500,9 +488,6 @@ mod tests {
     #[test]
     fn hiding_a_section_unmounts_its_controls_but_preserves_its_state() {
         use super::{Section, TabSection};
-        use matcha_better_tree::component::EventSender;
-        use matcha_better_tree::widget::View;
-        use matcha_better_tree_widgets::prelude::*;
 
         #[derive(Default)]
         struct Counter(usize);
@@ -584,7 +569,7 @@ mod tests {
             // At the top, even All and Controls have no visible animation.
             assert_eq!(
                 poll.next_poll.merge(frame.next_animation),
-                matcha_better_tree::widget::NextPoll::Wait,
+                NextPoll::Wait,
                 "unexpected idle wake for {tab:?}"
             );
             let scene = frame.scene;

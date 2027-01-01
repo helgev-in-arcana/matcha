@@ -2,13 +2,10 @@
 use std::f32::consts::{FRAC_PI_2, PI};
 
 use super::{Section, theme};
-use matcha_better_tree::app::PlainRendererConfig;
-use matcha_better_tree::component::EventSender;
-use matcha_better_tree::widget::{CursorIcon, Presence, View};
-use matcha_better_tree::window::Window;
-use matcha_better_tree::window::config::{Apply, WindowConfig};
-use matcha_better_tree_widgets::prelude::*;
-use matcha_window::window::Size;
+use matcha::app::PlainRendererConfig;
+use matcha::prelude::*;
+use matcha::widget::{CursorIcon, Presence};
+use matcha::window::config::Size;
 
 #[derive(Clone, Copy, PartialEq, Default)]
 pub enum Layout {
